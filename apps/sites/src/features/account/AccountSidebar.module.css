@@ -59,7 +59,7 @@
 }
 
 .address {
-  font-size: 12px;
+  font-size: var(--dcl-font-size-body-xs);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;

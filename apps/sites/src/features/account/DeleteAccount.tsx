@@ -1,4 +1,4 @@
-import { useId, useState, type ComponentType } from "react";
+import { useId, useRef, useState, type ComponentType, type RefObject } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import {
@@ -74,7 +74,7 @@ async function errorCode(response: Response): Promise<unknown> {
 
 /**
  * `/account/delete`: what deleting the account loses, the key backup it asks for first and, behind
- * that acknowledgement, the confirmation dialog. Only an email (Magic) account can be deleted here:
+ * that acknowledgement, the confirmation dialog. Only a Magic account (Google, Apple, Discord or X) can be deleted here:
  * the deletion is Magic's, asked for with the session this browser holds.
  */
 export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
@@ -83,9 +83,10 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
   const navigate = useNavigate();
   // The settings' own link state: Close still knows where the reader entered them.
   const { state } = useLocation();
-  const magic = useMagicAccount();
+  const magic = useMagicAccount(identity.signer);
   const [acknowledged, setAcknowledged] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const deleteRef = useRef<HTMLButtonElement>(null);
   const available = magic === true && Boolean(auth.onSignOut);
 
   return (
@@ -123,7 +124,7 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
       {available ? (
         <>
           <CheckboxLabel label={COPY.acknowledge} checked={acknowledged} onCheckedChange={setAcknowledged} />
-          <Button className={styles.delete} size="md" disabled={!acknowledged} onClick={() => setConfirming(true)}>
+          <Button ref={deleteRef} className={styles.delete} size="md" disabled={!acknowledged} onClick={() => setConfirming(true)}>
             {COPY.action}
           </Button>
         </>
@@ -131,13 +132,23 @@ export function DeleteAccount({ identity }: { identity: AuthIdentity }) {
         <p className={styles.unavailable}>{COPY.unavailable}</p>
       )}
       {confirming && auth.onSignOut ? (
-        <ConfirmDeletion address={identity.signer} onSignOut={auth.onSignOut} onClose={() => setConfirming(false)} />
+        <ConfirmDeletion address={identity.signer} onSignOut={auth.onSignOut} returnFocusRef={deleteRef} onClose={() => setConfirming(false)} />
       ) : null}
     </section>
   );
 }
 
-function ConfirmDeletion({ address, onSignOut, onClose }: { address: string; onSignOut: () => void; onClose: () => void }) {
+function ConfirmDeletion({
+  address,
+  onSignOut,
+  returnFocusRef,
+  onClose,
+}: {
+  address: string;
+  onSignOut: () => void;
+  returnFocusRef: RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+}) {
   const [typed, setTyped] = useState("");
   const deletion = useMutation({
     mutationFn: async () => {
@@ -173,6 +184,7 @@ function ConfirmDeletion({ address, onSignOut, onClose }: { address: string; onS
     <Modal
       title={COPY.confirmTitle}
       description={COPY.irreversible}
+      returnFocusRef={returnFocusRef}
       onClose={close}
       dismissible={!deletion.isPending}
       actions={

@@ -222,7 +222,12 @@ describe("WalletsSettings", () => {
     expect(rows[1]!.textContent).toContain("< 0.01 MANA");
     expect(within(rows[1]!).getByText("Confirmed")).toBeTruthy();
     expect(rows[1]!.textContent).toContain(`From ${OTHER}`);
-    expect(within(rows[0]!).getAllByRole("link")).toHaveLength(1);
+    expect(within(rows[0]!).getByRole("link", { name: `Sent, To ${OTHER}` }).getAttribute("href")).toBe(
+      `https://etherscan.io/address/${OTHER}`,
+    );
+    expect(within(rows[1]!).getByRole("link", { name: `Received, From ${OTHER}` }).getAttribute("href")).toBe(
+      `https://etherscan.io/address/${OTHER}`,
+    );
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 

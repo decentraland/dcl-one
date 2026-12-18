@@ -21,7 +21,7 @@ const auth = vi.hoisted(() => ({
 }));
 vi.mock("@/data/lib/auth/magic-config", () => ({ magicApiKey: () => "test-key" }));
 vi.mock("@/data/lib/auth/magic-session", () => ({
-  hasMagicSession: auth.hasMagicSession,
+  magicSigningKeyFor: (account: string) => (auth.hasMagicSession(account) ? "test-key" : ""),
   magicClient: async () => ({ user: { getIdToken: auth.getIdToken, isLoggedIn: auth.isLoggedIn } }),
 }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: auth.getIdentity }));
@@ -138,6 +138,7 @@ describe("DeleteAccount", () => {
 
     it("should let the user cancel before requesting a Magic token", async () => {
       await user.click(within(dialog).getByRole("button", { name: copy.cancel }));
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(auth.getIdToken).not.toHaveBeenCalled();
     });
 

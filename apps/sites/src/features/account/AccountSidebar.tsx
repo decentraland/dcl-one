@@ -53,7 +53,7 @@ export function AccountSidebar({ address, active, linkState, className }: Accoun
   const auth = useChromeAuth();
   const own = auth.account.toLowerCase() === address.toLowerCase();
   const name = (own && auth.name) || shortAddress(address);
-  const magic = useMagicAccount() === true && own;
+  const magic = useMagicAccount(address) === true && own;
 
   const row = ({ id, href, Icon }: Item) => (
     <Link to={href} state={linkState} className={styles.item} aria-current={active === id ? "page" : undefined}>

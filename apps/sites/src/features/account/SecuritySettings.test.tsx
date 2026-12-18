@@ -12,7 +12,7 @@ vi.hoisted(() => {
 
 const magic = vi.hoisted(() => ({ session: vi.fn<() => boolean>() }));
 vi.mock("@/data/lib/auth/magic-config", () => ({ magicApiKey: () => "test-key" }));
-vi.mock("@/data/lib/auth/magic-session", () => ({ hasMagicSession: magic.session }));
+vi.mock("@/data/lib/auth/magic-session", () => ({ magicSigningKeyFor: () => (magic.session() ? "test-key" : "") }));
 
 import { SecuritySettings } from "./SecuritySettings";
 
@@ -32,7 +32,7 @@ describe("SecuritySettings", () => {
     magic.session.mockReturnValue(false);
     render(<SecuritySettings />);
     expect(screen.queryByRole("link", { name: "Reveal private key" })).toBeNull();
-    expect(screen.getByText(/Only an account created with an email reveals it here/)).toBeTruthy();
+    expect(screen.getByText(/Only an account signed in with Google, Apple, Discord or X reveals it here/)).toBeTruthy();
   });
 
   it("should open Magic's own reveal page in a new tab, without an opener", () => {

@@ -1,12 +1,14 @@
 /* A wallet's transfers (Figma accordion-item over transaction-header and transaction-row): a header
  * row with its chevron first, then one dark card per transfer. From 1024px the cards share the
- * columns of the header above them; below it each card stacks. */
+ * columns of the header above them, once the panel is wide enough to hold them; narrower, each card
+ * stacks. */
 .root {
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-32);
   width: 100%;
   min-width: 0;
+  container-type: inline-size;
 }
 
 .toggle {
@@ -133,13 +135,25 @@ a.hash:focus-visible {
 }
 
 .status {
-  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   grid-area: status;
   justify-self: start;
-  padding: 2px var(--dcl-space-8);
-  border-radius: var(--dcl-radius-xs);
-  background: var(--dcl-transparencies-white-10);
-  color: var(--dcl-text-secondary);
+}
+
+/* The transfer's other address, on the explorer: the kind's own word is its link. */
+.counterparty {
+  color: inherit;
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .counterparty:hover {
+    text-decoration: underline;
+  }
+}
+
+.counterparty:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .amount {
@@ -201,12 +215,15 @@ a.hash:focus-visible {
     min-height: 50px;
     padding: 0 calc(var(--dcl-space-16) + var(--dcl-space-4));
   }
+}
 
+/* The five columns need 616px of the panel before the hash gets any room. */
+@container (min-width: 640px) {
   .header,
   .row {
     display: grid;
     grid-template-areas: 'kind time hash status amount';
-    grid-template-columns: 160px 200px minmax(0, 1fr) 100px 100px;
+    grid-template-columns: minmax(100px, 160px) minmax(140px, 200px) minmax(80px, 1fr) 100px 100px;
     column-gap: var(--dcl-space-16);
   }
 

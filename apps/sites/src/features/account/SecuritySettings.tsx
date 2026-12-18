@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-import { Alert, Button } from "@dcl/one-ui";
+import { Alert, Button, useChromeAuth } from "@dcl/one-ui";
 
 import { SECURITY_COPY } from "./copy";
 import styles from "./SecuritySettings.module.css";
@@ -9,13 +9,13 @@ import { useMagicAccount } from "./useMagicAccount";
 const COPY = SECURITY_COPY;
 
 /**
- * `/account/security`: what an email (Magic) account's private key is, and the way to Magic's own page
+ * `/account/security`: what a Magic account's private key is (one signed in with Google, Apple, Discord or X), and the way to Magic's own page
  * that reveals it. The key never passes through this site, and a wallet the member connected holds its
- * own key, so only an email account is offered the reveal.
+ * own key, so only a Magic account is offered the reveal.
  */
 export function SecuritySettings() {
   const titleId = useId();
-  const magic = useMagicAccount();
+  const magic = useMagicAccount(useChromeAuth().account);
   return (
     <section className={styles.root} aria-labelledby={titleId}>
       <div className={styles.block}>

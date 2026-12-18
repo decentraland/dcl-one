@@ -55,7 +55,7 @@ export const SECURITY_COPY = {
   reveal:
     "You'll be taken to Magic's secure reveal page in a new tab to view and back up your private key. You must complete sign-in on the Magic site using the same method you used to sign in to Decentraland.",
   revealAction: "Reveal private key",
-  unavailable: "Your wallet holds this account's private key. Only an account created with an email reveals it here.",
+  unavailable: "Your wallet holds this account's private key. Only an account signed in with Google, Apple, Discord or X reveals it here.",
   /** Magic's hosted reveal page for the Decentraland app: it keys off the Magic session, the same in every environment. */
   revealHref: "https://reveal.magic.link/decentraland",
 } as const;
@@ -80,7 +80,7 @@ export const DELETE_COPY = {
   goToSecurity: "Go to security",
   acknowledge: "I have backed up my private key and understand that deleting my account is irreversible.",
   action: "Delete account",
-  unavailable: "Only an account created with an email can be deleted here. Sign in with that account to continue.",
+  unavailable: "Only an account signed in with Google, Apple, Discord or X can be deleted here. Sign in with that account to continue.",
   confirmTitle: "Are you sure you want to delete your account?",
   typeLabel: "Type DELETE",
   word: "DELETE",

@@ -20638,11 +20638,11 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.module.css",
-      "sha256": "21d96ef86a2e7e6d445f54b4e16ae5baba6db83c3f621173ecc652c4631dd574"
+      "sha256": "5d6967324d3313e082922a49ef25c3846994d796ff0b2104cee08615e7eaa9e8"
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.tsx",
-      "sha256": "4356594e7c9e57dc2605ee40ddcccbd339a689ce7729083c284741d7fb24cee0"
+      "sha256": "7beb573e9be1145f96848b4873b77ef1facb9a8e37f0cb23617130db02a61b51"
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.module.css",
@@ -76386,6 +76386,21 @@
     {
       "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
       "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/account/WalletTransactions.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
       "kind": "test:runtime"
     },
     {

@@ -37,6 +37,7 @@ function WalletBalanceCard({
   const balance = useManaBalance(identity, network);
   const display = NETWORK_DISPLAY[network];
   const [receiving, setReceiving] = useState(false);
+  const receiveRef = useRef<HTMLButtonElement>(null);
   const receive = ACCOUNT_COPY.receive;
 
   return (
@@ -55,6 +56,7 @@ function WalletBalanceCard({
             </Button>
           ) : null}
           <Button
+            ref={receiveRef}
             size="lg"
             variant="dark"
             startIcon={<MenusDownload aria-hidden="true" />}
@@ -71,6 +73,7 @@ function WalletBalanceCard({
         <Modal
           title={`${receive.action} ${display.label}`}
           description={receive.description[network]}
+          returnFocusRef={receiveRef}
           onClose={() => setReceiving(false)}
         >
           <p className={styles.receiveAddress}>

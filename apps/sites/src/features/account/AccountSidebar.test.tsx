@@ -10,9 +10,11 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-const magic = vi.hoisted(() => ({ key: "test-key", session: vi.fn<() => boolean>() }));
+const magic = vi.hoisted(() => ({ key: "test-key", session: vi.fn<(account: string) => boolean>() }));
 vi.mock("@/data/lib/auth/magic-config", () => ({ magicApiKey: () => magic.key }));
-vi.mock("@/data/lib/auth/magic-session", () => ({ hasMagicSession: magic.session }));
+vi.mock("@/data/lib/auth/magic-session", () => ({
+  magicSigningKeyFor: (account: string) => (magic.session(account) ? magic.key : ""),
+}));
 
 import { ChromeAuthContext, type ChromeAuth } from "@dcl/one-ui";
 
@@ -47,6 +49,10 @@ describe("AccountSidebar", () => {
     beforeEach(() => {
       magic.session.mockReturnValue(true);
       show();
+    });
+
+    it("should ask whether the account shown signed in through Magic", () => {
+      expect(magic.session).toHaveBeenCalledWith(ADDRESS);
     });
 
     it("should link to Security after the settings every account has", () => {

@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { ManaAmount } from '../../../components/ManaAmount/ManaAmount'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
+import { Tag } from '../../../components/Tag/Tag'
 import { GeneralDownload, GeneralRightArrow, GeneralUpload } from '../../../foundations/icons'
 import { linkHref, secureRel } from '../../../link.helpers'
 import type { WalletNetworkDisplay } from './WalletsPanel'
@@ -13,6 +14,7 @@ export type WalletTransferRow = {
   href: string | null
   direction: 'sent' | 'received'
   counterparty: string
+  counterpartyHref: string | null
   amount: string
   at: number
 }
@@ -40,14 +42,30 @@ function TransferRow({
   const sent = transfer.direction === 'sent'
   const Direction = sent ? GeneralUpload : GeneralDownload
   const href = linkHref(transfer.href)
+  const counterpartyHref = linkHref(transfer.counterpartyHref)
   const counterparty = `${sent ? 'To' : 'From'} ${transfer.counterparty}`
+  const kind = sent ? 'Sent' : 'Received'
 
   return (
     <li className={styles.row}>
       <span className={styles.kind} title={counterparty}>
         <Direction size={20} aria-hidden="true" />
-        {sent ? 'Sent' : 'Received'}
-        <span className={styles.srOnly}>, {counterparty}</span>
+        {counterpartyHref ? (
+          <a
+            className={styles.counterparty}
+            href={counterpartyHref}
+            target="_blank"
+            rel={secureRel('_blank', undefined)}
+          >
+            {kind}
+            <span className={styles.srOnly}>, {counterparty}</span>
+          </a>
+        ) : (
+          <>
+            {kind}
+            <span className={styles.srOnly}>, {counterparty}</span>
+          </>
+        )}
       </span>
       <time className={styles.time} dateTime={new Date(transfer.at).toISOString()}>
         {WHEN.format(transfer.at)}
@@ -67,7 +85,9 @@ function TransferRow({
           {transfer.hash}
         </span>
       )}
-      <span className={styles.status}>Confirmed</span>
+      <Tag className={styles.status} variant="label" emphasis="secondary">
+        Confirmed
+      </Tag>
       <ManaAmount
         className={styles.amount}
         amount={transfer.amount}

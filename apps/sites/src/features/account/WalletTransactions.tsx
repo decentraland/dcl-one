@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { WalletTransactions as WalletTransactionsView, type WalletNetworkDisplay } from "@dcl/one-ui";
-import { explorerTxUrl } from "@shop/checkout/chain/explorer";
+import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer";
 
 import { formatManaAmount, isHistoryUnavailable, WALLET_NETWORKS, type WalletNetwork } from "@/data/lib/account/wallet";
 
@@ -21,6 +21,7 @@ export function WalletTransactions({ account, network, display }: WalletTransact
       ...transfer,
       amount: formatManaAmount(transfer.amount),
       href: explorerTxUrl(chainId, transfer.hash),
+      counterpartyHref: explorerAddressUrl(chainId, transfer.counterparty),
     })),
   );
   const error = transfers.isError && !transfers.isFetchNextPageError
