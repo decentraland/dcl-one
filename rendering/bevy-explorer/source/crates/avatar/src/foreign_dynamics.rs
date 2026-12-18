@@ -790,7 +790,7 @@ impl Cadence {
         self.next = (self.next + 1) % CADENCE_GAPS;
         self.filled = (self.filled + 1).min(CADENCE_GAPS);
         let short = gap < NEAR_CADENCE_BELOW_SECS;
-        let two_short = short && std::mem::replace(&mut self.short, short);
+        let two_short = std::mem::replace(&mut self.short, short) && short;
         if carries_motion {
             return;
         }
@@ -2392,9 +2392,12 @@ mod tests {
     fn two_short_gaps_in_a_row_leave_the_far_tier() {
         let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
         assert_eq!(cadence.tier(), Tier::Far);
-        cadence.observe(&received_far(1.3).sample, false);
-        assert_eq!(cadence.tier(), Tier::Far);
-        cadence.observe(&received_far(1.4).sample, false);
+        // short pairs apart are the far tier's jitter
+        for s in [1.3, 1.5, 1.6, 1.8, 1.9] {
+            cadence.observe(&received_far(s).sample, false);
+            assert_eq!(cadence.tier(), Tier::Far, "at {s}");
+        }
+        cadence.observe(&received_far(2.0).sample, false);
         assert_eq!(cadence.tier(), Tier::Mid);
     }
 
