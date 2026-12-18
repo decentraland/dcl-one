@@ -137,6 +137,11 @@
     background-color: #2a2435;
   }
 
+  /* The Explorer's cover draws its scrim only under the tags over it. */
+  .explorer .media:not([data-over])::after {
+    content: none;
+  }
+
   .media::after {
     content: '';
     position: absolute;
@@ -254,6 +259,15 @@
 
   .lockOutline {
     display: none;
+  }
+
+  /* The Explorer's card draws the design system's outlined lock (general/locked) at rest too. */
+  .explorer .lockFilled {
+    display: none;
+  }
+
+  .explorer .lockOutline {
+    display: block;
   }
 
   @media (hover: hover) {
@@ -962,6 +976,10 @@
 
   .card .medal {
     height: 16px;
+  }
+
+  .featuredIcon {
+    flex: none;
   }
 
   .liveMedal {

@@ -345,6 +345,12 @@ deadlines and reports. A slow mount delays only its own next pass.
   startup and hourly without a fence. Standalone tools still sweep on open.
   Staging cleanup removes only regular files directly under `.staging/` older than 24 hours. A live writer's staged file is
   never older than 15 minutes.
+- **Bake queue rows.** Any server using the shared row queue, including an
+  API replica without a renderer, can hold the `imposters-bake-sweep` lease.
+  This SQL-only pass touches all realms on acquisition and hourly after
+  completion. With leases disabled, every server with the row queue runs
+  it without a fence on startup and hourly after completion. The sweep
+  grants no permission to render or clean a mount.
 
 All servers sharing a publication namespace must use the same underlying
 store, database and `JOB_LEASE_NAMESPACE`, even when mount paths differ.
@@ -656,7 +662,7 @@ per realm and tile, in state `queued`, `baking` or `resting`.
 | Outcome | Every later write of that bake carries `status = 'baking' AND claims = <the value drawn>`, so a write from an expired, reclaimed claim changes nothing, also on a row deleted and inserted again: a sequence value is never given twice. A write that fails is retried every 5 s until it is written, whatever the claim's expiry, and no other tile is claimed meanwhile. A baker that stops with the outcome unwritten tries once more. |
 | Cancel | A lost lease or a shutdown interrupts only the render: the renderer's process group is killed and the tile is given back at once, uncounted. A harvest that has started runs to its end and its own outcome is written before the baker stops. The bake's directory is removed on every way out. |
 | Failures and refusal | A bake that kept an archive rests the row for the cooldown with `failures = 0`. One that kept nothing because its archives could not be published or conflict with healthy published ones rests it with `failures` unchanged. Any other failed bake adds one to `failures` and rests the row for the cooldown, or for `BVIMPOSTERS_BAKE_QUARANTINE_SECS` once `failures` reaches `BVIMPOSTERS_BAKE_MAX_FAILURES`. An expired `baking` row is a dead baker and a counted failure, rested by the lease holder's reclaim. An outcome write that fails is retried every 5 s: through an outage for as long as it lasts, and after 5 refusals of the write itself once more without its error text, then left to the reclaim. A realm whose `/about` is not a 200 gives the tile back for 60 s, uncounted. |
-| Row sweep | Every replica with the bake realm runs `imposters-bake-sweep` hourly: it deletes `resting` rows with no failures whose time has passed, `resting` rows with failures 7 days past their time, `queued` rows with no failures an hour old, and `queued` rows with failures 7 days old, so a tile that keeps failing keeps its count while it waits (a realm's open rows stay held to twice its depth). It then sets a `baking` row an hour past its expiry back to `queued`, its failures kept: a running baker reclaims at the expiry itself, so such a row has no baker. A `baking` row is never deleted. |
+| Row sweep | The `imposters-bake-sweep` holder checks its generation before committing each bounded batch. With leases disabled, every row-enabled server runs the sweep without a fence, including API-only replicas. In both modes PostgreSQL skips rows another transaction still holds locked and rechecks state and expiry for rows another transaction changed and committed. It deletes `resting` rows with no failures whose time has passed, `resting` rows with failures 7 days past their time, `queued` rows with no failures an hour old, and `queued` rows with failures 7 days old, so a tile that keeps failing keeps its count while it waits (a realm's open rows stay held to twice its depth). It then sets a `baking` row an hour past its expiry back to `queued`, its failures kept: a running baker reclaims at the expiry itself, so such a row has no baker. A `baking` row is never deleted. |
 
 The failure count, the cooldown and the refusal are in the row, so they survive
 a restart and a change of lease holder. Every comparison uses the database

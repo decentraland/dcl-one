@@ -485,6 +485,102 @@ mod tests {
     use crate::{ExploreState, Settings, router};
     use catalyst_fed::test_support::sign;
 
+    #[tokio::test]
+    async fn nonce_expiry_keeps_the_replay_boundary_and_skips_locked_rows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let nonce = [7; 16];
+        let now = catalyst_fed::retention_expiry(1000);
+        catalyst_fed::check_and_record(&pool, NONCES, "alice", &nonce, 1000)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore.seen_nonces (signer, nonce, expires_at)
+             SELECT 'bob', n::text, $1 FROM generate_series(1, 1002) n",
+        )
+        .bind(now - 1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT nonce FROM explore.seen_nonces WHERE signer = 'bob' AND nonce = '1' FOR UPDATE",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            catalyst_fed::sweep_nonces(&pool, NONCES, now)
+                .await
+                .unwrap(),
+            1001
+        );
+        assert!(matches!(
+            catalyst_fed::check_and_record(&pool, NONCES, "alice", &nonce, 1000).await,
+            Err(catalyst_fed::FedError::DuplicateNonce { .. })
+        ));
+        tx.commit().await.unwrap();
+        assert_eq!(
+            catalyst_fed::sweep_nonces(&pool, NONCES, now)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            catalyst_fed::sweep_nonces(&pool, NONCES, now + 1)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_table_lock_does_not_hold_up_other_expiry_handlers() {
+        use crate::jobs::{Jobs, PeriodicCfg};
+        use std::time::Duration;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE explore.seen_nonces IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let jobs = Jobs::new();
+        let cfg = PeriodicCfg::every(Duration::from_secs(300));
+        let (tx_done, mut done) = tokio::sync::mpsc::unbounded_channel();
+        for name in ["locked", "free", "other"] {
+            let pool = pool.clone();
+            let tx_done = tx_done.clone();
+            jobs.register_expiry(name, cfg.clone(), move |_| {
+                let pool = pool.clone();
+                let tx_done = tx_done.clone();
+                async move {
+                    if name == "locked" {
+                        catalyst_fed::sweep_nonces(&pool, NONCES, 1000).await?;
+                    } else {
+                        sqlx::query("SELECT 1").execute(&pool).await?;
+                    }
+                    tx_done.send(name).unwrap();
+                    Ok(())
+                }
+            });
+        }
+        jobs.start_expiry_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut early = [done.recv().await.unwrap(), done.recv().await.unwrap()];
+            early.sort();
+            assert_eq!(early, ["free", "other"]);
+            tx.commit().await.unwrap();
+            assert_eq!(done.recv().await, Some("locked"));
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
     async fn call(
         app: &axum::Router,
         method: &str,

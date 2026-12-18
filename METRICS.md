@@ -1,5 +1,9 @@
 # Measured query workloads
 
+## Presence archive passes skipped while the population view is unavailable (2026-12-11)
+
+`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot, still runs the roll-up and the retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable`.
+
 ## Explore mirror starts and derived-row reads (2026-12-08)
 
 A start no longer repeats a catalogue mirror's pass that completed within its interval, and the reads of the rows derived from this node's scenes have indexes (DATABASE.md, "Place catalogue mirror starts and derived-row reads").
@@ -132,7 +136,7 @@ The partial receipt index occupied 872 KiB for 10,000 receipts. A separate singl
 The index and serve processes expose two counters for `catalyst-chain-index` RPC reads.
 
 - `catalyst_chain_rpc_sends_total{method}` counts each HTTP attempt when handed to the guarded client, including local refusals, retries, errors and cancellations. Methods are `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_getTransactionReceipt`, `eth_call`, `batch` (one attempt for the whole batch) and `other`. The same request can appear in the portal attribution metrics. Use this counter alone for the total. Provider billing units and individual operations inside a batch are outside its scope.
-- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
+- `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). The `land_log_coverage` reason counts rejected LAND windows or logs outside the accepted block range. Repeated increases warrant checking the provider before the cursor falls behind. Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
 
 For `eth_getLogs`, transport errors and unclassified HTTP 504 or 524 gateway timeouts count as `log_transport` without holding the URL. The reader checks JSON error bodies for endpoint failures and filter hints before treating a gateway timeout as opaque. Credential and throttling codes retain priority. An explicit range hint can mention plan rate limits without causing a hold.
 
@@ -152,6 +156,70 @@ Shop's chain-walk supervisor defers new attempts using a failed URL, including s
 | Address count refused, before splitting | 1 | 1 |
 
 After three opaque refusals the reader probes a single block. If that succeeds, the reader can resume narrowing to avoid processing the entire history one block at a time. Explicit range hints retain priority. The caller's hard send budget always applies.
+
+### Shop index RPC cost dashboard
+
+`catalyst_index_rpc_sends_total{indexer,network,phase}` and
+`catalyst_index_rpc_refusals_total{indexer,network,phase}` attribute a subset
+of the chain counters above. Never add them to the chain totals. A batch
+costs one attempt, and a dropped or failed request still counts. Refusals
+follow the same classification as the chain counter. For example, a
+successful range retry can contribute two sends and one refusal.
+
+| Phase | Attribution |
+| --- | --- |
+| `group` | One count per shared walk request under `indexer="shared"`, independent of member budgets or group size |
+| `solo` | A projection's independent pass, including fallback after a failed group |
+| `close` | The projection sending a request during its close after a grouped walk |
+| `gate` | Sales and collections prerequisites |
+| `seeds` | Collections creation reads during fold |
+| `accounting` | Periodic sales accounting |
+
+Shop uses `network="ethereum"` or `network="matic"`. LAND reports
+`indexer="land_authz"` with phases `walk` and `repair` and registry labels
+`network="ethereum-mainnet"` or `network="ethereum-sepolia"` (`other` for an
+unknown registry). The same Ethereum endpoint can appear under two labels.
+To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
+
+Portal HTTP requests and database work are
+outside these counters. Only the sender counts an attempt when projections
+share a response. Each Shop follower increments
+`catalyst_index_shared_heads_total{indexer,network}` once per reused head
+observation. On Polygon this observation includes the finalized height.
+
+Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
+in Grafana. Select a source scoped to one deployment using the dashboard's
+Prometheus selector. The commit panel uses `catalyst_index_commit_seconds` from
+pool acquisition through a successful forward commit, including application
+work within the transaction. RPC counts are physical attempts. Monetary cost
+requires the provider's per-method tariff and billing data.
+
+**Hourly spend in HTTP attempts** shows which phases dominate during quiet
+hours. Filter all panels to the same deployment. Wait for two scrapes after
+a series first appears before interpreting its rate.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
+```
+
+**Classified refusals per 100 attempts** helps locate retry pressure.
+Check the chain refusal reasons alongside this panel.
+
+```promql
+100 * sum by (network, indexer, phase) (rate(catalyst_index_rpc_refusals_total[15m]))
+/ (sum by (network, indexer, phase) (rate(catalyst_index_rpc_sends_total[15m])) > 0)
+```
+
+**Walk attempts per 1,000 committed projection blocks** compares catch-up
+runs with the same enabled projections, source and replay mix. A shared
+window contributes blocks once per projection and requests once per send.
+This ratio includes failed and idle walks. Intervals with no progress drop
+out, so check hourly attempts and publication freshness as well.
+
+```promql
+1000 * sum by (network) (rate(catalyst_index_rpc_sends_total{phase=~"solo|group|close"}[15m]))
+/ (sum by (network) (rate(catalyst_index_committed_blocks_total[15m])) > 0)
+```
 
 ## Marketplace sales indexing
 

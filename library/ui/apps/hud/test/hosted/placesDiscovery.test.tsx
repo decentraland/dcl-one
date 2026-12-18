@@ -61,22 +61,24 @@ describe('when browsing additional destinations', () => {
     expect(pending().slice(firstEvent).filter((event) => event.event === 'places_filtered')).toEqual([])
     act(() => hook.result.current.setCategory('music'))
     await waitFor(() => expect(pending().slice(firstEvent).filter((event) => event.event === 'places_filtered').map((event) => event.properties)).toEqual([
-      { session_id: sessionId(), section: 'browse', category: 'music', sortBy: 'mostactive' }
+      { session_id: sessionId(), section: 'browse', category: 'music', sortBy: 'bestrated' }
     ]))
   })
 
-  it('distinguishes changing a category during a search from changing the search itself', async () => {
+  it('searches every category, and takes the chosen one up again once the search is cleared', async () => {
     await waitFor(() => expect(hook.result.current.hasMore).toBe(true))
     act(() => hook.result.current.setSearch('some place'))
     await waitFor(() => expect(hook.result.current.places).toEqual([filteredPlace]))
+    const reads = vi.mocked(fetch).mock.calls.length
     act(() => hook.result.current.setCategory('music'))
-    await waitFor(() => expect(vi.mocked(fetch).mock.calls.at(-1)?.[0]).toContain('categories=music'))
-    await waitFor(() => expect(hook.result.current.places).toEqual([filteredPlace]))
+    expect(hook.result.current.places).toEqual([filteredPlace])
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(reads)
     act(() => hook.result.current.setSearch(''))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.at(-1)?.[0]).toContain('categories=music'))
     await waitFor(() => expect(hook.result.current.places).toEqual(firstPage))
     expect(pending().slice(firstEvent).map((event) => ({ event: event.event, properties: event.properties }))).toEqual([
       { event: 'places_searched', properties: { session_id: sessionId(), results_count: 1 } },
-      { event: 'places_filtered', properties: { session_id: sessionId(), section: 'browse', category: 'music', sortBy: 'mostactive' } }
+      { event: 'places_filtered', properties: { session_id: sessionId(), section: 'browse', category: 'music', sortBy: 'bestrated' } }
     ])
   })
 
@@ -94,7 +96,8 @@ describe('when browsing additional destinations', () => {
     act(() => {
       hook.result.current.setSearch('  ')
       hook.result.current.setCategory('all')
-      hook.result.current.setSort('most_active')
+      hook.result.current.setSort('like_score')
+      hook.result.current.setCompatibleOnly(true)
       hook.result.current.setSection('all')
     })
     expect(hook.result.current.places).toHaveLength(49)
@@ -142,7 +145,7 @@ describe('when browsing additional destinations', () => {
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('offset=48'))).toHaveLength(2)
   })
 
-  it('should paginate both legacy endpoints for a sorted search', async () => {
+  it('should paginate both list endpoints for a search too short for the destinations feed', async () => {
     await waitFor(() => expect(hook.result.current.loading).toBe(false))
     vi.mocked(fetch).mockImplementation(async (input) => {
       const url = new URL(String(input))
@@ -150,11 +153,11 @@ describe('when browsing additional destinations', () => {
       const data = url.searchParams.get('offset') === '48' ? [{ ...lastPlace, id: world ? 'last-world' : 'last-place' }] : firstPage.map((place) => ({ ...place, id: `${world ? 'world' : 'place'}-${place.id}` }))
       return new Response(JSON.stringify({ ok: true, total: 49, data }))
     })
-    act(() => { hook.result.current.setSearch('club'); hook.result.current.setSort('name') })
+    act(() => hook.result.current.setSearch('cl'))
     await waitFor(() => expect(hook.result.current.places).toHaveLength(96))
     act(() => hook.result.current.loadMore())
     await waitFor(() => expect(hook.result.current.places).toHaveLength(98))
-    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('offset=48') && String(url).includes('order_by=name'))).toHaveLength(2)
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('offset=48') && String(url).includes('order_by=like_score_best'))).toHaveLength(2)
     expect(hook.result.current.hasMore).toBe(false)
   })
 

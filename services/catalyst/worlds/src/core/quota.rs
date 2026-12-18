@@ -50,6 +50,15 @@ fn counts_against_allowance(world: &WorldName) -> bool {
     world.is_dcl_world_name() && world.personal_owner().is_none()
 }
 
+/// Exact quota plus the balances used for display. LAND includes estate parcels.
+#[derive(Clone, Debug)]
+pub struct AccountHoldings {
+    pub names: u64,
+    pub lands: u64,
+    pub mana: f64,
+    pub allowance_bytes: i64,
+}
+
 /// A wallet's storage allowance in bytes.
 #[async_trait::async_trait]
 pub trait SpaceAllowance: Send + Sync {
@@ -59,6 +68,12 @@ pub trait SpaceAllowance: Send + Sync {
     /// than waiting behind other lookups.
     async fn allowance_bytes_if_idle(&self, wallet: &Address) -> Result<i64, String> {
         self.allowance_bytes(wallet).await
+    }
+
+    /// Only a balance source can report the breakdown. An unlimited or
+    /// fixed byte cap contains no information about the wallet's assets.
+    async fn account_holdings_if_idle(&self, _: &Address) -> Result<AccountHoldings, String> {
+        Err("account holdings unavailable".to_owned())
     }
 
     /// Whether a source is configured (else every allowance is unlimited).

@@ -16,7 +16,7 @@ pnpm typecheck
 Node 24+, with `apps/sites` installed (`pnpm install` there). The run starts `react-router dev` in `apps/sites` on
 port 5283 (`E2E_PORT` moves it) and refuses to start if something already answers there, so a server from another
 worktree is never tested by mistake. `CHROMIUM_BIN` picks the browser; otherwise the newest Chromium in the Nix store,
-else playwright-core's own download.
+else playwright-core's own download. `E2E_CAPTURES=<folder>` makes `unsent-files` save a screenshot of each reader's view.
 
 ## How it works
 

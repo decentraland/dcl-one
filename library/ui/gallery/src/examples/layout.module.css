@@ -397,6 +397,25 @@
   height: 200px;
 }
 
+/* The event detail in place, as a host's dialog would hold it. */
+.eventDetailFrame {
+  width: 100%;
+  max-width: 880px;
+  height: 937px;
+}
+
+/* The HUD's popup layer: a dim backdrop that centres the event detail. */
+.eventDetailBackdrop {
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--dcl-space-16);
+  background: var(--dcl-bg-backdrop);
+}
+
 @media (min-width: 768px) {
   .placeDetails {
     --place-scale: min(calc((100vw - 48px) / 1180px), 0.74);

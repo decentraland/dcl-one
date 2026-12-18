@@ -7,7 +7,12 @@ export type NavArrowProps = Omit<
   'aria-label' | 'aria-disabled' | 'children' | 'dangerouslySetInnerHTML' | 'type'
 > & {
   direction: 'left' | 'right'
-  appearance?: 'filled' | 'none'
+  /**
+   * `filled` sits on Transparencies/White 10, `none` has no container. `gold` is Figma's `background=gold`
+   * (viewport=explorer): a 36px arrow on the Explorer calendar's day bar, no fill at rest and a gold one
+   * under the pointer and while pressed.
+   */
+  appearance?: 'filled' | 'none' | 'gold'
   /** `responsive` draws the mobile arrow below 768px and the desktop one from 768px up. */
   viewport?: 'desktop' | 'mobile' | 'responsive'
   'aria-label': string

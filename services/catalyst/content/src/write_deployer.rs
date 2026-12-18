@@ -780,10 +780,6 @@ pub struct WriteDeployer {
     deploying: EntityLocks,
     /// The deploy function per provenance variant, once its existence was checked.
     deploy_fns: [tokio::sync::OnceCell<String>; 2],
-    /// Upstream forwarding (`CONTENT_FORWARD_UPSTREAM_URL`): a local deploy
-    /// queues its `content.forward_outbox` row in the deploy statement
-    /// ([`forward_call`]) and wakes the worker.
-    forwarder: Option<Arc<super::forward::Forwarder>>,
 }
 
 impl WriteDeployer {
@@ -825,7 +821,6 @@ impl WriteDeployer {
             pointers_in_flight: Mutex::new(HashMap::new()),
             deploying: EntityLocks::default(),
             deploy_fns: [tokio::sync::OnceCell::new(), tokio::sync::OnceCell::new()],
-            forwarder: None,
         }
     }
 
@@ -888,15 +883,6 @@ impl WriteDeployer {
             etype: etype.to_string(),
             pointers: pointers.to_vec(),
         })
-    }
-
-    pub fn with_forwarder(mut self, forwarder: Option<Arc<super::forward::Forwarder>>) -> Self {
-        self.forwarder = forwarder;
-        self
-    }
-
-    pub fn forwarder(&self) -> Option<&Arc<super::forward::Forwarder>> {
-        self.forwarder.as_ref()
     }
 
     pub fn with_land_authz(mut self, land: Option<Arc<LandAuthzState>>) -> Self {
@@ -1888,21 +1874,6 @@ pub(crate) fn deploy_function_call(name: &str) -> String {
     )
 }
 
-/// [`deploy_function_call`] with the forwarding outbox row (`$12` the target)
-/// in the same statement: the row exists exactly when the call inserted the
-/// deployment, commits or rolls back with it, and the function, its locks and
-/// its hash-derived name are unchanged.
-pub(crate) fn forward_call(name: &str) -> String {
-    format!(
-        "WITH d AS MATERIALIZED ({}), \
-              queued AS (INSERT INTO content.forward_outbox (entity_id, target) \
-                         SELECT $4, $12 FROM d WHERE d.dep_id IS NOT NULL AND NOT d.newer \
-                         ON CONFLICT (entity_id) DO NOTHING) \
-         SELECT dep_id, newer, overwrote, cleared, local_ms FROM d",
-        deploy_function_call(name)
-    )
-}
-
 impl WriteDeployer {
     async fn persist(
         &self,
@@ -1962,13 +1933,8 @@ impl WriteDeployer {
             .await
             .map_err(unavailable)?;
 
-        // Only a deploy against this node's own write API is forwarded.
-        let forward = self.forwarder.as_ref().filter(|_| context == "LOCAL");
-        let call = match forward {
-            Some(_) => forward_call(deploy_fn),
-            None => deploy_function_call(deploy_fn),
-        };
-        let mut query = sqlx::query_as::<_, PersistOutcome>(sqlx::AssertSqlSafe(call))
+        let call = deploy_function_call(deploy_fn);
+        let query = sqlx::query_as::<_, PersistOutcome>(sqlx::AssertSqlSafe(call))
             .bind(&deployer_address)
             .bind(&entity.version)
             .bind(entity.entity_type.as_str())
@@ -1980,9 +1946,6 @@ impl WriteDeployer {
             .bind(&hashes)
             .bind(&keys)
             .bind(deployer_address.to_lowercase());
-        if let Some(forwarder) = forward {
-            query = query.bind(forwarder.target());
-        }
         let write_failed = |e: sqlx::Error| unavailable(format!("deployment write failed: {e}"));
         let mut tx = self.pool.begin().await.map_err(write_failed)?;
         // The collector unlinks under the exclusive side: every named file stays until commit.
@@ -2060,12 +2023,8 @@ impl WriteDeployer {
             dep_id,
             overwrote = outcome.overwrote,
             cleared = outcome.cleared,
-            forwarded = forward.is_some(),
             "deployment committed"
         );
-        if let Some(forwarder) = forward {
-            forwarder.kick();
-        }
         Ok(Persisted {
             creation_ts: outcome.local_ms,
             inserted: true,

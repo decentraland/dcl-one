@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "components": [
     {
       "name": "core::Transform",
@@ -168,21 +168,6 @@
         "518": {
           "json": {
             "value": "next_button"
-          }
-        }
-      }
-    },
-    {
-      "name": "core-schema::Sync-Components",
-      "data": {
-        "513": {
-          "json": {
-            "componentIds": [1030, 3981387903]
-          }
-        },
-        "516": {
-          "json": {
-            "componentIds": [1030, 3981387903]
           }
         }
       }
@@ -437,7 +422,7 @@
               {
                 "type": "call_script_method",
                 "name": "Reset",
-                "jsonPayload": "{\"scriptPath\":\"assets/custom/photo_mural/photoMural.ts\",\"methodName\":\"resetPhotos\",\"params\":{}}"
+                "jsonPayload": "{\"scriptPath\":\"{assetPath}/photoMural.ts\",\"methodName\":\"resetPhotos\",\"params\":{}}"
               }
             ]
           }

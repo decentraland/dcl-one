@@ -127,8 +127,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   one whose vertices are black would draw black, not its texture. An avatar drops the attribute
   from the meshes of a wearable unless its metadata sets `data.useVertexColor` to `true`; the
   body is a wearable and answers for its own meshes. The absent flag is compatibility for the
-  wearables published before it existed, not the default for new ones: the creator tools are to
-  set it to `true` on every new wearable, and do not write it yet. Unity does not read the flag.
+  wearables published before it existed, not the default for new ones: the item editor sets
+  it to `true` on every new wearable, with a switch to turn it off. Unity does not read the flag.
   Emote props keep their colours. See the
   [decision record](../../../../docs/adr/2026-11-30-wearable-vertex-colour-opt-in.md).
 - **A Material that names a glTF keeps the glTF's rules.** An SDK unlit material is opaque
@@ -881,7 +881,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   The count is ENet's, so resyncs, a fragmented handshake and announcements count too: a burst of
   them holds a teleport or emote for a round trip, which ENet's acknowledgements, not tracked per
   message, cannot tell apart. A realm change withdraws a held teleport, as it does the pacer's.
-  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`).
+  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`). Its
+  outbound task never waits on a write: it keeps only the newest input, written once the datagram
+  writer has room, and a teleport drops one still waiting (`wasm.rs`). It closes the session, so
+  the client reconnects, past 1024 reliable writes queued in the stream writer, which only a server
+  that stops reading the stream reaches: Chrome first buffers about 1.3 MB of them, and a working
+  session queues tens. Pausing the outbound drain at the cap instead would hold inputs back too.
 - **The native uplink is probed every 250 ms, and inputs are spaced on a long round trip.**
   ENet's own ping waits 500 ms after the last acknowledgement and only while nothing reliable is
   in flight; probing only then as well keeps one probe out and an acknowledgement once per round
@@ -1524,9 +1529,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mips is the intended format; its encoder was not available when they were added. Until then
     they sit uncompressed on the GPU (RGBA8 with mips, about 28 MB for the five), where Unity's
     import compresses them.
-  - Until a texture has loaded, and for good if it fails to decode, its one-texel stand-in is
-    drawn: the ground flat green, the rock grey. Unity has no such state; its textures ship in
-    the build.
+  - They are bound as the layers of two array textures, the splat and the ground and sand
+    colours in one and the cliff's colour and normal in the other, where Unity binds each on its
+    own: some devices let a pipeline's fragment stage bind 16 sampled textures, and the mesh view
+    and `StandardMaterial` take 15 of them. An array has one format, sRGB for the colours, so the
+    splat and the normal are stored through the inverse of the sRGB curve and a sample returns
+    the file's value to within 1.03 of its 255 steps.
+  - Until every file of an array has loaded or failed, the array's one-texel stand-ins are
+    drawn: the ground flat green, the rock grey. A file that fails to decode, or is not 1024
+    texels of 8-bit RGBA, stays a flat layer of its stand-in for good, and the other layers of
+    its array keep their files. Unity has no such state; its textures ship in the build.
 - **Grass, flowers and reeds** are placed by unity-explorer's scatter rules (its hash, its 16 by
   16 jittered grid of 256 grass instances a parcel, 16 flowers of each of two kinds where the
   ground is not sandy, 16 reeds shared out over the sandy 4 m cells), its 256-parcel limit and
@@ -2177,17 +2189,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     Kept difference from unity-explorer, which eases the position with a smoothstep and picks
     the gait from each frame's speed: the speed here is constant, so one gait plays for the
     whole move.
-- **Scene pushes come in two styles: legacy pushes keep unity-explorer's rules, physics pushes
-  are physical.** `PhysicsCombinedImpulse` and `PhysicsCombinedForce` carry both: `vector`, the
-  legacy push that scenes built for unity-explorer write and the SDK helpers' default, and
-  `physics_vector`, which the helpers write with `{ legacy: false }`. The engine reports them
-  apart in `AvatarMovementInfo` (`avatar_movement.rs`); `external_velocity` keeps their total.
+- **Scene pushes support Physics 1 and Physics 2.** The movement scene calls Physics 1
+  pushes “legacy pushes” and Physics 2 pushes “physics pushes”.
+  For both `PhysicsCombinedImpulse`
+  and `PhysicsCombinedForce`, the SDK helpers write to `vector` by default or with
+  `{ physics: 1 }`. With `{ physics: 2 }`, they write to `vector_2`.
+  The engine reports the two versions separately in `AvatarMovementInfo`
+  (`avatar_movement.rs`). `external_velocity` keeps their total.
   unity-explorer applies only `vector`.
   - Legacy pushes (`movement-scene/src/legacy-push.ts`) follow unity-explorer's rules, so the
     scenes built for it behave as they do there. Impulses, and the horizontal part of forces,
     build a push velocity of their own that fades at 1.5/s (5.5/s on the ground), capped at 50 m/s
     as a whole vector, with its vertical part dropped on the ground. An upward impulse stops the
-    fall, leaves the ground and, within 1 m of it, gives the jumps back. A vertical force takes
+    fall, leaves the ground and, within 1 m of it, gives the jumps back as a landing does: the
+    jump count restarts and an air jump is cancelled, even mid-hover. A vertical force takes
     the vertical speed over from the physical model until the rise it gave ends: stepped on a
     fixed 50 Hz tick, the speed gains F − g per second while it does not rise and F − 4g while it
     rises, with no fade; gliding, the force is 1.5 times as strong and the speed falls no faster
@@ -2480,6 +2495,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
+  flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.

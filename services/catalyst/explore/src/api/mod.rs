@@ -267,9 +267,7 @@ pub struct Settings {
     /// peers when read. Without a sync its scenes are never all here, so no
     /// world manifest is computed from them.
     pub content_read_through: bool,
-    /// `EVENTS_POSTER_UPSTREAM_URL`, read through only while the events
-    /// catalogue is mirrored (`EVENTS_MIRROR_UPSTREAM`, the old
-    /// `upstream.mirrorEvents` gate); `None`: the poster index alone answers.
+    /// Optional poster fallback for historical event images.
     pub poster_upstream: Option<String>,
     pub opensea: opensea::Settings,
     pub(crate) magic_deletion: Option<auth_api::MagicDeletion>,
@@ -369,11 +367,11 @@ impl Settings {
             world_manifest_shrink_hold: world_manifest::native::SHRINK_HOLD,
             content_sync_enabled: config.node.sync_enabled,
             content_read_through: config.content.read_through_enabled,
-            poster_upstream: config
-                .explore
-                .events_mirror_upstream
-                .then(|| value_or(&config.explore.events_poster_upstream_url, String::new()))
-                .filter(|u| !u.is_empty()),
+            poster_upstream: Some(value_or(
+                &config.explore.events_poster_upstream_url,
+                String::new(),
+            ))
+            .filter(|u| !u.is_empty()),
             opensea: {
                 let rpc_ethereum = opensea::Settings::pick_rpc(
                     config
@@ -717,6 +715,11 @@ pub struct State {
 
 pub type Shared = Arc<State>;
 
+// Each new owner must make progress even when all lifetimes are shorter than an hour.
+fn opensea_expiry_schedule() -> PeriodicCfg {
+    PeriodicCfg::every(Duration::from_secs(3600))
+}
+
 impl State {
     /// Validates the sources, then loads what the mirrors last persisted so
     /// every route answers from the database before the first pass.
@@ -837,9 +840,9 @@ impl State {
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "opensea-cache-expiry",
-            PeriodicCfg::every(Duration::from_secs(3600)).after_first_interval(),
+            opensea_expiry_schedule(),
             move |ctx| {
                 let pool = pool.clone();
                 async move {
