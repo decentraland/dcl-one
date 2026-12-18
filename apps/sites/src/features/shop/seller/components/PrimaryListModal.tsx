@@ -51,8 +51,11 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
   const { profile } = useCreatorProfile(account);
   const creatorName = profile?.name?.trim() || (account ? shortAddress(account) : "");
   // Whether the collection already lets the Shop mint it: the first listing enables it, once.
-  const minter = useQuery({ queryKey: ["marketplace-minter", chainId, item.contractAddress.toLowerCase()], queryFn: () => isMarketplaceMinter({ contractAddress: item.contractAddress, chainId }) });
-  const enabled = minter.isPending ? null : minter.data === true;
+  // A read that failed is unknown, not a missing approval: it is read again before anything is promised.
+  const minterKey = ["marketplace-minter", chainId, item.contractAddress.toLowerCase()] as const;
+  const minter = useQuery({ queryKey: minterKey, queryFn: () => isMarketplaceMinter({ contractAddress: item.contractAddress, chainId }), retry: false });
+  const unread = minter.isError && !minter.isFetching;
+  const enabled = unread || minter.data === undefined ? null : minter.data === true;
   const asset = <CartItem art={<ItemThumb image={item.thumbnail || undefined} rarity={cardRarity(item.rarity)} size={137} />} title={item.name} creator={creatorName ? { name: `By ${creatorName}` } : undefined} price={null} />;
 
   // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
@@ -70,25 +73,25 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
         title="It’s on sale! 🎉"
         titleIcon={<GeneralVerified size={32} />}
         onClose={onClose}
-        actions={
-          <>
-            <Button
-              size="lg"
-              viewport="responsive"
-              variant="secondary"
-              href={itemHref}
-              onClick={(e) => {
-                openItem(e);
-                onClose();
-              }}
-            >
-              View in Shop
-            </Button>
-            <Button size="lg" viewport="responsive" onClick={onClose}>
-              Done
-            </Button>
-          </>
-        }
+        actionsLayout="stack-on-phone"
+        actions={[
+          <Button
+            key="view"
+            size="lg"
+            viewport="responsive"
+            variant="secondary"
+            href={itemHref}
+            onClick={(e) => {
+              openItem(e);
+              onClose();
+            }}
+          >
+            View in Shop
+          </Button>,
+          <Button key="done" size="lg" viewport="responsive" onClick={onClose}>
+            Done
+          </Button>,
+        ]}
       >
         <p className={styles.lead} role="status" data-testid="shop-primary-listed">
           <b>{item.name}</b> · Listed for {value.toLocaleString("en-US")} credits · {available} available.
@@ -104,16 +107,21 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
       closeButton={!write.busy}
       closeOnBackdrop={false}
       onClose={onClose}
-      actions={
-        <>
-          <Button size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={onClose}>
-            Cancel
+      actionsLayout="stack-on-phone"
+      actions={[
+        <Button key="cancel" size="lg" viewport="responsive" variant="secondary" disabled={write.busy} onClick={onClose}>
+          Cancel
+        </Button>,
+        unread && !write.busy ? (
+          <Button key="main" size="lg" viewport="responsive" onClick={() => void minter.refetch()}>
+            Try again
           </Button>
-          <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy || enabled === null}>
-            {enabled === null ? "Checking…" : write.busy ? (inApp ? "Publishing…" : "Confirm listing") : enabled ? t("myStore.putOnSale") : "Enable & put on sale"}
+        ) : (
+          <Button key="main" size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy || enabled === null}>
+            {write.busy ? (inApp ? "Publishing…" : "Confirm listing") : enabled === null ? "Checking…" : enabled ? t("myStore.putOnSale") : "Enable & put on sale"}
           </Button>
-        </>
-      }
+        ),
+      ]}
     >
       <form
         id={formId}
@@ -124,6 +132,8 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           if (!valid || write.busy) return;
           void write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
             await ensureMinter({ provider, review, contractAddress: item.contractAddress, chainId });
+            // The collection lets the Shop mint it from here: a retry after a declined signature is one step.
+            qc.setQueryData(minterKey, true);
             progress(inApp ? "Signing the listing…" : "Sign the listing in your wallet…");
             const expiresAtMs = now() + SIX_MONTHS_MS;
             // The listing as confirmed here: every remaining unit of this item, at this price, paid to this account.
@@ -171,6 +181,10 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
             {inApp
               ? `First time selling from “${item.collectionName}”? Setting it up takes a moment — after that, listing more items from this collection is instant.`
               : `First time selling from “${item.collectionName}”? It needs a one-time approval, then you’ll confirm the listing — two quick confirmations. After this, listing more items from this collection is a single step.`}
+          </p>
+        ) : unread && !write.busy ? (
+          <p className={styles.note} role="alert">
+            We couldn’t check whether this collection is ready to sell. Try again.
           </p>
         ) : enabled === true && !write.busy ? (
           <p className={styles.note}>{inApp ? "This collection is ready — publishing is instant." : "This collection is ready — publishing is a single confirmation."}</p>

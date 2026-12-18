@@ -1066,6 +1066,56 @@ describe("Discounts, issuance and the listing import", () => {
     expect(screen.getByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
   });
 
+  it("reads the collection again when its first read fails, and promises nothing meanwhile", async () => {
+    let fails = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: {
+          abi: COLLECTION_V2_ABI,
+          answer: (fn) => {
+            if (fn !== "globalMinters") return 0n;
+            if (fails) throw new Error("rpc down");
+            return true;
+          },
+        },
+      },
+    });
+    await renderAlone(<PrimaryListModal item={publishable} onClose={() => {}} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t check whether this collection is ready to sell. Try again.");
+    expect(screen.queryByRole("button", { name: "Enable & put on sale" })).toBeNull();
+    expect(screen.queryByText(/First time selling/)).toBeNull();
+    fails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
+  it("knows the collection is ready once its approval went through, even when the listing's signature is then declined", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) =>
+        args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Enable & put on sale" }));
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
   it("says the first listing of a collection takes a one-time approval, and names the button for it", async () => {
     restoreChain?.();
     restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
