@@ -48,6 +48,8 @@ func (c config) allowed(identity string, kind lk.ParticipantKind) bool {
 
 // Only the top-level process exits. Returning from run disconnects both rooms first.
 func main() {
+	// A closed diagnostics pipe must not interrupt the broadcast.
+	signal.Ignore(syscall.SIGPIPE)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
 	done, finish := context.WithCancelCause(context.Background())
