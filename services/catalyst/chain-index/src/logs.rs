@@ -367,9 +367,25 @@ pub(crate) async fn fetch_window(
     }
     out.requests = sent.load(Ordering::SeqCst) - before;
     out.charge = out.requests;
-    out.logs.sort_by_key(log_position);
-    out.logs.dedup_by(|a, b| log_position(a) == log_position(b));
+    normalize_logs(&mut out.logs)?;
     Ok(out)
+}
+
+/// Overlapping requests may return the same event. Never choose a winner
+/// for contradictory answers by request order. Compare all decoded fields,
+/// including optional provenance, before dropping identical repeats.
+fn normalize_logs(logs: &mut Vec<RpcLog>) -> Result<(), RpcError> {
+    logs.sort_by_key(log_position);
+    logs.dedup();
+    for pair in logs.windows(2) {
+        let (block, index) = log_position(&pair[0]);
+        if (block, index) == log_position(&pair[1]) {
+            return Err(RpcError::Malformed(format!(
+                "conflicting logs at block {block}, index {index}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The block time of every log: the endpoint's `blockTimestamp` when it sent
@@ -412,6 +428,45 @@ pub(crate) async fn block_times(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_only_collapses_identical_logs() {
+        let first = RpcLog {
+            address: "0x01".into(),
+            topics: vec!["0x02".into()],
+            data: "0x03".into(),
+            block_number: "0x9".into(),
+            log_index: "0x1".into(),
+            block_timestamp: Some("0x10".into()),
+            block_hash: Some("0x04".into()),
+            transaction_hash: Some("0x05".into()),
+        };
+        let mut next = first.clone();
+        next.block_number = "0xa".into();
+        let mut logs = vec![next.clone(), first.clone(), first.clone(), next.clone()];
+        normalize_logs(&mut logs).unwrap();
+        assert_eq!(logs, [first.clone(), next.clone()]);
+        for field in 0..7 {
+            let mut other = first.clone();
+            match field {
+                0 => other.data.clear(),
+                1 => other.address.clear(),
+                2 => other.topics.clear(),
+                3 => other.block_timestamp = None,
+                4 => other.block_hash = None,
+                5 => other.transaction_hash = None,
+                _ => other.log_index = "0x01".into(),
+            }
+            let mut conflict = vec![first.clone(), next.clone(), other, first.clone()];
+            for _ in 0..2 {
+                assert!(matches!(
+                    normalize_logs(&mut conflict.clone()),
+                    Err(RpcError::Malformed(_))
+                ));
+                conflict.reverse();
+            }
+        }
+    }
 
     #[tokio::test]
     async fn block_times_refuses_a_negative_log_block() {

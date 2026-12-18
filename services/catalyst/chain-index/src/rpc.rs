@@ -199,7 +199,7 @@ pub enum RpcError {
     Provider(#[from] crate::http::jsonrpc::RpcError),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct RpcLog {
     pub address: String,
     pub topics: Vec<String>,

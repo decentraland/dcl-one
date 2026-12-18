@@ -1644,7 +1644,7 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
         return block;
     }
     // `t < time`, so the gap is positive.
-    let gap = u128::try_from(time - t).unwrap_or(0);
+    let gap = u128::from(time.abs_diff(t));
     let blocks =
         u64::try_from((gap * 1000).div_ceil(u128::from(net.min_block_ms()))).unwrap_or(u64::MAX);
     block.saturating_sub(blocks)
@@ -1654,9 +1654,11 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
 /// at or before it: `anchor.timestamp + (block - anchor.number) * max_block`.
 pub fn time_at_most(net: ChainNet, anchor: (u64, i64), block: u64) -> i64 {
     let (at, time) = anchor;
-    let blocks = i64::try_from(block.saturating_sub(at)).unwrap_or(i64::MAX);
-    let max_block_ms = i64::try_from(net.max_block_ms()).unwrap_or(i64::MAX);
-    time + blocks.saturating_mul(max_block_ms) / 1000
+    // The entire u64 height range times either network bound fits in i128.
+    // Saturate only after conversion to seconds and addition of the anchor.
+    let blocks = i128::from(block.saturating_sub(at));
+    let seconds = blocks * i128::from(net.max_block_ms()) / 1000;
+    i64::try_from(i128::from(time) + seconds).unwrap_or(i64::MAX)
 }
 
 /// A pass's outcome, for the job trace, the tests and the measurement.
@@ -3815,6 +3817,19 @@ mod tests {
         assert_eq!(
             time_at_most(ChainNet::Ethereum, anchor, 1_000_100),
             1_700_000_000 + 3_000
+        );
+    }
+
+    #[test]
+    fn time_bounds_cover_the_full_timestamp_and_height_ranges() {
+        for net in [ChainNet::Ethereum, ChainNet::Matic] {
+            assert_eq!(block_at_or_before(net, (1, i64::MAX), i64::MIN), 0);
+            assert_eq!(time_at_most(net, (0, i64::MAX), 1), i64::MAX);
+            assert_eq!(time_at_most(net, (0, i64::MIN), u64::MAX), i64::MAX);
+        }
+        assert_eq!(
+            time_at_most(ChainNet::Matic, (0, 0), 1_000_000_000_000_000_000),
+            6_000_000_000_000_000_000
         );
     }
 
