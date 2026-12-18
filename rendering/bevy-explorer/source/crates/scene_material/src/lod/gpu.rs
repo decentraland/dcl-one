@@ -333,7 +333,8 @@ fn textured_lod_crossfade() {
     let full = capture(&mut app, &target);
     let low = &frames[10];
     let mut changed = [0; 2];
-    for (i, (a, b)) in full.chunks_exact(4).zip(low.chunks_exact(4)).enumerate() {
+    let pixels = full.as_chunks::<4>().0.iter().zip(low.as_chunks::<4>().0);
+    for (i, (a, b)) in pixels.enumerate() {
         let x = i % WIDTH as usize;
         let y = i / WIDTH as usize;
         let rank = noise[(y % 64) * 64 + x % 64];
@@ -348,12 +349,13 @@ fn textured_lod_crossfade() {
     if let Some(path) = std::env::var_os("LOD_CAPTURE_GIF") {
         let mut gif = GifEncoder::new_with_speed(std::fs::File::create(path).unwrap(), 10);
         gif.set_repeat(Repeat::Infinite).unwrap();
-        for (i, mut bytes) in frames.into_iter().enumerate() {
-            for pixel in bytes.chunks_exact_mut(4) {
+        // Hold the two unmasked endpoints for inspection around the timed transition.
+        for (i, mut bytes) in std::iter::once(full).chain(frames).enumerate() {
+            for pixel in bytes.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
             let rgba = RgbaImage::from_raw(WIDTH, HEIGHT, bytes).unwrap();
-            let delay = if i == 0 || i == 10 { 850 } else { 50 };
+            let delay = if i == 0 || i == 11 { 850 } else { 50 };
             gif.encode_frame(Frame::from_parts(
                 rgba,
                 0,
