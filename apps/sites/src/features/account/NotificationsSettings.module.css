@@ -77,7 +77,8 @@
 .emailField {
   flex: 1;
   min-width: 0;
-  max-width: 220px;
+  /* 40% wider than the design's 220px, as the designer asked. */
+  max-width: 308px;
 }
 
 /* Beside the field, so as tall as it: 48px at every width (the md button alone is 40px on desktop). */
