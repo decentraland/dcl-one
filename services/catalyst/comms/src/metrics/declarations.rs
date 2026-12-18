@@ -1,6 +1,12 @@
 //! Gatekeeper, recovery, presence, topology and population metric contracts.
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
+pub(crate) const AVATAR_ADMISSION_UNAVAILABLE: CounterFamily<1> = CounterFamily::new(
+    "comms_avatar_admission_unavailable_total",
+    "Pulse avatar admission requests returning HTTP 503, by failed check or overall timeout.",
+    Some(Unit::Count),
+    &["stage"],
+);
 pub(crate) const WORK_REJECTED: CounterFamily<1> = CounterFamily::new(
     "comms_cluster_work_rejected_total",
     "Cluster work refused on admission, by queue or ownership limit.",
@@ -364,6 +370,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,
     WEBHOOK_COMPACTED_BYTES.descriptor,
+    AVATAR_ADMISSION_UNAVAILABLE.descriptor,
     WORK_REJECTED.descriptor,
     SELECTED_SLOTS.descriptor,
     SELECTED_REFUSED.descriptor,
