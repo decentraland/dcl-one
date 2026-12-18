@@ -86,9 +86,11 @@ recorded once per base tick.
 ## Transport traffic
 
 `pulse_transport_received_bytes_total{transport}` and `pulse_transport_received_packets_total{transport}`
-count the payload of every packet a transport delivers to the server, when it arrives: a packet held
-behind a pending handshake is counted on arrival, not again when it is replayed. This includes
-packets the server then drops or treats as corrupt. `pulse_transport_sent_bytes_total{transport}` and
+count the payload of every packet a transport delivers to the server as a `Receive` event, when it
+arrives: a packet held behind a pending handshake is counted on arrival, not again when it is
+replayed. This includes packets the server then drops or treats as corrupt. WebTransport input that
+never reaches the server as `Receive` is not counted here: short datagrams, stream frames over the
+size cap and stale datagrams (the last are in `pulse_webtransport_drops_total`). `pulse_transport_sent_bytes_total{transport}` and
 `pulse_transport_sent_packets_total{transport}` count the payload of packets handed to a transport.
 For ENet that is a packet ENet accepted into a peer's queue. For WebTransport it is a datagram the
 session accepted, or a reliable frame at the moment its write to the stream completes; a frame
@@ -107,14 +109,17 @@ failed on the wire, or a reliable frame was queued behind a failed write and dro
 (the ENet socket had no room for a datagram; ENet may still retry and deliver the packet),
 `unknown_peer` (the WebTransport host had no session for the peer), `host_stopped` (the
 WebTransport thread had stopped) or `application` (an application relay delivery
-could not be queued; counted once there, not again under another kind). Sending to an ENet peer that
-is not connected is not a send and is not counted.
+could not be queued; counted once there, not again under another kind). A player message to a peer
+that is not connected is not a send and is not counted: for ENet, a peer that is not connected; for
+WebTransport, a peer whose session is already gone, as when it is leaving. Only a session that
+exists and refuses the packet is `rejected`. An application relay delivery to a peer that is not
+connected is counted, as `application`.
 
 `pulse_outgoing_drain_cycle_seconds{loop}` is a histogram of the time to drain outgoing messages,
 for non-empty passes only: `server` is one flush of the server's outbox to the transports, and
 `webtransport` is one pass over the WebTransport thread's command queue that drained at least one
-command. Buckets run from 50 microseconds to 100 milliseconds. If the WebTransport thread takes more
-than 4096 samples between two base ticks, it drops the extra ones.
+command. Buckets run from 50 microseconds to 100 milliseconds. The WebTransport histogram records at most
+4096 samples per base tick and drops the rest; nothing counts the dropped samples.
 
 All of these are recorded once per base tick.
 
@@ -179,7 +184,7 @@ All of these are recorded once per base tick.
 | `handshake_attempts_exceeded_total` | `pulse_handshakes_total{outcome="attempts_exceeded"}` | replaced | The peer is then disconnected with `auth_failed`; the outcome tells this cause apart from the others. |
 | `corrupted_packet_total` | `pulse_corrupted_packets_total` | replaced | Per transport. Counts every packet charged to the corruption budget (a decode failure, a 4097 to 8192 byte ENet packet, a WebTransport frame that failed to decode) and every ENet packet over the receive limit, whether or not it ends the connection. |
 | `unauth_messages_skipped_total` | `pulse_messages_ignored_total{reason="unauthenticated"}` | replaced | Per transport. The same family counts the other reasons a message is dropped. |
-| `bytes_received_total`, `packets_received_total` | `pulse_transport_received_bytes_total`, `pulse_transport_received_packets_total` | replaced | Per transport, payload only. Wider than the C# counters, which skipped an ENet packet over the receive limit and a packet from an unknown slot; these count every packet delivered. |
+| `bytes_received_total`, `packets_received_total` | `pulse_transport_received_bytes_total`, `pulse_transport_received_packets_total` | replaced | Per transport, payload only. Wider than the C# counters, which skipped an ENet packet over the receive limit and a packet from an unknown slot; these count every packet the transport delivers as a `Receive` event (WebTransport short datagrams, over-cap frames and stale datagrams never reach it). |
 | `bytes_sent_total`, `packets_sent_total` | `pulse_transport_sent_bytes_total`, `pulse_transport_sent_packets_total` | replaced | Per transport, payload only. The C# counters also counted a packet whose send failed; these count only packets handed to the transport. |
 | `send_failures_total` | `pulse_transport_send_failures_total{kind}` | replaced | Per transport and kind. The C# counter was one number per transport; it counted an ENet send error, an oversized WebTransport message and a WebTransport send that returned false. An oversized message is now `pulse_webtransport_drops_total{kind="message_oversize"}` or `{kind="datagram_oversize"}`, not a send failure. |
 | `incoming_messages_total{type}` | `pulse_messages_received_total{type}` | replaced | Counted when a message decodes, as in C#, before any check on its sender. The `type` values are the Rust message arms, which also include the application relay and `scene_content`. |
