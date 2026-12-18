@@ -30,41 +30,84 @@ pub(crate) enum Check {
     Unknown,
 }
 
-fn cid_v1_codec(hash: &str) -> Option<u8> {
-    match (hash.len(), hash.get(..7)) {
-        (59, Some("bafkrei")) => Some(RAW),
-        (59, Some("bafybei")) => Some(DAG_PB),
-        _ => None,
+/// The content hashes this module computes, told apart by their form.
+#[derive(Clone, Copy, Debug)]
+enum ContentHashKind {
+    /// `Qm…`
+    V0,
+    /// `bafkrei…`
+    Raw,
+    /// `bafybei…`
+    File,
+}
+
+/// A name without the form of a content hash this module computes.
+#[derive(Debug)]
+pub(crate) struct NotAContentHash;
+
+impl TryFrom<&str> for ContentHashKind {
+    type Error = NotAContentHash;
+
+    // base58 of a sha-256 multihash, and base32 of a sha-256 CIDv1 behind its `b` prefix
+    fn try_from(hash: &str) -> Result<Self, Self::Error> {
+        match hash.len() {
+            46 if hash.starts_with("Qm") => Ok(Self::V0),
+            59 if hash.starts_with("bafkrei") => Ok(Self::Raw),
+            59 if hash.starts_with("bafybei") => Ok(Self::File),
+            _ => Err(NotAContentHash),
+        }
     }
 }
 
-fn is_cid_v0(hash: &str) -> bool {
-    hash.len() == 46 && hash.starts_with("Qm")
+/// A name with the form of a deployment's content hash: it names immutable bytes, whichever
+/// scene's content map holds it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ContentHashView<'a> {
+    hash: &'a str,
+    kind: ContentHashKind,
+}
+
+impl<'a> TryFrom<&'a str> for ContentHashView<'a> {
+    type Error = NotAContentHash;
+
+    fn try_from(hash: &'a str) -> Result<Self, Self::Error> {
+        Ok(Self {
+            hash,
+            kind: ContentHashKind::try_from(hash)?,
+        })
+    }
+}
+
+impl<'a> ContentHashView<'a> {
+    pub(crate) fn as_str(self) -> &'a str {
+        self.hash
+    }
+
+    /// True when the hash names `bytes`.
+    pub(crate) fn matches(&self, bytes: &[u8]) -> bool {
+        let computed = match self.kind {
+            ContentHashKind::V0 => {
+                let mut multihash = vec![0x12, 0x20];
+                multihash.extend(sha256(bytes));
+                base58(&multihash)
+            }
+            ContentHashKind::Raw => format!("b{}", base32(&cid(RAW, bytes))),
+            ContentHashKind::File => format!("b{}", base32(&file_cid(bytes))),
+        };
+        self.hash == computed
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn is_content_hash_filename(hash: &str) -> bool {
-    (is_cid_v0(hash) || cid_v1_codec(hash).is_some())
-        && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    ContentHashKind::try_from(hash).is_ok() && hash.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 pub(crate) fn check_content_hash(hash: &str, bytes: &[u8]) -> Check {
-    // base58 of a sha-256 multihash, and base32 of a sha-256 CIDv1 behind its `b` prefix
-    let computed = if is_cid_v0(hash) {
-        let mut multihash = vec![0x12, 0x20];
-        multihash.extend(sha256(bytes));
-        base58(&multihash)
-    } else {
-        match cid_v1_codec(hash) {
-            Some(RAW) => format!("b{}", base32(&cid(RAW, bytes))),
-            Some(DAG_PB) => format!("b{}", base32(&file_cid(bytes))),
-            _ => return Check::Unknown,
-        }
-    };
-    if hash == computed {
-        Check::Matches
-    } else {
-        Check::Differs
+    match ContentHashView::try_from(hash) {
+        Ok(view) if view.matches(bytes) => Check::Matches,
+        Ok(_) => Check::Differs,
+        Err(NotAContentHash) => Check::Unknown,
     }
 }
 
@@ -307,6 +350,25 @@ mod tests {
         // not a content hash: the url digests of `IpfsType::UrlCached`, preview's `b64-` ids
         assert!(!matches_content_hash("b64-L1VzZXJz", &bytes));
         assert!(!matches_content_hash("", &bytes));
+    }
+
+    #[test]
+    fn content_hashes_are_told_from_other_names() {
+        for hash in [
+            "bafkreicojquuwmy7piqjti3zx3buxh47ya64i2vumxmzr5gwqpnfgsd6nu",
+            "bafybeiexg2oqkfnj56l7fcmawswqbijt5shq4b5rg6a546uwpkqqzwjioi",
+            "QmTcHsGD2NnEbei2GLnpWibHQf7VFbCCh8BwwDsCbizyEc",
+        ] {
+            assert!(ContentHashView::try_from(hash).is_ok(), "{hash}");
+        }
+        for name in [
+            "b64-L1VzZXJz",
+            "https://example.com/model.glb",
+            "models/tree.glb",
+            "",
+        ] {
+            assert!(ContentHashView::try_from(name).is_err(), "{name}");
+        }
     }
 
     #[test]

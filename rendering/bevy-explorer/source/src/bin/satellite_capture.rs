@@ -279,7 +279,7 @@ fn run(args: Args) -> Result<AppExit> {
     // Keep the client scene role. Server mode would also change what the guest renders.
     let ipfs = app.world().resource::<ipfs::IpfsResource>();
     ipfs.require_scene_content_map();
-    ipfs.set_bevy_variants_base(None, "satellite capture");
+    ipfs.init_bevy_variants_base(None, "satellite capture");
     app.add_plugins((
         bevy_kira_audio::AudioPlugin,
         livestream_manager::plugin::LivestreamManagerPlugin,
