@@ -531,6 +531,7 @@ impl Settings {
                 scene_inbound_max_bytes: raw.scene_inbound_max_bytes,
                 client_outbound_max_bytes: raw.client_outbound_max_bytes,
                 js_array_buffer_limit_mb: raw.js_array_buffer_limit_mb,
+                ..RuntimeLimits::default()
             },
             ws_max_frame_bytes: raw.ws_max_frame_bytes,
             storage,
