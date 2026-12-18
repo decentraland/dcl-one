@@ -113,8 +113,8 @@ pub(crate) struct GrassExtension {
     terrain_steps: Handle<Image>,
     #[uniform(101, visibility(vertex))]
     terrain: TerrainParams,
-    /// Read at the instance's root, by the vertex stage: with the blade mask it would be one
-    /// sampled texture more than a browser lets the fragment stage bind.
+    /// The vertex stage samples the ground because the blade mask takes the last
+    /// sampled texture the browser allows in the fragment stage.
     #[texture(102, dimension = "2d_array", visibility(vertex))]
     #[sampler(103, visibility(vertex))]
     ground_textures: Handle<Image>,

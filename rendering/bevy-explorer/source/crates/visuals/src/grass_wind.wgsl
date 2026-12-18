@@ -1,4 +1,4 @@
-// Grass tufts, flowers and reeds. Each vertex stands on the terrain under its instance's root,
+// Grass tufts, flowers and reeds. Each tuft follows the slope under its root,
 // leans with the wind by its height above the root, and shrinks toward the root with distance
 // from the camera, so far instances need no blending. A tuft is two crossed cards, cut out by
 // the blade mask and coloured as its patch of ground (landscape_ground.wgsl's `scatter_colour`);
@@ -15,7 +15,7 @@
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 }
-#import "embedded://visuals/terrain_height.wgsl"::{terrain_height, terrain_slope_normal}
+#import "embedded://visuals/terrain_height.wgsl"::{terrain_height, terrain_slope_normal, NORMAL_EPSILON}
 
 #ifdef PREPASS_PIPELINE
     #import bevy_pbr::prepass_io::{Vertex, VertexOutput}
@@ -71,10 +71,10 @@ const FLUTTER_SHARE: f32 = 0.25;
 const TAU: f32 = 6.2831855;
 // a grass card shows where the mask reaches the texel value the mask's mips keep the coverage at
 const MASK_CUTOFF: f32 = f32(#{GRASS_MASK_CUT}) / 255.0;
-// An instance is lit by the terrain's slope across this many metres to each side of its root.
-// The ground's own normal turns so much from one metre to the next that neighbouring tufts lit
-// by it stand out from each other as light and dark patches.
+// The tips take the light of the wider hillside so neighbouring tufts share it.
 const NORMAL_REACH: f32 = 4.0;
+// Sink cards this many metres to cover small gaps between the terrain grid and the height field.
+const ROOT_DEPTH: f32 = 0.04;
 // The view the grass is lit from lies along its normal, this much short of it: bevy raises
 // 1 - N.V to a power without clamping it, and along the normal itself rounding puts N.V a hair
 // above 1 on some pixels, which that power turns into a NaN, drawn black.
@@ -138,8 +138,17 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         vec4(vertex.position, 1.0),
     ).xyz - root;
     let random = instance_random(root.xz);
-    let ground = root.y + terrain_height(root.xz);
+    let blade = vertex.uv_b.y == 0.0;
+    let foot = blade && vertex.uv_b.x == 0.0;
+    // Both vertices on a card's side stand on the ground under that side, before wind.
+    // Flowers and reeds share a single anchor for all their parts.
+    // Estimate the shrinking footprint horizontally, before the height lookup. This
+    // brings both sides back to the same terrain point as the tuft fades away.
+    let width = 1.0 - smoothstep(FADE.x, FADE.y, distance(root.xz, view.world_position.xz));
+    let xz = select(root.xz, root.xz + offset.xz * width, blade);
+    let ground = root.y + terrain_height(xz) - select(0.0, ROOT_DEPTH, blade);
     let world = placed(root.xz, ground, offset, random, globals.time);
+    let reach = select(NORMAL_REACH, NORMAL_EPSILON, foot);
 
     out.world_position = vec4(world, 1.0);
     out.position = position_world_to_clip(world);
@@ -149,7 +158,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 
 #ifdef PREPASS_PIPELINE
 #ifdef NORMAL_PREPASS_OR_DEFERRED_PREPASS
-    out.world_normal = terrain_slope_normal(root.xz, NORMAL_REACH);
+    out.world_normal = terrain_slope_normal(xz, reach);
 #endif
 #ifdef MOTION_VECTOR_PREPASS
     out.previous_world_position = vec4(
@@ -162,10 +171,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     out.position.z = min(out.position.z, 1.0);
 #endif
 #else
-    // lit as the slope the instance stands on, the same over the whole instance
-    out.world_normal = terrain_slope_normal(root.xz, NORMAL_REACH);
-    // the root is the same over an instance: one colour per instance, its patch of ground's
-    out.color = vec4(scatter_colour(root.xz), 1.0);
+    out.world_normal = terrain_slope_normal(xz, reach);
+    out.color = vec4(scatter_colour(xz, blade), 1.0);
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
@@ -241,7 +248,8 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
 }
 #endif
 
-// The colours. A tuft is its patch of ground's colour from root to tip.
+// Grass takes the local ground colour at its base and catches more light toward its tips.
+const TIP_GAIN: f32 = 0.13;
 // a flower's or reed's colour blends this far toward the ground's at its root, fading out by
 // this share of its height
 const FLOWER_COLOUR_MAP_STRENGTH: f32 = 0.241;
@@ -269,7 +277,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let part = u32(in.uv_b.y);
     var albedo: vec3<f32>;
     if part == 0u {
-        albedo = ground;
+        albedo = ground * (1.0 + TIP_GAIN * smoothstep(0.2, 1.0, height));
     } else {
         let colour_map = FLOWER_COLOUR_MAP_STRENGTH
             * (1.0 - smoothstep(0.0, FLOWER_COLOUR_MAP_HEIGHT, height));
