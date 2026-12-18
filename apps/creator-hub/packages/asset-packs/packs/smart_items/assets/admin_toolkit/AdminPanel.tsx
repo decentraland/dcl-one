@@ -5,6 +5,9 @@ import { isMobile } from '@dcl/sdk/platform';
 import type { IEngine, PointerEventsSystem } from '@dcl/sdk/ecs';
 import type { ISDKHelpers, IPlayersHelper } from '@dcl/asset-packs/dist/definitions';
 import * as panelApi from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
+import { VideoControl } from './VideoControl';
+import { SharePresentationModal, SpeakerShowcase } from './VideoDialogs';
+import { selectedTrack } from './video';
 
 const {
   state,
@@ -23,35 +26,27 @@ const {
   isAllowedAdmin,
   getSceneAdminsCache,
   getSceneBansCache,
-  VideoControl,
   ModerationControl,
   SmartItemsControl,
   TextAnnouncementsControl,
   TextAnnouncements,
-  SpeakerShowcase,
-  SharePresentationModal,
   ModalUserList,
   UserListType,
 } = panelApi;
-
-// Optional helper that older @dcl/asset-packs releases lack: accessed through the namespace so
-// this smart item also compiles against the release that the installed @dcl/sdk-commands brings.
-type PanelApiExtensions = {
-  selectedTrack?: (engine: IEngine) => string | undefined;
-};
-const panelApiExtensions = panelApi as PanelApiExtensions;
-const getActiveTrackSid = (engine: IEngine) =>
-  panelApiExtensions.selectedTrack
-    ? panelApiExtensions.selectedTrack(engine)
-    : state.videoControl.showcase.activeTrackSid;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // EDITABLE ADMIN PANEL
 //
 // This is the in-world admin panel's layout. It's plain @dcl/react-ecs and yours to change: add a
-// tab, rearrange the header, drop in clickable links, rebrand it. The heavy tab contents
-// (moderation, video, smart items, announcements) and the backend come from @dcl/asset-packs, so
-// you only edit the shell here. `AdminTools.ts` passes this to `createAdminToolkitUI`.
+// tab, rearrange the header, drop in clickable links, rebrand it. The video tab is drawn by the
+// files next to this one (VideoControl.tsx, VideoDialogs.tsx, controls.tsx, video.ts). The other
+// tabs (moderation, smart items, announcements) and the backend come from @dcl/asset-packs.
+// `AdminTools.ts` passes this to `createAdminToolkitUI`.
+//
+// Needs @dcl/asset-packs 3.1.0 or later. The video tab imports the panel's state, actions, admin
+// message bus and DCL Cast connection from the package's `dist/admin-toolkit-ui` modules
+// `panel-api`, `actions`, `admin-message-bus` and `cast`, as 3.1.0 publishes them. A scene on an
+// older release (2.x) does not compile with this version of the item.
 //
 // Example — add a link button in the header (import openExternalUrl from '~system/RestrictedActions'):
 //   <DCLButton value="Docs" onMouseDown={() => openExternalUrl({ url: 'https://decentraland.org' })} />
@@ -168,13 +163,7 @@ export function renderAdminPanel(
                   player={player}
                 />
               ) : null}
-              {state.activeTab === TabType.VIDEO_CONTROL ? (
-                <VideoControl
-                  engine={engine}
-                  state={state}
-                  playerAddress={player?.userId}
-                />
-              ) : null}
+              {state.activeTab === TabType.VIDEO_CONTROL ? <VideoControl engine={engine} /> : null}
               {state.activeTab === TabType.SMART_ITEMS_CONTROL ? (
                 <SmartItemsControl
                   engine={engine}
@@ -251,7 +240,7 @@ export function renderAdminPanel(
       state.videoControl.showcase.onClose && (
         <SpeakerShowcase
           participants={state.videoControl.participants}
-          activeTrackSid={getActiveTrackSid(engine)}
+          activeTrackSid={selectedTrack(engine)}
           onSelectTrack={state.videoControl.showcase.onSelectTrack}
           onSetDefault={state.videoControl.showcase.onSetDefault}
           onClose={state.videoControl.showcase.onClose}
@@ -260,10 +249,7 @@ export function renderAdminPanel(
     isPlayerAdmin &&
       state.videoControl.sharePresentation.show &&
       state.videoControl.sharePresentation.onClose && (
-        <SharePresentationModal
-          onClose={state.videoControl.sharePresentation.onClose}
-          streamingKey={state.videoControl.dclCast?.streamingKey ?? ''}
-        />
+        <SharePresentationModal onClose={state.videoControl.sharePresentation.onClose} />
       ),
   ];
 }
