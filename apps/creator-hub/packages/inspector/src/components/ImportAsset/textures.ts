@@ -167,7 +167,9 @@ type EmbeddedTexture = { name: string; image: number; view: number; start: numbe
 function embeddedTextures({ json, bin }: Glb): EmbeddedTexture[] {
   const views = json.bufferViews ?? [];
   // Only the file's own binary chunk: a buffer with a `uri` lives outside it.
-  const inBin = (index: number) => views[index]?.buffer === 0 && !json.buffers?.[0]?.uri;
+  // The binary chunk is buffer 0 only when the file declares that buffer without a URI.
+  const bin0 = json.buffers?.[0];
+  const inBin = (index: number) => views[index]?.buffer === 0 && !!bin0 && !bin0.uri;
   const range = (index: number) => {
     const start = views[index].byteOffset ?? 0;
     return { start, end: start + views[index].byteLength };
@@ -337,7 +339,6 @@ export async function resizeModelTextures<T extends ModelAsset>(
   return { ...model, blob, images, textureIssues: [] };
 }
 
-/** The host's resize: the Creator Hub, with the toolchain of its Optimize tool. */
 /**
  * The client of the host the inspector runs in (the Creator Hub), if any. Under some renderers
  * the inspector only sets it up once the renderer is built, which an import can come before, so
@@ -349,6 +350,7 @@ function hostClient() {
   return getSceneClient();
 }
 
+/** The host's resize: the Creator Hub, with the toolchain of its Optimize tool. */
 const resizeOnHost: ResizeTextures = async textures => {
   const client = hostClient();
   if (!client) throw new Error('No host to resize the textures');

@@ -176,6 +176,14 @@ describe('findTextureIssues', () => {
     });
   });
 
+  describe('when a .glb declares no buffer for its binary chunk', () => {
+    it('should name none', async () => {
+      const bytes = glb([png(2048, 2048)], [0], { buffers: undefined });
+
+      await expect(findTextureIssues(model(bytes, 'rock.glb'))).resolves.toEqual([]);
+    });
+  });
+
   describe('when every texture of a .glb fits', () => {
     it('should name none', async () => {
       const bytes = glb([png(1024, 512), png(64, 64)], [0, 1]);
@@ -306,6 +314,17 @@ describe('resizeModelTextures', () => {
 
       expect(resize).toHaveBeenCalledTimes(1);
       expect(asked()).toHaveLength(2);
+    });
+  });
+
+  describe('when a .glb declares no buffer for its binary chunk', () => {
+    it('should hand the same file back without asking for a resize', async () => {
+      const source = model(glb([png(2048, 2048)], [0], { buffers: undefined }), 'rock.glb');
+
+      const result = await resizeModelTextures(source, resize);
+
+      expect(result.blob).toBe(source.blob);
+      expect(resize).not.toHaveBeenCalled();
     });
   });
 
