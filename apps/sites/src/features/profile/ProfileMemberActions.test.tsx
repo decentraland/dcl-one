@@ -193,11 +193,22 @@ describe("a member's header actions, friendship", () => {
     expect(net.changeFriendship).toHaveBeenCalledWith(identity, OTHER, "reject");
   });
 
+  it("uses the mobile friendship button on a narrow profile", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    net.fetchFriendship.mockResolvedValue("friends");
+    show();
+    const friend = await findButton("Friend Unfriend");
+    expect(friend.getAttribute("data-viewport")).toBe("mobile");
+    expect(friend.getAttribute("data-status")).toBe("friend");
+    expect(net.changeFriendship).not.toHaveBeenCalled();
+  });
+
   it("removes a friend from Unfriend", async () => {
     const user = userEvent.setup();
     net.fetchFriendship.mockResolvedValue("friends");
     show();
     const unfriend = await findButton("Friend Unfriend");
+    expect(unfriend.getAttribute("data-viewport")).toBe("desktop");
     net.fetchFriendship.mockResolvedValue("none");
 
     await user.click(unfriend);

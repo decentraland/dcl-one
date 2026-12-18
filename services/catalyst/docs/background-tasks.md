@@ -7,13 +7,10 @@ draining replica and its replacement. Paths below start at `services/catalyst`.
 
 ## What to change first
 
-1. **Verify settlement recovery across process loss.** The EVM approval
-   handler can launch a retry after a transaction has already been sent.
-   Kill the process after broadcast and before settling the claim. Prove
-   a replacement can reconcile the original hash and claim without sending
-   another transaction. If that state exists only in memory, persist the
-   recovery input before handoff. Combining retries without this check risks
-   losing the only link between a request and its settlement.
+1. **Keep optional metrics off the indexing path.** A Shop walk launches
+   a bounded write after verifying the endpoint's chain. Check that an
+   unavailable table or exhausted pool leaves the walk free to progress.
+   Verify that lag recovers on the next successful observation.
 2. **Give the profile warmers an explicit owner.** The first warm request
    takes one receiver and launches four tasks for a queue of 1,024 entries.
    Each waiting task holds the state that owns the sender. Dropping the last
@@ -48,6 +45,10 @@ provide independent ways to stop.
 
 ## Measured scope and export
 
+The baseline table predates the asynchronous head write in
+`chain-index/src/observation.rs`. That change adds one spawn in one
+additional file, for 613 sites across 209 files at the time of review.
+
 Run from the repository root with Python 3.11 or later. The command reads the
 working tree including local changes and writes JSON to standard output.
 
@@ -55,18 +56,18 @@ working tree including local changes and writes JSON to standard output.
 python3 -B tooling/catalyst-background-tasks.py
 ```
 
-The initial 2026-12-17 source snapshot, before idle timer removal, measured **612 call sites in 208 files**.
+Run the exporter for exact counts at the current revision. The table gives approximate sizes.
 The six categories are mutually exclusive per call. One function can
 contribute several calls. One spawn inside a loop may launch many tasks.
 
 | JSON kind | Sites | What matches |
 | --- | ---: | --- |
-| spawn | 142 | Direct Tokio, task helper, thread and read-scope launches, including the implementation of wrappers |
-| method | 62 | Receiver calls such as `.spawn`, including registered jobs, join sets, child processes and domain wrappers |
-| interval | 28 | Interval and delayed-start interval constructors |
-| sleep | 151 | Sleeps and absolute deadlines, including one-off retry waits and backpressure |
-| receive | 158 | Receive, try-receive, watch-change and notification waits, including nonblocking checks |
-| blocking | 71 | Blocking pool calls for CPU or synchronous I/O |
+| spawn | ~140 | Direct Tokio, task helper, thread and read-scope launches, including the implementation of wrappers |
+| method | ~60 | Receiver calls such as `.spawn`, including registered jobs, join sets, child processes and domain wrappers |
+| interval | ~30 | Interval and delayed-start interval constructors |
+| sleep | ~150 | Sleeps and absolute deadlines, including one-off retry waits and backpressure |
+| receive | ~160 | Receive, try-receive, watch-change and notification waits, including nonblocking checks |
+| blocking | ~70 | Blocking pool calls for CPU or synchronous I/O |
 
 The export contains counts, source file and line, nearest preceding function,
 call spelling and kind. The review tables below supply the lifecycle, purpose
@@ -149,7 +150,6 @@ by one fleet leader when it holds local users, queues or sockets.
 
 | Source and function | Owner | Purpose and lifetime | Recommendation |
 | --- | --- | --- | --- |
-| `shop/src/evm/handlers/transactions.rs#retry_named_sent` | operation | A detached loop backs off until settlement or claim expiry after an approval has already been sent. | Test recovery across process loss before consolidating retries. |
 | `storage/src/gc/handoff.rs#streaming_pin` | process | The first active stream starts one renewal loop for local pins. | Preserve renewals during long downloads and test that the loop exits after the last body closes. |
 | `worlds/src/scene_state/delegation.rs#renewal_loop` | scene | Renew scoped credentials for a running scene. | Preserve per-scene expiry, cancellation and refresh isolation. |
 | `jobs/src/wake.rs#listen` | framework | A shared PostgreSQL listener reconnects and signals local consumers. | Keep one listener per process with catch-up after reconnect. |

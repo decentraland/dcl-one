@@ -53,6 +53,17 @@ describe('CommunityCard', () => {
       expect(screen.getByText('Private')).toBeInTheDocument()
       expect(screen.queryByText('Public')).not.toBeInTheDocument()
     })
+
+    it("draws the privacy as the design system's xs tag, before the member count", () => {
+      render(<CommunityCard {...base} privacy="private" />)
+
+      const tag = screen.getByText('Private').closest('[data-variant="label"]')!
+      expect(tag).toHaveAttribute('data-size', 'xs')
+      expect(tag).toHaveAttribute('data-container', 'none')
+      expect(tag).toHaveAttribute('data-emphasis', 'secondary')
+      expect(tag.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      expect(tag.nextElementSibling).toHaveTextContent('42 members')
+    })
   })
 
   describe('when optional details are missing', () => {

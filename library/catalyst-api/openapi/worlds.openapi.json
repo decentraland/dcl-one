@@ -30,6 +30,76 @@
         }
       }
     },
+    "/account-holdings/{wallet}": {
+      "post": {
+        "tags": [
+          "wallet"
+        ],
+        "operationId": "account_holdings",
+        "parameters": [
+          {
+            "name": "wallet",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Wallet storage contributions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "owner",
+                        "ownedLands",
+                        "ownedNames",
+                        "ownedMana",
+                        "spaceAllowance"
+                      ],
+                      "properties": {
+                        "owner": {
+                          "type": "string"
+                        },
+                        "ownedLands": {
+                          "type": "integer",
+                          "description": "LAND parcels, including parcels held in estates."
+                        },
+                        "ownedNames": {
+                          "type": "integer"
+                        },
+                        "ownedMana": {
+                          "type": "number"
+                        },
+                        "spaceAllowance": {
+                          "type": "integer",
+                          "description": "Storage allowance in MiB"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid wallet address"
+          },
+          "503": {
+            "description": "Account holdings unavailable"
+          }
+        }
+      }
+    },
     "/admin/access-log": {
       "get": {
         "tags": [

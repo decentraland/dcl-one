@@ -58,6 +58,7 @@ use super::chain_walk::{self, Budget, ChainIndex, ChainNet, Holdings, IndexSetti
 use crate::chain_index::portal::admit::{Admission, AdmittedPortal};
 use crate::chain_index::portal::shadow::{self, Shadow, Shadowed};
 use crate::chain_index::portal::{AddressHistory, PortalReader, Secret};
+use crate::chain_index::rpc::RpcCost;
 use crate::jobs::{JobContext, JobState, Jobs, LeaseGuard, Leases, PeriodicCfg};
 
 /// How the walks use the portal.
@@ -608,9 +609,12 @@ fn dispatch_group(
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = sent.clone();
     let handle = tasks.spawn(async move {
+        let cost = RpcCost::group(walkers[0].index.net().db_name());
         let walk = chain_group::walk_together(
             &sup.pool,
-            crate::chain_index::rpc::Rpc::at(&sup.http, &url).with_cooldowns(&sup.cooldowns),
+            crate::chain_index::rpc::Rpc::at(&sup.http, &url)
+                .with_cooldowns(&sup.cooldowns)
+                .with_cost(&cost),
             &sup.settings,
             walkers,
             &at,
@@ -668,11 +672,13 @@ fn dispatch_close(
     let handle = tasks.spawn(async move {
         let close = async {
             let projection = &sup.projections[i];
+            let cost = RpcCost::new(index.indexer(), index.net().db_name(), "close");
             let source = Shadowed::new(
                 AdmittedPortal::new(
                     chain_walk::RpcSource::new(
                         crate::chain_index::rpc::Rpc::at(&sup.http, &projection.url)
-                            .with_cooldowns(&sup.cooldowns),
+                            .with_cooldowns(&sup.cooldowns)
+                            .with_cost(&cost),
                     ),
                     sup.portal.as_deref(),
                 ),
@@ -1311,11 +1317,13 @@ async fn attempt(
             }
         }
         let recorder = crate::chain_index::observation::Recorder::new(&supervisor.pool);
+        let cost = RpcCost::new(index.indexer(), index.net().db_name(), "solo");
         let source = Shadowed::new(
             AdmittedPortal::new(
                 chain_walk::RpcSource::new(
                     crate::chain_index::rpc::Rpc::at(&supervisor.http, &projection.url)
-                        .with_cooldowns(&supervisor.cooldowns),
+                        .with_cooldowns(&supervisor.cooldowns)
+                        .with_cost(&cost),
                 )
                 .recording(&recorder),
                 supervisor.portal.as_deref(),
@@ -1473,7 +1481,9 @@ fn visit_projections(
                     (state.clone(), url.clone(), venues_checked.clone());
                 async move {
                     if !venues_checked.load(Ordering::SeqCst) {
-                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
+                        let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "gate");
+                        let rpc =
+                            crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                         super::sales_index::check_venues(&rpc, &state.pool, index).await?;
                         venues_checked.store(true, Ordering::SeqCst);
                     }
@@ -1539,7 +1549,8 @@ fn visit_projections(
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
                 async move {
-                    let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
+                    let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
+                    let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                     let graph = state
                         .settings
                         .matic_collections_subgraph_url
@@ -1675,7 +1686,8 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 move |_| {
                     let (state, url) = (state.clone(), url.clone());
                     async move {
-                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
+                        let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
+                        let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                         match super::sale_fold::pass(&state.pool, &rpc, net).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");

@@ -1,6 +1,6 @@
 //! The presenter's wire contract, checks and session behavior, against a
 //! fake bot. Upstream references are `decentraland/cast-presenter-server`
-//! @ cae78612.
+//! @ 96178887.
 
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +49,9 @@ struct FakeBot {
     /// While set, `publish_data` waits for it, and `publish_waiting` is set.
     publish_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     publish_waiting: AtomicBool,
+    clip_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    clip_id: std::sync::atomic::AtomicU64,
+    clip_controls: Mutex<Vec<super::bot::ClipControl>>,
     /// The track and each data message, stamped from [`ORDER`] so that the
     /// output of several bots can be put in one order.
     stamps: Mutex<Vec<(u64, Value)>>,
@@ -99,6 +102,19 @@ impl BotLink for FakeBot {
         self.sent.lock().push(Sent::Metadata(metadata));
         Ok(())
     }
+    async fn play_clip(&self, _: bytes::Bytes) -> anyhow::Result<u64> {
+        let id = self.clip_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let gate = self.clip_gate.lock().take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        Ok(id)
+    }
+    async fn control_clip(&self, control: super::bot::ClipControl) -> anyhow::Result<()> {
+        self.clip_controls.lock().push(control);
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         let gate = self.shutdown_gate.lock().clone();
         if let Some(gate) = gate {
@@ -137,6 +153,7 @@ impl FakeRoom {
 /// runs before it.
 struct FakeLauncher {
     room_metadata: String,
+    initially_empty: bool,
     /// The room metadata once the bot sends its first data packet.
     metadata_on_first_data: Option<String>,
     /// How long a connect takes.
@@ -153,6 +170,7 @@ impl FakeLauncher {
     fn slow(room_metadata: Value, delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             room_metadata: room_metadata.to_string(),
+            initially_empty: false,
             metadata_on_first_data: None,
             delay,
             dialed: Mutex::new(Vec::new()),
@@ -193,8 +211,9 @@ impl BotLauncher for FakeLauncher {
         let (state_tx, room) = watch::channel(RoomState {
             sid: "RM_test".to_owned(),
             metadata: self.room_metadata.clone(),
-            participants: 1,
-            empty_since: None,
+            participants: usize::from(!self.initially_empty),
+            empty_since: self.initially_empty.then(tokio::time::Instant::now),
+            media_ended: None,
         });
         let state = Arc::new(state_tx);
         if let Some(metadata) = self.metadata_on_first_data.clone() {
@@ -292,6 +311,10 @@ fn guest_token() -> String {
 /// A PDF of `pages` 400x300 pages; the first carries a link to a video at
 /// [40 30 240 150] and one to a web page.
 fn test_pdf(pages: usize) -> Vec<u8> {
+    pdf_with_video(pages, "https://www.youtube.com/watch?v=aBcdEF01234")
+}
+
+fn pdf_with_video(pages: usize, url: &str) -> Vec<u8> {
     let mut objects: Vec<String> = Vec::new();
     objects.push("<< /Type /Catalog /Pages 2 0 R >>".into());
     let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
@@ -302,11 +325,12 @@ fn test_pdf(pages: usize) -> Vec<u8> {
     for i in 0..pages {
         let content = 3 + i * 2 + 1;
         let annots = if i == 0 {
-            "/Annots [<< /Type /Annot /Subtype /Link /Rect [240 150 40 30] /A << /S /URI /URI (https://www.youtube.com/watch?v=abc) >> >> \
+            "/Annots [<< /Type /Annot /Subtype /Link /Rect [240 150 40 30] /A << /S /URI /URI (https://www.youtube.com/watch?v=aBcdEF01234) >> >> \
              << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://example.org/page) >> >>]"
         } else {
             ""
         };
+        let annots = annots.replace("https://www.youtube.com/watch?v=aBcdEF01234", url);
         objects.push(format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents {content} 0 R {annots} >>"
         ));
@@ -474,16 +498,21 @@ fn sample_state() -> PresentationState {
         video_state: VideoState::Idle,
         overlay: DEFAULT_OVERLAY,
         composition: None,
+        playing_video_index: None,
+        video_position_ms: None,
+        video_position_at: None,
+        video_error_code: None,
+        video_error_reason: None,
     }
 }
 
 #[test]
-fn the_state_broadcast_and_bot_metadata_match_upstream_byte_for_byte() {
-    // component.ts:320-335, 1432-1448; livekit-publisher/component.ts:62, 208-211.
+fn the_state_broadcast_and_bot_metadata_include_video_sources_without_slide_pictures() {
+    // presentation-manager/component.ts:265-276, 1005-1048.
     let state = sample_state();
     assert_eq!(
         state_message(&state),
-        r#"{"type":"presentation:state","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360}}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"}}"#
+        r#"{"type":"presentation:state","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360},"source":"stream"}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"},"playingVideoIndex":null,"videoPositionMs":null,"videoPositionAt":null}"#
     );
     assert_eq!(
         bot_metadata(&state.id, None),
@@ -491,7 +520,7 @@ fn the_state_broadcast_and_bot_metadata_match_upstream_byte_for_byte() {
     );
     assert_eq!(
         bot_metadata(&state.id, Some(&state)),
-        r#"{"role":"presentation","presentationId":"11111111-2222-3333-4444-555555555555","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360}}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"}}"#
+        r#"{"role":"presentation","presentationId":"11111111-2222-3333-4444-555555555555","id":"11111111-2222-3333-4444-555555555555","fileName":"Quarterly Review","slideCount":15,"currentSlide":2,"fileType":"pdf","slideVideos":[{"url":"https://drive.google.com/x","geometry":{"x":100,"y":200,"width":640,"height":360},"source":"stream"}],"videoState":"idle","overlay":{"x":0,"y":1,"size":"small"},"playingVideoIndex":null,"videoPositionMs":null,"videoPositionAt":null}"#
     );
     assert_eq!(
         stopped_message("abc"),
@@ -575,7 +604,7 @@ fn commands_parse_as_upstream_reads_them() {
     );
     assert_eq!(
         parse(json!({"type": "presentation:video:pause"})),
-        Some(Command::Unsupported("presentation:video:pause".into()))
+        Some(Command::VideoPause)
     );
     assert_eq!(
         parse(json!({"type": "presentation:presenter:claim"})),
@@ -586,7 +615,7 @@ fn commands_parse_as_upstream_reads_them() {
         json!({
             "type": "presentation:error",
             "code": "video-playback-failed",
-            "message": "Video playback is not available on this server",
+            "message": "Video unavailable",
             "videoIndex": 2
         })
     );
@@ -819,8 +848,11 @@ fn pages_fit_full_hd_with_even_sides() {
     let (_, w, h) = fit_render_size(1.0, 100000.0).unwrap();
     assert_eq!((w, h), (2, 1920));
     assert!(fit_render_size(0.0, 1.0).is_err());
-    assert!(is_media_url("https://youtu.be/x"));
-    assert!(is_media_url("https://cdn.example.org/clip.MP4?x=1"));
+    assert!(is_media_url("https://youtu.be/aBcdEF01234"));
+    assert!(is_media_url(
+        "https://drive.usercontent.google.com/download?id=0123456789ab"
+    ));
+    assert!(!is_media_url("https://cdn.example.org/clip.MP4?x=1"));
     assert!(!is_media_url("https://example.org/page"));
 }
 
@@ -833,7 +865,7 @@ fn a_pdf_renders_with_its_video_links() {
     assert_eq!(
         videos,
         vec![SlideVideo {
-            url: "https://www.youtube.com/watch?v=abc".into(),
+            url: "https://www.youtube.com/watch?v=aBcdEF01234".into(),
             geometry: Geometry {
                 x: 144,
                 y: 540,
@@ -990,7 +1022,7 @@ async fn a_composing_session_serves_each_slide_it_names() {
     let intruder = |s: &Value| s["presenterIdentity"] == "0xSomeoneElse";
     assert!(!states(&bot).iter().any(intruder));
     let sent = bot.sent.lock().clone();
-    // On the wire the fields follow `overlay` (component.ts:1450-1476).
+    // On the wire the fields follow `overlay` (component.ts:1022-1048).
     let Some(Sent::Metadata(last)) = sent.last() else {
         panic!("{sent:?}")
     };
@@ -1026,7 +1058,7 @@ async fn create_connects_publishes_the_first_slide_and_broadcasts() {
     assert_eq!(state["currentSlide"], 0);
     assert_eq!(
         state["slideVideos"][0]["url"],
-        "https://www.youtube.com/watch?v=abc"
+        "https://www.youtube.com/watch?v=aBcdEF01234"
     );
     assert_eq!(scene, "");
     assert!(matches!(sent.last(), Some(Sent::Metadata(m)) if m.contains("\"currentSlide\":0")));
@@ -1300,6 +1332,34 @@ async fn a_bot_that_ends_without_leaving_is_removed_from_its_room() {
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn stopping_releases_the_idle_room_watcher() {
+    let (presenter, launcher, info) = presenting(1).await;
+    let (_, room) = launcher.last();
+    presenter.stop(&info.id).await;
+    settle_until(|| room.state.receiver_count() == 0).await;
+}
+
+#[tokio::test]
+async fn initially_empty_room_gets_the_full_grace_period() {
+    let mut launcher = FakeLauncher::new(json!({}));
+    Arc::get_mut(&mut launcher).unwrap().initially_empty = true;
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    presenter.set_room_service(TestRooms::offline());
+    presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    let (bot, _) = launcher.last();
+    tokio::time::pause();
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(presenter.active_sessions(), 1);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
+    assert_eq!(presenter.active_sessions(), 0);
 }
 
 #[tokio::test]
@@ -2064,6 +2124,18 @@ async fn the_route_answers_upstreams_errors() {
 }
 
 #[tokio::test]
+async fn a_multipart_pptx_upload_reports_the_deck_type_and_slide_count() {
+    let presenter = Presenter::new(FakeLauncher::new(json!({})), target(), 1, None);
+    let deck = super::render::pptx_tests::deck();
+    let (ct, mp) = multipart(Some(("slides.pptx", &deck)), &creds());
+    let (status, body) = post(super::router(Some(presenter)), &ct, mp).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["fileType"], "pptx");
+    assert_eq!(body["slideCount"], 2);
+    assert_eq!(body["currentSlide"], 0);
+}
+
+#[tokio::test]
 async fn a_multipart_upload_creates_a_presentation() {
     let launcher = FakeLauncher::new(json!({}));
     let presenter = Presenter::new(launcher.clone(), target(), 1, None);
@@ -2502,6 +2574,42 @@ fn signed_token(key: &str, secret: &str, identity: &str, room: &str) -> String {
     .unwrap()
 }
 
+mod load;
+mod media;
+
+async fn start_livekit(
+    server_bin: &str,
+    key: &str,
+    secret: &str,
+) -> (tokio::process::Child, String) {
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (port, tcp, udp) = (free(), free(), free());
+    let server = tokio::process::Command::new(server_bin)
+        .arg("--config-body")
+        .arg(format!(
+            "port: {port}\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: {tcp}\n  udp_port: {udp}\n  use_external_ip: false\n  node_ip: 127.0.0.1\nkeys:\n  {key}: {secret}\nlogging:\n  level: warn\n"
+        ))
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    (server, format!("ws://127.0.0.1:{port}"))
+}
+
 /// The node's presenter with the real `cast-bot` (`CAST_BOT_BIN`) and a
 /// `livekit-server` (`LIVEKIT_SERVER_BIN`) on free loopback ports: the stdio
 /// protocol end to end. Ignored by default (it needs both binaries);
@@ -2523,36 +2631,11 @@ async fn a_presentation_goes_live_on_a_real_livekit() {
         eprintln!("SKIPPED: set CAST_BOT_BIN and LIVEKIT_SERVER_BIN to run this test");
         return;
     };
-    let free = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
-    let (port, tcp, udp) = (free(), free(), free());
     let (key, secret) = (
         "presenterkey",
         "presentersecret-presentersecret-presentersecret",
     );
-    let mut server = tokio::process::Command::new(server_bin)
-        .arg("--config-body")
-        .arg(format!(
-            "port: {port}\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: {tcp}\n  udp_port: {udp}\n  use_external_ip: false\n  node_ip: 127.0.0.1\nkeys:\n  {key}: {secret}\nlogging:\n  level: warn\n"
-        ))
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let url = format!("ws://127.0.0.1:{port}");
+    let (mut server, url) = start_livekit(&server_bin, key, secret).await;
     let presenter = Presenter::new(
         Arc::new(super::bot::ProcessLauncher {
             binary: bot_bin.clone().into(),
@@ -2741,7 +2824,7 @@ async fn malformed_or_unsupported_cast_commands_skip_authority_and_scene_mutatio
         json!({"type":"presentation:unknown"}),
         json!({"type":"presentation:navigate","action":"broken"}),
         json!({"type":"presentation:overlay:update"}),
-        json!({"type":"presentation:video:pause"}),
+        json!({"type":"presentation:video:unknown"}),
     ] {
         events
             .data(PRESENTER, command_packet(message, "invalid-scene"))
@@ -2766,7 +2849,7 @@ async fn malformed_or_unsupported_cast_commands_skip_authority_and_scene_mutatio
 }
 
 #[tokio::test]
-async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response() {
+async fn missing_video_index_still_checks_authority_and_leaves_playback_alone() {
     let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
     let presenter = Presenter::new(launcher.clone(), target(), 10, None);
     let authority = TestRooms::offline();
@@ -2776,6 +2859,7 @@ async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response
         .await
         .unwrap();
     let (bot, events) = launcher.last();
+    let count = data_messages(&bot).len();
     let before = authority.authority_calls.load(Ordering::SeqCst);
     events
         .data(
@@ -2783,12 +2867,196 @@ async fn recognized_video_without_index_keeps_sql_check_and_unavailable_response
             command_packet(json!({"type":"presentation:video:play"}), "video-scene"),
         )
         .await;
-    settle_until(|| {
-        data_messages(&bot).last().is_some_and(|message| {
-            message.0 == serde_json::from_str::<Value>(&video_unavailable_message(None)).unwrap()
-        })
-    })
-    .await;
-    assert_eq!(authority.authority_calls.load(Ordering::SeqCst), before + 1);
-    assert_eq!(data_messages(&bot).last().unwrap().1, "video-scene");
+    settle_until(|| authority.authority_calls.load(Ordering::SeqCst) == before + 1).await;
+    assert_eq!(data_messages(&bot).len(), count);
+}
+
+#[test]
+fn unsupported_and_oversized_links_leave_the_pdf_page_visible() {
+    let long = format!(
+        "https://player.vimeo.com/external/1.m3u8?sig={}",
+        "x".repeat(10190)
+    );
+    for url in [
+        "https://example.org/clip.mp4",
+        "https://vimeo.com/123",
+        &long,
+    ] {
+        let doc = PdfDocument::load(pdf_with_video(1, url)).unwrap();
+        let (frame, links) = doc.render(0).unwrap();
+        assert!(links.is_empty());
+        let start = (frame.width as usize * 600 + 500) * 4;
+        assert_eq!(&frame.rgba[start..start + 4], &[255; 4]);
+    }
+}
+
+#[tokio::test]
+async fn natural_end_expires_drive_access_and_allows_replay() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    presenter.set_room_service(TestRooms::offline());
+    let file = "abcdefghijkl";
+    let url = format!("https://drive.google.com/file/d/{file}/view");
+    presenter
+        .durations
+        .record(url.clone(), Some(Duration::from_secs(5)));
+    let info = presenter
+        .create(pdf_with_video(2, &url), &GOOD, "Video.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    tokio::time::pause();
+    let play = json!({"type":"presentation:video:play","videoIndex":0});
+    for (command, state, advance) in [
+        (play.clone(), "playing", 6),
+        (json!({"type":"presentation:video:pause"}), "paused", 8),
+        (
+            json!({"type":"presentation:video:play","videoIndex":9}),
+            "paused",
+            0,
+        ),
+        (play.clone(), "idle", 8),
+        (play.clone(), "playing", 0),
+        (json!({"type":"presentation:video:stop"}), "idle", 8),
+        (play, "playing", 0),
+        (
+            json!({"type":"presentation:navigate","action":"next"}),
+            "idle",
+            8,
+        ),
+    ] {
+        let count = data_messages(&bot).len();
+        let invalid = command["videoIndex"] == 9;
+        let natural = command["type"] == "presentation:video:play" && state == "idle";
+        events
+            .data(PRESENTER, command_packet(command, "scene"))
+            .await;
+        if !invalid {
+            settle_until(|| data_messages(&bot).len() > count).await;
+        }
+        tokio::time::advance(Duration::from_secs(advance)).await;
+        settle().await;
+        let messages = data_messages(&bot);
+        assert_eq!(
+            messages.len(),
+            count + usize::from(!invalid) + usize::from(natural)
+        );
+        assert_eq!(messages.last().unwrap().0["videoState"], state);
+        assert_eq!(presenter.is_drive_file_playing(file), state != "idle");
+    }
+    presenter.stop(&info.id).await;
+}
+
+#[test]
+fn video_sources_are_limited_to_supported_providers_and_paths() {
+    for (input, canonical) in [
+        (
+            "http://youtu.be/aBcdEF01234?t=2",
+            "https://www.youtube.com/watch?v=aBcdEF01234",
+        ),
+        (
+            "https://www.youtube.com/shorts/aBcdEF01234",
+            "https://www.youtube.com/watch?v=aBcdEF01234",
+        ),
+        (
+            "https://player.vimeo.com/external/999.m3u8?sig=abc#x",
+            "https://player.vimeo.com/external/999.m3u8?sig=abc",
+        ),
+        (
+            "https://docs.google.com/file/d/abcdefghijkl/view",
+            "https://drive.google.com/file/d/abcdefghijkl/view",
+        ),
+    ] {
+        assert_eq!(client_video(input).unwrap().url, canonical);
+    }
+    for raw in [
+        "https://drive.google.com.evil.example/file/d/abcdefghijkl/view",
+        "https://user@youtube.com/watch?v=aBcdEF01234",
+        "https://youtu.be:5010/aBcdEF01234",
+        "https://unsupported.example/clip.mp4",
+        "embedded:clip",
+        "https://drive.google.com/file/d/tiny/view",
+    ] {
+        assert!(client_video(raw).is_none(), "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn drive_access_and_position_follow_authorized_playback_without_slide_composition() {
+    let launcher = FakeLauncher::new(json!({"presenters":[PRESENTER]}));
+    let presenter = Presenter::new(launcher.clone(), target(), 10, None);
+    presenter.set_room_service(TestRooms::offline());
+    let file = "Abc_def-1234";
+    presenter
+        .durations
+        .record(format!("https://drive.google.com/file/d/{file}/view"), None);
+    let deck = pdf_with_video(2, &format!("https://drive.google.com/file/d/{file}/view"));
+    let info = presenter
+        .create(deck, &GOOD, "Video.pdf", None)
+        .await
+        .unwrap();
+    let (bot, events) = launcher.last();
+    let play = json!({"type":"presentation:video:play","videoIndex":0});
+    events
+        .data("0xIntruder", command_packet(play.clone(), "scene"))
+        .await;
+    settle().await;
+    assert!(!presenter.is_drive_file_playing(file));
+    let mut count = data_messages(&bot).len();
+    let mut paused_at = None;
+    for (command, expected) in [
+        (play.clone(), "playing"),
+        (json!({"type":"presentation:video:pause"}), "paused"),
+        (play.clone(), "playing"),
+        (json!({"type":"presentation:video:stop"}), "idle"),
+        (play, "playing"),
+        (
+            json!({"type":"presentation:navigate","action":"next"}),
+            "idle",
+        ),
+    ] {
+        events
+            .data(PRESENTER, command_packet(command, "scene"))
+            .await;
+        settle_until(|| data_messages(&bot).len() > count).await;
+        let messages = data_messages(&bot);
+        count = messages.len();
+        let state = &messages.last().unwrap().0;
+        assert_eq!(state["videoState"], expected);
+        assert_eq!(presenter.is_drive_file_playing(file), expected != "idle");
+        assert!(!presenter.is_drive_file_playing("other-file-id"));
+        if expected == "idle" {
+            assert!(state["playingVideoIndex"].is_null());
+            assert!(state["videoPositionAt"].is_null());
+            paused_at = None;
+        } else {
+            assert_eq!(state["playingVideoIndex"], 0);
+            assert_eq!(state["slideVideos"][0]["source"], "client");
+            assert!(state["videoPositionAt"].as_i64().unwrap() > 0);
+            let pos = state["videoPositionMs"].as_i64().unwrap();
+            if expected == "paused" {
+                assert!(pos > 0);
+                paused_at = Some(pos);
+            } else {
+                assert_eq!(pos, paused_at.unwrap_or(0));
+            }
+        }
+    }
+    presenter.stop(&info.id).await;
+}
+
+#[test]
+fn slide_video_budget_counts_serialized_bytes_and_preserves_the_prefix() {
+    let mut videos = sample_state().slide_videos;
+    let original = videos.clone();
+    let mut oversized = videos[0].clone();
+    oversized.url = "\"".repeat(6000);
+    videos.push(oversized);
+    super::render::limit_videos(&mut videos);
+    assert_eq!(videos, original);
+    videos[0].url = "z".repeat(2048);
+    let mut many = vec![videos[0].clone(); 32];
+    super::render::limit_videos(&mut many);
+    assert_eq!(many.len(), 4);
+    assert!(serde_json::to_vec(&many).unwrap().len() <= 10 * 1024);
 }

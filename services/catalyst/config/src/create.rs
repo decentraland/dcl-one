@@ -103,7 +103,8 @@ pub struct CreateConfig {
     #[arg(long, env = "FORUM_CATEGORY")]
     pub forum_category: Option<String>,
 
-    /// The public builder API base for forum item thumbnails.
+    /// This node's own public builder API base, without `/v1`, for forum item
+    /// thumbnails; not the builder-server it replaces.
     #[arg(long, env = "BUILDER_SERVER_URL")]
     pub builder_server_url: Option<String>,
 

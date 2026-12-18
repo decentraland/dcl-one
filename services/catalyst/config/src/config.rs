@@ -462,13 +462,17 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
             (
                 "CATALYRST_CONTENT_ADMIN_TOKEN",
                 &mut self.writes.catalyrst_content_admin_token,
+            ),
+            (
+                "DRIVE_VIDEO_ALLOWED_FILE_IDS",
+                &mut self.social.drive_video_allowed_file_ids,
             ),
             ("LIVEKIT_API_KEY", &mut self.social.livekit_api_key),
             ("LIVEKIT_API_SECRET", &mut self.social.livekit_api_secret),
@@ -1261,6 +1265,7 @@ mod tests {
         "WAREHOUSE_TOKEN",
         "FORUM_API_KEY",
         "EVENTS_FEATURE_FLAGS_USER_ID",
+        "DRIVE_VIDEO_ALLOWED_FILE_IDS",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",

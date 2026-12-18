@@ -160,6 +160,22 @@ impl Pending {
         Some(request)
     }
 
+    /// Expire before restoring a lost link. An unrelated reply or publish
+    /// can cancel this wait and the next iteration uses the updated deadline.
+    async fn wait_for_expiry(&mut self, link: &Link) -> bool {
+        let changed = tokio::select! {
+            _ = link.changed.notified() => true,
+            _ = async {
+                match self.next {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => false,
+        };
+        self.expire(link);
+        changed
+    }
+
     fn expire(&mut self, link: &Link) {
         let revision = link.revision.load(Ordering::SeqCst);
         self.expire_at(Instant::now(), link.ready().then_some(revision));
@@ -744,24 +760,17 @@ async fn run(shared: &Shared, link: &Arc<Link>, rx: &mut mpsc::Receiver<Outbound
             return;
         }
         tokio::select! {
-            _ = async {
-                match requests.pending.next {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
+            changed = requests.pending.wait_for_expiry(link) => {
+                if changed && (link.broken.load(Ordering::SeqCst) || restore(shared, link, &mut fence).await.is_err()) {
+                    return;
                 }
-            } => {
-                requests.pending.expire(link);
-            },
+            }
             reply = requests.replies.next() => {
                 let Some(reply) = reply else { return };
                 requests.receive(link, reply);
             }
             _ = probe.tick() => {
                 if restore(shared, link, &mut fence).await.is_err() { return; }
-            }
-            _ = link.changed.notified() => {
-                requests.pending.expire(link);
-                if link.broken.load(Ordering::SeqCst) || restore(shared, link, &mut fence).await.is_err() { return; }
             }
             _ = shared.changed.notified() => {
                 if restore(shared, link, &mut fence).await.is_err() { return; }
@@ -837,6 +846,39 @@ mod tests {
         assert_eq!(late.try_recv().unwrap(), Err(RequestError::NoConnection));
         assert_eq!(pending.next, None);
         assert!(pending.remove("late").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn invalidation_wakes_requests_before_their_deadline_and_deadlines_wake_without_a_probe()
+    {
+        let mut pending = Pending::default();
+        let link = Link::default();
+        let now = Instant::now();
+        let (result, receiver) = oneshot::channel();
+        pending.insert(
+            "pending".into(),
+            PendingRequest {
+                revision: 1,
+                deadline: now + BROKER_DEADLINE,
+                result,
+            },
+        );
+        link.invalidate();
+        assert!(pending.wait_for_expiry(&link).await);
+        assert_eq!(receiver.await.unwrap(), Err(RequestError::NoConnection));
+        assert_eq!(Instant::now(), now);
+        let (result, _receiver) = oneshot::channel();
+        pending.insert(
+            "next".into(),
+            PendingRequest {
+                revision: 2,
+                deadline: now + BROKER_DEADLINE,
+                result,
+            },
+        );
+        assert!(!pending.wait_for_expiry(&link).await);
+        assert_eq!(Instant::now(), now + BROKER_DEADLINE);
+        assert!(pending.slots.is_empty());
     }
 
     #[tokio::test]
