@@ -147,6 +147,8 @@ fn flush_emote_reports(
         // Which scenes hear this avatar, and as which entity. A player: the scenes around it that
         // share its crdt context (all of them on a client; its room's on a multi-tenant server).
         let (targets, id) = match (foreign, primary, container) {
+            // a player without a scene slot is told to no scene
+            (Some(foreign), ..) if foreign.scene_id.is_none() => (Vec::new(), SceneEntityId::ROOT),
             (Some(foreign), ..) => {
                 let targets = containing_scene
                     .get_area(avatar, PLAYER_COLLIDER_RADIUS)
@@ -157,7 +159,7 @@ fn flush_emote_reports(
                         })
                     })
                     .collect::<Vec<_>>();
-                (targets, foreign.scene_id)
+                (targets, foreign.scene_id.unwrap_or(SceneEntityId::ROOT))
             }
             // A local dev server's scene emote names its files by their paths: while its start
             // has not gone out to other players, only the scene it came from hears it. A scene

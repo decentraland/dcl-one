@@ -97,11 +97,15 @@ fn players_by_context<'a>(
     server: bool,
 ) -> HashMap<Entity, PlayerPositions<'a>> {
     let mut players = HashMap::<Entity, PlayerPositions>::new();
+    // a player without a scene slot is in no scene's colliders
     for (entity, player, transform) in remote {
+        let Some(scene_id) = player.scene_id else {
+            continue;
+        };
         players
             .entry(player.context)
             .or_default()
-            .insert(player.scene_id, (entity, transform));
+            .insert(scene_id, (entity, transform));
     }
     if let Some((entity, transform)) = primary.filter(|_| !server) {
         players
@@ -519,10 +523,15 @@ mod tests {
         let player_b = place(&mut app, b, GlobalTransform::IDENTITY);
         app.update();
 
-        let id = app.world().get::<ForeignPlayer>(player_a).unwrap().scene_id;
+        let id = app
+            .world()
+            .get::<ForeignPlayer>(player_a)
+            .unwrap()
+            .scene_id
+            .unwrap();
         assert_eq!(
             app.world().get::<ForeignPlayer>(player_b).unwrap().scene_id,
-            id
+            Some(id)
         );
         let collider = ColliderId::new(id, None, 0);
         let set = |room| app.world().get::<AvatarColliderSet>(room).unwrap();
