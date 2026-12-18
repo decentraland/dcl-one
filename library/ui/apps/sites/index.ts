@@ -167,7 +167,12 @@ export {
 export { AssetCard, NameActions } from './profile/ProfileAssetCard'
 export { ProfileCommunities } from './profile/ProfileCommunities'
 export { ProfileError } from './profile/ProfileError'
-export { ProfileFrame, type ProfileShellTab } from './profile/ProfileFrame'
+export {
+  ProfileFrame,
+  ProfileMenuAction,
+  type ProfileMobileNav,
+  type ProfileShellTab
+} from './profile/ProfileFrame'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
   type MemberActionNotice,

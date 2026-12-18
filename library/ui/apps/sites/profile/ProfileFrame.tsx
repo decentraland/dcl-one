@@ -1,13 +1,63 @@
-import { useEffect, useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import { useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
 import { Tabs, TabsBar, type TabsLinkProps } from '../../../index'
+import { GeneralLogout, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './ProfileFrame.module.css'
-import { revealTab } from './reveal-tab'
 
 export type ProfileShellTab = { id: string; label: string; href: string }
+
+/**
+ * Below 768px the tab bar gives way to the design's menu: the header and one row per section, each
+ * section opening on a screen of its own under a row that leads back to the menu.
+ */
+export type ProfileMobileNav = {
+  view: 'menu' | 'section'
+  /** One row per tab, in the tabs' order; `href` is where the row leads on a narrow screen. */
+  items: (ProfileShellTab & { icon: ReactNode })[]
+  /** The open section's name, on the row that leads back. */
+  title: string
+  menuHref: string
+  onMenu: () => void
+  /** Above the header: the way out of the profile. */
+  lead?: ReactNode
+  /** Under the rows, at the foot of the menu. */
+  footer?: ReactNode
+}
 
 /** A modifier or middle click opens a new browser tab; this page's tab does not change. */
 function isPlainClick(event: MouseEvent<HTMLAnchorElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+}
+
+/**
+ * A menu row that acts instead of opening a section: Back, with the chevron, above the header, and
+ * Logout, with its icon under a rule, at the menu's foot.
+ */
+export function ProfileMenuAction({
+  label,
+  icon,
+  divided,
+  onClick
+}: {
+  label: string
+  icon?: 'logout'
+  divided?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={`${styles.menuRow} ${styles.menuAction}${divided ? ` ${styles.divided}` : ''}`}
+      onClick={onClick}
+    >
+      {icon === 'logout' ? (
+        <span className={styles.menuIcon} aria-hidden="true">
+          <GeneralLogout size={20} />
+        </span>
+      ) : null}
+      <span className={styles.menuLabel}>{label}</span>
+      {icon ? null : <GeneralRightArrow size={20} aria-hidden="true" />}
+    </button>
+  )
 }
 
 type ProfileFrameProps = {
@@ -17,6 +67,7 @@ type ProfileFrameProps = {
   onTab: (id: string) => void
   linkComponent: ComponentType<TabsLinkProps>
   inDialog?: boolean
+  mobile: ProfileMobileNav
   aside?: ReactNode
   children: ReactNode
 }
@@ -28,31 +79,26 @@ export function ProfileFrame({
   onTab,
   linkComponent,
   inDialog,
+  mobile,
   aside,
   children
 }: ProfileFrameProps) {
+  const Link = linkComponent
   const ids = useId()
   const tabId = (id: string) => `${ids}-tab-${id}`
-  // On a narrow screen the bar scrolls sideways and opens at its start, where a late tab is out of sight.
-  const activeTabId = tabId(active)
-  useEffect(() => {
-    const reveal = () => revealTab(document.getElementById(activeTabId))
-    reveal()
-    // A turned phone or a resized window can put the tab out of sight again.
-    window.addEventListener('resize', reveal)
-    return () => window.removeEventListener('resize', reveal)
-  }, [activeTabId])
   const panelId = `${ids}-panel`
 
   return (
-    <div className={styles.root} data-dialog={inDialog || undefined}>
+    <div className={styles.root} data-dialog={inDialog || undefined} data-mobile-view={mobile.view}>
       <div className={styles.content}>
-        {header}
-        <TabsBar label="Profile sections" variant="compact" inset="content" scrollable>
+        <div className={styles.head}>
+          {mobile.lead}
+          {header}
+        </div>
+        <TabsBar label="Profile sections" variant="compact" className={styles.tabs}>
           {tabs.map((tab) => (
             <Tabs
               key={tab.id}
-              variant="compact"
               id={tabId(tab.id)}
               label={tab.label}
               href={tab.href}
@@ -67,6 +113,43 @@ export function ProfileFrame({
             />
           ))}
         </TabsBar>
+        <nav aria-label="Profile menu" className={styles.menu}>
+          <ul className={styles.menuList}>
+            {mobile.items.map((item) => (
+              <li key={item.id}>
+                <Link
+                  href={item.href}
+                  className={styles.menuRow}
+                  onClick={(event) => {
+                    if (!isPlainClick(event)) return
+                    if (inDialog) event.preventDefault()
+                    onTab(item.id)
+                  }}
+                >
+                  <span className={styles.menuIcon} aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  <span className={styles.menuLabel}>{item.label}</span>
+                  <GeneralRightArrow size={20} aria-hidden="true" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {mobile.footer}
+        </nav>
+        <Link
+          href={mobile.menuHref}
+          className={`${styles.menuRow} ${styles.sectionRow}`}
+          aria-label={`${mobile.title}, back to the profile menu`}
+          onClick={(event) => {
+            if (!isPlainClick(event)) return
+            if (inDialog) event.preventDefault()
+            mobile.onMenu()
+          }}
+        >
+          <span className={styles.menuLabel}>{mobile.title}</span>
+          <GeneralRightArrow size={20} aria-hidden="true" />
+        </Link>
         <div
           role="tabpanel"
           id={panelId}
