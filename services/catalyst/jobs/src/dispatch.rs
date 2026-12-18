@@ -1,5 +1,6 @@
-//! Separate dispatchers for notifications, file maintenance and expiry. Modules register a
-//! bounded pass over durable work, never a task or a private scheduling loop.
+//! Separate dispatchers for notifications, file maintenance, expiry and local groups.
+//! Modules register a bounded pass over durable work, never a task or a
+//! private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 
 use std::sync::Arc;
@@ -38,6 +39,7 @@ pub(super) type FileOperations = Routes;
 
 #[derive(Default)]
 pub(super) struct Routes {
+    local_group: bool,
     handlers: Vec<Handler>,
 
     pending: Vec<Route>,
@@ -96,7 +98,25 @@ impl LocalGroup<'_> {
     }
 }
 
+// Only local groups require exclusive names. Ordinary jobs may restart
+// under the same name. All registration paths share one lock so concurrent
+// registrations cannot publish ambiguous fleet observations.
+#[derive(PartialEq, Eq)]
+pub(super) enum ReportSource {
+    LocalGroup,
+    Other,
+}
+
 impl Jobs {
+    pub(super) fn record_report_name(&self, name: &str) {
+        let mut names = self.report_names.lock();
+        assert!(
+            names.get(name) != Some(&ReportSource::LocalGroup),
+            "duplicate local job name: {name}"
+        );
+        names.insert(name.to_owned(), ReportSource::Other);
+    }
+
     /// Configure and start together so no registered operation can be forgotten.
     pub fn spawn_local_group(
         &self,
@@ -105,28 +125,34 @@ impl Jobs {
     ) {
         let mut group = LocalGroup {
             jobs: self,
-            routes: parking_lot::Mutex::default(),
+            routes: parking_lot::Mutex::new(Routes {
+                local_group: true,
+                ..Default::default()
+            }),
         };
         configure(&mut group);
         let routes = group.routes.get_mut();
         routes.report_operations();
-        let mut local = self.local_handlers.lock();
-        let jobs = self.jobs.lock();
-        for candidate in
-            std::iter::once(name).chain(routes.handlers.iter().map(|h| h.name.as_str()))
-        {
-            assert!(
-                !jobs.iter().any(|j| j.name == candidate)
-                    && !local.iter().any(|h| h.name == candidate),
-                "duplicate local job name: {candidate}"
-            );
+        if routes.handlers.is_empty() {
+            return;
         }
         assert!(
             !routes.handlers.iter().any(|h| h.name == name),
             "local operation shadows dispatcher: {name}"
         );
-        drop(jobs);
-        local.append(&mut routes.handlers);
+        {
+            let mut names = self.report_names.lock();
+            let candidates =
+                std::iter::once(name).chain(routes.handlers.iter().map(|h| h.name.as_str()));
+            for candidate in candidates.clone() {
+                assert!(
+                    !names.contains_key(candidate),
+                    "duplicate local job name: {candidate}"
+                );
+            }
+            names.extend(candidates.map(|n| (n.to_owned(), ReportSource::LocalGroup)));
+        }
+        self.local_handlers.lock().append(&mut routes.handlers);
         self.start_dispatcher(name, &group.routes);
     }
 
@@ -233,6 +259,9 @@ impl Jobs {
             !routes.handlers.iter().any(|h| h.name == name),
             "duplicate route {name}"
         );
+        if !routes.local_group {
+            self.record_report_name(&name);
+        }
         let trace = Arc::new(parking_lot::Mutex::new(super::Trace {
             state: if !eligible {
                 Some(super::JobState::StoodDown)
@@ -342,13 +371,13 @@ impl Jobs {
     }
 
     pub(super) fn start_dispatcher(&self, name: &'static str, group: &parking_lot::Mutex<Routes>) {
-        let routes = {
+        let (routes, local_group) = {
             let mut routes = group.lock();
             if routes.started {
                 return;
             }
             routes.started = true;
-            std::mem::take(&mut routes.pending)
+            (std::mem::take(&mut routes.pending), routes.local_group)
         };
         if routes.is_empty() {
             return;
@@ -363,7 +392,12 @@ impl Jobs {
         // have theirs, even if several different topics arrived together.
         let signal = self.subscribe(&topics).unwrap_or_default();
         let leases = self.leases.clone();
-        self.spawn(name, move |ctx| dispatch(ctx, routes, signal, leases));
+        if !local_group {
+            self.record_report_name(name);
+        }
+        self.spawn_registered(name.into(), self.root.child_token(), false, move |ctx| {
+            dispatch(ctx, routes, signal, leases)
+        });
     }
 }
 
@@ -605,6 +639,7 @@ impl Route {
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
+                // Includes local file operations unless they supplied their own detail.
                 trace.progress = Some(if !self.fleet_wide && self.operations.is_some() {
                     format!(
                         "pass {} {outcome} in {} ms",
@@ -667,6 +702,56 @@ mod tests {
         .await
         .unwrap();
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_names_are_exclusive_across_all_report_sources_in_both_orders() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        for source in ["files", "delivery", "expiry", "cache", "task"] {
+            for local_first in [true, false] {
+                for conflict in ["group", "operation"] {
+                    let jobs = Jobs::new();
+                    let every = Duration::from_secs(60);
+                    let local = || {
+                        jobs.spawn_local_group("group", |group| {
+                            group.register("operation", PeriodicCfg::every(every), |_| async {
+                                Ok(())
+                            });
+                        })
+                    };
+                    let other = || match source {
+                        "files" => {
+                            let mut files = crate::file_maintenance::FileMaintenance::default();
+                            files.register(conflict, every, || async { Ok(String::new()) });
+                            files.spawn(&jobs);
+                        }
+                        "delivery" => {
+                            jobs.register_delivery(conflict, PeriodicCfg::every(every), |_| async {
+                                Ok(())
+                            })
+                        }
+                        "expiry" => {
+                            jobs.register_expiry(conflict, PeriodicCfg::every(every), |_| async {
+                                Ok(())
+                            })
+                        }
+                        "cache" => drop(jobs.reader_report(conflict)),
+                        _ => {
+                            jobs.spawn(conflict, |_| async { Ok(()) });
+                        }
+                    };
+                    if local_first {
+                        local();
+                        assert!(catch_unwind(AssertUnwindSafe(other)).is_err());
+                    } else {
+                        other();
+                        assert!(catch_unwind(AssertUnwindSafe(local)).is_err());
+                        assert!(jobs.local_group_reports().is_empty());
+                    }
+                    jobs.shutdown(Duration::from_secs(1)).await;
+                }
+            }
+        }
     }
 
     #[tokio::test]

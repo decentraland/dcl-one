@@ -347,6 +347,7 @@ pub struct Jobs {
     deliveries: Mutex<dispatch::Deliveries>,
     files: Mutex<dispatch::FileOperations>,
     local_handlers: Mutex<Vec<dispatch::Handler>>,
+    report_names: Mutex<HashMap<String, dispatch::ReportSource>>,
     expiries: Mutex<dispatch::Expiries>,
 }
 
@@ -373,6 +374,7 @@ impl Jobs {
             deliveries: Mutex::default(),
             files: Mutex::default(),
             local_handlers: Mutex::default(),
+            report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
     }
@@ -396,6 +398,7 @@ impl Jobs {
             deliveries: Mutex::default(),
             files: Mutex::default(),
             local_handlers: Mutex::default(),
+            report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
         .with_wake_pool(pool);
@@ -534,6 +537,21 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let name = name.into();
+        self.record_report_name(&name);
+        self.spawn_registered(name, cancel, fleet_wide, body)
+    }
+
+    fn spawn_registered<F, Fut>(
+        &self,
+        name: String,
+        cancel: CancellationToken,
+        fleet_wide: bool,
+        body: F,
+    ) -> CancellationToken
+    where
+        F: FnOnce(JobContext) -> Fut,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
         let trace = Arc::new(Mutex::new(Trace {
             fleet_wide,
             ..Trace::default()

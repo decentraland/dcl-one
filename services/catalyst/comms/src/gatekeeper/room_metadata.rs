@@ -767,12 +767,15 @@ async fn recover(state: &CommsState) -> Result<(), ApiError> {
     tx.commit().await?;
     use futures::StreamExt;
     futures::stream::iter(due)
-        .for_each_concurrent(4, |room| async move {
-            let _permit = state.background_room().await;
-            if let Err(error) = recover_room(state, &room).await {
-                tracing::warn!(room, %error, "room metadata remains pending");
-            }
-        })
+        .for_each_concurrent(
+            crate::gatekeeper::ROOM_PASS_CONCURRENCY,
+            |room| async move {
+                let _permit = state.background_room().await;
+                if let Err(error) = recover_room(state, &room).await {
+                    tracing::warn!(room, %error, "room metadata remains pending");
+                }
+            },
+        )
         .await;
     Ok(())
 }

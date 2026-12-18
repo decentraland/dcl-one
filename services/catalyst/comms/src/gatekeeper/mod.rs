@@ -480,6 +480,10 @@ impl Settings {
     }
 }
 
+// One inventory pass leaves at least two slots for due repairs.
+const ROOM_PASS_CONCURRENCY: usize = 4;
+const BACKGROUND_ROOM_SLOTS: usize = ROOM_PASS_CONCURRENCY + 2;
+
 /// The dapps flag whose variant payload lists the moderator wallets.
 pub const PLATFORM_USER_MODERATORS_FLAG: &str = "platform_user_moderators";
 
@@ -585,7 +589,7 @@ impl CommsState {
             moderation: Moderation::with_social(pool.clone(), social.clone()),
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
-            background_rooms: tokio::sync::Semaphore::new(6),
+            background_rooms: tokio::sync::Semaphore::new(BACKGROUND_ROOM_SLOTS),
             metadata_cursor: Mutex::new(None),
             authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),

@@ -499,7 +499,7 @@ pub(crate) async fn refresh(state: &CommsState) -> Result<(), ApiError> {
     // rooms. A new process starts a fresh bounded pass over this derived state.
     *state.metadata_cursor.lock() = next;
     use futures::StreamExt;
-    futures::stream::iter(rooms).for_each_concurrent(4, |room| async move {
+    futures::stream::iter(rooms).for_each_concurrent(crate::gatekeeper::ROOM_PASS_CONCURRENCY, |room| async move {
         let _permit = state.background_room().await;
         if let Err(error) = refresh_room(state, &room).await {
             tracing::warn!(room, error = %error.message, "room metadata refresh retained for the next pass");

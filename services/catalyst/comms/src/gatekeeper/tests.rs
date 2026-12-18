@@ -91,6 +91,25 @@ fn lazy_pool() -> PgPool {
         .expect("a lazy pool never connects")
 }
 
+#[tokio::test]
+async fn inventory_leaves_two_background_permits_for_due_repairs() {
+    let state = lazy_state(Settings::for_tests());
+    let mut inventory = Vec::new();
+    for _ in 0..super::ROOM_PASS_CONCURRENCY {
+        inventory.push(state.background_rooms.try_acquire().unwrap());
+    }
+    assert_eq!(state.background_rooms.available_permits(), 2);
+    let repairs = state.background_rooms.try_acquire_many(2).unwrap();
+    assert!(state.background_rooms.try_acquire().is_err());
+    drop(inventory);
+    assert_eq!(
+        state.background_rooms.available_permits(),
+        super::ROOM_PASS_CONCURRENCY
+    );
+    drop(repairs);
+    assert_eq!(state.background_rooms.available_permits(), 6);
+}
+
 fn lazy_state(settings: Settings) -> SharedState {
     state_with(lazy_pool(), settings)
 }
