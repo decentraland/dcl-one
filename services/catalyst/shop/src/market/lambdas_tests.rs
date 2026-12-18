@@ -337,7 +337,7 @@ async fn get(state: &SharedState, uri: &str) -> (StatusCode, Value) {
     get_via(router(state.clone()), uri).await
 }
 
-async fn deploy(
+pub(super) async fn deploy(
     pool: &PgPool,
     entity_id: &str,
     entity_type: &str,

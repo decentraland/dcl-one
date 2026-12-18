@@ -21,6 +21,8 @@
 //! claim, its settlement and an outcome for one request are ordered by that
 //! lock, and see each other's writes.
 
+pub mod recovery;
+
 use alloy_primitives::keccak256;
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -696,7 +698,14 @@ pub async fn begin_settlement(
     request_id: &str,
     token: &str,
 ) -> sqlx::Result<Settlement> {
-    let mut tx = begin(pool).await?;
+    settlement_in(begin(pool).await?, request_id, token).await
+}
+
+async fn settlement_in(
+    mut tx: Transaction<'static, Postgres>,
+    request_id: &str,
+    token: &str,
+) -> sqlx::Result<Settlement> {
     let mut locked = lock(&mut tx, request_id).await?;
     if let Some(locked) = locked.as_mut() {
         expire_if_stale(&mut tx, request_id, locked).await?;
@@ -710,6 +719,16 @@ pub async fn begin_settlement(
 }
 
 impl Settlement {
+    /// Check under the same request lock used to settle the quota and claim.
+    pub fn owns_unsettled(&self) -> bool {
+        self.locked
+            .as_ref()
+            .and_then(|row| row.claim.as_ref())
+            .is_some_and(|claim| {
+                claim.token == self.token && matches!(claim.state.as_str(), "in_flight" | "unknown")
+            })
+    }
+
     /// The settlement's transaction, for what must commit with it.
     pub fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
@@ -739,6 +758,10 @@ impl Settlement {
                 .bind(hash)
                 .execute(&mut *self.tx)
                 .await?;
+                sqlx::query("DELETE FROM explore_api.auth_relay_recovery WHERE request_id = $1")
+                    .bind(request_id)
+                    .execute(&mut *self.tx)
+                    .await?;
                 store_node_outcome(&mut self.tx, request_id, locked, Some(hash)).await?;
             }
             Settled::Unknown if state == "in_flight" => {
@@ -892,7 +915,7 @@ impl RelayExpiry {
             }
         }
         if !more {
-            // Other auth categories may resume in 10 ms. They must not
+            // Other auth categories may resume in 10–250 ms. They must not
             // repeatedly retry the same failed relay page at that speed.
             let retry_at = self
                 .failed

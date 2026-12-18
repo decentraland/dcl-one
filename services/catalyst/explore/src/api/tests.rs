@@ -3061,6 +3061,160 @@ fn estate_order(settings: &crate::land_authz::Settings, mana: u64) -> map::build
     }
 }
 
+#[tokio::test]
+async fn map_grid_observers_follow_a_failed_build_before_recovery() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (jobs, ctx) = job_ctx().await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    let mut readers = Vec::new();
+    for _ in 0..2 {
+        let pool = db.second_pool().await;
+        let follower = node_with_db(Settings::for_tests(Sources::defaults()), pool.clone()).await;
+        let observer = Jobs::new().with_fleet_jobs(false).with_wake_pool(pool);
+        follower
+            .state
+            .spawn_projection_reload(&observer, Duration::from_secs(600));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !observer
+                .report()
+                .iter()
+                .any(|r| r.progress.as_deref() == Some("listening"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        readers.push((observer, follower));
+    }
+    assert!(map::run_pass(&builder.state, &ctx).await.is_err());
+    for (observer, follower) in readers {
+        let app = router(follower.state.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, body) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
+                if body["source"] == "land-authz-index" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        observer.shutdown(Duration::from_secs(2)).await;
+        follower.state.pool.close().await;
+    }
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_grid_observer_retries_bad_bytes_and_follows_an_unchanged_revision() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let follower = node_with_db(
+        Settings::for_tests(Sources::defaults()),
+        db.second_pool().await,
+    )
+    .await;
+    let (jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    publish_land(&db.pool, &settings).await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    builder.state.attach_land_authz(land_authz_on(&db.pool));
+    builder
+        .state
+        .attach_land_market(Arc::new(FixedLandMarket(Mutex::new(
+            Ok(Default::default()),
+        ))));
+    map::run_pass(&builder.state, &ctx).await.unwrap();
+    let bytes: Vec<u8> = sqlx::query_scalar("SELECT body_gzip FROM explore_api.map_grid")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip='bad'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let observer = Jobs::new().with_fleet_jobs(false);
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_millis(100));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .cache_reports()
+            .iter()
+            .any(|r| r.name == "explorer-map-grid-reload" && r.last_error.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!follower.state.map.is_ready());
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip=$1")
+        .bind(bytes)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !follower.state.map.is_ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    observer.shutdown(Duration::from_secs(2)).await;
+    let observer = Jobs::new()
+        .with_fleet_jobs(false)
+        .with_wake_pool(follower.state.pool.clone());
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_secs(600));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .report()
+            .iter()
+            .any(|r| r.progress.as_deref() == Some("listening"))
+            || observer.cache_reports().iter().any(|r| r.passes == 0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stored = map::stored_revision(&db.pool).await.unwrap().unwrap();
+    let current = map::Current {
+        stamp: stored.stamp,
+        etag: stored.etag,
+    };
+    let checked = chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1);
+    assert!(
+        map::confirm_current(&builder.state, &ctx, &current, checked)
+            .await
+            .unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while follower.state.map.checked_at() != checked.and_utc().timestamp_millis() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        follower.state.map.last_updated_at(),
+        builder.state.map.last_updated_at()
+    );
+    observer.shutdown(Duration::from_secs(2)).await;
+    jobs.shutdown(Duration::from_secs(2)).await;
+    follower.state.pool.close().await;
+    db.teardown().await;
+}
+
 async fn stored_grid(pool: &PgPool) -> Option<(i64, i32, chrono::NaiveDateTime)> {
     sqlx::query_as(
         "SELECT last_updated_at, tile_count, fetched_at FROM explore_api.map_grid WHERE id = 1",
@@ -5756,7 +5910,6 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "job-wakes",
             "explorer-lists-mirror",
             "explorer-map-grid",
-            "explorer-map-grid-reload",
             "explorer-satellite-mirror",
             "explorer-world-manifest",
             "explorer-world-manifest-mirror",
