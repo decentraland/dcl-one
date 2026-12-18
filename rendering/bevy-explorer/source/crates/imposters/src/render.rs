@@ -95,7 +95,9 @@ impl LitImposters {
         {
             return Some(handle);
         }
-        let handle = lit.add(ImposterLight::material(imposters.get(imposter)?.clone()));
+        let mut material = ImposterLight::material(imposters.get(imposter)?.clone());
+        material.extension.far_focus = 1;
+        let handle = lit.add(material);
         self.0.insert(imposter.id(), handle.id());
         Some(handle)
     }

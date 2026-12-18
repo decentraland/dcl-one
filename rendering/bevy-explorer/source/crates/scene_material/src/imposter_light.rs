@@ -20,6 +20,10 @@ pub struct ImposterLight {
     /// alpha is 0.
     #[uniform(100)]
     pub tint: Vec4,
+    /// 1 for the most blur depth of field allows, however near the imposter is, which hides how
+    /// coarse a scene's bake is; 0 to focus at the baked surface's depth.
+    #[uniform(100)]
+    pub far_focus: u32,
 }
 
 impl ImposterLight {

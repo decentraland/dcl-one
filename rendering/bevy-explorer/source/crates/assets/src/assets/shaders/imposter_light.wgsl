@@ -2,8 +2,8 @@
 // the landscape impostors: boimp's surface, dithered over the imposter's visibility range as its
 // model dithers out over its own, lit at the baked surface as a live scene's surfaces are
 // (bound_material.wgsl: the softened sun shadows and the sky's ambient light), and focused by
-// depth of field at the baked surface's depth. The overrides are repeated here because an
-// override only takes effect from the shader being built.
+// depth of field at the baked surface's depth or, for a scene's, as far away as it allows. The
+// overrides are repeated here because an override only takes effect from the shader being built.
 #import bevy_pbr::{
     forward_io::FragmentOutput,
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
@@ -46,8 +46,14 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
 }
 #endif
 
-// the colour /debug_imposters draws the imposter in, keeping its alpha; none while its alpha is 0
-@group(2) @binding(100) var<uniform> tint: vec4<f32>;
+struct ImposterLight {
+    // the colour /debug_imposters draws the imposter in, keeping its alpha; none while its alpha
+    // is 0
+    tint: vec4<f32>,
+    // 1 for the most blur depth of field allows
+    far_focus: u32,
+}
+@group(2) @binding(100) var<uniform> extension: ImposterLight;
 
 @fragment
 fn fragment(in: ImposterVertexOut) -> FragmentOutput {
@@ -71,13 +77,14 @@ fn fragment(in: ImposterVertexOut) -> FragmentOutput {
         out.color = pbr_input.material.base_color;
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    if tint.a > 0.0 {
-        out.color = vec4<f32>(tint.rgb, out.color.a);
+    if extension.tint.a > 0.0 {
+        out.color = vec4<f32>(extension.tint.rgb, out.color.a);
     }
 #ifdef TRANSPARENT_FOCUS_OUTPUT
     // depth of field: the view depth of the baked surface, not of the box it is drawn on, by
     // coverage, as bevy's own fragment stage writes it
-    out.focus = vec4<f32>(-position_world_to_view(surface.world_position).z, 1.0, 0.0, out.color.a);
+    let depth = -position_world_to_view(surface.world_position).z;
+    out.focus = vec4<f32>(select(depth, 1.0e5, extension.far_focus == 1u), 1.0, 0.0, out.color.a);
 #endif
     return out;
 }
