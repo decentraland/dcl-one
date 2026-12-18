@@ -993,6 +993,7 @@ fn send_at_end_of_frame(app: &mut App) {
 fn drain_pulse_outbox(
     session: Option<ResMut<PulseSession>>,
     time: Res<Time>,
+    real: Res<Time<Real>>,
     mut outboxes: Query<&mut PulseOutbox>,
 ) {
     let Some(session) = session else {
@@ -1000,6 +1001,10 @@ fn drain_pulse_outbox(
     };
     let session = session.into_inner();
     let now = time.elapsed_secs_f64();
+    // The real clock, not the engine's: that one skips what a long frame takes past its cap, and
+    // the server would read the skip as a slower uplink.
+    let sample_ms = (session.server_features & super::FEATURE_SENDER_TIME != 0)
+        .then(|| (real.elapsed().as_millis() % (1 << 16)) as u32);
     // Only a player transmits, and keeps the caches a handshake is built from: a listener is never a
     // subject, and the server refuses every message it could send anyway. Its outboxes are still
     // drained — a transport that silently backs up is worse than one that visibly discards.
@@ -1017,6 +1022,7 @@ fn drain_pulse_outbox(
                 local_emote: &mut session.local_emote,
                 scene_content: &mut session.scene_content,
                 now,
+                sample_ms,
             };
             let frame = message.message.to_pulse(&mut ctx);
             // The files an input names for the first time are registered ahead of it, reliably.
@@ -2708,7 +2714,7 @@ async fn build_handshake_request(
     initial_state: Option<pulse::PlayerInitialState>,
 ) -> Result<pulse::HandshakeRequest, String> {
     Ok(pulse::HandshakeRequest {
-        protocol_features: super::FEATURE_SCENE_ANIMATION,
+        protocol_features: super::FEATURE_SCENE_ANIMATION | super::FEATURE_SENDER_TIME,
         auth_chain: build_auth_chain(wallet, server_id).await?,
         profile_version,
         initial_state,

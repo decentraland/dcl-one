@@ -226,6 +226,10 @@ impl Harness {
         world.insert_resource(realm(HOME));
         world.init_resource::<Wallet>();
         world.init_resource::<Time>();
+        // The real clock starts with the engine's: `advance_to` moves both to the same moment.
+        let mut real = Time::<Real>::new(Instant::now());
+        real.update_with_instant(real.startup());
+        world.insert_resource(real);
         world.init_resource::<crate::pulse::grant::PulseListenerGrants>();
         world.init_resource::<Events<PlayerTeleported>>();
         Self {
@@ -439,6 +443,9 @@ impl Harness {
         self.world
             .resource_mut::<Time>()
             .advance_to(Duration::from_secs_f64(now));
+        let mut real = self.world.resource_mut::<Time<Real>>();
+        let at = real.startup() + Duration::from_secs_f64(now);
+        real.update_with_instant(at);
     }
 
     /// One `pump_pulse`, with the engine's clock at `now`.
@@ -2707,4 +2714,36 @@ fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
             assert_eq!(kinds, [FrameKind::Input], "frame {frame}");
         }
     }
+}
+
+/// The handshake says the client sends when it sampled each state, beside the scene animation.
+#[test]
+fn the_handshake_offers_the_senders_time() {
+    let mut harness = Harness::idle();
+    let handshake = harness.signed_handshake(4.5);
+    assert_eq!(
+        handshake.protocol_features,
+        crate::pulse::FEATURE_SCENE_ANIMATION | crate::pulse::FEATURE_SENDER_TIME
+    );
+}
+
+/// An input says when its state was sampled, on the real clock modulo 2^16, only to a server that
+/// states it reads that: to any other the input is what it was.
+#[test]
+fn an_input_carries_its_sample_time_only_to_a_server_that_reads_it() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+    let sample = |sent: &[Sent]| match sent {
+        [(FrameKind::Input, pulse::client_message::Message::Input(input))] => input.sample_ms,
+        other => panic!("{other:?}"),
+    };
+
+    harness.broadcast(movement());
+    harness.drain_at(70.0);
+    assert_eq!(sample(&harness.sent()), None);
+
+    harness.session_mut().server_features = crate::pulse::FEATURE_SENDER_TIME;
+    harness.broadcast(movement());
+    harness.drain_at(70.25);
+    assert_eq!(sample(&harness.sent()), Some(70_250 - 65_536));
 }

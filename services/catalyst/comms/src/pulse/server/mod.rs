@@ -74,6 +74,12 @@ pub const FEATURE_DELTA_BATCH_SAMPLE_TICK: u32 = 1 << 4;
 /// full state, the `SceneAnimationChange` list of a delta, and `SceneContentKey`. A peer without
 /// it is sent none of the three.
 pub const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
+/// The peer sends when it sampled each state (`PlayerStateInput.sample_ms`) and reads the
+/// subjects' states at their own time: `server_tick` of a delta, a full state, a join and a
+/// teleport, and the sample age in a batch, is when the subject sampled the state, on this
+/// server's clock ([`crate::pulse::sender_clock`]). Off unless `PULSE_SENDER_TIME` turns it on:
+/// it is not in [`SERVER_FEATURES`].
+pub const FEATURE_SENDER_TIME: u32 = 1 << 6;
 pub const SERVER_FEATURES: u32 = FEATURE_DELTA_BATCH
     | FEATURE_DELTA_BATCH_BASELINE
     | FEATURE_DELTA_BATCH_DICTIONARY
@@ -165,12 +171,12 @@ fn scene_listener_max_parcels_from_env() -> usize {
         .unwrap_or(DEFAULT_SCENE_LISTENER_MAX_PARCELS)
 }
 
-fn handshake_response(success: bool, error: Option<String>) -> ServerMessage {
+fn handshake_response(features: u32, success: bool, error: Option<String>) -> ServerMessage {
     ServerMessage {
         message: Some(server_message::Message::Handshake(HandshakeResponse {
             success,
             error,
-            protocol_features: SERVER_FEATURES,
+            protocol_features: features,
             application_relay_nonce: Vec::new(),
         })),
     }
@@ -275,6 +281,10 @@ pub struct PulseServer {
     pre_auth: PreAuthAdmission,
 
     pub max_emote_duration_ms: u32,
+
+    /// The `protocol_features` this server offers: [`SERVER_FEATURES`], and
+    /// [`FEATURE_SENDER_TIME`] when `PULSE_SENDER_TIME` is on.
+    pub features: u32,
 
     pub corrupted_limiter: CorruptedPacketLimiter,
 
@@ -383,6 +393,7 @@ impl PulseServer {
                 DEFAULT_PRE_AUTH_BUDGET,
             ),
             max_emote_duration_ms: DEFAULT_MAX_EMOTE_DURATION_MS,
+            features: SERVER_FEATURES,
             corrupted_limiter: CorruptedPacketLimiter::new(
                 crate::pulse::hardening::DEFAULT_CORRUPT_MAX_PER_MINUTE,
                 crate::pulse::hardening::DEFAULT_CORRUPT_BURST,
@@ -470,7 +481,7 @@ impl PulseServer {
             && self.is_authenticated(peer)
             && self.peers[&peer].handshake_fingerprint == fingerprint
         {
-            return Action::Reply(handshake_response(true, None));
+            return Action::Reply(handshake_response(self.features, true, None));
         }
 
         if matches!(
@@ -562,6 +573,7 @@ impl PulseServer {
             }
             return Action::Reject {
                 reply: Some(handshake_response(
+                    self.features,
                     false,
                     Some("Invalid initial state".into()),
                 )),
@@ -574,7 +586,7 @@ impl PulseServer {
             session: admitted.session,
             duplicate_of: admitted.duplicate_of,
             initial_state: req.initial_state.map(Box::new),
-            features: grantable_features(req.protocol_features & SERVER_FEATURES),
+            features: grantable_features(req.protocol_features & self.features),
         }
     }
 
@@ -605,6 +617,7 @@ impl PulseServer {
             Ok(v) => v,
             Err(e) => {
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
+                    self.features,
                     false,
                     Some(e.message()),
                 ))));
@@ -621,7 +634,11 @@ impl PulseServer {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
             }
             return Admission::Deny(Box::new(Action::Reject {
-                reply: Some(handshake_response(false, Some("banned".into()))),
+                reply: Some(handshake_response(
+                    self.features,
+                    false,
+                    Some("banned".into()),
+                )),
                 reason: DisconnectReason::Banned,
             }));
         }
@@ -643,6 +660,7 @@ impl PulseServer {
             Ok(()) => {}
             Err(ReplayRejection::Forgotten) => {
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
+                    self.features,
                     false,
                     Some(
                         "timestamp is older than this server accepts; sign a new handshake".into(),
@@ -651,6 +669,7 @@ impl PulseServer {
             }
             Err(ReplayRejection::FutureDated) => {
                 return Admission::Deny(Box::new(Action::Reply(handshake_response(
+                    self.features,
                     false,
                     Some(
                         "timestamp is too far ahead of this server; synchronize the clock and sign a new handshake"
@@ -804,7 +823,7 @@ impl PulseServer {
             duplicate_of: admitted.duplicate_of,
             listener: Arc::new(listener),
             scope,
-            features: grantable_features(req.protocol_features & SERVER_FEATURES),
+            features: grantable_features(req.protocol_features & self.features),
         }
     }
 
@@ -1114,10 +1133,16 @@ impl PulseServer {
                 if !validate::player_state(&state, &self.encoder) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
                 }
+                // A repeat of the state still times the sender's clock; `sample_ms` is not part
+                // of the state, so it never makes one.
+                if self.features & FEATURE_SENDER_TIME != 0 {
+                    self.board.observe_sample(peer, now, input.sample_ms);
+                }
+                let sample_tick = self.board.sample_tick(peer, now);
                 self.board
                     .scene_content_mut(peer)
                     .note_input(state.scene_animation.as_ref(), || {
-                        ChangeMoment::of(now, &state)
+                        ChangeMoment::of(now, sample_tick, &state)
                     });
                 if self.board.try_read(peer).is_some_and(|current| {
                     current.matches_player_state(&state, self.board.scene_content(peer))
@@ -1343,7 +1368,7 @@ impl PulseServer {
                 if let Some(init) = initial_state {
                     self.request_avatar_placement(peer, now, Placement::Initial(init));
                 }
-                let ok = handshake_response(true, None);
+                let ok = handshake_response(self.features, true, None);
                 self.send(transports, peer, channel::RELIABLE, &ok).await?;
                 tracing::info!(peer, %wallet, "peer authenticated");
             }
@@ -1390,7 +1415,7 @@ impl PulseServer {
                 crate::pulse::metrics::scene_listener_connected_inc();
                 crate::pulse::metrics::scene_listener_parcels(parcel_count);
 
-                let ok = handshake_response(true, None);
+                let ok = handshake_response(self.features, true, None);
                 self.send(transports, peer, channel::RELIABLE, &ok).await?;
                 tracing::info!(peer, %wallet, parcel_count, realm_count, cell_count, "scene listener authenticated");
             }
@@ -1977,7 +2002,11 @@ impl PulseServer {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
             }
             return Action::Reject {
-                reply: Some(handshake_response(false, Some("banned".into()))),
+                reply: Some(handshake_response(
+                    self.features,
+                    false,
+                    Some("banned".into()),
+                )),
                 reason: DisconnectReason::Banned,
             };
         }

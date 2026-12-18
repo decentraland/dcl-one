@@ -288,11 +288,15 @@ pub const MAX_SCENE_ANIMATION_CHANGE_BYTES: usize = 900;
 /// Read from the subject's snapshot history, so an observer sent only every few ticks still
 /// receives each change. Every tier: the clip is visible at any distance, and it changes far less
 /// often than the pose.
+///
+/// `sender_time`: the ages are counted on the subject's own time ([`PeerSnapshot::sample_tick`]),
+/// as the delta's `server_tick` is for an observer with the sender-time bit.
 pub fn scene_animation_changes(
     board: &SnapshotBoard,
     subject_id: u32,
     from: &PeerSnapshot,
     to: &PeerSnapshot,
+    sender_time: bool,
 ) -> (Vec<SceneAnimationChange>, Vec<Arc<SceneContent>>) {
     if Arc::ptr_eq(&from.scene_animation, &to.scene_animation) {
         return Default::default();
@@ -320,7 +324,7 @@ pub fn scene_animation_changes(
         let left_out = cut
             .checked_sub(1)
             .map(|last| &*moments[last].scene_animation);
-        let (changes, content) = chain_animation_changes(from, left_out, listed, to);
+        let (changes, content) = chain_animation_changes(from, left_out, listed, to, sender_time);
         let bytes: usize = changes.iter().map(|change| change.encoded_len()).sum();
         if kept <= 1 || bytes <= MAX_SCENE_ANIMATION_CHANGE_BYTES {
             return (changes, content);
@@ -345,12 +349,13 @@ fn animation_content(state: &SceneAnimationState) -> impl Iterator<Item = &Arc<S
 ///
 /// `left_out` is the animation of the last change left out ahead of `moments`, if one was. A seek
 /// or sounds it brought would be late at the first listed change's time, so that change states
-/// their counts without them, as a full state does.
+/// their counts without them, as a full state does. `sender_time`: ages on the subject's own time.
 fn chain_animation_changes(
     from: &PeerSnapshot,
     left_out: Option<&SceneAnimationState>,
     moments: &[&PeerSnapshot],
     to: &PeerSnapshot,
+    sender_time: bool,
 ) -> (Vec<SceneAnimationChange>, Vec<Arc<SceneContent>>) {
     let mut held = &from.scene_animation;
     let mut changes = Vec::with_capacity(moments.len());
@@ -382,10 +387,13 @@ fn chain_animation_changes(
         let made = moment
             .animation_moment
             .or_else(|| (moment.seq != to.seq).then(|| ChangeMoment::of_snapshot(moment)));
+        let (to_tick, made_tick) = if sender_time {
+            (to.sample_tick, made.map(|made| made.sample_tick))
+        } else {
+            (to.server_tick, made.map(|made| made.server_tick))
+        };
         let mut change = SceneAnimationChange {
-            age_ms: to
-                .server_tick
-                .wrapping_sub(made.map_or(to.server_tick, |made| made.server_tick)),
+            age_ms: to_tick.wrapping_sub(made_tick.unwrap_or(to_tick)),
             animation: Some(animation),
             ..Default::default()
         };
@@ -495,11 +503,17 @@ fn create_player_state(snapshot: &PeerSnapshot, animation: bool) -> PlayerState 
     }
 }
 
-fn create_full_state(subject_id: u32, snapshot: &PeerSnapshot, animation: bool) -> PlayerStateFull {
+/// `server_tick`: the snapshot's, or its `sample_tick` for an observer with the sender-time bit.
+fn create_full_state(
+    subject_id: u32,
+    snapshot: &PeerSnapshot,
+    server_tick: u32,
+    animation: bool,
+) -> PlayerStateFull {
     PlayerStateFull {
         subject_id,
         sequence: snapshot.seq,
-        server_tick: snapshot.server_tick,
+        server_tick,
         state: Some(create_player_state(snapshot, animation)),
     }
 }
@@ -554,7 +568,7 @@ pub struct PeerSimulation {
     delta_batch_legacy: Vec<PlayerStateDeltaTier0>,
 
     tick_scan_cache: HashMap<(u32, u32), Arc<IntermediateScan>>,
-    tick_delta_cache: HashMap<(u32, u32, u8, bool), Arc<CachedDelta>>,
+    tick_delta_cache: HashMap<(u32, u32, u8, bool, bool), Arc<CachedDelta>>,
     /// The scene files each observer has been sent the key of.
     scene_content_told: HashMap<u32, ContentTold>,
     /// The time of the tick being simulated.
@@ -946,6 +960,7 @@ impl PeerSimulation {
                     state: Some(create_full_state(
                         subject_id,
                         latest,
+                        self.state_tick(latest),
                         self.sends_scene_animation(),
                     )),
                     realm: latest.realm.as_deref().unwrap_or_default().to_string(),
@@ -1197,6 +1212,21 @@ impl PeerSimulation {
         self.observer_features & crate::pulse::server::FEATURE_SCENE_ANIMATION != 0
     }
 
+    /// Whether the observer being simulated reads the subjects' states at their own time.
+    fn sends_sender_time(&self) -> bool {
+        self.observer_features & crate::pulse::server::FEATURE_SENDER_TIME != 0
+    }
+
+    /// The time a state goes out with to the observer being simulated: when the subject sampled
+    /// it for an observer with the sender-time bit, else when the server took it in.
+    fn state_tick(&self, snapshot: &PeerSnapshot) -> u32 {
+        if self.sends_sender_time() {
+            snapshot.sample_tick
+        } else {
+            snapshot.server_tick
+        }
+    }
+
     /// Send the observer the key of a scene file, unless it has been sent it or does not read
     /// the animation. A key past the subject's budget (`keys`) is not sent, nor counted as told:
     /// the observer holds the change that names it until the key goes out on a later sweep
@@ -1269,6 +1299,7 @@ impl PeerSimulation {
                 message: Some(server_message::Message::PlayerStateFull(create_full_state(
                     subject_id,
                     snapshot,
+                    self.state_tick(snapshot),
                     self.sends_scene_animation(),
                 ))),
             },
@@ -1291,7 +1322,7 @@ impl PeerSimulation {
                 message: Some(server_message::Message::Teleported(TeleportPerformed {
                     subject_id,
                     sequence: snapshot.seq,
-                    server_tick: snapshot.server_tick,
+                    server_tick: self.state_tick(snapshot),
                     state: Some(create_player_state(snapshot, self.sends_scene_animation())),
                     realm: snapshot.realm.as_deref().unwrap_or_default().to_string(),
                 })),
@@ -1369,13 +1400,23 @@ impl PeerSimulation {
             return;
         }
         let animation = self.sends_scene_animation();
+        let sender_time = self.sends_sender_time();
         let delta = self
             .tick_delta_cache
-            .entry((subject_id, baseline.seq, tier.value(), animation))
+            .entry((
+                subject_id,
+                baseline.seq,
+                tier.value(),
+                animation,
+                sender_time,
+            ))
             .or_insert_with(|| {
                 let mut delta = create_delta_message(subject_id, baseline, target, tier);
+                if sender_time {
+                    delta.server_tick = target.sample_tick;
+                }
                 let (changes, content) = if animation {
-                    scene_animation_changes(board, subject_id, baseline, target)
+                    scene_animation_changes(board, subject_id, baseline, target, sender_time)
                 } else {
                     Default::default()
                 };

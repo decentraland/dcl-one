@@ -26,6 +26,10 @@ message PlayerStateDeltaTier0 {
   // Without the "BaselineSeq" the client has no way to detect the package loss
   uint32 baseline_seq = 2;
   uint32 new_seq = 3;
+  // When the server took in the state `new_seq` names, milliseconds on its clock. To an observer
+  // that set the sender-time bit of `protocol_features` (1 << 6), when the subject sampled it
+  // (PlayerStateInput.sample_ms on the server's clock), as in PlayerStateFull, PlayerJoined and
+  // TeleportPerformed; emote events keep the server's time.
   uint32 server_tick = 4;
 
   // While the player doesn't cross the parcel, this field is omitted from diff
@@ -84,7 +88,8 @@ message PlayerStateDeltaTier0 {
 // One change of a subject's scene-driven animation, with when and where the subject made it.
 message SceneAnimationChange {
   // How long before the delta's `server_tick` the subject made the change, milliseconds: when the
-  // input that made it reached the server.
+  // input that made it reached the server, or, to an observer with the sender-time bit, when the
+  // subject sampled it.
   uint32 age_ms = 1;
 
   // What changed since the previous change of the list (since the baseline, for the first):

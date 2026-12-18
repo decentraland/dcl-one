@@ -8,6 +8,7 @@ use crate::protocol::pulse::decentraland::pulse::{
 use crate::pulse::interest::ParcelEncoder;
 use crate::pulse::messages::spec;
 use crate::pulse::realm_grids::RealmSpatialGrids;
+use crate::pulse::sender_clock::SenderClock;
 
 pub const NO_SEQ: u32 = u32::MAX;
 
@@ -79,6 +80,8 @@ pub struct SceneContentRegistry {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChangeMoment {
     pub server_tick: u32,
+    /// `server_tick` on the subject's own time ([`PeerSnapshot::sample_tick`]).
+    pub sample_tick: u32,
     pub parcel: i32,
     pub position_x: u32,
     pub position_y: u32,
@@ -94,6 +97,7 @@ impl ChangeMoment {
     pub fn of_snapshot(snapshot: &PeerSnapshot) -> Self {
         Self {
             server_tick: snapshot.server_tick,
+            sample_tick: snapshot.sample_tick,
             parcel: snapshot.parcel,
             position_x: snapshot.position_x,
             position_y: snapshot.position_y,
@@ -105,10 +109,11 @@ impl ChangeMoment {
         }
     }
 
-    /// An input that arrived at `server_tick`.
-    pub fn of(server_tick: u32, state: &PlayerState) -> Self {
+    /// An input that arrived at `server_tick`, sampled at `sample_tick`.
+    pub fn of(server_tick: u32, sample_tick: u32, state: &PlayerState) -> Self {
         Self {
             server_tick,
+            sample_tick,
             parcel: state.parcel_index,
             position_x: state.position_x,
             position_y: state.position_y,
@@ -321,6 +326,10 @@ impl SceneAnimationState {
 pub struct PeerSnapshot {
     pub seq: u32,
     pub server_tick: u32,
+    /// When the subject sampled this state, on the server's clock: the input's `sample_ms` as the
+    /// sender's [`SenderClock`] places it, else `server_tick`. Set by [`SnapshotBoard::publish`];
+    /// sent in place of `server_tick` to an observer with the sender-time bit.
+    pub sample_tick: u32,
 
     pub parcel: i32,
     pub position_x: u32,
@@ -404,6 +413,7 @@ struct PeerRing {
     last_seq: u32,
     active: bool,
     scene_content: SceneContentRegistry,
+    clock: SenderClock,
 }
 
 pub struct SnapshotBoard {
@@ -421,6 +431,7 @@ impl SnapshotBoard {
                 last_seq: NO_SEQ,
                 active: false,
                 scene_content: SceneContentRegistry::default(),
+                clock: SenderClock::default(),
             });
         }
         Self {
@@ -432,9 +443,11 @@ impl SnapshotBoard {
 
     /// Returns what was actually written: the caller's snapshot with `emote`, `realm` and
     /// `last_teleport_seq` resolved by carry-forward, so the realm grid is fed the resolved realm
-    /// rather than the `None` a movement publish carries.
+    /// rather than the `None` a movement publish carries, and with its `sample_tick` placed on the
+    /// subject's clock. A teleport starts the clock afresh.
     pub fn publish(&mut self, id: u32, snapshot: PeerSnapshot) -> PeerSnapshot {
         let index = id as usize;
+        let sample_tick = self.sample_tick(id, snapshot.server_tick);
         let emote = snapshot
             .emote
             .clone()
@@ -450,11 +463,15 @@ impl SnapshotBoard {
             emote,
             realm,
             last_teleport_seq,
+            sample_tick,
             ..snapshot
         };
 
         let slot = (to_write.seq as usize) % self.ring_capacity;
         let p = &mut self.peers[index];
+        if to_write.is_teleport {
+            p.clock.reset();
+        }
         p.last_seq = to_write.seq;
         p.ring[slot] = to_write.clone();
         to_write
@@ -494,6 +511,21 @@ impl SnapshotBoard {
         self.peers[id as usize].last_seq
     }
 
+    /// Take in the subject's input that arrived at `arrival`, sampled at the sender's
+    /// `sample_ms`, for the states it publishes from now on.
+    pub fn observe_sample(&mut self, id: u32, arrival: u32, sample_ms: Option<u32>) {
+        self.peers[id as usize].clock.observe(arrival, sample_ms);
+    }
+
+    /// Where a state of the subject taken in at `server_tick` lies on the subject's own time,
+    /// after its latest state.
+    pub fn sample_tick(&self, id: u32, server_tick: u32) -> u32 {
+        let p = &self.peers[id as usize];
+        let previous = (p.last_seq != NO_SEQ)
+            .then(|| p.ring[(p.last_seq as usize) % self.ring_capacity].sample_tick);
+        p.clock.place(server_tick, previous)
+    }
+
     pub fn try_read(&self, id: u32) -> Option<&PeerSnapshot> {
         let p = &self.peers[id as usize];
         if !p.active || p.last_seq == NO_SEQ {
@@ -528,6 +560,7 @@ impl SnapshotBoard {
         let p = &mut self.peers[id as usize];
         p.active = false;
         p.last_seq = NO_SEQ;
+        p.clock.reset();
         for slot in p.ring.iter_mut() {
             *slot = PeerSnapshot::default();
         }
@@ -642,6 +675,8 @@ impl PeerSnapshotPublisher<'_> {
         let snapshot = PeerSnapshot {
             seq,
             server_tick: now,
+            // placed by `publish`
+            sample_tick: now,
             parcel: state.parcel_index,
             position_x: state.position_x,
             position_y: state.position_y,
@@ -712,6 +747,8 @@ impl PeerSnapshotPublisher<'_> {
         let snapshot = PeerSnapshot {
             seq,
             server_tick: now,
+            // placed by `publish`
+            sample_tick: now,
             parcel: parcel_index,
             position_x,
             position_y,

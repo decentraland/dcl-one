@@ -99,6 +99,10 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
         "try a targeted delta on resync when the requested baseline is retained; otherwise send full state, with 1/true/yes/on or 0/false/no/off, case-insensitive (default false)",
     ),
     (
+        "PULSE_SENDER_TIME",
+        "offer the sender-time protocol feature (1 << 6): peers that negotiate it send when they sampled each state and read the subjects' states at that time, mapped onto this server's clock, with 1/true/yes/on or 0/false/no/off, case-insensitive (default false)",
+    ),
+    (
         "PULSE_METRICS_BIND",
         "prometheus /metrics bind address (default 127.0.0.1:5005)",
     ),
@@ -385,6 +389,10 @@ pub async fn run_from_env_with_generation_until(
         )?));
     }
     server.max_admitted_connections = options.max_peers;
+    if options.sender_time {
+        server.features |= super::server::FEATURE_SENDER_TIME;
+        tracing::info!("sender-time protocol feature offered");
+    }
     let tick_ms = u64::from(server.simulation.base_tick_ms);
     server.ban_snapshots = Some(ban_poller.spawn());
     let replay_state = replay_state_from(
@@ -565,6 +573,7 @@ struct StartupOptions {
     snapshot_history_capacity: usize,
     simulation_steps_ms: [u32; 3],
     resync_with_delta: bool,
+    sender_time: bool,
 }
 
 impl StartupOptions {
@@ -589,11 +598,13 @@ impl StartupOptions {
         );
 
         let resync_key = "PULSE_RESYNC_WITH_DELTA";
+        let sender_time_key = "PULSE_SENDER_TIME";
         Ok(Self {
             max_peers,
             snapshot_history_capacity,
             simulation_steps_ms: simulation_steps_from(read("PULSE_SIMULATION_STEPS_MS")?)?,
             resync_with_delta: parse_bool(resync_key, read(resync_key)?)?,
+            sender_time: parse_bool(sender_time_key, read(sender_time_key)?)?,
         })
     }
 }
@@ -1367,6 +1378,7 @@ mod tests {
                 DEFAULT_RING_CAPACITY.to_string(),
             ),
             ("PULSE_RESYNC_WITH_DELTA", false.to_string()),
+            ("PULSE_SENDER_TIME", false.to_string()),
             ("PULSE_WT_BIND", DEFAULT_WT_BIND.to_string()),
             (
                 "PULSE_CLUSTERS_ENABLED",
@@ -1613,12 +1625,14 @@ mod tests {
         assert_eq!(defaults.snapshot_history_capacity, DEFAULT_RING_CAPACITY);
         assert_eq!(defaults.simulation_steps_ms, DEFAULT_SIMULATION_STEPS);
         assert!(!defaults.resync_with_delta);
+        assert!(!defaults.sender_time);
 
         let settings = lookup(&[
             ("PULSE_MAX_PEERS", " 128 "),
             ("PULSE_SNAPSHOT_HISTORY_CAPACITY", "50"),
             ("PULSE_SIMULATION_STEPS_MS", " 25, 75, 150 "),
             ("PULSE_RESYNC_WITH_DELTA", "YeS"),
+            ("PULSE_SENDER_TIME", " on "),
         ]);
         let overrides =
             StartupOptions::from_lookup(&|key| settings(key).ok_or(VarError::NotPresent)).unwrap();
@@ -1626,6 +1640,7 @@ mod tests {
         assert_eq!(overrides.snapshot_history_capacity, 50);
         assert_eq!(overrides.simulation_steps_ms, [25, 75, 150]);
         assert!(overrides.resync_with_delta);
+        assert!(overrides.sender_time);
     }
 
     #[test]
@@ -1643,6 +1658,7 @@ mod tests {
             ("PULSE_SIMULATION_STEPS_MS", "50,200,100"),
             ("PULSE_SIMULATION_STEPS_MS", "50,100,fast"),
             ("PULSE_RESYNC_WITH_DELTA", "sometimes"),
+            ("PULSE_SENDER_TIME", "sometimes"),
         ] {
             let options = StartupOptions::from_lookup(&|candidate| {
                 (candidate == key)

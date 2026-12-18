@@ -1522,7 +1522,11 @@ async fn a_held_grant_cannot_take_over_after_a_wallet_ban() {
         srv.recheck_held(1, ready[0].action.clone()),
         Action::Reject {
             reason: DisconnectReason::Banned,
-            reply: Some(handshake_response(false, Some("banned".into()))),
+            reply: Some(handshake_response(
+                SERVER_FEATURES,
+                false,
+                Some("banned".into())
+            )),
         }
     );
     assert_eq!(
