@@ -86,39 +86,52 @@ fn bump(counter: &AtomicU64) {
 
 /// A bounded map of recent keys.
 struct Memo<K> {
-    map: Mutex<HashMap<K, Instant>>,
+    entries: Mutex<MemoEntries<K>>,
     ttl: Duration,
+}
+
+struct MemoEntries<K> {
+    map: HashMap<K, Instant>,
+    order: VecDeque<(K, Instant)>,
 }
 
 impl<K: Eq + Hash + Clone> Memo<K> {
     fn new(ttl: Duration) -> Self {
         Self {
-            map: Mutex::new(HashMap::new()),
+            entries: Mutex::new(MemoEntries {
+                map: HashMap::new(),
+                order: VecDeque::new(),
+            }),
             ttl,
         }
     }
 
     fn hit(&self, key: &K) -> bool {
-        self.map
+        self.entries
             .lock()
+            .map
             .get(key)
             .is_some_and(|at| at.elapsed() < self.ttl)
     }
 
     /// Records `key`; `false` when it was already there and current.
     fn record(&self, key: K) -> bool {
-        let mut map = self.map.lock();
+        let mut entries = self.entries.lock();
+        let MemoEntries { map, order } = &mut *entries;
         if map.get(&key).is_some_and(|at| at.elapsed() < self.ttl) {
             return false;
         }
-        if map.len() >= MEMO_MAX {
-            let ttl = self.ttl;
-            map.retain(|_, at| at.elapsed() < ttl);
-            if map.len() >= MEMO_MAX {
-                map.clear();
-            }
+        // Bound eviction work under the queue lock. An older record of
+        // a refreshed key must never evict its newer timestamp.
+        if order.len() >= MEMO_MAX
+            && let Some((old, at)) = order.pop_front()
+            && map.get(&old) == Some(&at)
+        {
+            map.remove(&old);
         }
-        map.insert(key, Instant::now());
+        let now = Instant::now();
+        order.push_back((key.clone(), now));
+        map.insert(key, now);
         true
     }
 }
@@ -188,7 +201,9 @@ impl Drop for WarmDrain {
             queue.pending.clear();
             queue.running = false;
             // Includes IDs already removed from the queue by in-flight fills.
-            producer.warmed.map.lock().clear();
+            let mut entries = producer.warmed.entries.lock();
+            entries.map.clear();
+            entries.order.clear();
         }
     }
 }

@@ -604,6 +604,10 @@ mod tests {
     fn the_final_flush_ends_within_the_shutdown_budget() {
         let (received, took, text) = final_flush(Duration::from_secs(60), Duration::from_secs(60));
         assert!(received.is_empty());
+        assert!(
+            text.contains(r#"telemetry_logs_dropped_total{reason="shutdown_timeout"} 1"#),
+            "{text}"
+        );
         assert!(took < Duration::from_secs(2), "{took:?}");
         assert!(
             text.contains(r#"telemetry_logs_dropped_total{reason="export_failed"} 1"#),
@@ -611,8 +615,27 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_blocked_log_export_does_not_block_metrics_or_outlive_stop() {
+    #[test]
+    fn a_blocked_log_export_does_not_block_metrics_or_outlive_stop() {
+        let recorder = crate::metrics::test_recorder();
+        let handle = recorder.handle();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        dcl_metrics::with_local_recorder(&recorder, || runtime.block_on(blocked_export()));
+        let text = handle.render();
+        assert!(
+            text.contains(r#"telemetry_logs_dropped_total{reason="shutdown_timeout"} 1"#),
+            "{text}"
+        );
+        assert!(
+            !text.contains(r#"telemetry_logs_dropped_total{reason="export_failed"} 1"#),
+            "{text}"
+        );
+    }
+
+    async fn blocked_export() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let app = axum::Router::new().route(
             "/v1/{signal}",

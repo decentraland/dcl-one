@@ -1500,6 +1500,47 @@ async fn an_empty_or_duplicate_warm_list_owns_no_idle_state() {
 }
 
 #[tokio::test]
+async fn a_full_warm_drain_accepts_late_hints_and_refills_every_slot() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let scratch = Scratch::default();
+    let (release, held) = tokio::sync::watch::channel(false);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let addr = spawn_origin(get(move || {
+        let (seen, mut held) = (seen.clone(), held.clone());
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = held.wait_for(|released| *released).await;
+            (StatusCode::OK, Bytes::from_static(PNG))
+        }
+    }))
+    .await;
+    let (_app, state) = app_state(
+        pool,
+        scratch.storage("warm-refill").await,
+        origin_settings(&scratch, addr, 20),
+    );
+    state.warm((0..4).map(|_| fake_cid()));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while calls.load(Ordering::SeqCst) < 4 {
+            tokio::task::yield_now().await;
+        }
+        state.warm((0..7).map(|_| fake_cid()));
+        assert_eq!(state.producer.warm_status(), (true, 7));
+        release.send(true).unwrap();
+        while state.producer.warm_status().0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 11);
+    assert_eq!(state.producer.warm_status(), (false, 0));
+}
+
+#[tokio::test]
 async fn shutdown_discards_the_bounded_warm_queue_but_preserves_an_attached_reader() {
     let Some(pool) = crate::db::scratch::pool(8).await else {
         return;
