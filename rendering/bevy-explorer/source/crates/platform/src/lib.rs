@@ -152,3 +152,64 @@ pub struct DmHistoryReaction {
 
 pub mod http;
 pub use http::{fetch, within, FetchError, FetchedResponse, TracedJsonResponse};
+
+/// Whether `rel_path` names a file inside a scene's project folder, and why not when it doesn't.
+/// A scene file's path is relative to the project root and `/`-separated (the web save splits on
+/// `/` alone), so a `..` segment, a leading `/`, a `\` (Windows' other separator, which could carry
+/// either) and a `:` (a drive prefix such as `C:`, or a Windows file stream) are refused, on every
+/// platform alike.
+pub fn check_scene_path(rel_path: &str) -> Result<(), &'static str> {
+    if rel_path.is_empty() {
+        Err("the path is empty")
+    } else if rel_path.contains('\\') {
+        Err("a `\\` is a separator on Windows; scene paths use `/` alone")
+    } else if rel_path.contains(':') {
+        Err("a `:` names a drive or a Windows file stream")
+    } else if rel_path.starts_with('/') {
+        Err("an absolute path is outside the scene folder")
+    } else if rel_path.split('/').any(|segment| segment == "..") {
+        Err("a `..` segment climbs out of the scene folder")
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_scene_path;
+
+    #[test]
+    fn a_path_inside_the_scene_folder_passes() {
+        for path in [
+            "assets/imported/2f9c/model.glb",
+            "assets/scene/main.composite",
+            "thumbnail.png",
+            "assets/imported/a b/file.with.dots..png",
+        ] {
+            assert_eq!(check_scene_path(path), Ok(()), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_scene_folder_is_refused_with_why() {
+        let climbs = "a `..` segment climbs out of the scene folder";
+        let absolute = "an absolute path is outside the scene folder";
+        let backslash = "a `\\` is a separator on Windows; scene paths use `/` alone";
+        let colon = "a `:` names a drive or a Windows file stream";
+        for (path, why) in [
+            ("../escape.glb", climbs),
+            ("assets/imported/../../../escape.glb", climbs),
+            ("assets/..", climbs),
+            ("/etc/escape.glb", absolute),
+            ("//server/share/escape.glb", absolute),
+            ("C:/Windows/escape.glb", colon),
+            ("C:escape.glb", colon),
+            ("assets/model.glb:stream", colon),
+            ("assets\\..\\..\\escape.glb", backslash),
+            ("\\\\server\\share\\escape.glb", backslash),
+            ("", "the path is empty"),
+        ] {
+            assert_eq!(check_scene_path(path), Err(why), "{path}");
+        }
+    }
+}
