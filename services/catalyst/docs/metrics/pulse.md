@@ -50,8 +50,8 @@ estimate of the connections the server did not choose to end; it is exact for no
 admission records `player_attempt` or `listener_attempt`. Most attempts then end in one of the
 outcomes below, but not all. A banned wallet, a replay-table duplicate (`handshake_replay_rejected`),
 an invalid initial state, a scene listener over its IP limit, a ban found when a held admission is
-released, a held admission replaced by the overflow refusal, and a handshake sent to a peer that is
-already authenticated or not awaiting authentication record no outcome. They appear only in
+released, and a handshake sent to a peer that is already authenticated or not awaiting
+authentication record no outcome. They appear only in
 `pulse_disconnects_total` or `pulse_messages_ignored_total`. So `attempt - accepted - sum of
 outcomes` is not zero. A repeated identical handshake from an admitted peer is answered again and is
 not a new acceptance.
@@ -78,8 +78,10 @@ WebTransport input (a stream frame over the message cap but within twice it, or 
 for its header) and ENet packets over 4096 bytes, whether or not they ended the connection. All of
 these are charged to the corruption budget except an ENet packet over 8192 bytes, which ends the
 connection at once. A WebTransport stream frame over twice the message cap ends the connection
-without being counted here. A WebTransport message over 4096 bytes that carries a gameplay field
-is counted and ends the connection at once.
+without being counted here. With `PULSE_WT_MAX_MESSAGE_BYTES` at its 4096 default, a frame that
+carries an application relay field (join, leave or send; fields 12 to 14) over 4096 bytes is an
+over-cap frame like any other. Only when the cap is raised above 4096 does such a message reach
+the server; it is then counted and ends the connection at once.
 
 `pulse_webtransport_drops_total{kind}` counts what the WebTransport host dropped: `datagram_stale`,
 `datagram_oversize`, `message_oversize`, and `refused_full`, a session refused because the host was
@@ -112,11 +114,14 @@ failed on the wire, or a reliable frame was queued behind a failed write and dro
 (the ENet socket had no room for a datagram; ENet may still retry and deliver the packet),
 `unknown_peer` (the WebTransport host had no session for the peer), `host_stopped` (the
 WebTransport thread had stopped) or `application` (an application relay delivery
-could not be queued; counted once there, not again under another kind). A player message to a peer
-that is not connected is not a send and is not counted: for ENet, a peer that is not connected; for
-WebTransport, a peer whose session is already gone, as when it is leaving. Only a session that
-exists and refuses the packet is `rejected`. An application relay delivery to a peer that is not
-connected is counted, as `application`.
+could not be queued; counted once there, not again under another kind).
+
+A WebTransport peer that is leaving can add to two kinds. Frames still queued when its session
+closes, and a datagram sent to a session that is closing, are `rejected`. A send that finds no
+session for the peer, because the host has already released it, is `unknown_peer`. ENet counts
+nothing for a player message to a peer that is not connected. A relay delivery to a peer that is
+not connected is counted as `application` on ENet. On WebTransport it is `application` when the
+peer is already unknown at queue time and `unknown_peer` when the thread finds no session.
 
 `pulse_outgoing_drain_cycle_seconds{loop}` is a histogram of the time to drain outgoing messages,
 for non-empty passes only: `server` is one flush of the server's outbox to the transports, and
