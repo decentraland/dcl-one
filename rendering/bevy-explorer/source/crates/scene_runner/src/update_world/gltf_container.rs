@@ -2025,6 +2025,20 @@ pub fn mesh_to_parry_shape(mesh_data: &Mesh) -> Option<SharedShape> {
     )
 }
 
+/// The convex hull of the mesh's vertices; None for a mesh too flat or too sparse to have one.
+pub fn mesh_to_convex_hull(mesh_data: &Mesh) -> Option<SharedShape> {
+    let VertexAttributeValues::Float32x3(positions) =
+        mesh_data.attribute(Mesh::ATTRIBUTE_POSITION)?
+    else {
+        return None;
+    };
+    let points: Vec<_> = positions
+        .iter()
+        .map(|pos| Point::from([pos[0] as f64, pos[1] as f64, pos[2] as f64]))
+        .collect();
+    SharedShape::convex_hull(&points)
+}
+
 #[derive(Component, Debug)]
 pub struct GltfNodeModifiers(PbGltfNodeModifiers);
 
