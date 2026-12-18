@@ -11,7 +11,7 @@ import {
 } from '/shared/flags';
 import type { DeployOptions } from '/shared/types/deploy';
 import { isProjectError, ProjectError, type Project } from '/shared/types/projects';
-import { type PreviewOptions } from '/shared/types/settings';
+import type { PreviewOptions, PreviewStartOptions } from '/shared/types/settings';
 import { isWorkspaceError } from '/shared/types/workspace';
 
 import { editor } from '#preload';
@@ -34,7 +34,7 @@ export const install = createAsyncThunk('editor/install', editor.install);
 export const startInspector = createAsyncThunk('editor/startInspector', editor.startInspector);
 export const runScene = createAsyncThunk(
   'editor/runScene',
-  async ({ path, mobile, ...opts }: PreviewOptions & { path: string; mobile?: boolean }) => {
+  async ({ path, mobile, ...opts }: PreviewStartOptions & { path: string; mobile?: boolean }) => {
     await editor.runScene({ path, opts, mobile });
   },
 );
