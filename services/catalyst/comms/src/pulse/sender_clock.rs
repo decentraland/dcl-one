@@ -16,11 +16,14 @@ pub const SAMPLE_WINDOW_MS: u32 = 250;
 
 /// An input this much slower than the fastest is taken as a new clock (a sender that restarted
 /// its clock, a new route) rather than as jitter: it becomes the fastest.
-pub const RESET_EXCESS_MS: i16 = 2_000;
+pub const RESET_EXCESS_MS: u32 = 2_000;
 
 /// How fast the fastest transit is allowed to grow, so that clock drift and a slower route are
 /// followed: 1 ms for every [`CREEP_PERIOD_MS`] of server time.
 pub const CREEP_PERIOD_MS: u32 = 1_000;
+
+/// `sample_ms` and every difference taken with it are read modulo 2^16.
+const RING: u32 = 0xFFFF;
 
 /// One sender's clock as the server reads it. A slot's clock starts afresh with each connection
 /// and after each teleport.
@@ -28,7 +31,7 @@ pub const CREEP_PERIOD_MS: u32 = 1_000;
 pub struct SenderClock {
     /// `arrival - sample_ms` of the fastest input, modulo 2^16, with the creep since; `None`
     /// until the first input that carries a time.
-    offset: Option<u16>,
+    offset: Option<u32>,
     /// When the previous timed input arrived, for the creep.
     last_arrival: u32,
     /// Server milliseconds not yet turned into creep.
@@ -46,22 +49,22 @@ impl SenderClock {
             return;
         };
         // Both clocks are read modulo 2^16: the difference is unambiguous while jitter and drift
-        // stay under 32 s.
-        let transit = (arrival as u16).wrapping_sub(sample_ms as u16);
+        // stay under 32 s. An input faster than the fastest has an excess past half the ring.
+        let transit = arrival.wrapping_sub(sample_ms) & RING;
         let crept = self.offset.map(|offset| {
             self.creep_carry_ms = self
                 .creep_carry_ms
                 .saturating_add(arrival.wrapping_sub(self.last_arrival));
             let creep = self.creep_carry_ms / CREEP_PERIOD_MS;
             self.creep_carry_ms %= CREEP_PERIOD_MS;
-            offset.wrapping_add(creep.min(u32::from(u16::MAX >> 1)) as u16)
+            offset.wrapping_add(creep.min(RING >> 1)) & RING
         });
         self.last_arrival = arrival;
-        let excess = crept.map(|crept| transit.wrapping_sub(crept) as i16);
+        let excess = crept.map(|crept| transit.wrapping_sub(crept) & RING);
         match (crept, excess) {
-            (Some(crept), Some(excess)) if (0..=RESET_EXCESS_MS).contains(&excess) => {
+            (Some(crept), Some(excess)) if excess <= RESET_EXCESS_MS => {
                 self.offset = Some(crept);
-                self.excess_ms = (excess as u32).min(SAMPLE_WINDOW_MS);
+                self.excess_ms = excess.min(SAMPLE_WINDOW_MS);
             }
             _ => {
                 self.offset = Some(transit);
@@ -78,9 +81,9 @@ impl SenderClock {
     pub fn place(&self, server_tick: u32, previous: Option<u32>) -> u32 {
         let placed = server_tick.wrapping_sub(self.excess_ms);
         match previous {
-            Some(previous) if (placed.wrapping_sub(previous) as i32) <= 0 => {
+            Some(previous) if placed.wrapping_sub(previous).cast_signed() <= 0 => {
                 let next = previous.wrapping_add(1);
-                if (server_tick.wrapping_sub(next) as i32) >= 0 {
+                if server_tick.wrapping_sub(next).cast_signed() >= 0 {
                     next
                 } else {
                     previous

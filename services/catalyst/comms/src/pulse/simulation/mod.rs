@@ -1598,7 +1598,7 @@ fn age_on_subject_clock(to: &PeerSnapshot, made: Option<&ChangeMoment>) -> u32 {
     let age = to
         .sample_tick
         .wrapping_sub(made.map_or(to.sample_tick, |made| made.sample_tick));
-    if (age as i32) < 0 { 0 } else { age }
+    if age.cast_signed() < 0 { 0 } else { age }
 }
 
 /// When an emote started, on the subject's own time: the server's start moved by as much as the
@@ -1606,7 +1606,7 @@ fn age_on_subject_clock(to: &PeerSnapshot, made: Option<&ChangeMoment>) -> u32 {
 /// plays still reads how far into it the subject is. The emote's timer stays on arrival time.
 fn emote_start_on_subject_clock(snapshot: &PeerSnapshot, emote: &EmoteState) -> u32 {
     let placed_before = snapshot.server_tick.wrapping_sub(snapshot.sample_tick);
-    let placed_before = if (placed_before as i32) > 0 {
+    let placed_before = if placed_before.cast_signed() > 0 {
         placed_before
     } else {
         0
