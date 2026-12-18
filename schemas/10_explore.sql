@@ -416,7 +416,7 @@ CREATE TABLE explore.place_interaction_counts (
 );
 
 -- Kept for legacy readers and writers during rollout. New readers use
--- explore.local_visits against the presence archive.
+-- explore.place_visit_totals with an exact fallback after expiry.
 CREATE TABLE explore.place_visits (
     place_id    text PRIMARY KEY,
     visits_30d  integer NOT NULL,

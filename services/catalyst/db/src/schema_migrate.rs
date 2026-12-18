@@ -2228,7 +2228,7 @@ pub enum MigrateError {
     )]
     InvalidIndex(String),
     #[error(
-        "the steps and every object but the listed concurrent indexes are committed; building those concurrently \
+        "the schema changes are committed. A post-commit backfill or concurrent index build \
          failed: {0}. Run `catalyst schema migrate` again."
     )]
     AfterCommit(Box<MigrateError>),
@@ -2867,6 +2867,22 @@ async fn migrate_in_one(
             held_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
             "schema migrate: committed; writes to a table that took a trigger waited for the run at most this long"
         );
+    }
+    // Capture is now visible to old and new collectors. Each batch commits
+    // its cursor with its results. Retry a failed migration to resume.
+    if plan.iter().any(|p| {
+        matches!(
+            &p.step, Step::Create { object: Object::Function { schema, name }, .. }
+                if schema == "presence" && name == "seed_visitors"
+        )
+    }) {
+        while sqlx::query_scalar::<_, bool>("SELECT presence.seed_visitors()")
+            .fetch_one(pool)
+            .await
+            .map_err(|e| MigrateError::AfterCommit(Box::new(e.into())))?
+        {
+            tracing::debug!("schema migrate completed a presence visitor batch");
+        }
     }
     build_concurrently(pool, &deferred, &mut done)
         .await
@@ -3992,6 +4008,10 @@ mod tests {
         };
         sqlx::raw_sql(
             r#"DROP TABLE presence.scene_visitor;
+               DROP TABLE presence.visitor_seed;
+               DROP TABLE presence.visitor_seed_pointer;
+               DROP TABLE explore.place_visit_totals;
+               DROP FUNCTION explore.remap_visits() CASCADE;
                DROP INDEX explore.place_visit_base_idx;
                DROP FUNCTION presence.observe_visitors() CASCADE;
                DROP FUNCTION presence.expire_visitors() CASCADE;
@@ -4000,7 +4020,10 @@ mod tests {
                WITH sample AS (INSERT INTO presence.snapshots(taken_at)
                     VALUES (timezone('UTC',now()) - interval '2 days') RETURNING id,taken_at)
                INSERT INTO presence.scene_occupancy(snapshot_id,taken_at,pointer,addresses,count)
-                   SELECT id,taken_at,'0,0','["a","b"]',2 FROM sample;"#,
+                   SELECT id,taken_at,'0,0','["a","b"]',2 FROM sample;
+               -- Force the first observation into the second committed batch.
+               INSERT INTO presence.snapshots(taken_at)
+                   SELECT timezone('UTC',now()) FROM generate_series(1,64);"#,
         )
         .execute(&pool)
         .await
@@ -4010,7 +4033,7 @@ mod tests {
             .unwrap();
         let visits = || {
             sqlx::query_scalar::<_, i32>(
-                "SELECT explore.local_visits('test', timezone('UTC',now()))",
+                "SELECT visitors FROM explore.place_visit_totals WHERE place_id = 'test'",
             )
             .fetch_one(&pool)
         };

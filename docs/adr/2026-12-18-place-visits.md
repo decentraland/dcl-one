@@ -10,10 +10,17 @@ its source snapshot. The collector continues to use its existing schedule
 and lease. Legacy collectors also populate the projection because the
 trigger runs in PostgreSQL.
 
-Explore resolves current place ownership and applies the 30-day window
-when a local count is requested. A single pointer normally needs only an
-index range count. A place spanning several active pointers needs a
-distinct wallet count across those pointers. Mirrored totals take priority.
+Explore stores a sparse total for each visited place. Occupancy batches
+and changes to parcel assignments refresh the affected places under a
+PostgreSQL transaction lock. Counting distinct wallets across the affected
+parcels avoids a second wallet membership table. The cost depends on the
+number of visitors in those places, including on repeat sightings.
+
+A place's earliest possible expiry bounds the lifetime of its total. The
+snapshot pass refreshes up to 100 due totals, including on an empty pass.
+The API joins the total for ranking and display and recomputes expired
+values before pagination, even if collection has stopped. Mirrored totals
+take priority.
 
 This adds storage and write overhead to the archive. See the
 [workload and rollout](../../DATABASE.md#place-visits-workload) for the

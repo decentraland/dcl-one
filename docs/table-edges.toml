@@ -181,6 +181,7 @@ root = [
   "content.server_sync_cursors",
   "content.snapshots",
   "explore.mirror_state",
+  "explore.place_visit_totals",
   "explore_api.mirror_passes",
   "land_authz.index_cursor",
   "shop.chain_cursor",

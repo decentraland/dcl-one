@@ -20,7 +20,14 @@ use crate::sanitize::{
 
 /// Prefer the mirrored count, then count current visitors only for a local
 /// Genesis place. Sorting and projection use the same statement clock.
-pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, CASE WHEN place_indexed.world OR place_indexed.disabled THEN 0 ELSE explore.local_visits(place_indexed.id, timezone('UTC',statement_timestamp())) END)";
+pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, CASE \
+    WHEN place_indexed.world OR place_indexed.disabled OR v.place_id IS NULL THEN 0 \
+    WHEN timezone('UTC',statement_timestamp()) >= v.valid_from \
+    AND timezone('UTC',statement_timestamp()) < v.valid_until THEN v.visitors \
+    ELSE explore.local_visits(place_indexed.id, timezone('UTC',statement_timestamp())) END)";
+
+pub(super) const VISITS_JOIN: &str =
+    "LEFT JOIN explore.place_visit_totals v ON v.place_id = place_indexed.id";
 
 /// The lookup is outside the candidate/page sort and uses the world name primary key.
 pub(super) const WORLD_THUMBNAIL_JOIN: &str = "LEFT JOIN (SELECT name AS thumbnail_world_name, \

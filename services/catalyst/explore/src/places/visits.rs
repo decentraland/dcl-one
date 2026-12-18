@@ -82,8 +82,9 @@ mod tests {
 
     async fn served(pool: &PgPool, id: &str) -> i32 {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT {} FROM explore.place_indexed WHERE id = $1",
-            super::super::rows::USER_VISITS_SQL
+            "SELECT {} FROM explore.place_indexed {} WHERE id = $1",
+            super::super::rows::USER_VISITS_SQL,
+            super::super::rows::VISITS_JOIN
         )))
         .bind(id)
         .fetch_one(pool)
@@ -249,6 +250,7 @@ mod tests {
             &[("0,0", &["a", "c"])],
         )
         .await;
+        assert_eq!(served(pool, "plaza").await, 2);
         assert_eq!(visits(pool, now).await, vec![("plaza".to_string(), 2)]);
         assert_eq!(
             visits(pool, now + chrono::Duration::hours(2)).await,
@@ -385,6 +387,85 @@ mod tests {
                 ("tie-a".to_string(), 3),
             ]
         );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_parcels_share_a_total_and_a_remap_moves_only_its_wallets() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "place_visits_concurrent",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        place(pool, "plaza", "0,0", &["0,0", "0,1"], false).await;
+        let now = at(29);
+        tokio::join!(
+            pass(pool, now, &[("0,0", &["a", "b"])]),
+            pass(pool, now, &[("0,1", &["b", "c"])]),
+        );
+        assert_eq!(served(pool, "plaza").await, 3);
+        place(pool, "tower", "0,1", &["0,1"], false).await;
+        assert_eq!(served(pool, "plaza").await, 2);
+        assert_eq!(served(pool, "tower").await, 2);
+        sqlx::query("DELETE FROM explore.place WHERE id = 'tower'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(served(pool, "plaza").await, 3);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn expiry_changes_ranking_before_pagination_even_without_a_new_sample() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "place_visits_deadline",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        place(pool, "plaza", "0,0", &["0,0"], false).await;
+        place(pool, "tower", "0,1", &["0,1"], false).await;
+        pass(pool, at(29), &[("0,0", &["a", "b"]), ("0,1", &["c"])]).await;
+        assert_eq!(served(pool, "plaza").await, 2);
+        // Advance the projection and its deadline together without waiting 30 days.
+        sqlx::raw_sql(
+            "UPDATE presence.scene_visitor SET taken_at = taken_at - interval '30 days' WHERE pointer = '0,0';
+             UPDATE explore.place_visit_totals SET valid_until = valid_until - interval '30 days' WHERE place_id = 'plaza';",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(served(pool, "plaza").await, 0);
+        let places = super::super::PlacesComponent::new(pool.clone(), "/content", None);
+        let (rows, _) = places
+            .list_page(&super::super::rows::PlaceListFilters {
+                limit: 1,
+                order_by: super::super::rows::PlaceOrderBy::UserVisits,
+                order_desc: true,
+                ids: vec!["plaza".into(), "tower".into()],
+                places_table: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows[0].id, "tower");
+        pass(pool, at(30), &[]).await;
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM explore.place_visit_totals WHERE place_id = 'plaza'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
         db.drop().await;
     }
 

@@ -2968,24 +2968,42 @@ newest sample is in the future, the query checks for an earlier valid
 observation via `scene_occupancy_pointer_idx`. Mirrored figures short
 circuit the lookup. Sorting by visits uses the same projection as display.
 
-Run `catalyst schema migrate` before deploying new APIs. The additive pass
-installs the capture trigger before seeding the new table once from the
-archive. Budget for a 30-day scan and temporary sort files. The trigger
-installation holds a write lock on the archive tables through this seed.
-Schedule the migration outside peak sampling traffic. Existing collectors
-populate the new table through the same insert. The legacy
-`explore.place_visits` table remains available to old API replicas and to
-a rollback. Their hourly refresh may lag current observations.
+`explore.place_visit_totals` stores one row per visited place. A missing
+row means zero. Each batch of observations refreshes the places touching
+its pointers, deduplicating across parcels. The mapping trigger checks
+both the previous and current parcels, including competitors. Snapshot
+deletion refreshes still-active memberships. The snapshot insert also
+refreshes up to 100 due totals through `place_visit_due`. The first possible
+expiry is conservative when a wallet visited several parcels. Before
+pagination and display, a statement outside the validity interval uses
+the exact count. A future sighting forces that fallback until refreshed.
 
-A local PostgreSQL 18 test used 43,200 snapshots of 100 scenes, each with
-four regular wallets and one rotating across 5,000 values. The seed took
-20.6 seconds for 4.32 million occupancy rows and 500,400 latest sightings.
-After vacuum and analyze, inserting the next 100 scenes took 9.7 ms.
-A read-only sort by the function for 100 single-pointer places took
-19.5–33.6 ms using an index-only range scan. Applying that sort to 5,000
-places, including 4,900 unvisited ones, took 120 ms. These measurements
-cover SQL only. Larger wallets, more distinct visitors, cold storage or
-multi-parcel places can increase costs.
+Updates to totals use the same transaction advisory lock across mapping,
+snapshot and seed publication. A separate READ COMMITTED statement after the
+lock observes the previous writer. Normal API reads take no advisory lock.
+A large catalogue transaction or a seed batch can delay another writer.
+
+Run `catalyst schema migrate` to completion before deploying new API readers.
+The migration commits capture and a cursor first. It then scans newest
+first in transactions of at most 64 snapshots, advancing the cursor with
+each batch. The archive scan skips superseded samples before the upsert
+to avoid locking live wallets and records changed pointers in
+`presence.visitor_seed_pointer`. It takes no totals lock. A second phase
+refreshes up to 100 pointers at a time from current membership. Repeating
+the migration resumes after the last committed batch. The archive DDL
+lock ends before the scan. Existing collectors populate
+the new table through the same insert. Legacy replicas and rollback can
+use `explore.place_visits` while their hourly totals may lag.
+
+A local PostgreSQL 18 fixture used 43,200 snapshots of 100 scenes, each
+with four regular wallets and one rotating across 5,000 values. All 5,000
+place counts agreed after adding a fresh pass. Ten warm SQL samples after
+warmup gave a median 0.66 ms to rank 5,000 places and return 24 through
+a join, including 4,900 places with no visits. The legacy keyed lookup
+took 23.44 ms in the same run. Inserting 100 scenes with rotating wallets
+took 82 ms with the totals and 3.28 ms with latest sightings alone.
+These are reduced SQL probes. Larger places, multi-parcel deduplication,
+many simultaneous expirations or competing writes can increase costs.
 
 ## Read request statement bound
 
