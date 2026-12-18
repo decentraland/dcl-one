@@ -5893,6 +5893,9 @@ removes the voice rows. Explicit end reserves a minute for immediate
 delivery before the dispatcher retries. The key is `(community, room_id)`. A due index
 orders each kind by `due_at` then room ID. A bounded page claimed with
 `SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
+Step `0141_voice_room_generations` adds the nullable generation and scope columns
+to existing tables. Existing calls and queued deletions retain their legacy names.
+
 An empty `social.voice_room_generation_mode` is the rolling-upgrade default.
 The single allowed row enables fresh UUIDs after draining old binaries.
 See [deployment and rollback](docs/adr/2026-12-17-gatekeeper-maintenance.md).
