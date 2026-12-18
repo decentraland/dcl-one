@@ -182,6 +182,6 @@ can also cause a timeout. Elapsed time uses scene updates.
 Both ends need the updated SDK for these callbacks. Legacy peers retain their original
 state exchange. A four-byte request ID opts into numbered replies. The receiver retains
 up to 512 parts and 4096 intervening changes within an 8 MiB budget. Incomplete transfers
-retry after two seconds. A scene exceeding these limits cannot become ready.
+retry after two seconds without a new part. A scene exceeding these limits cannot become ready.
 Recovery replaces previously received network state and preserves client-only entities.
 It does not migrate players across deployments or persist game progress.
