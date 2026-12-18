@@ -9,12 +9,13 @@ pub use declarations::FAMILIES;
 pub mod labels;
 pub mod lifecycle;
 pub mod tally;
+pub mod traffic;
 
 use dcl_metrics::Descriptor;
 
 /// Every family Pulse records, one entry per module; the exporter and the test registry build
 /// from this list.
-pub const FAMILY_SETS: &[&[Descriptor]] = &[FAMILIES, lifecycle::FAMILIES];
+pub const FAMILY_SETS: &[&[Descriptor]] = &[FAMILIES, lifecycle::FAMILIES, traffic::FAMILIES];
 
 /// Makes every series render from process start, at zero or empty; call once at startup.
 pub fn register_all_series() {
@@ -23,6 +24,7 @@ pub fn register_all_series() {
     register_avatar_admission_series();
     register_event_series();
     lifecycle::register_series();
+    traffic::register_series();
 }
 
 /// What an avatar admission check settled on, the `outcome` label of

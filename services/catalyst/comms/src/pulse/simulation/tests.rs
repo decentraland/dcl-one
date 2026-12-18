@@ -16,6 +16,7 @@ use crate::pulse::snapshot::{EmoteState, PeerSnapshotPublisher};
 
 mod resync_metrics;
 mod scene_listener;
+mod staleness_metrics;
 
 fn v3(x: f32, z: f32) -> Vector3 {
     Vector3 { x, y: 0.0, z }
