@@ -761,8 +761,17 @@ export class UndoRedoProvider implements StateProvider {
     }
   }
 
+  /**
+   * Keeps the file operations that wait for what follows them waiting while more files are written,
+   * which can take longer than the window. The `addUndoFile` after the write opens it again.
+   */
+  holdFileOperations(): void {
+    if (this.deferredTimeout) clearTimeout(this.deferredTimeout);
+    this.deferredTimeout = null;
+  }
+
   addUndoFile(operations: FileOperation[]): void {
-    if (operations.length === 0) {
+    if (operations.length === 0 && !this.deferredFileOperations) {
       return;
     }
     // start deferred mode to potentially group with subsequent CRDT operations

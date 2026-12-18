@@ -929,7 +929,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 )
             })
             .transpose()?,
-        trial_relay_all_wallets: config.shop.credits_trial_relay_all_wallets,
+        trial_relay_all_wallets: {
+            shop::credits::trial::refuse_all_buyers_without_relay(
+                config.shop.credits_trial_mode,
+                config.shop.credits_trial_all_buyers,
+                config.shop.credits_trial_relay_all_wallets,
+            )?;
+            config.shop.credits_trial_relay_all_wallets
+        },
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
         oz_relayer_id: Config::non_empty(&config.economy.oz_relayer_id),
         oz_relayer_api_key: Config::non_empty(&config.economy.oz_relayer_api_key),

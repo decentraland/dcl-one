@@ -17,7 +17,7 @@ import {
 import type { AvatarAttributes } from './avatar'
 import { getContentsStorageUrl } from './builder'
 import { isImageFile, isModelFile } from './itemFiles'
-import { ItemType, type Item } from './items'
+import { isPrivateDraft, ItemType, type Item } from './items'
 
 function findMainFile(contents: Record<string, Blob>): string {
   const model = Object.keys(contents).find(isModelFile)
@@ -249,14 +249,6 @@ const MAX_ZOOM = 2.8
 export function getPreviewZoom(emote: PreviewEmote | undefined): number {
   const multiplier = emote === PreviewEmote.JUMP ? JUMP_ZOOM : BASE_ZOOM
   return ((multiplier - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100
-}
-
-/**
- * Whether the preview iframe can't load an item's files from their storage URLs: it reads them unsigned, and the
- * node keeps a draft's files private until it is published.
- */
-export function isPrivateDraft(item: Pick<Item, 'isPublished'>): boolean {
-  return !item.isPublished
 }
 
 /**

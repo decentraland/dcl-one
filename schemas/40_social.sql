@@ -2375,6 +2375,9 @@ CREATE INDEX livekit_webhook_events_due_idx
     ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
 CREATE INDEX livekit_webhook_events_retention_idx
     ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
+CREATE INDEX livekit_webhook_events_room_sid_idx
+    ON social.livekit_webhook_events ((payload->>'room_sid'))
+    WHERE session IS NULL AND payload->>'kind' IN ('RoomStarted', 'RoomFinished');
 CREATE TABLE social.livekit_webhook_effects (
     event_id text NOT NULL REFERENCES social.livekit_webhook_events(event_id) ON DELETE CASCADE,
     effect text NOT NULL,

@@ -727,6 +727,7 @@ fn timed_routes() -> Router<SharedState> {
             "/world/{world_name}/scenes/{scene_coord}",
             delete(scenes::delete_scene),
         )
+        .route("/account-holdings/{wallet}", post(wallet::account_holdings))
         .route("/wallet/contribute", get(wallet::get_contributable_domains))
         .route("/wallet/{wallet}/stats", get(wallet::get_wallet_stats))
         .route("/admin/worlds", get(admin::list_worlds))

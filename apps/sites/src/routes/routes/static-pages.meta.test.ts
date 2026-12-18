@@ -4,6 +4,7 @@ vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 
 import { DEFAULT_SOCIAL_IMAGE, SOCIAL_LOGO } from "../lib/social-meta";
 import { canonicalHrefs, rootMatches, tagContent } from "../lib/social-meta.test-utils";
+import { staticPageMeta } from "../lib/static-page-meta";
 import { meta as createMeta } from "./create._index";
 import { meta as downloadMeta } from "./download";
 import { meta as creatorHubMeta } from "./download_.creator-hub";
@@ -108,6 +109,22 @@ describe("when rendering the /create head", () => {
   describe("and there is no public page base", () => {
     it("should drop the canonical", () => {
       expect(canonicalHrefs(head(createMeta as MetaFn))).toEqual([]);
+    });
+  });
+});
+
+describe("when rendering the /creator-fund head", () => {
+  describe("and the root loader answered the public page base", () => {
+    it("should show the share picture this site serves", () => {
+      const tags = staticPageMeta("/creator-fund", "https://public.test");
+      expect(tagContent(tags, "og:image")).toEqual(["https://public.test/assets/creator-fund-share-f40c02f7.jpg"]);
+      expect(tagContent(tags, "twitter:image")).toEqual(["https://public.test/assets/creator-fund-share-f40c02f7.jpg"]);
+    });
+  });
+
+  describe("and there is no public page base", () => {
+    it("should fall back to the shared picture, since a card image must be absolute", () => {
+      expect(tagContent(staticPageMeta("/creator-fund", undefined), "og:image")).toEqual([DEFAULT_SOCIAL_IMAGE]);
     });
   });
 });
