@@ -1160,19 +1160,27 @@ impl SceneHostState {
         summary
     }
 
-    /// The `scene-host-sweep` periodic job and, when configured, the one-shot
-    /// load of the local development scene.
+    /// Load the optional development scene once alongside server startup.
+    /// The server owns this future, so shutdown never leaves a detached load.
+    pub async fn preload_local(&self) {
+        if self.settings.local_scene_path.is_none() {
+            return;
+        }
+        let shutdown = self.shutdown_token();
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => {}
+            result = crate::jobs::catch_panic(self.load(&SceneKey::Local)) => match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "failed to load SCENE_HOST_LOCAL_SCENE_PATH"),
+                Err(error) => tracing::error!(%error, "local development scene startup panicked"),
+            }
+        }
+    }
+
+    /// Start mandatory authority checks and the optional scene sweep.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let _ = self.shutdown.set(jobs.root_token());
-        if self.settings.local_scene_path.is_some() {
-            let state = self.clone();
-            jobs.spawn("scene-host-local-scene", move |_ctx| async move {
-                if let Err(e) = state.load(&SceneKey::Local).await {
-                    tracing::warn!(error = %e, "failed to load SCENE_HOST_LOCAL_SCENE_PATH");
-                }
-                Ok(())
-            });
-        }
         let state = self.clone();
         jobs.spawn("scene-host-authority", move |ctx| async move {
             let run = async {
