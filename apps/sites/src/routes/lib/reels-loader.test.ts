@@ -32,6 +32,29 @@ describe("Reels loader", () => {
     ]);
   });
 
+  describe("when a public photo is shared", () => {
+    const shared = {
+      id: ID,
+      isPublic: true,
+      thumbnailUrl: "https://images.test/thumb.jpg",
+      dateTime: "",
+      scene: { name: "Genesis Plaza", x: "0", y: "0" },
+      author: { name: "  Jane \n Doe ", address: ADDRESS },
+    } as ProfilePhoto;
+    const root = [{ id: "root", loaderData: { publicPageBase: "https://public.test" } }];
+    const described = (tags: ReturnType<typeof meta>) =>
+      tags.flatMap((tag) => ("property" in tag && tag.property === "og:description" ? [tag.content] : []));
+
+    it("should describe the card with who took it, on one line", () => {
+      expect(described(meta({ loaderData: shared, matches: root }))).toEqual(["A photo taken by Jane Doe in Decentraland."]);
+    });
+
+    it("should describe it without a name if the service recorded none", () => {
+      const anonymous = { ...shared, author: { name: " ", address: ADDRESS } };
+      expect(described(meta({ loaderData: anonymous, matches: root }))).toEqual(["A photo taken in Decentraland."]);
+    });
+  });
+
   it("keeps missing and unavailable photos distinct", async () => {
     await expect(loadReel(ID, signal, vi.fn().mockResolvedValue(null))).rejects.toMatchObject({ status: 404 });
     await expect(

@@ -427,6 +427,13 @@ jobs:
           cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl
           cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target
+      # The rewrite of a deployed scene's bundle is a workspace of its own, which `cargo test --all` passes over.
+      - name: Test the rewrite of a deployed scene
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml --locked --lib --target-dir target \
+            --no-run --message-format=json-render-diagnostics > target/cargo-messages/scene-rewrite.jsonl
+          cargo test --manifest-path ../scene-runtime/scene_rewrite/Cargo.toml --locked --lib --target-dir target
       # the patched Bevy crates are git dependencies, not workspace members, so `cargo test --all`
       # never compiles their tests, and cargo tests a non-member with dev-dependencies only from
       # its own workspace. Only this job rebuilds that workspace, at ../bevy. It has no lock file:

@@ -1,10 +1,10 @@
 // The HUD's navigation column: loose 42px circles down the left edge, as unity-explorer's sidebar.
 // The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System, the
 // notifications bell and, where this build offers the scene editor, Create; the bottom group holds
-// the world tools (scene permissions, portable experiences), Volume, Emotes, Friends, Camera, Nearby
-// Voice and Chat. Me, Discover, System, Volume and Camera each open a panel beside the column, one
-// at a time; Map shows and hides the minimap (whose footer holds the skybox time), and Backpack,
-// Shop and Create open their pages.
+// the world tools (scene permissions, once its list is designed, and portable experiences), Volume,
+// Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume and Camera each
+// open a panel beside the column, one at a time; Map shows and hides the minimap (whose footer
+// holds the skybox time), and Backpack, Shop and Create open their pages.
 
 import { GeneralCollapseExpandHorizontally, GeneralDebug, MaskIcon, MenuList, MenuPanel, MenuRow } from '@dcl/one-ui'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
@@ -61,6 +61,7 @@ import debugIcon from '../../assets/sidebar-icons/debug.png'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { NearbyVoiceWidget } from '../voice/NearbyVoiceWidget'
 import { PermissionsPopover } from '../permissions/PermissionsPopover'
+import { PERMISSIONS_LIST_SHOWN } from '../permissions/config'
 import { PortablesPopover, portablesTooltip, showPortables } from '../portables/PortablesPopover'
 import { useNearbyVoice } from '../voice/useNearbyVoice'
 import { isNativeHud } from '@hud-host'
@@ -329,21 +330,24 @@ export function Sidebar({
           )}
         </div>
         <div className={styles.group}>
-          {/* the badge counts refusals a stored rule decided that the player has not looked at */}
-          <IconButton
-            icon="permissions"
-            label="Scene permissions"
-            badge={session.permissions.unseenDenied}
-            active={permissionsAnchor != null}
-            quiet={permissionsAnchor != null}
-            onClick={(e) => {
-              const button = e.currentTarget
-              session.permissions.markSeen()
-              session.permissions.loadRules()
-              if (permissionsAnchor == null) closeNotifications()
-              setPermissionsAnchor((a) => (a == null ? button : null))
-            }}
-          />
+          {/* the badge counts refusals a stored rule decided that the player has not looked at; the
+              button waits for the list's design (features/permissions/config.ts) */}
+          {PERMISSIONS_LIST_SHOWN && (
+            <IconButton
+              icon="permissions"
+              label="Scene permissions"
+              badge={session.permissions.unseenDenied}
+              active={permissionsAnchor != null}
+              quiet={permissionsAnchor != null}
+              onClick={(e) => {
+                const button = e.currentTarget
+                session.permissions.markSeen()
+                session.permissions.loadRules()
+                if (permissionsAnchor == null) closeNotifications()
+                setPermissionsAnchor((a) => (a == null ? button : null))
+              }}
+            />
+          )}
           {/* in the column only while the engine lists a portable */}
           {portablesShown && (
             <IconButton
@@ -528,7 +532,7 @@ export function Sidebar({
           onClose={closeVoice}
         />
       )}
-      {permissionsAnchor != null && (
+      {PERMISSIONS_LIST_SHOWN && permissionsAnchor != null && (
         <PermissionsPopover
           anchor={permissionsAnchor}
           visit={session.permissions.visit}

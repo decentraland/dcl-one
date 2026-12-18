@@ -4,6 +4,16 @@
 The ownership boundary is the [root AGENTS.md "Ownership → comms" bullet](../../../../AGENTS.md#ownership);
 this file adds modules, interfaces and channel contracts. Decisions, findings and acceptance evidence live in the task report; use the [record workflow](README.md).
 
+The serve exporter calls `comms::metrics::ServeSample` on each metrics scrape once the connector is ready.
+Each replica refreshes connector diagnostics, population gauges and the shared LiveKit webhook
+budget at most once every five seconds. `dcl_connector_start_time_seconds` records the Unix start
+time. `dcl_connector_uptime_seconds` still reports elapsed time from the monotonic clock.
+The scrape reads existing feed and socket counters. It skips the HTTP diagnostics endpoint’s
+parcel aggregation. The reader counts islands with a center while validating the topology
+and publishes that count only for accepted snapshots and island changes. The first scrape waits for the initial budget query, bounded to 500 ms.
+Later queries run in the background. Check the last completed sample’s success before interpreting counts.
+Recovery and compaction continue if scraping stops.
+
 For the C# responsibility map and Rust ownership/threading migration instructions, read the
 [Pulse to Rust migration guide](pulse-rust-migration.md). Its proposed worker structure is
 separate from the current runtime described here.
@@ -35,7 +45,7 @@ separate from the current runtime described here.
 | `gatekeeper::moderation`, `removal`, `removed_places` | `serve` | bans, warnings, scene admins, durable ban kicks, disabled-place cleanup (reading Explore's removal feed by shared SQL, `DATABASE.md` "Place removal feed"), moderation policy for metadata projection |
 | `gatekeeper::room_metadata` | every `serve` | SQL presenter authority scoped to room SID, logical World lobby moderation delivery facts with one-time bootstrap and removal sealing, manual-edit/session guards, full owned-field metadata projection and recurring readback; successor adoption requires an authenticated RM/exact ACTIVE PA plus projection/session SQL guards, never stored inventory alone; the existing pool and short cooperative SQL claims, no SQL transaction across provider calls. Cast commands query membership through `cast_presenter::bot::Rooms` for the SID in cast-bot's private `ready` message. See `DATABASE.md` "Room presenter authority and projection workload" |
 | `gatekeeper::voice`, `streaming`, `streaming_jobs`, `streaming::cast` | `serve` | private and community voice; stream access, LiveKit Ingress, streaming expiry; Cast 2.0 (`/cast/*`): stream links, streamer, watcher and presentation-bot tokens over the same stream credential, durable presenters projected into the scene room's metadata. Unlike the pinned comms-gatekeeper, a stream key is revoked once the wallet that generated it would no longer be given it (scene admin removed, platform ban, world permission or ownership lost): publisher tokens check it, and the key job checks every active key. The same checks, and `GET /scene-stream-access`, revoke a key once the scene of its room is redeployed or gone, where the pinned comms-gatekeeper answers that key and publishes into the old room until the next stream link. The `streaming` flag follows LiveKit's ingress state where the pinned comms-gatekeeper applies `ingress_started` and `ingress_ended` in arrival order: the streaming job raises and lowers it, an `ingress_ended` is ignored while the ingress is live, and a stream link asks before it replaces an idle credential |
-| `cast_presenter` | the primary `serve`, one `cast-bot` process per session | Cast presentations at `/cast-presenter-service/presentations`: PDF slides rendered in `serve` and published into the scene room by a `cast-bot` process (`services/catalyst/cast-bot`, the only LiveKit participant code outside the Explorer), commands from the room's presenters over the data channel, sessions in memory |
+| `cast_presenter` | the primary `serve`, one `cast-bot` process per session | Cast presentations at `/cast-presenter-service/presentations`: PDF and PPTX slides rendered in `serve` and published into the scene room by a `cast-bot` process (`services/catalyst/cast-bot`, the only LiveKit participant code outside the Explorer), commands from the room's presenters over the data channel, sessions in memory, session-scoped Drive authorization on the primary, embedded media decoded by FFmpeg under the bot |
 | `gatekeeper::reports` | `serve` | the player report intake at `/report-user` (`/api/reports/players/presign`, the evidence `PUT`s, `/api/reports/players`); the moderator token reads `/api/reports` |
 | `gatekeeper::webhook`, `events` | every `serve` | the LiveKit webhook with PostgreSQL event/session authority, conditional voice SQL and durable effect/handoff recovery, including fleet-disabled replicas; a typed `RoomEvent` to `RoomEventSink` and `RoomEventStore`, with canonical room events published on `comms.room_events.v1`. SQL locks end before provider calls; already admitted calls retain their external uncertainty. See `DATABASE.md` “LiveKit webhook authority and recovery workload” |
 | `gatekeeper::bus` | `serve` | `serve`'s one NATS link |
@@ -446,9 +456,13 @@ state the view is in, 0 for the other two), `comms_population_known` (1 when the
 applied update; unset before the first), `comms_population_members{realm_class}` (`genesis`,
 `world`, `other` for a stated realm that is neither, `none` for a member that stated no realm yet), `comms_population_gap_total` (gaps opened, once each) and
 `comms_population_rebuild_seconds` (histogram: a full index rebuild from a complete snapshot; a
-checkpoint that moved no one rebuilds only the wallet table and is not recorded). Gauges refresh
-every second. While the view is `Unavailable` the member gauges read 0, and the state series
-says the answer is unknown.
+checkpoint that moved no one rebuilds only the wallet table and is not recorded).
+On scrape, an `Unavailable` view reports zero members and marks the answer unknown.
+The reader logs changes in whether the count is known independently of scrapes. It sleeps
+until the earliest partial transfer expires (15 seconds after its first frame) or the
+population ages beyond the 30-second stale window. A new earlier deadline wakes it.
+With no pending transfer or known count the reader has no timer. Wire validation, the
+last complete snapshot and the age checks used by HTTP readers remain independent of scraping.
 
 The realm answers read one state of the view: `/about` (`comms.usersCount`; the realm-provider
 `/about` also fills `bff.userCount`, and the content `/about` keeps a fixed 0 there), `/realms`
@@ -459,7 +473,7 @@ stays true until the view's last update is older than 90 seconds (false before a
 and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
 refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
 
-Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics every 15 seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
+Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics on scrape at most once every five seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 
 ## Bus messages
 

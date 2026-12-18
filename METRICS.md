@@ -157,6 +157,70 @@ Shop's chain-walk supervisor defers new attempts using a failed URL, including s
 
 After three opaque refusals the reader probes a single block. If that succeeds, the reader can resume narrowing to avoid processing the entire history one block at a time. Explicit range hints retain priority. The caller's hard send budget always applies.
 
+### Shop index RPC cost dashboard
+
+`catalyst_index_rpc_sends_total{indexer,network,phase}` and
+`catalyst_index_rpc_refusals_total{indexer,network,phase}` attribute a subset
+of the chain counters above. Never add them to the chain totals. A batch
+costs one attempt, and a dropped or failed request still counts. Refusals
+follow the same classification as the chain counter. For example, a
+successful range retry can contribute two sends and one refusal.
+
+| Phase | Attribution |
+| --- | --- |
+| `group` | One count per shared walk request under `indexer="shared"`, independent of member budgets or group size |
+| `solo` | A projection's independent pass, including fallback after a failed group |
+| `close` | The projection sending a request during its close after a grouped walk |
+| `gate` | Sales and collections prerequisites |
+| `seeds` | Collections creation reads during fold |
+| `accounting` | Periodic sales accounting |
+
+Shop uses `network="ethereum"` or `network="matic"`. LAND reports
+`indexer="land_authz"` with phases `walk` and `repair` and registry labels
+`network="ethereum-mainnet"` or `network="ethereum-sepolia"` (`other` for an
+unknown registry). The same Ethereum endpoint can appear under two labels.
+To include both on mainnet, use `network=~"ethereum|ethereum-mainnet"`.
+
+Portal HTTP requests and database work are
+outside these counters. Only the sender counts an attempt when projections
+share a response. Each Shop follower increments
+`catalyst_index_shared_heads_total{indexer,network}` once per reused head
+observation. On Polygon this observation includes the finalized height.
+
+Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
+in Grafana. Select a source scoped to one deployment using the dashboard's
+Prometheus selector. The commit panel uses `catalyst_index_commit_seconds` from
+pool acquisition through a successful forward commit, including application
+work within the transaction. RPC counts are physical attempts. Monetary cost
+requires the provider's per-method tariff and billing data.
+
+**Hourly spend in HTTP attempts** shows which phases dominate during quiet
+hours. Filter all panels to the same deployment. Wait for two scrapes after
+a series first appears before interpreting its rate.
+
+```promql
+sum by (network, indexer, phase) (increase(catalyst_index_rpc_sends_total[1h]))
+```
+
+**Classified refusals per 100 attempts** helps locate retry pressure.
+Check the chain refusal reasons alongside this panel.
+
+```promql
+100 * sum by (network, indexer, phase) (rate(catalyst_index_rpc_refusals_total[15m]))
+/ (sum by (network, indexer, phase) (rate(catalyst_index_rpc_sends_total[15m])) > 0)
+```
+
+**Walk attempts per 1,000 committed projection blocks** compares catch-up
+runs with the same enabled projections, source and replay mix. A shared
+window contributes blocks once per projection and requests once per send.
+This ratio includes failed and idle walks. Intervals with no progress drop
+out, so check hourly attempts and publication freshness as well.
+
+```promql
+1000 * sum by (network) (rate(catalyst_index_rpc_sends_total{phase=~"solo|group|close"}[15m]))
+/ (sum by (network) (rate(catalyst_index_committed_blocks_total[15m])) > 0)
+```
+
 ## Marketplace sales indexing
 
 The index process records `catalyst_index_sales_transaction_seconds{network,outcome}` from the client's successful BEGIN until commit acknowledgement (`committed`) or the fold dropping the transaction (`abandoned`, including cancellation). Pool waits before BEGIN and server rollback after cancellation fall outside it. An unfinished transaction contributes no sample yet. Inspect `pg_stat_activity.xact_start` for work still open.
@@ -2867,8 +2931,11 @@ each lookup.
 
 ## Durable webhook receipts
 
-Every serve samples the shared PostgreSQL budget after its independent webhook
-cleanup pass, scheduled every five seconds after the preceding pass.
+Scraping `/metrics` requests a sample of the shared PostgreSQL budget at most
+once every five seconds per serve replica. Only the first scrape waits for
+the initial sample. Later scrapes can return the previous values while a
+refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
+sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
 Both describe one database and are duplicated by replicas: do not sum replica
@@ -3638,3 +3705,9 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 **What to read after the deploy.**
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
 - Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
+
+## Connector and index observations
+
+The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.
+
+The index exporter reads durable progress on scrape. `catalyst_index_head_age_seconds{source,network}` measures time since a verified height request. A successful database sample updates `catalyst_index_sample_timestamp_seconds` even if a height is unavailable. Lag becomes unknown when its observation expires. See the [alert and rollout guide](infra/monitoring/README.md#index-alerts).

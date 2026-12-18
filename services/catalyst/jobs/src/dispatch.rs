@@ -137,7 +137,7 @@ impl Jobs {
         );
     }
 
-    /// Register idempotent SQL cleanup. Each pass must be safe to drop between
+    /// Register idempotent SQL cleanup or renewal of an expiring window. Each pass must be safe to drop between
     /// polls. An issued statement may still complete under the pool timeout.
     pub fn register_expiry<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, mut body: F)
     where

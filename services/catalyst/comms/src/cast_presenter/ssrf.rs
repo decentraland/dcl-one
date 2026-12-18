@@ -186,16 +186,23 @@ async fn resolve_guarded(host: &str, guard: &Guard) -> Result<Vec<IpAddr>, Strin
 /// `resolveAndValidateUrl`: an absolute HTTPS URL whose host resolves only
 /// to public addresses.
 pub async fn validate_url(raw: &str) -> Result<(url::Url, Vec<IpAddr>), String> {
-    validate_guarded(raw, &Guard::STRICT).await
+    validate_guarded(raw, &Guard::STRICT, |_| true).await
 }
 
-async fn validate_guarded(raw: &str, guard: &Guard) -> Result<(url::Url, Vec<IpAddr>), String> {
+async fn validate_guarded(
+    raw: &str,
+    guard: &Guard,
+    allow: impl Fn(&url::Url) -> bool,
+) -> Result<(url::Url, Vec<IpAddr>), String> {
     let parsed = url::Url::parse(raw).map_err(|_| format!("Invalid URL: {raw}"))?;
     if parsed.scheme() != "https" && (guard.https_only || parsed.scheme() != "http") {
         return Err(format!(
             "URL must use HTTPS, got {}: for {raw}",
             parsed.scheme()
         ));
+    }
+    if !allow(&parsed) {
+        return Err("Unsupported download host".into());
     }
     let host = parsed.host_str().unwrap_or_default().to_string();
     let addresses = resolve_guarded(&host, guard).await?;
@@ -210,7 +217,7 @@ pub struct Downloaded {
 }
 
 /// One pinned hop: a client that dials only `addresses` for `url`'s host.
-fn pinned_client(
+pub(super) fn pinned_client(
     url: &url::Url,
     addresses: &[IpAddr],
     guard: &Guard,
@@ -230,15 +237,21 @@ fn pinned_client(
         .map_err(|e| e.to_string())
 }
 
-async fn download_hops(start: &str, guard: &Guard) -> Result<Downloaded, DownloadError> {
+/// Share redirect handling and pinning between slide downloads and Drive.
+/// Reapply both the host policy and range headers on every hop.
+pub(super) async fn open_pinned(
+    start: &str,
+    guard: &Guard,
+    allow: impl Fn(&url::Url) -> bool,
+    configure: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, DownloadError> {
     let mut current = start.to_string();
     for _ in 0..MAX_REDIRECTS {
-        let (url, addresses) = validate_guarded(&current, guard)
+        let (url, addresses) = validate_guarded(&current, guard, &allow)
             .await
             .map_err(DownloadError::InvalidUrl)?;
         let client = pinned_client(&url, &addresses, guard).map_err(DownloadError::Network)?;
-        let response = client
-            .get(url.clone())
+        let response = configure(client.get(url.clone()))
             .send()
             .await
             .map_err(|e| DownloadError::Network(e.to_string()))?;
@@ -253,31 +266,38 @@ async fn download_hops(start: &str, guard: &Guard) -> Result<Downloaded, Downloa
                 .to_string();
             continue;
         }
-        if !(200..300).contains(&status) {
-            return Err(DownloadError::Failed(format!(
-                "HTTP {status} downloading {current}"
-            )));
-        }
-        let disposition = response
-            .headers()
-            .get(reqwest::header::CONTENT_DISPOSITION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let mut bytes = Vec::new();
-        let mut body = response.bytes_stream();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|e| DownloadError::Network(e.to_string()))?;
-            if bytes.len() + chunk.len() > guard.max_bytes {
-                return Err(DownloadError::TooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let filename = download_filename(disposition.as_deref(), &url);
-        return Ok(Downloaded { bytes, filename });
+        return Ok(response);
     }
     Err(DownloadError::Failed(format!(
         "Too many redirects (>{MAX_REDIRECTS})"
     )))
+}
+
+async fn download_hops(start: &str, guard: &Guard) -> Result<Downloaded, DownloadError> {
+    let response = open_pinned(start, guard, |_| true, |request| request).await?;
+    let url = response.url().clone();
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(DownloadError::Failed(format!(
+            "HTTP {status} downloading {url}"
+        )));
+    }
+    let disposition = response
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let mut bytes = Vec::new();
+    let mut body = response.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|e| DownloadError::Network(e.to_string()))?;
+        if bytes.len() + chunk.len() > guard.max_bytes {
+            return Err(DownloadError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let filename = download_filename(disposition.as_deref(), &url);
+    Ok(Downloaded { bytes, filename })
 }
 
 /// Downloads `url` within the limits above.
