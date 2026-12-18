@@ -466,9 +466,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The setting is the scene's request for the `DisableVoice` permission, asked once per visit.
     The permission allows by default; a player who refuses it for the scene, the realm or
     everywhere keeps nearby voice there, and the use shows in the HUD's permissions popover
-    like any other. Nothing is turned off while the player has not answered. A question the
-    player leaves the scene without answering is withdrawn, and records no use. A teleport
-    that lands in the same scene is the same visit.
+    like any other (while the popover is shown; see "The Scene permissions list is hidden").
+    Nothing is turned off while the player has not answered. A question the player leaves the
+    scene without answering is withdrawn, and records no use. A teleport that lands in the same
+    scene is the same visit.
   - Don't leave the mic open: entering closes it, the `Microphone` key and the HUD cannot open it,
     and leaving does not reopen it. Each refused open counts in `MicState.refusals`, and the HUD
     toasts "Nearby voice chat unavailable in this scene." when the count goes up.
@@ -1171,7 +1172,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   hidden avatar or passport and changed movement all happen under a permission that allows by
   default, so nothing asks. The permissions popover lists them under "In force now" for the
   scene the player stands in, and each row opens that scene's rule, so the player can refuse
-  it there. There is no separate restrictions list.
+  it there. There is no separate restrictions list. While the popover is hidden (see "The
+  Scene permissions list is hidden"), these effects cannot be refused.
   - The engine reports a start and an end on the permission-used stream (`inForce`), read
     from the effect itself, not from the grant: a granted camera permission with no camera
     held lists nothing. A stream that attaches is sent everything in force.
@@ -2757,14 +2759,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   when there is no other conversation, so the chat's controls stay reachable without first
   waking the panel. Only the title bar and its navigation wait for hover or focus.
 - **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
-  The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
-  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
-  engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
+  The "..." menu's Debug row stays, and so does the rail's Scene permissions button, though it
+  is hidden for now (see "The Scene permissions list is hidden"): they reach what unity-explorer
+  has no rail entry for. System's Mouse / Key Controls row draws no key, since the engine binds
+  no action to it, and opens Settings on its Controls tab, where the key bindings
   are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
   engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
   SFX its Avatar volume, which are the engine's names for unity-explorer's mixer groups. The
   minimap's online count is the engine's list of players nearby, without the player, where
   unity-explorer counts the remote participants of its island and scene rooms.
+- **The Scene permissions list is hidden.** The list has no design yet, so the rail does not
+  show its button (`PERMISSIONS_LIST_SHOWN` in
+  `library/ui/apps/hud/features/permissions/config.ts`, #5071). The prompt a scene raises when it
+  asks for a permission still shows, with all its choices. Accepted trade-off until the list
+  returns: a lasting answer (Always for Scene, Realm or Global) cannot be seen, changed or
+  reset; the count of requests a saved answer refused is not shown; and the effects listed under
+  "In force now" (a held camera, a hidden avatar, changed movement, voice turned off) cannot be
+  refused.
 - **Places is one grid.** The page has no separate Live Now or Featured sections: every
   destination appears once, in the order of the chosen sort, and a featured place carries a
   ribbon on its card. The layout is the Unity client's, so a place is found the same way in
@@ -2776,15 +2787,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
 - **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
-  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
-  Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
-  System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
-  sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
-  Events, Places and Communities, Events and Communities with their counts; System has Settings,
-  Mouse / Key Controls, Create, Report Bug and the help links. Shop opens its panel where the
-  Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens the AUDIO panel's
-  four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day controls are in the
-  minimap's footer, as unity-explorer's.
+  Shop, System, Notifications; Scene permissions (hidden for now), Volume, Emotes, Friends,
+  Camera, Nearby Voice, Chat, as unity-explorer's after its Backpack button (unity-explorer
+  #10750). Me, Discover and System open a panel of rows beside the rail: Me has Profile and
+  Badges, then Sign Out (a sign-in on the web, a guest's included) and Exit (where the page can
+  close); Discover has Events, Places and Communities, Events and Communities with their counts;
+  System has Settings, Mouse / Key Controls, Create, Report Bug and the help links. Shop opens
+  its panel where the Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens
+  the AUDIO panel's four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day
+  controls are in the minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the

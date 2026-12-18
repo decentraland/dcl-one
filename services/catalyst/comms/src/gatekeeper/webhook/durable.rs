@@ -737,9 +737,8 @@ pub(in crate::gatekeeper) async fn compact_pass(
     Ok(std::time::Duration::from_millis(50))
 }
 
-pub(in crate::gatekeeper) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub(crate) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
     use crate::metrics::declarations;
-    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(0.0);
     let mut tx = begin(pool).await?;
     let budget: Option<(i64, i64)> = sqlx::query_as(
         "SELECT events,payload_bytes FROM social.livekit_webhook_budget WHERE singleton",
@@ -754,7 +753,6 @@ pub(in crate::gatekeeper) async fn sample_budget(pool: &PgPool) -> Result<(), sq
     declarations::WEBHOOK_RESERVED_BYTES
         .handle([])
         .set(crate::casts::i64_f64(bytes));
-    declarations::WEBHOOK_BUDGET_SAMPLE_OK.handle([]).set(1.0);
     Ok(())
 }
 
@@ -1946,15 +1944,15 @@ mod tests {
         wait_for(|| {
             reader.report().iter().any(|r| {
                 r.name == WEBHOOK_COMPACTION_JOB && r.state == JobState::Standby && r.passes == 0
-            }) && ran(&reader, "comms-webhook-budget-sample")
-                && ran(&reader, "comms-webhook-recovery")
+            }) && ran(&reader, "comms-webhook-recovery")
         })
         .await;
         assert!(writer.shutdown(Duration::from_secs(5)).await.is_empty());
         wait_for(|| ran(&reader, WEBHOOK_COMPACTION_JOB)).await;
         assert!(reader.shutdown(Duration::from_secs(5)).await.is_empty());
 
-        // Without leases even a fleet-disabled process still runs all three jobs.
+        sample_budget(&pool).await.unwrap();
+        // Without leases even a fleet-disabled process still runs both jobs.
         // A failed local sample must remain visible independently of retention.
         sqlx::query("ALTER TABLE social.livekit_webhook_budget RENAME TO unavailable_budget")
             .execute(&pool)
@@ -1963,14 +1961,10 @@ mod tests {
         let unleased = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
         webhook::spawn_recovery(&state, &unleased);
         wait_for(|| {
-            ran(&unleased, WEBHOOK_COMPACTION_JOB)
-                && ran(&unleased, "comms-webhook-recovery")
-                && unleased
-                    .report()
-                    .iter()
-                    .any(|r| r.name == "comms-webhook-budget-sample" && r.last_error.is_some())
+            ran(&unleased, WEBHOOK_COMPACTION_JOB) && ran(&unleased, "comms-webhook-recovery")
         })
         .await;
+        assert!(sample_budget(&pool).await.is_err());
         assert!(unleased.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
