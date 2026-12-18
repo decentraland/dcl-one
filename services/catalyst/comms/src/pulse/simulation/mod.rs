@@ -209,8 +209,9 @@ pub fn create_delta_message(
         delta.point_at_z = Some(v);
     }
 
-    // Every tier: a far observer extrapolates the subject between its 200 ms deltas and picks its
-    // gait from these, so without them it draws a stale speed (a chased player in a game of tag).
+    // Every tier: without them a far observer, sent a delta only every tier-2 interval, is left
+    // with a speed and gait that stopped changing at the last nearer state (a chased player in a
+    // game of tag at range).
     if from.velocity_x != to.velocity_x {
         delta.velocity_x = Some(to.velocity_x);
     }
