@@ -216,8 +216,10 @@ describe('communities page clicks', () => {
     renderPage([community({ id: 'c1', name: 'Builders' })])
     await userEvent.click(screen.getByRole('switch', { name: 'Voice streaming' }))
     const title = screen.getByText('No Communities Voice Streaming')
-    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
-    expect(iconPaths(title)).toEqual([PEOPLE_PATH])
+    // the design system's large empty state, its icon in the wash
+    const state = title.closest('[data-size="lg"]')
+    expect(state).not.toBeNull()
+    expect([...state!.querySelectorAll(':scope > [aria-hidden="true"] svg path')].map((path) => path.getAttribute('d'))).toEqual([PEOPLE_PATH])
     expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
   })
 

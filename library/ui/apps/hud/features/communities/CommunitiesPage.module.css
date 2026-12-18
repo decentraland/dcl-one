@@ -219,12 +219,12 @@ button.sideHead {
 .sideLoadingName {
   width: 160px;
   height: 16px;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-pill);
 }
 .sideLoadingLine {
   width: 100px;
   height: 12px;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-pill);
 }
 /* No communities: the "Discover Communities" panel in place of the section, its title 96px under
    the Invites & Requests band, then the artwork over a violet glow and three tips, 48px apart. */
@@ -341,6 +341,10 @@ button.sideHead {
 }
 .count {
   color: var(--text);
+}
+/* Nothing streams: the area under the title, which the large empty state centres itself in. */
+.streamingEmpty {
+  height: calc(100% - 80px);
 }
 /* A 40px dark plate with the back arrow. */
 .back {

@@ -643,7 +643,9 @@ export function CommunitiesPage({
           ) : !showingMine && browse.failed === true ? null : gridList.length === 0 ? (
             // communities were read, so the Voice Streaming switch hid them all
             sourceList.length > 0 ? (
-              <EmptyState variant="inline" icon={<People size={34} />} title="No Communities Voice Streaming" />
+              <div className={styles.streamingEmpty}>
+                <EmptyState size="lg" iconWash icon={<People size={48} />} title="No Communities Voice Streaming" />
+              </div>
             ) : showingMine ? (
               <EmptyState variant="inline" icon={<People size={34} />} title="You haven’t joined any communities yet." />
             ) : (
