@@ -6,7 +6,7 @@
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
 // join requests their communities received and their own requests.
 
-import { Button, CommunityCard, CountBadge, EmptyState, GeneralAdd, GeneralMenu, GeneralRightArrow, MaskIcon, ProfilePic, ScrollThumb, Skeleton, Spinner, Switch, Tag, TextArrow, TitleBar, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, GeneralAdd, GeneralMenu, GeneralRightArrow, GeneralStream, MaskIcon, ProfilePic, ScrollThumb, Skeleton, Spinner, Switch, Tag, TextArrow, TitleBar, Tooltip } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Avatar, People, Search, SearchField, VerifiedBadge } from '../../design'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
@@ -644,7 +644,7 @@ export function CommunitiesPage({
             // communities were read, so the Voice Streaming switch hid them all
             sourceList.length > 0 ? (
               <div className={styles.streamingEmpty}>
-                <EmptyState size="lg" iconWash icon={<People size={48} />} title="No Communities Voice Streaming" />
+                <EmptyState size="lg" iconWash icon={<GeneralStream size={48} />} title="No Communities Voice Streaming" />
               </div>
             ) : showingMine ? (
               <EmptyState variant="inline" icon={<People size={34} />} title="You haven’t joined any communities yet." />

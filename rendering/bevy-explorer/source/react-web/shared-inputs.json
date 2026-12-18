@@ -17587,7 +17587,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunitiesPage.tsx",
-      "sha256": "0f75c05b1c96d68e2d44d7ea9035407bd3f56fa9e974afbb3831c8d738eee14e"
+      "sha256": "9727dbe293ad95cf2aa33cf4f53ce4f7dc3109d5df1cd1e4ef5c80da6c71afcd"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
@@ -19239,7 +19239,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "9875ad46bf1a591a455be36695d9964f3db8e9ecc94b0b483bf0769d3f1f24cf"
+      "sha256": "fdff1d9a621317465b226e60736dfc93b7fb652aa4a37e05c53524abe11b0649"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.events.test.tsx",
@@ -23219,7 +23219,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "26ae4273300266e2a784f918cb7aef0fdcc2160571f4ee8272cc8e0d947fe08e"
+      "sha256": "5bf537557f2d172765579e85cc3474bfb204b928b0c2897c753e3513f1cd55e1"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -23287,7 +23287,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "765b3ce2cb690378cb745ac55b33780b947d40744bdcd601502b78494504f72d"
+      "sha256": "5c3347e043518b826c6c71fad32a586ed1bef28e4ee68821c066ecb6757f7a32"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",

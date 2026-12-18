@@ -21,8 +21,7 @@ vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
 
 afterEach(resetPopups) // the community modal now lives on the module-level popup stack
 
-// The empty states' icons, as drawn: two people for the communities, a lens for a search.
-const PEOPLE_PATH = 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 1.5C5.5 12.5 2 14 2 16.5V19h8v-2.5c0-1 .5-2 1.4-2.7a7 7 0 0 0-2.9-.8Zm7 0c-.6 0-1.2.1-1.8.2 1 .8 1.8 1.8 1.8 3.3V19h6v-2.5c0-2.5-3.5-4-6-4Z'
+// The search's empty state icon, as drawn: a lens.
 const iconPaths = (title: HTMLElement): (string | null)[] =>
   [...(title.closest('[data-variant="inline"]')?.querySelectorAll(':scope > [aria-hidden="true"] svg path') ?? [])].map((path) => path.getAttribute('d'))
 
@@ -216,10 +215,13 @@ describe('communities page clicks', () => {
     renderPage([community({ id: 'c1', name: 'Builders' })])
     await userEvent.click(screen.getByRole('switch', { name: 'Voice streaming' }))
     const title = screen.getByText('No Communities Voice Streaming')
-    // the design system's large empty state, its icon in the wash
+    // the design system's large empty state, the stream glyph in its wash: two arcs over a dot
     const state = title.closest('[data-size="lg"]')
     expect(state).not.toBeNull()
-    expect([...state!.querySelectorAll(':scope > [aria-hidden="true"] svg path')].map((path) => path.getAttribute('d'))).toEqual([PEOPLE_PATH])
+    const icon = state!.querySelector(':scope > [aria-hidden="true"] svg')!
+    expect(icon).toHaveAttribute('width', '48')
+    expect([...icon.querySelectorAll('path')].map((path) => path.getAttribute('stroke-width'))).toEqual(['2', '1.5'])
+    expect(icon.querySelector('circle')).toHaveAttribute('r', '2')
     expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
   })
 
