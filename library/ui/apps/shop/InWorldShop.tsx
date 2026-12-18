@@ -919,18 +919,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const inputs = (items ?? []).map((item) => inWorldCartInputFor(item))
     const lines = inputs.flatMap((i) => (i == null ? [] : [{ contract: i.contract, itemId: i.itemId, quantity: 1 }]))
     const priced = items != null && items.length === outfit.items.length && lines.length === items.length
-    const onWeb = (): void => void openWebShop(webOutfitUrl(outfit.id), 'Shop', undefined, undefined, true)
+    // Straight from BUY's click, or after the shell answered (no click behind it any more: always asks).
+    const onWeb = (direct = true): void => void openWebShop(webOutfitUrl(outfit.id), 'Shop', undefined, undefined, direct)
     const credits = inputs.reduce((n, i) => n + (i?.credits ?? 0), 0)
     return {
       items: outfit.items.length,
       price: priced ? <PriceTag price={{ kind: 'credits', credits, compareAt: null, mana: null }} /> : undefined,
       // In the shell, BUY waits for the items: it can't tell yet whether the purchase runs here.
       onBuy: !purchase.available
-        ? onWeb
+        ? () => onWeb()
         : priced
-          ? (input) => void purchase.buyAll(lines, input).then((opening) => (opening === 'unavailable' ? onWeb() : undefined))
+          ? (input) => void purchase.buyAll(lines, input).then((opening) => (opening === 'unavailable' ? onWeb(false) : undefined))
           : read?.isPending === false
-            ? onWeb
+            ? () => onWeb()
             : undefined
     }
   }
