@@ -496,35 +496,22 @@ pub async fn kick_from_community_room(
     community_id: CommunityId,
     target: &str,
 ) -> Result<(), ApiError> {
-    let generation = state.voice_db.community_generation(community_id).await?;
-    kick_generation(state, community_id, generation, target).await
+    let room = state
+        .voice_db
+        .remove_community_user(community_id, target)
+        .await?;
+    kick_room(state, &room, target).await
 }
 
-pub(super) async fn kick_generation(
+pub(super) async fn kick_room(
     state: &CommsState,
-    community_id: CommunityId,
-    generation: Option<Uuid>,
+    room: &str,
     target: &str,
 ) -> Result<(), ApiError> {
-    let room_name = crate::rooms::community_room(community_id, generation);
-    let room_service = state.room_service();
-    let (removed, deleted) = tokio::join!(
-        room_service.remove_participant(&room_name, target),
-        state
-            .voice_db
-            .remove_community_user(community_id, target, generation)
-    );
-    if let Err(e) = removed {
-        tracing::warn!(error = %e, room = %room_name, addr = %target, "failed to remove community voice participant");
-        if let Err(db) = deleted {
-            tracing::warn!(error = %db, room = %room_name, addr = %target, "failed to delete community voice presence row");
-        }
-        return Err(ApiError::internal(format!(
-            "livekit remove participant: {e}"
-        )));
-    }
-    deleted?;
-    Ok(())
+    state.room_service().remove_participant(room,target).await.map_err(|e|{
+        tracing::warn!(error = %e, room, addr = %target, "failed to remove community voice participant");
+        ApiError::internal(format!("livekit remove participant: {e}"))
+    })
 }
 
 #[derive(Debug, Deserialize)]

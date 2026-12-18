@@ -38,11 +38,18 @@ keep their names through the transition.
 
 Webhook admission compares the complete physical name while the target rows
 are locked. A delayed event for another generation cannot update presence.
+A stale generated join or leave queues deletion of the old physical room,
+except when LiveKit already confirms room deletion. This covers an old grant
+recreating a retired room. Revision tracking in `social.livekit_webhook_rooms`
+grows with the number of observed physical rooms. Monitor its size and keep
+those keys while deferred effects rely on them.
 Deferred effects retain the physical room, session and membership versions.
 Expiry and explicit end save the original scope and generation in the deletion
 intent. Explicit community end takes the admission lock before reading the
-roster. Both explicit end paths try deletion immediately after commit. The
-dispatcher retries after a minute if that attempt fails or the process exits.
+roster. Empty ends do nothing. A legacy community end keeps the admission
+lock through its first bounded delete and commits a retry on failure.
+Generated rooms try deletion immediately after commit. The dispatcher
+retries after a minute if that attempt fails or the process exits.
 Generated cleanup holds no PostgreSQL connection while awaiting LiveKit.
 A failed or interrupted delete remains due and a successful delete acknowledges
 only its own revision. The worker takes a background room permit first.
@@ -57,7 +64,11 @@ No new scheduled job is needed.
    grants treats the full room as opaque. Deploy every API replica, webhook
    receiver, worker and standby. Drain legacy versions including rollback
    pools and prevent their automatic restart. They construct unqualified
-   room names and cannot consume generated cleanup intents.
+   room names and cannot consume generated cleanup intents. The database
+   refuses legacy inserts into an existing generated community roster, but
+   cannot correct the media grant or deletion target of an older binary.
+   Confirm all enabled dispatchers and rollback images are generation-aware
+   before switching on. A failing legacy admission warrants a fleet audit.
 2. After that check, run
    `INSERT INTO social.voice_room_generation_mode(enabled) VALUES(true) ON CONFLICT DO NOTHING`.
    Verify a new room has a suffix, a second join uses the same room, and

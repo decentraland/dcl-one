@@ -75,7 +75,7 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
         return Ok(());
     }
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let concurrency = KICK_CONCURRENCY.min(4);
+    let concurrency = KICK_CONCURRENCY.min(crate::gatekeeper::ROOM_PASS_CONCURRENCY);
     let mut remaining = state.voice_db.config().expired_batch_size;
     while remaining > 0 && tokio::time::Instant::now() < deadline {
         // Wait for one slot without holding any other resource. Only claim
@@ -173,6 +173,7 @@ pub(in crate::gatekeeper) async fn delete_webhook_room(
 // Record the ended stream before deleting its source rows, using the provider
 // event ID as a stable ranking key. Failed DB work retains the participant
 // count and moderator state for a complete retry.
+#[cfg(test)]
 async fn finish_webhook_community(
     state: &CommsState,
     community_id: CommunityId,
@@ -210,6 +211,7 @@ async fn finish_webhook_community(
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn handle_private_participant_joined(
     state: &CommsState,
     user_address: &str,
@@ -237,6 +239,7 @@ pub async fn handle_private_participant_joined(
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn handle_private_participant_left(
     state: &CommsState,
     user_address: &str,
@@ -329,26 +332,47 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     community_id: CommunityId,
     what: &'static str,
 ) -> Result<(), ApiError> {
-    let (participant_count, generation, revision) =
-        state.voice_db.retire_community(community_id).await?;
+    let Some(db::RetiredCommunity {
+        members: participant_count,
+        generation,
+        revision,
+        mut tx,
+    }) = state.voice_db.retire_community(community_id).await?
+    else {
+        return Ok(());
+    };
     let logical = community_id.as_uuid();
-    if state.livekit.configured
-        && let Err(error) = attempt_cleanup(
-            state,
-            true,
-            generation.unwrap_or(logical),
-            revision,
-            generation.map(|_| logical),
-        )
-        .await
-    {
-        tracing::warn!(%what, reason = %error.message, "community room cleanup will retry");
+    if let Some(id) = generation {
+        // Immutable names release both the checkout and admission lock now.
+        tx.commit().await?;
+        if state.livekit.configured
+            && let Err(error) = attempt_cleanup(state, true, id, revision, Some(logical)).await
+        {
+            tracing::warn!(%what, reason = %error.message, "community room cleanup will retry");
+        }
+    } else {
+        // Reusable names must not admit a replacement between retiring the
+        // roster and the bounded first delete. On failure commit the retry.
+        if state.livekit.configured {
+            let room = crate::rooms::community_room(community_id, None);
+            match delete_webhook_room(state, &room).await {
+                Ok(()) => {
+                    sqlx::query("DELETE FROM social.voice_room_cleanup WHERE community AND room_id=$1 AND revision=$2")
+                    .bind(logical).bind(revision).execute(&mut *tx).await?;
+                }
+                Err(error) => {
+                    tracing::warn!(%what, reason = %error.message, "legacy community room cleanup will retry")
+                }
+            }
+        }
+        tx.commit().await?;
     }
     notify_community_streaming_ended(state, &[(community_id, participant_count)]).await;
     state.social.community_voice_rooms_closed().await;
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn handle_community_participant_joined(
     state: &CommsState,
     user_address: &str,
@@ -386,6 +410,7 @@ pub(super) fn is_stale_leave(
     is_from_previous_session || user_state_is_newer_than_leave
 }
 
+#[cfg(test)]
 pub async fn handle_community_participant_left(
     state: &CommsState,
     user_address: &str,

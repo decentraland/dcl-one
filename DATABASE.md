@@ -5894,7 +5894,9 @@ delivery before the dispatcher retries. The key is `(community, room_id)`. A due
 orders each kind by `due_at` then room ID. A bounded page claimed with
 `SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
 Step `0141_voice_room_generations` adds the nullable generation and scope columns
-to existing tables. Existing calls and queued deletions retain their legacy names.
+to existing tables and updates the admission trigger. It rejects a legacy insert
+into a generated roster because a writer that sends a legacy grant cannot use
+a generated room. Existing calls and queued deletions retain their legacy names.
 
 An empty `social.voice_room_generation_mode` is the rolling-upgrade default.
 The single allowed row enables fresh UUIDs after draining old binaries.
@@ -5902,6 +5904,12 @@ See [deployment and rollback](docs/adr/2026-12-17-gatekeeper-maintenance.md).
 The nullable `room_generation` belongs to each private call and to all
 members of one community room. The community advisory lock serializes the
 first admission with expiry, which rechecks a bounded set after locking.
+A stale webhook for a retired generation queues cleanup even if an old grant
+recreated that physical room after a successful delete. The existing
+`social.livekit_webhook_rooms` revision ledger retains one key per observed
+physical name. Expect growth with conversation count and monitor relation
+size. Deleting revision keys while delayed effects refer to them risks
+mistaking old work for the current revision.
 A generated intent stores its UUID in `room_id` and original community or call
 ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
 outside a transaction and successful completion removes only its own revision.

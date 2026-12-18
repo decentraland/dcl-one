@@ -160,11 +160,19 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         // The provider can deliver events from an expired room after the same
         // people have rejoined. Check the full physical name before taking a
         // membership snapshot or mutating the new room's presence.
-        lock_scopes(conn, true, &[target]).await?;
-        let generation: Option<Option<Uuid>> = sqlx::query_scalar("SELECT room_generation FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address LIMIT 1 FOR UPDATE")
-            .bind(community).fetch_optional(&mut *conn).await?;
+        if event.joined() {
+            // Joins update one existing row. Only departure snapshots must
+            // exclude concurrent KEY SHARE admissions across the roster.
+            sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR NO KEY UPDATE")
+                .bind(community)
+                .execute(&mut *conn)
+                .await?;
+        } else {
+            lock_scopes(conn, true, &[target]).await?;
+        }
+        let generation = db::locked_generation(conn, community).await?;
         if generation.is_none_or(|id| crate::rooms::community_room(community, id) != p.room) {
-            return Ok(());
+            return retire_stale_generation(conn, true, target, &p.room, reason).await;
         }
         if event.joined() {
             sqlx::query("UPDATE social.community_voice_chat_users SET status='connected',sid=$3,status_updated_at=$4 WHERE community_id=$1 AND address=$2")
@@ -242,10 +250,12 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
         if calls.len() == limit {
             return Err(ApiError::http(503, "Private call snapshot too large"));
         }
-        if let Some(generation) = private_generation_on(conn, target).await?
-            && crate::rooms::private_room(target, generation) != p.room
+        let current = private_generation_on(conn, target).await?;
+        if current
+            .is_some_and(|generation| crate::rooms::private_room(target, generation) != p.room)
+            || (current.is_none() && p.room.contains(':'))
         {
-            return Ok(());
+            return retire_stale_generation(conn, false, target, &p.room, reason).await;
         }
         plan.scopes = calls;
         plan.members = members_on(conn, false, &plan.scopes).await?;
@@ -276,7 +286,7 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
             .await?
             .is_none_or(|generation| crate::rooms::private_room(target, generation) != p.room)
         {
-            return Ok(());
+            return retire_stale_generation(conn, false, target, &p.room, reason).await;
         }
         if reason == Some(DisconnectReason::RoomDeleted) {
             plan.delete_rows = true;
@@ -313,6 +323,37 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
     let payload =
         serde_json::to_value(plan).map_err(|_| ApiError::internal("voice plan encoding failed"))?;
     durable::put_effect(conn, &event.id, "voice_plan", &payload).await?;
+    Ok(())
+}
+
+// The canonical parser already verified the full name. An old grant
+// can recreate an immutable physical room after the original delete. The
+// retry belongs to that name alone, independent of the replacement roster.
+async fn retire_stale_generation(
+    conn: &mut PgConnection,
+    community: bool,
+    scope: Uuid,
+    room: &str,
+    reason: Option<DisconnectReason>,
+) -> Result<(), ApiError> {
+    if reason != Some(DisconnectReason::RoomDeleted)
+        && let Some((_, suffix)) = room.rsplit_once(':')
+        && let Ok(generation) = Uuid::parse_str(suffix)
+    {
+        // A late acknowledgement from an already dispatched delete cannot
+        // cover a grant used after the provider performed that delete.
+        sqlx::query(
+            "INSERT INTO social.voice_room_cleanup AS pending (community,room_id,logical_scope)
+            VALUES ($1,$2,$3) ON CONFLICT (community,room_id) DO UPDATE
+            SET revision=EXCLUDED.revision, due_at=LEAST(pending.due_at,EXCLUDED.due_at)
+            WHERE pending.logical_scope=EXCLUDED.logical_scope",
+        )
+        .bind(community)
+        .bind(generation)
+        .bind(scope)
+        .execute(conn)
+        .await?;
+    }
     Ok(())
 }
 

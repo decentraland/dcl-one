@@ -178,7 +178,7 @@ CREATE INDEX friend_messages_pair_idx
 
 -- ── private voice calls ────────────────────────────────────────────────────
 
--- The call; its LiveKit room is 'voice-chat-private-' || id. A pending call (no
+-- The call uses voice-chat-private-<id>[:<generation>]. A pending call (no
 -- participant rows) keeps its parties busy until the expiry sweep deletes it,
 -- including after PRIVATE_VOICE_CHAT_EXPIRATION_TIME. An accepted call lives until ended.
 CREATE TABLE social.private_voice_chats (

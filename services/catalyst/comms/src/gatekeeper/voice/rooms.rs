@@ -97,7 +97,7 @@ pub trait VoiceRooms: Send + Sync {
         true
     }
 
-    /// Grants for the room `voice-chat-private-<call_id>`, keyed by lowercase
+    /// Grants for the room `voice-chat-private-<call_id>[:<generation>]`, keyed by lowercase
     /// address; the adapter records both participants as `not_connected`.
     async fn private_voice_credentials(
         &self,
@@ -115,7 +115,7 @@ pub trait VoiceRooms: Send + Sync {
         address: &str,
     ) -> Result<Option<PrivateVoiceChatRow>, VoiceUnavailable>;
 
-    /// A grant for `voice-chat-community-<community_id>`; `role` is the stored
+    /// A grant for `voice-chat-community-<community_id>[:<generation>]`; `role` is the stored
     /// community role text, `Create` opens the room, `Join` enters it;
     /// `profile` (`name`, `has_claimed_name`, `profile_picture_url`) reaches
     /// the participant's room metadata.
@@ -530,13 +530,13 @@ impl VoiceRooms for CommsState {
         address_raw: &str,
     ) -> Result<(), VoiceUnavailable> {
         require_livekit(self).map_err(unavailable)?;
-        // Probed first, answered last: a presence row LiveKit no longer holds
-        // a participant for is still removed.
-        let community = CommunityId::from_uuid(community_id);
-        let generation = self.voice_db.community_generation(community).await?;
-        let room = crate::rooms::community_room(community, generation);
+        let target = address_raw.to_lowercase();
+        let room = self
+            .voice_db
+            .remove_community_user(CommunityId::from_uuid(community_id), &target)
+            .await?;
         let present = probe_participant(self, &room, address_raw).await;
-        super::community::kick_generation(self, community, generation, &address_raw.to_lowercase())
+        super::community::kick_room(self, &room, &target)
             .await
             .map_err(unavailable)?;
         present

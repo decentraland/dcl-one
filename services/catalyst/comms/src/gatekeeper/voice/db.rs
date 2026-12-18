@@ -2,7 +2,8 @@
 //! `social.private_voice_chat_participants` (a call and its presence share one
 //! lifecycle; the room is `voice-chat-private-<call id>`) and
 //! `social.community_voice_chat_users` keyed by `(community_id, address)` (the
-//! room is `voice-chat-community-<community id>`). Presence is not
+//! room is `voice-chat-community-<community id>`). Generated names append
+//! `:<generation uuid>` to either base. Presence is not
 //! permission: the join paths re-check the platform ban before a row lands.
 //! Liveness is `status`/`joined_at`/`status_updated_at` against a TTL, and
 //! every cutoff is computed here and bound, never spelled into the statement.
@@ -257,6 +258,31 @@ pub struct VoiceDb {
     cfg: VoiceDbConfig,
 }
 
+pub(super) struct RetiredCommunity {
+    pub members: i64,
+    pub generation: Option<Uuid>,
+    pub revision: Uuid,
+    pub tx: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+async fn lock_community(conn: &mut sqlx::PgConnection, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('voice.room:' || $1::uuid::text, 0))",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn locked_generation(
+    conn: &mut sqlx::PgConnection,
+    community: CommunityId,
+) -> sqlx::Result<Option<Option<Uuid>>> {
+    sqlx::query_scalar("SELECT room_generation FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address LIMIT 1 FOR UPDATE")
+        .bind(community).fetch_optional(conn).await
+}
+
 impl VoiceDb {
     pub fn new(pool: PgPool, cfg: VoiceDbConfig) -> Self {
         Self { pool, cfg }
@@ -405,6 +431,7 @@ impl VoiceDb {
 
     /// Accept only an existing pending intent. Holding its row lock makes acceptance and
     /// rejection mutually exclusive and prevents a late credentials request resurrecting a call.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn accept_pending_private_call(
         &self,
         call_id: Uuid,
@@ -460,6 +487,7 @@ impl VoiceDb {
     /// The existing return type is retained; no room is displaced here. An
     /// existing room of another party pair is refused, in either order of
     /// the two wallets, so its id never admits unrelated wallets.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_private_call(
         &self,
         call_id: Uuid,
@@ -805,6 +833,7 @@ impl VoiceDb {
         ))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn join_user_to_community_room(
         &self,
         community_id: CommunityId,
@@ -830,20 +859,17 @@ impl VoiceDb {
             .execute(&mut *tx)
             .await
             .map_err(CommunityJoinError::Db)?;
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtextextended('voice.room:' || $1::uuid::text, 0))",
-        )
-        .bind(community_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(CommunityJoinError::Db)?;
+        lock_community(&mut tx, community_id.as_uuid())
+            .await
+            .map_err(CommunityJoinError::Db)?;
         sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR KEY SHARE")
             .bind(community_id)
             .execute(&mut *tx)
             .await
             .map_err(CommunityJoinError::Db)?;
-        let current: Option<Option<Uuid>> = sqlx::query_scalar("SELECT room_generation FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address LIMIT 1 FOR UPDATE")
-            .bind(community_id).fetch_optional(&mut *tx).await.map_err(CommunityJoinError::Db)?;
+        let current = locked_generation(&mut tx, community_id)
+            .await
+            .map_err(CommunityJoinError::Db)?;
         let generation = match current {
             Some(existing) => existing,
             None => sqlx::query_scalar(
@@ -898,18 +924,26 @@ impl VoiceDb {
         Ok(())
     }
 
+    /// Select the exact media target as part of removal. Even a participant
+    /// missing from SQL can still need removal from the current provider room.
     pub(super) async fn remove_community_user(
         &self,
         community_id: CommunityId,
         address: &str,
-        generation: Option<Uuid>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id = $1 AND address = $2 AND room_generation IS NOT DISTINCT FROM $3")
-            .bind(community_id)
-            .bind(address).bind(generation)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    ) -> sqlx::Result<String> {
+        let mut tx = self.pool.begin().await?;
+        lock_community(&mut tx, community_id.as_uuid()).await?;
+        let generation: Option<Uuid> = sqlx::query_scalar(
+            "WITH removed AS (
+                DELETE FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2 RETURNING room_generation
+             )
+             SELECT room_generation FROM removed
+             UNION ALL SELECT room_generation FROM social.community_voice_chat_users
+                WHERE community_id=$1 AND NOT EXISTS(SELECT FROM removed)
+             LIMIT 1")
+            .bind(community_id).bind(address).fetch_optional(&mut *tx).await?.flatten();
+        tx.commit().await?;
+        Ok(crate::rooms::community_room(community_id, generation))
     }
 
     pub async fn community_users_in_room(
@@ -956,18 +990,13 @@ impl VoiceDb {
     pub(super) async fn retire_community(
         &self,
         community_id: CommunityId,
-    ) -> sqlx::Result<(i64, Option<Uuid>, Uuid)> {
+    ) -> sqlx::Result<Option<RetiredCommunity>> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtextextended('voice.room:' || $1::uuid::text, 0))",
-        )
-        .bind(community_id)
-        .execute(&mut *tx)
-        .await?;
-        let result = sqlx::query_as(
+        lock_community(&mut tx, community_id.as_uuid()).await?;
+        let result: Option<(i64,Option<Uuid>,Uuid)> = sqlx::query_as(
             "WITH removed AS (
                 DELETE FROM social.community_voice_chat_users WHERE community_id=$1
                 RETURNING room_generation
@@ -976,16 +1005,23 @@ impl VoiceDb {
              ), queued AS (
                 INSERT INTO social.voice_room_cleanup (community,room_id,logical_scope,due_at)
                 SELECT true,COALESCE(generation,$1),CASE WHEN generation IS NOT NULL THEN $1 END,
-                       timezone('UTC',clock_timestamp()) + interval '1 minute' FROM retired
+                       timezone('UTC',clock_timestamp()) + interval '1 minute' FROM retired WHERE members > 0
                 ON CONFLICT (community,room_id) DO UPDATE SET revision=EXCLUDED.revision,due_at=EXCLUDED.due_at
                 RETURNING revision
              )
              SELECT members,generation,revision FROM retired CROSS JOIN queued"
-        ).bind(community_id).fetch_one(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(result)
+        ).bind(community_id).fetch_optional(&mut *tx).await?;
+        Ok(
+            result.map(|(members, generation, revision)| RetiredCommunity {
+                members,
+                generation,
+                revision,
+                tx,
+            }),
+        )
     }
 
+    #[cfg(test)]
     /// Deletes the room's rows and returns how many there were (the
     /// participant count the ended event reports).
     pub(super) async fn delete_community_voice_chat(
@@ -1090,10 +1126,7 @@ impl VoiceDb {
             .execute(&mut *tx)
             .await?;
         if community {
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('voice.room:' || $1::uuid::text, 0))")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            lock_community(&mut tx, id).await?;
         }
         if !community {
             sqlx::query(
@@ -1397,7 +1430,13 @@ mod tests {
             .await
             .unwrap();
 
-        let (_, generation, revision) = db.retire_community(community).await.unwrap();
+        let RetiredCommunity {
+            generation,
+            revision,
+            tx,
+            ..
+        } = db.retire_community(community).await.unwrap().unwrap();
+        tx.commit().await.unwrap();
         assert!(generation.is_none());
         successor
             .join_user_to_community_room(community, &b, true)
@@ -1468,7 +1507,14 @@ mod tests {
             tx.commit().await.unwrap();
         };
         let (retired, ()) = tokio::join!(end, admit);
-        let (count, generation, revision) = retired.unwrap();
+        let RetiredCommunity {
+            members: count,
+            generation,
+            revision,
+            tx,
+        } = retired.unwrap().unwrap();
+        tx.commit().await.unwrap();
+        assert!(db.retire_community(community).await.unwrap().is_none());
         assert_eq!(count, 2);
         assert_eq!(crate::rooms::community_room(community, generation), old);
         db.join_user_to_community_room(community, &b, true)
