@@ -264,12 +264,16 @@ fn market_snapshot(m: shop::market::land_map::LandMarket) -> explore::api::map::
                     contract_address,
                     token_id,
                     name,
+                    estate_description,
+                    updated_block,
                     updated_at,
                 } = d;
                 build::LandData {
                     contract_address,
                     token_id,
                     name,
+                    estate_description,
+                    updated_block,
                     updated_at,
                 }
             })

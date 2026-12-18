@@ -7,6 +7,7 @@ import type { AboutContentStatus } from "@catalyst-api/worlds/AboutContentStatus
 import type { AboutMap } from "@catalyst-api/worlds/AboutMap";
 import type { AboutResponse } from "@catalyst-api/worlds/AboutResponse";
 import type { AboutServiceStatus } from "@catalyst-api/worlds/AboutServiceStatus";
+import type { AccountHoldingsResponse } from "@catalyst-api/worlds/AccountHoldingsResponse";
 import type { AllowListPermission } from "@catalyst-api/worlds/AllowListPermission";
 import type { CatalogueCounts } from "@catalyst-api/worlds/CatalogueCounts";
 import type { CommsAdapterResponse } from "@catalyst-api/worlds/CommsAdapterResponse";
@@ -42,6 +43,7 @@ import type { SetMirrorHiddenRequest } from "@catalyst-api/worlds/SetMirrorHidde
 import type { SetMirrorHiddenResponse } from "@catalyst-api/worlds/SetMirrorHiddenResponse";
 import type { SkyboxConfig } from "@catalyst-api/worlds/SkyboxConfig";
 import type { StatusResponse } from "@catalyst-api/worlds/StatusResponse";
+import type { StorageContributions } from "@catalyst-api/worlds/StorageContributions";
 import type { WalletStats } from "@catalyst-api/worlds/WalletStats";
 import type { WorldIndexEntry } from "@catalyst-api/worlds/WorldIndexEntry";
 import type { WorldLimitsResponse } from "@catalyst-api/worlds/WorldLimitsResponse";
@@ -102,6 +104,18 @@ export const AboutResponseSchema = z.object({
   content: AboutContentStatusSchema,
   lambdas: AboutServiceStatusSchema,
   comms: AboutCommsSchema,
+});
+
+export const StorageContributionsSchema = z.object({
+  owner: z.string(),
+  ownedLands: z.number(),
+  ownedNames: z.number(),
+  ownedMana: z.number(),
+  spaceAllowance: z.number(),
+});
+
+export const AccountHoldingsResponseSchema = z.object({
+  data: StorageContributionsSchema,
 });
 
 export const AllowListPermissionSchema = z.object({
@@ -386,6 +400,7 @@ export type _AssertAboutContentStatus = Assert<Mutual<AboutContentStatus, z.infe
 export type _AssertAboutMap = Assert<Mutual<AboutMap, z.infer<typeof AboutMapSchema>>>;
 export type _AssertAboutResponse = Assert<Mutual<AboutResponse, z.infer<typeof AboutResponseSchema>>>;
 export type _AssertAboutServiceStatus = Assert<Mutual<AboutServiceStatus, z.infer<typeof AboutServiceStatusSchema>>>;
+export type _AssertAccountHoldingsResponse = Assert<Mutual<AccountHoldingsResponse, z.infer<typeof AccountHoldingsResponseSchema>>>;
 export type _AssertAllowListPermission = Assert<Mutual<AllowListPermission, z.infer<typeof AllowListPermissionSchema>>>;
 export type _AssertCatalogueCounts = Assert<Mutual<CatalogueCounts, z.infer<typeof CatalogueCountsSchema>>>;
 export type _AssertCommsAdapterResponse = Assert<Mutual<CommsAdapterResponse, z.infer<typeof CommsAdapterResponseSchema>>>;
@@ -421,6 +436,7 @@ export type _AssertSetMirrorHiddenRequest = Assert<Mutual<SetMirrorHiddenRequest
 export type _AssertSetMirrorHiddenResponse = Assert<Mutual<SetMirrorHiddenResponse, z.infer<typeof SetMirrorHiddenResponseSchema>>>;
 export type _AssertSkyboxConfig = Assert<Mutual<SkyboxConfig, z.infer<typeof SkyboxConfigSchema>>>;
 export type _AssertStatusResponse = Assert<Mutual<StatusResponse, z.infer<typeof StatusResponseSchema>>>;
+export type _AssertStorageContributions = Assert<Mutual<StorageContributions, z.infer<typeof StorageContributionsSchema>>>;
 export type _AssertWalletStats = Assert<Mutual<WalletStats, z.infer<typeof WalletStatsSchema>>>;
 export type _AssertWorldIndexEntry = Assert<Mutual<WorldIndexEntry, z.infer<typeof WorldIndexEntrySchema>>>;
 export type _AssertWorldLimitsResponse = Assert<Mutual<WorldLimitsResponse, z.infer<typeof WorldLimitsResponseSchema>>>;

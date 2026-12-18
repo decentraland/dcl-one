@@ -167,6 +167,7 @@ export function PropertiesPanel({
   )
   const nameInvalid = draft.name.length > 0 && !isValidItemName(draft.name)
   const descriptionInvalid = !isValidItemDescription(draft.description)
+  const hasData = item.unsentChanges !== 'withheld'
   const thumbnailHash = item.contents[item.thumbnail]
   const videoHash = item.contents[VIDEO_PATH]
   const draftVideoUrl = useObjectURL(draft.video)
@@ -503,17 +504,19 @@ export function PropertiesPanel({
             />
           </label>
         )}
-        <div className={styles.field}>
-          <span className={styles.fieldLabel}>{t('item_editor.basics.category')}</span>
-          <CategorySelect
-            value={draft.category}
-            categories={categories}
-            disabled={disabled}
-            tone="dark"
-            testId={`${testId}-category`}
-            onChange={category => dispatch({ type: 'setCategory', category })}
-          />
-        </div>
+        {hasData && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>{t('item_editor.basics.category')}</span>
+            <CategorySelect
+              value={draft.category}
+              categories={categories}
+              disabled={disabled}
+              tone="dark"
+              testId={`${testId}-category`}
+              onChange={category => dispatch({ type: 'setCategory', category })}
+            />
+          </div>
+        )}
         {!isLinked && (
           <div className={styles.field}>
             <span className={styles.fieldLabel}>
@@ -533,7 +536,7 @@ export function PropertiesPanel({
         )}
       </EditorSection>
 
-      {isLinked && linkedContract && (
+      {hasData && isLinked && linkedContract && (
         <EditorSection title={t('mapping_editor.label')} testId={`${testId}-mapping`}>
           <MappingEditor
             key={`${item.id}:${revision}`}
@@ -550,7 +553,7 @@ export function PropertiesPanel({
         </EditorSection>
       )}
 
-      {isWearable && (
+      {hasData && isWearable && (
         <EditorSection title={t('item_editor.overrides.title')} testId={`${testId}-overrides`}>
           <HidesEditor
             contents={contents}
@@ -563,7 +566,7 @@ export function PropertiesPanel({
         </EditorSection>
       )}
 
-      {isEmote && (
+      {hasData && isEmote && (
         <EditorSection title={t('item_editor.animation.title')} testId={`${testId}-animation`}>
           <div className={styles.segmented} role="radiogroup" aria-label={t('add_items_modal.play_mode')}>
             {[EmotePlayMode.LOOP, EmotePlayMode.SIMPLE].map(mode => {
@@ -647,7 +650,7 @@ export function PropertiesPanel({
         )}
       </EditorSection>
 
-      {isWearable && (
+      {hasData && isWearable && (
         <EditorSection title={t('item_editor.options.title')} testId={`${testId}-options`}>
           {vrmFlag.enabled && (
             <div className={styles.toggle}>

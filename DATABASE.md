@@ -4036,6 +4036,9 @@ Tables and what they hold:
   the URN the node recorded when it published a standard item.
   `is_published` is the node's record of its own publication; a
   third-party item is published once it has an item curation.
+  `sent_files` is NULL unless a public item has changes nobody sent to
+  review; then it holds the hashes the item named before the first such
+  save, its `video` included ("Unsent item changes").
 - `builder.item_contents`: one row per file an item names, with its
   `position` in the item's `contents` (array-index names first, then the
   order saved). An item may name any content hash; nothing references
@@ -4063,9 +4066,11 @@ Workload, at about 116,000 items, 51,700 collections and 420,000 content rows
 | `GET /v1/items`, the 1,000 oldest of published collections | sequential scans: the published collections by the chain copy and the node's own records, then their items | ids 45 ms over 316,181 synthetic items; their 1,000 bodies about 10 ms |
 | a listing's document bytes, before its bodies (data, metrics, mappings and each file name and hash of the page's items) | primary key, `item_contents_pkey` | read with the bodies' transaction; a listing over 64 MiB is refused before its bodies |
 | an item save by URN, before its access decision: the item at the path's full URN in one of the provider's collections | `items_urn_idx` (partial, `urn_suffix IS NOT NULL`), then `collections_pkey` | 0.28 ms on 115,000 synthetic items in 500 collections, against a 12 ms scan without the index |
+| a save's and a send's write of `sent_files`: one item, the items of one collection, or the items a third-party publication names | `items_pkey`, `items_collection_created_idx` | not measured |
 | one item by id with its chain merge | primary keys | under 0.3 ms |
 | a save's contents for 198 files, and the upload record cleanup | `item_contents_pkey`, `item_contents_hash_idx` | under 10 ms warm |
 | the catalyst's entity at each listed item's URN (12,665 items, 1,500,000 synthetic deployments, 6,000 at the items' URNs, cold cache) | `active_pointers_pointer_ops_idx` per item, `deployments_entity_id_key` per hit | about 1.6 s for the whole collection; one item 0.5 ms |
+| the approved files of each listed item with unsent changes: its active entity's `content.content_files` by `deployment` | `content_files_uniq_deployment_key` | about 2 ms for 1,000 items of five files, warm |
 | a stranger's entity probe for an uncurated third-party item | `active_pointers_pointer_ops_idx`, `deployments_entity_id_key` | 0.5 ms |
 
 Invariants:
@@ -4202,6 +4207,59 @@ The retype holds an exclusive lock on `builder.items` and
 `builder.uploaded_contents` while it rewrites them, about ten seconds at the
 reference data's size without secondary indexes and longer with them.
 
+### Unsent item changes
+
+`builder.items.sent_files` says that a public item has a change its creator
+has not sent to review, and which files it named before
+(`services/catalyst/builder/src/items/sent.rs` is its only writer besides the
+import, which clears it on an item whose files it replaces). Its readers:
+
+- The file rule ("Builder item files workload"): a hash outside the set is
+  private, unless an active wearable or emote names it.
+- An item's body (`items/body.rs`): while it is not NULL, a reader who can't
+  edit the item gets the approved version, read from the active entity the
+  body already joins and its `content.content_files` rows by `deployment`.
+- A search by name in a collection's items, and its filter by mappings, which
+  match what each reader is shown.
+- A validator's claim, which leaves the item out.
+- An approval, which pins a video only when the set doesn't leave it out. An
+  item's approval, by the committee or the operator, answers 409 while the item
+  has a set, and so does a linked collection's `approvalData` while a pending
+  item has one.
+
+Invariants:
+
+- A save that changes the item's name, description, thumbnail, `video`,
+  mappings, files (a path or its hash) or data writes the previous hashes when
+  the item is public, no review of it is open and `sent_files` is NULL. Tags
+  and `requiredPermissions` in the data, the metrics and `utility` don't
+  count. A set already there stays, also when the change is undone.
+- A save of an item whose review is open leaves the column as it is. NULL stays
+  NULL, as that review covers the new files; a set stays too, since it is a
+  change the creator had not sent when the committee opened the review. A
+  standard item's review is its collection's and a third-party item's is its
+  own; a standard collection with no curation is under its first review until
+  the chain approves it. A chain copy that is behind shows that approval late,
+  and a save until then counts as part of the first review.
+- A request of a wallet with a role on the collection that opens or repeats a
+  review writes NULL: a changes submission, a curation set back to pending,
+  an appeal and an automated review asked for again, for every item of a
+  standard collection, and a third-party publication or an item's own
+  curation request, for the items it names. The role is the one read inside
+  the request's transaction, so a creator on the curation committee counts.
+  A submission answered with the validator's standing rejection, because the
+  items hold what it judged, writes NULL too.
+- Nothing else writes it: not the committee's requests, the operator's item
+  status, a validator's verdict, an approval or a standard collection's
+  publication, which finds no set: a draft has none.
+- Each write is in the transaction of its save or request, under the
+  collection row lock both take, so a save and a submission apply one after
+  the other.
+
+Upgrade: step `0140_builder_item_sent_files` adds the column, NULL on every
+row, without rewriting the table. A change saved before the step has no set, so
+its files stay public.
+
 ## Builder item files workload
 
 The builder serves item files from the blob store's item-files tree
@@ -4233,11 +4291,18 @@ It reads, never writes:
   `(video, video_named_by)` (`items_video_idx`) for each of those wallets,
   then `builder.items` and `builder.collections` by primary key: whether a
   name that counts sits in a published item (a third-party item with an item
-  curation, `item_curations_item_created_key`), or in an item the signer owns
-  or whose third-party collection it manages.
+  curation, `item_curations_item_created_key`) whose `sent_files` doesn't
+  leave the hash out; or sits in an item of a
+  collection the signer has a role on, or in a loose item it owns.
+- `content.content_files` by `content_hash`
+  (`content_files_content_hash_index`), then `content.deployments` by primary
+  key, until a live wearable or emote names the hash: whether the content
+  serves it to anyone. Only a hash no public item name answered gets here.
 - The chain copy row of each standard collection (`shop.collections` by
   network and contract, any age) and the node's own publication records, for
-  whether the collection is published.
+  whether the collection is published, and its `creator` and `managers`, for
+  a signer no other branch answers. A signer the copy names there is decided
+  again on a fresh copy (`DecisionView`), in a second read.
 
 Workload, at the reference size (51,744 collections, 116,181 items, 417,340
 content rows, 302,093 upload records, 5,575 chain rows; scratch copy, custom
@@ -4270,6 +4335,35 @@ had been submitted, which the statement no longer does):
 | a private file its holder names in 100,000 loose drafts, by a stranger | 277 / 277 ms | 280 / 277 ms |
 | a private file its holder names in 100,000 items of one linked collection, by a stranger | 439 / 450 ms | 433 / 424 ms |
 
+With unsent files, the same way over 416,182 items (`before` doesn't read
+`sent_files`, so it opens them):
+
+| Request | Before | Now |
+| --- | --- | --- |
+| an unsigned read of a published item's file | 0.61 / 0.08 ms | 0.62 / 0.08 ms |
+| a stranger's signed read of one a wallet with the bytes also names in 100,000 drafts | 1.37 / 0.10 ms | 1.60 / 0.08 ms |
+| an unsigned read of the hash most items name (2,421) | 17.6 / 1.8 ms | 17.2 / 1.8 ms |
+| an absent hash, signed | 1.40 / 0.11 ms | 1.50 / 0.09 ms |
+| a published item's unsent file, unsigned | 0.62 / 0.07 ms | 0.75 / 0.09 ms |
+| the same, by a manager of its collection (without the second read) | 1.38 / 0.07 ms | 1.60 / 0.12 ms |
+| a private file its holder names in 100,000 loose drafts, by a stranger | 311 / 349 ms | 329 / 318 ms |
+| a private file its holder names in 100,000 items of one linked collection, by a stranger | 440 / 483 ms | 457 / 459 ms |
+| an unsent file its holder names in 100,000 items of one published collection, by a stranger | 1.54 / 0.07 ms | 395 / 383 ms |
+
+With the files of active wearables and emotes public too, the same way with
+230,000 deployments (30,000 wearables, 10,000 of them no longer active) and
+660,000 content files (`before` doesn't read them):
+
+| Request | Before | Now |
+| --- | --- | --- |
+| an unsigned read of a published item's file | 0.52 / 0.09 ms | 0.70 / 0.06 ms |
+| an absent hash, signed | 1.36 / 0.08 ms | 1.64 / 0.09 ms |
+| a file only the content names, of an active wearable, unsigned | 0.52 / 0.10 ms | 0.71 / 0.06 ms |
+| a hash 10,000 inactive wearables name, unsigned | 0.51 / 0.09 ms | 5.6 / 4.7 ms |
+| a hash 100,000 profiles name, unsigned | 0.51 / 0.08 ms | 31 / 48 ms |
+| a published item's unsent file, unsigned | 0.62 / 0.06 ms | 0.72 / 0.08 ms |
+| an unsent file its holder names in 100,000 items of one published collection, by a stranger | 344 / 333 ms | 342 / 352 ms |
+
 Every probe is index-served (`uploaded_contents_pkey`,
 `item_contents_hash_named_by_idx`, primary keys,
 `items_minted_collection_idx`). A request's cost grows only with the names
@@ -4288,7 +4382,8 @@ Preview grants (`GET` and `HEAD /v1/storage/preview/{grant}/contents/{hash}`,
 `FILE_READ`: the grant's signer is decided on the granted collection as its item
 listing is, then one read-only statement, `GRANTED_FILE` in `access.rs`, asks
 whether an item of that collection names the hash in a name that counts and,
-for a signer without a role, whether that item is published: `EXISTS` on `builder.item_contents` by `hash` (an index led by
+for a signer without a role, whether the file is public there, or whether the
+content serves the hash (above): `EXISTS` on `builder.item_contents` by `hash` (an index led by
 `hash`) joined to `builder.items` by primary key and filtered on
 `collection_id`, or `EXISTS` on `builder.items` by `video`
 (`items_video_idx`) and `collection_id`. It is planned per call
@@ -4319,8 +4414,9 @@ Invariants:
 - A stale copy never grants. The copy never deletes a collection row, so a
   row of any age proves a collection on chain; `FILE_READ` takes no
   `DecisionView`, and a stale copy only leaves a collection the node holds no
-  record of unpublished a while longer. A grant's role needs a fresh copy;
-  without one it opens published items' files alone.
+  record of unpublished a while longer. A creator's or manager's role needs a
+  fresh copy: without one a private file answers 503 to the wallets the copy
+  names, and a grant opens public files alone.
 - An upload record is the only proof a wallet holds a file, and a name in an
   item opens a file only when its wallet holds one. A role on the item never
   stands in for the bytes.
@@ -4380,8 +4476,8 @@ request scans the table. The count has two stages:
 2. Only when a wallet is listed or every record together reaches half the
    node's bound: the records that no published item names, per listed wallet
    and for the node, as one anti-join of the records against the set of
-   hashes a published item names in a name whose writer holds an upload
-   record (`PUBLIC_HASHES` in `builder/src/access.rs`, the item files rule's
+   public hashes: those a published item names, none of them unsent, in a name
+   whose writer holds an upload record (`PUBLIC_HASHES` in `builder/src/access.rs`, the item files rule's
    public answer as a set, materialized once), under a 50-second statement
    timeout with JIT off. A count that can't finish in time logs a warning and
    counts every record, which bounds the unpublished ones from above.
@@ -4398,8 +4494,8 @@ share a hash; near 10,000,000 records it approaches the statement timeout.
 
 Invariants:
 
-- A published item's files never count, so publishing frees a wallet's
-  bound; deleting an item frees it once no item names the hash (the delete
+- A published item's public files never count, so publishing, or sending a
+  change to review, frees a wallet's bound; deleting an item frees it once no item names the hash (the delete
   removes the upload records in its transaction).
 - Uploads in flight at once can each pass the check: a wallet's video and
   four file uploads in flight can overshoot its bound by their sizes, and
@@ -4836,7 +4932,8 @@ a collection link. Fresh databases have only the collection's columns.
 ## Builder forum workload
 
 Each published collection has at most one forum topic, whose body
-describes at most 20 items in creation order. The publish opens it after
+describes at most 20 items in creation order, as anyone reads them
+(`items/body.rs`, "Unsent item changes"). The publish opens it after
 its transaction commits, in a background task; a manager's
 `POST /v1/collections/{id}/post` asks for it again, answers a stored link
 without calling the forum, and never changes a topic's post. Claims and
@@ -4877,8 +4974,10 @@ Writers and readers:
 - A claim takes the oldest open request with claims left whose lease isn't
   held and whose collection's lock doesn't hold
   (`validation_requests_open_created_idx` joined to the collection's primary
-  key, `FOR UPDATE OF r SKIP LOCKED`, `LIMIT 1`), reads its items, and writes
-  its claim, lease and `content_hashes` in the call's transaction.
+  key, `FOR UPDATE OF r SKIP LOCKED`, `LIMIT 1`), reads its items without
+  unsent changes (`builder.items.sent_files`), and writes its claim, lease and
+  `content_hashes` in the call's transaction. With no item left it settles the
+  request `superseded`.
 - A lease extension and a verdict update one request by primary key, with
   its `claim_id` in the predicate. The verdict reads that row `FOR UPDATE`
   first, `claims` and `content_hashes` among its columns: the hashes the
@@ -5689,6 +5788,19 @@ must pass the same saved room and identity revision checks as positive observati
 A room finish changes its observation revision even when its SID differs from
 the currently retained room, invalidating an earlier candidate-room observation.
 Ordinary other-participant observations do not change these admission guards.
+The partial `livekit_webhook_events_room_sid_idx` indexes explicit SID lookups
+among sessionless room starts and finishes. Admission checks the exact room
+name after the SID lookup. The index is built concurrently on existing tables.
+Under the room lock, a finish adds an empty `room_finished` checkpoint to
+each matching unfinished start. A delayed start records the same checkpoint
+if the matching finish survives in the lifecycle row or a retained receipt.
+The checkpoint fits the start's 64-byte reservation and cascades away with
+that receipt. The room lifecycle row still tracks one incarnation.
+
+During a rolling upgrade, an older writer can admit a finish without adding
+checkpoints. Recovery can use that receipt until compaction. If both the
+receipt and matching lifecycle evidence are already gone, recovery keeps
+the start pending until it can initialize the room or verify a matching close.
 The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
 pass. Each worker locks and claims one due receipt immediately before processing it. One serving replica per job lease namespace compacts receipts, including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
@@ -11526,13 +11638,17 @@ and the projection exclusive. So a page that read the network as unowned commits
 before the projection that takes it, and none commits after.
 
 A projection folds the events past `projected_through` onto the stored
-rows. It folds a collection again from its creation in three cases:
+rows. It folds a collection again from its creation in four cases:
 - it has no row yet (created since, or waiting for its creation read);
 - an event names one of its items that has no row (metadata no item type
   takes);
 - the walk rewound. A rewind clears `projected_through`, and the next
   publication rebuilds every row of the network in its transaction,
-  replacing the rows it does not produce, the mirror's included.
+  replacing the rows it does not produce, the mirror's included;
+- on a testnet, a stored collection's URN is not of the walked chain (below).
+  The publication rebuilds the network the same way, and readers see the
+  standing rows until it commits. Each testnet publication checks this with
+  one scan of the network's collections; mainnet skips it.
 
 A rewind also undoes the gate's reads taken past its point, so a read of a
 branch the chain left is read again on the new one:
@@ -11607,6 +11723,12 @@ The rows follow the contract where the collections subgraph differs:
   `shop.items.minters` and `minter_allowances` hold the item minters with an
   allowance left, and what they hold;
 - an item's supply is its highest issued id.
+
+Collections and items are named as the walked chain's subgraph names them:
+`urn:decentraland:matic:collections-v2:…` with thumbnails on
+`peer.decentraland.org` on Polygon, `urn:decentraland:amoy:collections-v2:…`
+with thumbnails on `peer.decentraland.zone` on Amoy. The rows' `network` is
+`matic` on both. The Builder looks an item's entity up at its row's URN.
 
 Item metadata follows the subgraph's format: `w`, `sw` and `e` items,
 wearables with a known category, emotes with an unknown category as `dance`,
@@ -11832,6 +11954,21 @@ establishes the newest listing, cheapest listing or resale existence,
 respectively. The item rank and count use that evidence with the existing
 mint rules. Ethereum uses its full legacy order leg. The selected page
 gets complete listing fields in the same snapshot.
+
+For shallow v2 on-sale pages sorted by `newest` or `recently_sold` that
+include Polygon and have no item, contract, URN, price or listing-type
+filter, the reader shares the off-chain orders between ranking and page
+details. A store mint, an eligible off-chain mint or an off-chain resale
+already puts the item on sale. Other Polygon items need one verified
+legacy order. For each such item the reader seeks its contract and token
+interval in `legacy_order_token_idx`, checks open status and expiry, and
+stops at the first seller who owns the token at the published NFT fold.
+The expiry predicate stays outside the token range scan so a bitmap
+intersection cannot read the whole live expiry range once per item.
+The rank uses the later of the first off-chain mint listing
+and the item's first listing for `newest`, and the item's sale time for
+`recently_sold`. The reader counts all qualifying items before pagination
+and fetches complete legacy listing values for the page keys.
 
 **V1 legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
@@ -13161,7 +13298,7 @@ builds it from its own indexes.
   published block, and Shop's generation (the nft cursor's `reorg_rewinds`
   and `rebuilds`, and the newest order and name positions). The next pass
   reads only what changed since, applies it, and composes the whole grid
-  from the result in memory, so the rules stay one function (`compose`).
+  from the result in memory, so the rules stay one function (`compose_grid`).
   The held inputs belong to the process, not to the lease: a process that
   loses the job and takes it back continues from its own, and a process
   with none (a new one, or one that never ran the job) reads everything.
@@ -13180,7 +13317,7 @@ builds it from its own indexes.
   `(updated_block, updated_log)` names, read by primary key, 0 read as
   unknown (below, "The rights' time"). Every
   Estate `token_right` row that holds LAND, with its time read the same way
-  and the name of its latest
+  and the name and description of its latest
   `estate_data_event` at or before the snapshot cursor's `folded_block`
   (`estate_data_event_estate_idx`, one probe per estate), the bound the
   marks read it with: a document the walk committed past the fold shows
@@ -13310,6 +13447,25 @@ builds it from its own indexes.
   validators, even to a conditional request), naming the source the build
   recorded, or the grid itself (`map-grid`, no `configure`) before any
   build has.
+- **Live Estate metadata:** when the LAND snapshot has no document for
+  an Estate holding LAND, the build uses the Estate's `shop.land_data`
+  document if its `updated_block` is at or below the published LAND block.
+  Both the full and incremental Shop reads include that block and the
+  Estate description in the existing name query. A present LAND document
+  wins as a whole, including explicit clears. The private grid stores
+  `estateNames` and nonempty `estateDescriptions` by ID. An empty name
+  records a resolved, unnamed Estate. A parcel label may fill a tile but
+  never names the Estate. Dissolved Estates still use the LAND index.
+
+  A missing name entry means the answer is provisional. Older grids lack
+  `estateNames`. Old and new publishers can alternate revisions during a
+  rolling deployment until the new binary holds the lease. Also, Shop
+  keeps only the latest document. If that document is ahead of the LAND
+  fold and no LAND document is available, the name and description can
+  disappear for a revision and return when the fold catches up. While the
+  name is unresolved, the Estate and contract routes return `no-store`
+  without a validator. OpenSea prefers a stored answer, even stale, and
+  never writes the provisional result to its 30-day cache.
 - **Parcel metadata reads** (`land_map::parcel_data`, through
   `ShopLandMarket::parcel_data`): each parcel document request
   (`/v2/parcels/{x}/{y}`, the LAND registry's
@@ -15088,6 +15244,14 @@ for the whole page. The rental-status filter, page, count, estate members,
 rental listings and open order enrichment all use the same snapshot. An empty
 rental filter result is returned only after the publication checks.
 
+For a LAND-only `isOnRent` read in default mint order with only category,
+rental status and estate size filters, the page and count start with the
+rental lookup's distinct registry and token pairs (at most 1,000 listings).
+Each pair looks up its right by primary key. The same token number in
+another registry is a different asset. Membership probes stop at the
+requested size bounds. Only the selected page loads full token metadata
+and exact estate sizes. Other combinations use the general NFT reader.
+
 An owner filter that includes LAND also reads the Rentals publication for its
 Ethereum chain. On Sepolia the raw history uses the `rentals_sepolia` cursor
 and `sepolia` rental events. Signed listing enrichment also requires the
@@ -16681,9 +16845,11 @@ metadata array cannot initialize a successor.
 A verified no-session `room_started` hint reads this projection under the common
 room lock. A different explicit SID makes only that metadata effect inapplicable.
 If there is no projection yet, the same statement checks the lifecycle row by
-room primary key in `social.livekit_webhook_rooms`. A signed finish recorded for
-the exact room and explicit SID ends that initial metadata work. Both cases
-complete without provider I/O, authority writes or a local success cache entry.
+room primary key in `social.livekit_webhook_rooms`, the start's own finish
+checkpoint by event ID and effect, and retained finishes by SID and room.
+A signed finish for the exact room and explicit SID ends that initial metadata
+work even if the lifecycle row tracks a different SID. Both cases complete
+without provider I/O, authority writes or a local success cache entry.
 Neither establishes SID age or provider deletion. SQL uncertainty and provider
 failures for a matching projection remain pending, as do participant effects
 without their required proof.

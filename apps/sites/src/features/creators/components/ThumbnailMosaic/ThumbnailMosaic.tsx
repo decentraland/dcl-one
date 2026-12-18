@@ -1,12 +1,12 @@
 import { SparklesIcon } from '../Icons'
 import { ItemFileThumbnail } from '../ItemThumbnail'
-import type { Item } from '@/data/lib/creators/items'
+import type { ItemFileAccess } from '@/data/lib/creators/items'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { cx } from '@/data/lib/creators/cx'
 import styles from './ThumbnailMosaic.module.css'
 
 export type MosaicThumbnail = {
-  item: Pick<Item, 'isPublished'>
+  item: ItemFileAccess
   hash: string
   rarity?: string | null
 }
