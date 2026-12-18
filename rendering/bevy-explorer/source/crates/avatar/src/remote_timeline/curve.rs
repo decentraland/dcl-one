@@ -476,6 +476,19 @@ fn end_slope(points: &[Point], i: usize) -> ([f64; 3], [bool; 3]) {
     (m1, clamped)
 }
 
+/// Whether [`EdgeMode::SharedTangent`] draws the pair `i`–`i + 1` of `points` other than as one
+/// cubic through its sent slopes: straight across a hole its velocities do not explain, or with an
+/// end slope across the ground clamped ([`end_slope`]: an edge, a stop at rest, a synthetic start).
+/// The replication rig counts these pairs beside the ones [`fitted`] does not draw as one cubic.
+#[cfg(all(test, feature = "explorer"))]
+pub(crate) fn shared_breaks(points: &[Point], i: usize) -> bool {
+    if unexplained_hole(&points[i], &points[i + 1]) {
+        return true;
+    }
+    let (_, clamped) = end_slope(points, i);
+    clamped[0] || clamped[2]
+}
+
 /// A segment clamped monotone from 0 to `chord` at `u`, its value and its derivative in `u`: the
 /// cubic, unless its start slope is steeper than three chords and it ends at rest, which the cubic
 /// would only reach by overshooting and coming back. That segment eases out along

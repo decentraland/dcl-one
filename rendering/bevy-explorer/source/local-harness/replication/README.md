@@ -31,6 +31,16 @@ checkout and pass the earlier output as `--before`: only the cells both have are
 positions and jerks are taken at each cell's single best shift, so both receivers are measured the
 same way.
 
+Each `cell` line also ends with the cell's perception measures, M1 to M13 (`perception [key=value
+...]`, `crates/avatar/src/replication_sim/perception.rs`): the velocity jumps on smooth motion, in
+each kind of event's window and over the start, the speed's modulation, the pairs of states that
+are not drawn as one cubic, stops, take-offs, backward steps, freezes, turns, the playhead's rate,
+sideways motion, smoothness and the position's error across the ground and in height apart. The
+cells hold the ones with a bar as they hold their other measures. Each cell named `<name>_shared` runs the scenario
+and network of `<name>` through the receive path with `/remote_playback edges shared`;
+`rig-table.py rig-after.txt --edges` sets the two edges' perception measures side by side, over
+the cells and cell by cell.
+
 Each cell's scenario lasts a few seconds, so a cell is mostly the start of a session, and a
 network's rarer events (a burst of loss every 15 s) may not fall in it. For a long session, the
 ignored tests under `looped` print the same `cell` lines with each scenario's script played ten

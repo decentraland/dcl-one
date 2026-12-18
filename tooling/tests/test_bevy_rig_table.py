@@ -22,17 +22,63 @@ cell stand_clean | S21 stand 10 s | N0 clean | misses [] | on the bar [] | laten
 test result: ok. 3 passed; 0 failed
 '''
 
+# A cell and its `_shared` twin, as the rig prints them with their edges and perception measures.
+EDGES_OUTPUT = '''test replication_sim::cells::jog_clean ... cell jog_clean | S2/S5 jog | N0 clean | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.21 m8_backward=1 m6_over_cm=- m13_h_p95=12.0]
+ok
+test replication_sim::cells::jog_clean_shared ... cell jog_clean_shared | S2/S5 jog | N0 clean | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.52 m8_backward=0 m6_over_cm=3.0 m13_h_p95=4.0]
+ok
+cell jog_n3 | S2/S5 jog | N3 30 ms, 10% loss | edges two-piece | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.30 m8_backward=2 m13_h_p95=20.0]
+cell jog_n3_shared | S2/S5 jog | N3 30 ms, 10% loss | edges shared | misses [] | | on the bar [] | latency 190 ms (180 ms past the network), pos p50/p95/max 1.0/2.0/3.0 cm, peak 0.0 cm, jerks 0, perception [m1_smooth_p99=0.40 m8_backward=1 m13_h_p95=30.0]
+'''
+
+FIELDS = ('past', 'pos', 'peak', 'jerks')
+
 
 class RigTableTest(unittest.TestCase):
-    def test_reads_cell_lines_after_the_libtest_prefix(self):
+    def parse(self, text):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'rig-after.txt'
-            path.write_text(OUTPUT, encoding='utf-8')
-            cells = rig_table.parse(path)
+            path.write_text(text, encoding='utf-8')
+            return rig_table.parse(path)
+
+    def test_reads_cell_lines_after_the_libtest_prefix(self):
+        cells = self.parse(OUTPUT)
         self.assertEqual(sorted(cells), ['glide_n2', 'jog_n4', 'stand_clean'])
-        self.assertEqual(cells['glide_n2'], {'past': 145.0, 'pos': 40.1, 'peak': 7.1, 'jerks': 3.0})
-        self.assertEqual(cells['jog_n4'], {'past': 150.0, 'pos': 167.6, 'peak': 0.0, 'jerks': 1.0})
+        self.assertEqual({k: cells['glide_n2'][k] for k in FIELDS},
+                         {'past': 145.0, 'pos': 40.1, 'peak': 7.1, 'jerks': 3.0})
+        self.assertEqual({k: cells['jog_n4'][k] for k in FIELDS},
+                         {'past': 150.0, 'pos': 167.6, 'peak': 0.0, 'jerks': 1.0})
         self.assertEqual(cells['stand_clean']['pos'], 0.0)
+        self.assertEqual(cells['jog_n4']['level'], 4)
+        self.assertEqual(cells['jog_n4']['perception'], {})
+
+    def test_reads_the_edges_and_the_perception_measures(self):
+        cells = self.parse(EDGES_OUTPUT)
+        self.assertEqual(cells['jog_clean']['edges'], 'two-piece')
+        self.assertEqual(cells['jog_clean_shared']['edges'], 'shared')
+        self.assertEqual(cells['jog_clean']['level'], 0)
+        p = cells['jog_clean']['perception']
+        self.assertEqual(p['m1_smooth_p99'], 0.21)
+        self.assertEqual(p['m8_backward'], 1.0)
+        self.assertNotEqual(p['m6_over_cm'], p['m6_over_cm'])
+
+    def test_sets_each_cell_beside_its_shared_twin_and_marks_values_past_their_bars(self):
+        lines = rig_table.edges_report(self.parse(EDGES_OUTPUT)).splitlines()
+        self.assertIn('2 cells (jog_clean, jog_n3)', lines[0])
+        self.assertEqual(lines[2], '| Metric | Bar | shared | two-piece |')
+        # over the cells: the median of the P99s; the backward steps summed over the cells up to N2,
+        # where their bar holds
+        self.assertIn('| M1 Δv smooth P99, m/s | ≤ 0.4 | 0.46 ✗ | 0.26 |', lines)
+        self.assertIn('| M8 backward | 0 (N0–N2) | 0 | 1 ✗ |', lines[:lines.index('jog_clean')])
+        # per cell: N0 holds the backward step's bar, N3 does not
+        clean, n3 = lines.index('jog_clean'), lines.index('jog_n3')
+        self.assertIn('| M8 backward | 0 (N0–N2) | 0 | 1 ✗ |', lines[clean:n3])
+        self.assertIn('| M8 backward | 0 (N0–N2) | 1 | 2 |', lines[n3:])
+        self.assertIn('| M13 E_play horizontal P95, cm | ≤ 10 (N0–N1) | 4.0 | 12.0 ✗ |', lines[clean:n3])
+
+    def test_leaves_the_shared_twins_out_of_the_summary(self):
+        names = [n for n in sorted(self.parse(EDGES_OUTPUT)) if not n.endswith(rig_table.SHARED)]
+        self.assertEqual(names, ['jog_clean', 'jog_n3'])
 
 
 if __name__ == '__main__':
