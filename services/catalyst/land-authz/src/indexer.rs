@@ -2351,6 +2351,8 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
     }
 }
 
+type HeadSender = tokio::sync::oneshot::Sender<(u64, DateTime<Utc>)>;
+
 /// One periodic pass: replay if requested, check the cursor block's hash
 /// ([`check_cursor_block`]), catch up to the confirmed head under the request
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
@@ -2359,6 +2361,7 @@ async fn run_pass_to_publication(
     state: &LandAuthzState,
     ctx: &JobContext,
     deadline: Option<tokio::time::Instant>,
+    observation: Option<HeadSender>,
 ) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
@@ -2425,10 +2428,14 @@ async fn run_pass_to_publication(
             false,
         ));
     }
+    let observed_at = Utc::now();
     let head = rpc.head_block().await.context("eth_blockNumber")?;
     // Every height the pass handles is at most the head ([`row_block`]).
     if i64::try_from(head).is_err() {
         bail!("eth_blockNumber {head} is past the bigint range");
+    }
+    if let Some(sender) = observation {
+        let _ = sender.send((head, observed_at));
     }
     let confirmed = head.saturating_sub(settings.confirmations);
     let target = settings.stop_block.map_or(confirmed, |s| s.min(confirmed));
@@ -2533,16 +2540,72 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
 }
 
+/// Only the scheduled job identifies the provider for metrics. Use the
+/// walk's own head even on an empty range or if a later step fails. The
+/// observation shares no request budget or result with publication.
+pub(crate) async fn run_job_pass(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+) -> anyhow::Result<PassOutcome> {
+    use crate::chain_index::logs::{LogSource, RpcSource};
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let budget = crate::LIVE_PASS_TIME_LIMIT;
+    let deadline = tokio::time::Instant::now() + budget + LEGACY_REPAIR_TIME_LIMIT;
+    let pass = run_pass_inner(state, ctx, budget, Some(tx));
+    let observe = async {
+        let Ok((head, at)) = rx.await else { return };
+        let Some(url) = state.settings.rpc_url.as_deref() else {
+            return;
+        };
+        // LAND reads block hashes and height, neither of which verifies the
+        // chain. A previous pass (even at this URL) may predate a failover.
+        let cost = land_rpc_cost(&state.settings.network, "observation");
+        let source = RpcSource::new(Rpc::at(&state.http, url).with_cost(&cost));
+        let verify = async {
+            let Ok(chain) = source.chain_id().await else {
+                return;
+            };
+            if crate::chain_index::portal::dataset_chain(&state.settings.network)
+                == Some(chain.value)
+            {
+                crate::chain_index::observation::record(&state.pool, url, chain.value, head, at)
+                    .await;
+            }
+        };
+        // Never extend the live publication + repair allowance or hold up
+        // shutdown for an endpoint that ignores the identity request.
+        let until = deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+        tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => {}
+            _ = tokio::time::sleep_until(until) => {}
+            _ = verify => {}
+        }
+    };
+    let (result, ()) = tokio::join!(pass, observe);
+    result
+}
+
 pub(crate) async fn run_pass_with_budget(
     state: &LandAuthzState,
     ctx: &JobContext,
     budget: std::time::Duration,
 ) -> anyhow::Result<PassOutcome> {
+    run_pass_inner(state, ctx, budget, None).await
+}
+
+async fn run_pass_inner(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    budget: std::time::Duration,
+    observation: Option<HeadSender>,
+) -> anyhow::Result<PassOutcome> {
     let deadline = tokio::time::Instant::now() + budget;
     let refreshing = cursor(&state.pool, &state.settings.network)
         .await?
         .is_some_and(|cursor| cursor.folded_block.is_some());
-    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline));
+    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline), observation);
     // A first full replay can need the existing long fold budget. It cannot
     // supply financial evidence until it publishes. Live refreshes are bounded
     // so their publication gap has a finite freshness allowance.
