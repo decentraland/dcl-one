@@ -581,8 +581,9 @@ fn same_file(_file: &std::fs::File, path: &Path) -> bool {
     path.exists()
 }
 
-/// The markers under `dir`, oldest first; a name that is no archive of the
-/// version this build's renderer writes is dropped.
+/// The markers under `dir` of archives in the version this build's renderer
+/// writes, oldest first. Those of another version are another build's, and
+/// left to it; a name that is no archive is dropped.
 fn markers(dir: &Path) -> Vec<(ImposterKey, PathBuf)> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -590,15 +591,13 @@ fn markers(dir: &Path) -> Vec<(ImposterKey, PathBuf)> {
     let mut found: Vec<(SystemTime, ImposterKey, PathBuf)> = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
-        let Some(tile) = entry
-            .file_name()
-            .to_str()
-            .and_then(parse_marker)
-            .filter(|archive| archive.version == dcl_imposter_tiles::BAKE_VERSION)
-        else {
+        let Some(tile) = entry.file_name().to_str().and_then(parse_marker) else {
             let _ = std::fs::remove_file(&path);
             continue;
         };
+        if tile.version != dcl_imposter_tiles::BAKE_VERSION {
+            continue;
+        }
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
@@ -3402,11 +3401,11 @@ exit 1"#,
         assert_eq!(queued, [newer]);
     }
 
-    /// A marker an earlier build left for its own version is dropped: this
-    /// one's renderer would not bake it, and it would hold a place.
+    /// A marker of another version is another build's: it takes no place of
+    /// this one's, is not claimed here, and stays for that build.
     #[tokio::test]
-    async fn a_marker_of_another_version_is_dropped() {
-        let dir = tempdir("bake-old-version");
+    async fn a_marker_of_another_version_is_left_to_its_build() {
+        let dir = tempdir("bake-other-version");
         let (queue, _quarantine) = queue(&dir, 1);
         let ours = asked(TileKey::new(0, 1, 1).unwrap());
         let other = ImposterKey {
@@ -3416,8 +3415,9 @@ exit 1"#,
         let left = queue.wanted.join(marker_name(&other, TEST_REALM));
         std::fs::write(&left, b"").unwrap();
         assert!(queue.enqueue(ours, TEST_REALM), "the only place is free");
-        assert!(!left.exists());
         assert_eq!(queue.claim_next().unwrap().0, ours);
+        assert!(queue.claim_next().is_none(), "not ours to bake");
+        assert!(left.exists());
     }
 
     /// While a tile is baking no miss of a tile it covers is queued: that

@@ -371,6 +371,23 @@ async fn version_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     );
     assert_eq!(b.claim(lease).await.unwrap().unwrap().archive, archive(1));
     assert!(b.claim(lease).await.unwrap().is_none(), "not ours to bake");
+    let above = ImposterKey::new(BAKE_VERSION, 2, 8, 4, KEY).unwrap();
+    let below = ImposterKey::new(BAKE_VERSION, 0, 9, 5, KEY).unwrap();
+    assert!(a.enqueue(REALM, above, false, 9).await.unwrap().queued());
+    assert_eq!(b.claim(lease).await.unwrap().unwrap().archive, above);
+    assert_eq!(
+        a.enqueue(REALM, below, false, 9).await.unwrap(),
+        Enqueued::Present,
+        "that bake makes it"
+    );
+    let below = ImposterKey {
+        version: BAKE_VERSION + 1,
+        ..below
+    };
+    assert!(
+        a.enqueue(REALM, below, false, 9).await.unwrap().queued(),
+        "but not in another version"
+    );
 }
 
 /// An enqueue that waits out [`Enqueued::Busy`]: an enqueue that ends
