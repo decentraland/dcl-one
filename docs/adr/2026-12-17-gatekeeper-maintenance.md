@@ -11,7 +11,7 @@ one local task only where an operation is eligible. Show the operations as
 handlers in fleet administration. Keep the key listener and ban removal
 independent. A provider outage must leave other ready futures runnable.
 
-# Rollout
+## Rollout
 
 Migrate the additive cleanup table before deploying the new worker. Keep
 one lease namespace across versions. With leases disabled, restrict shared
@@ -22,6 +22,8 @@ outage. A rollback leaves queued work until an upgraded owner returns.
 Expiry commits a durable deletion intent. The remote deletion has a
 five-second bound and is retried after process loss. A name can be reused
 for community rooms. Check the current users while excluding new admissions
-during deletion. The provider accepts a room name without a generation
+during deletion. The admission insert trigger and cleanup share a transaction
+advisory lock per community. A provider failure rolls back just that room
+and leaves its retry due time intact. Database expiry keeps its cadence. The provider accepts a room name without a generation
 condition. A request already sent when the network fails may complete
 after our deadline. PostgreSQL cannot fence that provider-side interval.

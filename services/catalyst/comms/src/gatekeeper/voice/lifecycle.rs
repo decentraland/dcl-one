@@ -76,8 +76,14 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
         return Ok(());
     }
     let page = state.voice_db.claim_room_cleanup(community).await?;
+    // Do not start a second wave of slow deletes after the provider budget.
+    // Every unattempted revision becomes eligible on its own due_at.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let outcomes = stream::iter(page)
         .map(|(id, revision)| async move {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(());
+            }
             let Some(tx) = state
                 .voice_db
                 .begin_room_cleanup(community, id, revision)
@@ -90,7 +96,13 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
             } else {
                 private_voice_chat_room_name(&id)
             };
-            delete_webhook_room(state, &room).await?;
+            if let Err(error) = delete_webhook_room(state, &room).await {
+                // Only the failed room retries. A provider outage must never
+                // back off the database expiry of unrelated calls.
+                tracing::warn!(%id, community, reason = %error.message, "expired room delete will retry");
+                tx.rollback().await?;
+                return Ok(());
+            }
             tx.commit().await?;
             Ok(())
         })

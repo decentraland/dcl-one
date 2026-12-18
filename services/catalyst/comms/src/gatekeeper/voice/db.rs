@@ -892,8 +892,8 @@ impl VoiceDb {
             .bind(community).bind(self.cfg.expired_batch_size).fetch_all(&self.pool).await
     }
 
-    /// Serialize deletion of reusable names with admission. Existing versions
-    /// also acquire the community FK lock when inserting the first new member.
+    /// Serialize deletion of reusable names with admission. The insert trigger
+    /// covers older replicas and leaves unrelated community writes unblocked.
     /// The caller commits only after a bounded DeleteRoom acknowledgement.
     pub(super) async fn begin_room_cleanup(
         &self,
@@ -906,7 +906,7 @@ impl VoiceDb {
             .execute(&mut *tx)
             .await?;
         if community {
-            sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR UPDATE")
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('voice.room:' || $1::uuid::text, 0))")
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
@@ -1170,9 +1170,28 @@ mod tests {
             vec![community]
         );
         let (id, revision) = db.claim_room_cleanup(true).await.unwrap()[0];
-        db.join_user_to_community_room(community, &wallet, true)
+        let mut cleanup = db
+            .begin_room_cleanup(true, id, revision)
+            .await
+            .unwrap()
+            .unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *cleanup)
             .await
             .unwrap();
+        // A foreign-key check on the community still proceeds.
+        sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR KEY SHARE NOWAIT")
+            .bind(community)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let admission = db.join_user_to_community_room(community, &wallet, true);
+        let unblock = async {
+            waiting_on(&pool, pid).await;
+            cleanup.rollback().await.unwrap();
+        };
+        let (joined, ()) = tokio::join!(admission, unblock);
+        joined.unwrap();
         assert!(
             successor
                 .begin_room_cleanup(true, id, revision)
