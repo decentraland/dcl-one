@@ -63,6 +63,18 @@ export class BurstPool {
     return stop;
   }
 
+  // Every playing slot stops now, as it does once its particles are gone, and is armed again STOPPED_TICKS ticks later.
+  // Returns the slots to stop.
+  stopAll(): number[] {
+    const stop: number[] = [];
+    this.slots.forEach((slot, i) => {
+      if (slot.state !== 'playing') return;
+      this.slots[i] = { state: 'stopped', until: 0, stoppedTicks: 1 };
+      stop.push(i);
+    });
+    return stop;
+  }
+
   // An armed slot to play a burst at `now`, the first from the one after the last claimed, so the slots take turns; or
   // undefined when none is: the burst is dropped.
   claim(now: number): number | undefined {
@@ -81,6 +93,8 @@ export class BurstPool {
 export type Emitter = {
   tick(now: number): void;
   burst(now: number): boolean;
+  // every emitter playing stops: the engine clears the particles of an emitter it sees stop
+  stop(): void;
   tint(tint: Color4): void;
 };
 
@@ -90,6 +104,7 @@ export type StepGait = 'walk' | 'jog' | 'run';
 type FeetEmitter = {
   tick(now: number): void;
   burst(now: number, gait: StepGait, foot: Foot): boolean;
+  stop(): void;
   tint(tint: Color4): void;
 };
 
@@ -140,7 +155,15 @@ export class BurstEmitters implements Emitter {
   }
 
   tick(now: number) {
-    for (const i of this.pool.tick(now)) {
+    this.stopSlots(this.pool.tick(now));
+  }
+
+  stop() {
+    this.stopSlots(this.pool.stopAll());
+  }
+
+  private stopSlots(slots: number[]) {
+    for (const i of slots) {
       ParticleSystem.getMutable(this.entities[i]).playbackState = PBParticleSystem_PlaybackState.PS_STOPPED;
     }
   }
@@ -339,6 +362,10 @@ export class FootDust implements FeetEmitter {
     for (const { emitters } of Object.values(this.gaits)) for (const emitter of emitters) emitter.tick(now);
   }
 
+  stop() {
+    for (const { emitters } of Object.values(this.gaits)) for (const emitter of emitters) emitter.stop();
+  }
+
   tint(tint: Color4) {
     for (const { emitters } of Object.values(this.gaits)) for (const emitter of emitters) emitter.tint(tint);
   }
@@ -373,11 +400,20 @@ export class LocomotionVfx {
 
   constructor(private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: FeetEmitter) {}
 
-  // A tick at `now` s: its events and the steps the footstep dust takes on it (StepsAhead).
-  update(now: number, events: MovementEvents, steps: readonly Footstep[]) {
+  // A tick at `now` s: its events and the steps the footstep dust takes on it (StepsAhead). While the avatar is
+  // `hidden` (AvatarMovementInfo.hidden) every emitter stops, so the engine clears the lumps in the air with the avatar,
+  // and the tick's events and steps play nothing. The engine hides the avatar alone, not the emitters on the player and
+  // its feet.
+  update(now: number, events: MovementEvents, steps: readonly Footstep[], hidden = false) {
     this.dust.tick(now);
     this.ring.tick(now);
     this.feet.tick(now);
+    if (hidden) {
+      this.dust.stop();
+      this.ring.stop();
+      this.feet.stop();
+      return;
+    }
     // every step taken puffs: StepsAhead holds them apart
     for (const step of steps) this.feet.burst(now, stepGait(step.src), step.foot);
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
@@ -518,12 +554,13 @@ function marksBetween(from: number, to: number, duration: number, marks: number[
 
 // A tick's sounds, then its effects, both at the sounds' clock: the dust and the ring take the jump, the air jump and
 // the landing the sounds heard on this tick, so they play with their sounds, and the footstep dust the steps `steps`
-// takes. The clips the sounds play on the tick.
+// takes. The clips the sounds play on the tick: none while the avatar is `hidden`. The sounds and the steps follow the
+// avatar all the same, so once it shows again they go on as if it had never hidden, with no step or landing held over.
 export function soundsThenEffects(
-  sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick,
+  sounds: AvatarSounds, steps: StepsAhead, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, hidden = false,
 ): string[] {
   const clips = sounds.update(t);
   const events = { jump: sounds.heardJump, airJump: sounds.heardAirJump, landing: sounds.heardLanding };
-  vfx.update(t.time, events, steps.update(t, sounds.heardStep, sounds.stepTime));
-  return clips;
+  vfx.update(t.time, events, steps.update(t, sounds.heardStep, sounds.stepTime), hidden);
+  return hidden ? [] : clips;
 }
