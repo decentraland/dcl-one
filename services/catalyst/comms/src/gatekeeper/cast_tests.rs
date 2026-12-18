@@ -2159,6 +2159,35 @@ async fn a_stream_link_reuses_then_replaces_a_world_key_minted_before_per_scene_
 }
 
 #[tokio::test]
+async fn an_unresolvable_genesis_room_has_no_active_stream() {
+    let Some(pool) = scratch().await else { return };
+    let scene = genesis_scene();
+    seed_genesis_place(&pool, &scene, None).await;
+    seed_access(
+        &pool,
+        &scene.place_id,
+        Some("unresolvable-room"),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let h = harness(pool, None, PermissionDecision::Allowed, None).await;
+    let (status, body) = h
+        .signed(
+            &random_key(),
+            "POST",
+            "/cast/watcher-token",
+            &viewer_metadata(),
+            Some(json!({"location": scene.parcel, "identity": "viewer"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body,
+        json!({"error": format!("No active stream found for {}", scene.parcel)})
+    );
+}
+
+#[tokio::test]
 async fn an_expired_stream_asks_the_viewer_for_a_new_link() {
     let Some(pool) = scratch().await else { return };
     let scene = genesis_scene();

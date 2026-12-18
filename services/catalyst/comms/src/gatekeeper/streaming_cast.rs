@@ -1621,9 +1621,12 @@ pub async fn watcher_token(
         return Err(unauthorized(EXPIRED_STREAM_ACCESS_MSG));
     }
     let room = access.room_id.ok_or_else(|| no_active_stream(location))?;
-    let scene_room = public_audience_scene(&state, &room)
+    let scene_room = room_scene(&state, &room)
         .await?
-        .ok_or_else(|| unauthorized(WORLD_ACCESS_DENIED_MSG))?;
+        .ok_or_else(|| no_active_stream(location))?;
+    if !allows_public_cast(&state, &scene_room).await? {
+        return Err(unauthorized(WORLD_ACCESS_DENIED_MSG));
+    }
     let RoomBans::Key(ban_key) = scene_ban_key(&state, &scene_room).await? else {
         return Err(no_active_stream(location));
     };
@@ -1678,26 +1681,28 @@ pub async fn watcher_token(
     .into_response())
 }
 
-/// Cast availability belongs to the World itself, independent of a viewer's
-/// individual rights. Missing, disabled and restricted Worlds cannot broadcast.
 async fn public_audience_scene(
     state: &CommsState,
     room: &str,
 ) -> Result<Option<ResolvedRoom>, ApiError> {
-    use crate::access::{AccessType, WorldAdmission};
     let Some(scene) = room_scene(state, room).await? else {
         return Ok(None);
     };
-    if let Some(world) = scene.realm.world() {
-        let admission = state
-            .policy
-            .world_admission(world, chrono::Utc::now().naive_utc())
-            .await?;
-        if admission != WorldAdmission::Open(AccessType::Unrestricted) {
-            return Ok(None);
-        }
-    }
-    Ok(Some(scene))
+    Ok(allows_public_cast(state, &scene).await?.then_some(scene))
+}
+
+/// Cast availability belongs to the World itself, independent of a viewer's
+/// individual rights. Missing, disabled and restricted Worlds cannot broadcast.
+async fn allows_public_cast(state: &CommsState, scene: &ResolvedRoom) -> Result<bool, ApiError> {
+    use crate::access::{AccessType, WorldAdmission};
+    let Some(world) = scene.realm.world() else {
+        return Ok(true);
+    };
+    let admission = state
+        .policy
+        .world_admission(world, chrono::Utc::now().naive_utc())
+        .await?;
+    Ok(admission == WorldAdmission::Open(AccessType::Unrestricted))
 }
 
 /// Public Worlds can still bar particular wallets and devices.
