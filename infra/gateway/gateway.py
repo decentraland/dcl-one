@@ -186,15 +186,33 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     read_rate = count(env.get("GATEWAY_READ_RATE", "100"), "GATEWAY_READ_RATE")
     read_burst = count(env.get("GATEWAY_READ_BURST", "300"), "GATEWAY_READ_BURST")
     apis = [upstream(value) for value in words(env.get("GATEWAY_APIS_UPSTREAMS", "apis:5210"))]
-    # One process holds the state of the primary's routes; a second server would spread them.
+    # Cast sessions live on one process. The elected connector can move independently.
     primary = [upstream(value) for value in words(env.get("GATEWAY_PRIMARY_UPSTREAMS", ""))]
     if len(primary) > 1:
         raise ValueError("GATEWAY_PRIMARY_UPSTREAMS names one upstream")
+    connector = [upstream(value) for value in words(env.get("GATEWAY_CONNECTOR_UPSTREAMS", ""))]
+    if len(connector) > 2:
+        raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS names one service or two candidates")
+    if len(connector) == 2:
+        endpoints = set()
+        for address in connector:
+            host, port = address.rsplit(":", 1)
+            if host.startswith("["):
+                host = str(ipaddress.IPv6Address(host[1:-1]))
+            endpoints.add((host, port))
+        if len(endpoints) != 2:
+            raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS requires distinct candidates")
+    dns_valid = count(env.get("GATEWAY_DNS_VALID_SECONDS", "10"), "GATEWAY_DNS_VALID_SECONDS")
     mode = env.get("GATEWAY_MODE", "").strip()
     if mode not in ("", SCENE_STORAGE_MODE):
         raise ValueError(f"GATEWAY_MODE must be unset or {SCENE_STORAGE_MODE}")
+    if connector and mode == SCENE_STORAGE_MODE:
+        raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS is unavailable in scene-storage mode")
+    if connector and not primary:
+        raise ValueError("GATEWAY_CONNECTOR_UPSTREAMS requires GATEWAY_PRIMARY_UPSTREAMS for Cast")
     return {
         "mode": mode,
+        "connector": connector, "dns_valid": dns_valid,
         "domain": domain, "hosts": aliases, "resolvers": " ".join(resolvers),
         "read_rate": read_rate, "read_burst": read_burst,
         "apis": apis,
@@ -330,11 +348,20 @@ def render(table, cfg, mime):
     upstreams += ("upstream apis_by_client { zone apis_by_client 64k; hash $binary_remote_addr; "
                   + socket_servers + " }\n")
 
-    # The routes whose state one `serve` process holds for the node (the primary, the one
-    # with FLEET_JOBS_ENABLED): the connector sockets and the Cast presenter's sessions.
-    # Without GATEWAY_PRIMARY_UPSTREAMS they take the API upstream, which is right while
-    # the node runs one API process.
     primary = "primary" if cfg.get("primary") else "apis"
+    connector = primary
+    socket_options = ""
+    if cfg.get("connector"):
+        # A standby answers 503 and may acquire the lease on the next poll.
+        # Keep both candidates eligible even after repeated refusals.
+        connector = "connector"
+        peers = " ".join(f"server {host} resolve max_fails=0;" for host in cfg["connector"])
+        upstreams += f"upstream connector {{ zone connector 64k; {peers} }}\n"
+        # Try one alternate peer before an upgrade succeeds. Never
+        # replay a sent POST or extend these retries to the Cast or API upstreams.
+        socket_options = ("proxy_connect_timeout 2s;\n"
+                          "proxy_next_upstream error timeout http_503;\n"
+                          "proxy_next_upstream_tries 2;")
 
     names = set()
 
@@ -452,14 +479,13 @@ def render(table, cfg, mime):
     # nginx buffers it, so concurrent uploads are capped as on the deploy routes.
     locations += location('~ "^/cast-presenter-service/presentations/*$"', proxy(primary,
         f"client_max_body_size {CAST_PRESENTATION_CAP}; client_body_timeout 300s; {uploads}"))
-    # The rest of the Cast presenter (a session's state, its slide pictures) and the
-    # connector sockets, on the same process.
+    # Session state and slide pictures stay on the process that handled the upload.
     locations += pair("/cast-presenter-service", primary)
     # The connector socket also answers under the two connector hosts' prefixes; their
     # other routes read no socket and stay on every process.
-    locations += pair("/ws", primary)
+    locations += pair("/ws", connector, extra=socket_options)
     for socket_path in ("/archipelago-ea-ws-connector/ws", "/archipelago-ea-stats/ws"):
-        locations += pair(socket_path, primary, True)
+        locations += pair(socket_path, connector, True, socket_options)
     # The scene insights API, with its prefix stripped: it serves /v1/... and checks each
     # request's signature over that path, which is the path the CLI signs on either form.
     if cfg.get("scene_insights"):
@@ -590,7 +616,7 @@ http {{
     fastcgi_temp_path /tmp/gateway/fastcgi;
     uwsgi_temp_path /tmp/gateway/uwsgi;
     scgi_temp_path /tmp/gateway/scgi;
-    resolver {cfg["resolvers"]} valid=10s;
+    resolver {cfg["resolvers"]} valid={cfg["dns_valid"]}s;
     resolver_timeout 5s;
     {upstreams}
     {real_ip}
@@ -807,7 +833,7 @@ http {{
     fastcgi_temp_path /tmp/gateway/fastcgi;
     uwsgi_temp_path /tmp/gateway/uwsgi;
     scgi_temp_path /tmp/gateway/scgi;
-    resolver {cfg["resolvers"]} valid=10s;
+    resolver {cfg["resolvers"]} valid={cfg["dns_valid"]}s;
     resolver_timeout 5s;
     upstream apis {{ zone apis 64k; {servers} keepalive 32; }}
     # The scene SDK's storage paths, as sent: an encoded `/` or `?` in a key
