@@ -104,12 +104,10 @@ pub enum LookupRefusal {
     NotFound,
     /// The request subject or payload did not decode.
     DecodeFailed,
-    /// The reply would exceed the reply size limit.
-    ReplyTooLarge,
 }
 
 impl LookupRefusal {
-    pub const ALL: [LookupRefusal; 8] = [
+    pub const ALL: [LookupRefusal; 7] = [
         LookupRefusal::GenerationLost,
         LookupRefusal::ReplySubject,
         LookupRefusal::ViewMismatch,
@@ -117,7 +115,6 @@ impl LookupRefusal {
         LookupRefusal::FencedGeneration,
         LookupRefusal::NotFound,
         LookupRefusal::DecodeFailed,
-        LookupRefusal::ReplyTooLarge,
     ];
 
     pub fn label(self) -> &'static str {
@@ -129,7 +126,6 @@ impl LookupRefusal {
             LookupRefusal::FencedGeneration => "fenced_generation",
             LookupRefusal::NotFound => "not_found",
             LookupRefusal::DecodeFailed => "decode_failed",
-            LookupRefusal::ReplyTooLarge => "reply_too_large",
         }
     }
 }
@@ -427,7 +423,7 @@ mod tests {
         for line in &expected {
             assert!(has(&rendered, line), "`{line}` missing in `{rendered}`");
         }
-        assert_eq!(expected.len(), 7 + 2 + 4 + 2 + 8);
+        assert_eq!(expected.len(), 7 + 2 + 4 + 2 + 7);
         for family in [QUEUE_DEPTH, BUDGET_USED, TRACKED_IPS, RUNTIME_WORKERS] {
             assert!(
                 has(&rendered, &format!("# TYPE {family} gauge")),

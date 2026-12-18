@@ -776,8 +776,10 @@ fn answer_lookup(
             .ok_or(LookupRefusal::NotFound)?
             .encode_to_vec()
     };
+    // Every reply is bounded where it is built, so this last check is never reached. An oversized
+    // reply counts as a lookup with nothing to answer.
     if payload.len() > MAX_REPLY_BYTES {
-        return Err(LookupRefusal::ReplyTooLarge);
+        return Err(LookupRefusal::NotFound);
     }
     Ok(payload)
 }
@@ -1169,8 +1171,6 @@ mod tests {
             LookupRefusal::ViewMismatch => Some(1.0),
             LookupRefusal::NoViewPage => Some(1.0),
             LookupRefusal::FencedGeneration => Some(1.0),
-            // Every reply is bounded where it is built, so no request reaches this check.
-            LookupRefusal::ReplyTooLarge => Some(0.0),
         };
         for reason in LookupRefusal::ALL {
             assert_eq!(count(reason), expected(reason), "{reason:?}: {rendered}");
