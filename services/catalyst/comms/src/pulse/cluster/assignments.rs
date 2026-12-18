@@ -304,7 +304,11 @@ impl CurrentAssignments {
             .records
             .values()
             .fold((0, false), |(pending, blocked), r| {
-                (pending + r.pending.len(), blocked || r.blocked)
+                // A wallet that left keeps its record for safety, but nothing is held back for it.
+                (
+                    pending + r.pending.len(),
+                    blocked || (r.blocked && r.current.is_some()),
+                )
             });
         crate::pulse::metrics::capacity::recovery_state(pending, blocked || refused > 0);
         if refused > 0 {
@@ -1417,6 +1421,16 @@ mod current_tests {
         );
         assert_eq!(read(&blocked, "pulse_recovery_capacity_blocked"), "1");
 
+        // The blocked wallet leaves: its record stays, but the gauge no longer reports it.
+        let departed = crate::pulse::metrics::render_recorded(|| {
+            current.replace(3, Duration::from_secs(2), Vec::new());
+        });
+        assert_eq!(read(&departed, "pulse_recovery_capacity_blocked"), "0");
+        let returned = crate::pulse::metrics::render_recorded(|| {
+            pass(&current, 4, "b");
+        });
+        assert_eq!(read(&returned, "pulse_recovery_capacity_blocked"), "1");
+
         current.complete(
             "wallet",
             &TakeoverCompleted {
@@ -1425,7 +1439,7 @@ mod current_tests {
             },
         );
         let resumed = crate::pulse::metrics::render_recorded(|| {
-            pass(&current, 3, "b");
+            pass(&current, 5, "b");
         });
         assert_eq!(
             read(&resumed, "pulse_recovery_pending_operations"),
