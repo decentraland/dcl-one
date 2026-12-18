@@ -93,8 +93,9 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         )
     });
     jobs.verify_lease_names().await?;
+    jobs.start_expiry_dispatcher();
     let shutdown = crate::serve::shutdown_signal();
-    tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), "index worker started");
+    tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), expiry = ?jobs.expiry_names(), "index worker started");
     shutdown.await;
     let aborted = jobs.shutdown(Duration::from_secs(30)).await;
     if !aborted.is_empty() {

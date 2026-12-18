@@ -587,8 +587,8 @@ Worlds jobs and the fence:
 
 ## Shared expiry scheduling
 
-Each eligible server runs one local `expiry-dispatch` task. Each handler
-retains its lease name, timing, retry state, metrics and operator report.
+Each eligible serving or indexing process runs one local `expiry-dispatch`
+task. Each handler retains its lease name, retry state and metrics.
 The dispatcher polls at most one pass per handler concurrently. A pass
 uses the domain's ordinary pool and can commit a batch independently.
 It yields its place after 60 seconds or on cancellation. An outstanding
@@ -597,8 +597,29 @@ can retry safely because every deletion uses the expiry predicate and
 locks its candidates. Locked rows wait for a later pass. A persistent
 backlog or repeated failure extends retention.
 
+The scheduled client event, profile image, retired World scene and both
+account listing handlers return after one batch. The profile and scene
+handlers resume after 10 ms when a batch fills. Listing handlers use the
+same delay for more work. The listing handlers retry a serialization conflict (SQLSTATE
+`40001`) up to three times in the same pass, with 10 ms between attempts.
+A fourth conflict fails the pass and activates the dispatcher backoff.
+Full client event batches use 18 seconds to pace writes to the primary.
+Handlers with a five-second error interval retry after five seconds,
+doubling to a minute. Private voice, builder, auth and room goals retry
+at their normal interval.
+Normal intervals apply after draining.
+
 | Handler | Input and cutoff | Maximum per pass |
 | --- | --- | --- |
+| `auth-api-identity-sweep` | Every 30 seconds, expired relay claims, identities, tombstones, requests and deletion attempts | 100 relay claims and 1,000 per other category |
+| `credits-room-goal-retention` | Every minute, room events older than 30 days | 1,000 rows |
+| `builder-validation-requests` | Every ten minutes, settled requests | 1,000 rows |
+| `client-events-purge` | Hourly, client events past the configured retention | 5,000 rows |
+| `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
+| `worlds-scene-eviction` | Hourly, rows of `worlds.retired_world_scenes` older than `SCENE_EVICTION_TTL_MS` | 1,000 unlocked rows |
+| `private-voice-chat-expiry` | Pending calls after their deadline, on the configured tick | One configured batch |
+| `account-listings-missing` | Every minute on the index role, missing entries with no references | 256 collections |
+| `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
 | `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
@@ -5018,7 +5039,7 @@ Writers and readers:
   first, `claims` and `content_hashes` among its columns: the hashes the
   claim handed over decide which items the verdict judged, and the count
   how long a retryable error holds the request back.
-- The leased `builder-validation-requests` job, every 10 minutes while
+- The leased `builder-validation-requests` expiry handler, every 10 minutes while
   creator writes are on: abandons and expires open requests (both over
   `validation_requests_open_key`), deletes requests settled more than 30
   days ago (`validation_requests_settled_idx`) and seen signatures whose
@@ -5097,7 +5118,7 @@ object pass creates it.
 - The collector probes `hash` (`validation_pictures_hash_idx`) as a source
   of the item-files tree.
 - Rows go with their request (`ON DELETE CASCADE`), when the
-  `builder-validation-requests` job deletes it 30 days after it settled, or
+  `builder-validation-requests` expiry handler deletes it 30 days after it settled, or
   with its collection. The import's start-over empties the table with the
   requests. The review timeline (`builder.collection_events`) keeps the
   hashes of the pictures a verdict named, so its links to pictures of a
@@ -5146,7 +5167,7 @@ Writers, each under the collection's row lock in its own transaction:
   wallet, count that wallet's comments or appeals of the UTC day across
   collections and the collection's own of the writer's `actor` side, and
   insert one event.
-- The leased `builder-validation-requests` job writes the give-up error of
+- The leased `builder-validation-requests` expiry handler writes the give-up error of
   each request it abandons or expires in the statement that settles it.
 - A third-party publication writes its curator hand-off once.
 
@@ -5970,6 +5991,13 @@ no other active membership. Pending expiry, rejection and verified disconnect de
 whole pending calls; media cleanup deletes whole media calls and cascades their
 participants. No path removes the last participant while retaining its call.
 
+The private voice expiry handler deletes one configured batch per pass.
+A full batch schedules a follow-up within 10 ms or the configured tick,
+whichever is shorter. Cancelling a sweep re-arms the next tick. An earlier
+deadline registered during a sweep wins over its idle deadline. The 30-second
+fallback covers calls started on other replicas. The status fan-out after a
+delete is best effort and can be interrupted after commit.
+
 Live media presence still refuses a new Social call. Historical or expired media
 can coexist with a new pending intent until its own lifecycle removes it. The two
 nonunique address indexes support the caller/callee membership probes without
@@ -6178,13 +6206,12 @@ on the 30 s look alone.
 Invariants:
 
 - the table stays bounded: with no worker seen the trigger queues nothing, and once an hour,
-  fleet-wide, `serve` (`profile-image-jobs-retention`) deletes jobs closed with nothing drawn a
+  fleet-wide, the `profile-image-jobs-retention` expiry handler in `serve` deletes jobs closed with nothing drawn a
   day after they closed, drawn and failed ones after 30 days (`profile_image_jobs_closed_idx`,
   `(status, updated_at)`), deployment and backfill jobs nobody claimed within 7 days and
-  readers' jobs nobody claimed within a day, 5000 rows a statement until a statement finds
-  fewer. Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
-  stays. A worker that stopped therefore leaves at most seven days of deployments queued, for
-  seven more days;
+  readers' jobs nobody claimed within a day, up to 5,000 per category. A full
+  batch schedules another pass after 10 ms. Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
+  stays. A backlog or failed passes can delay removal beyond the retention window.
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
   byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both, oldest first. It is 0, unbounded, by
@@ -6581,11 +6608,15 @@ wallet on `source = 'client'` rows alone) or `traits.ethAddress`
 (web), lower-cased and checked by the table; rows are immutable; `reported_at` and
 `received_at` are the client's and Segment's clocks and `created_at` the
 node's. Nothing references an event and an event references nothing: no FK.
-Deletion is the `client-events-purge` job only: hourly, leased, it deletes rows
+Deletion is the `client-events-purge` expiry handler only: hourly, leased, it deletes rows
 whose `created_at` is older than `CLIENT_EVENTS_RETENTION_DAYS` (default 30)
 in batches of 5,000 keys through `client_events_created_idx (created_at,
-key)`, at most 200 batches a pass (a million rows an hour, some 280 inserts a
-second sustained). The badge processor's cursor stays above the purge horizon
+key)`. A full batch waits 18 seconds before the next pass. This allows
+at most 200 full batches per hour to limit write-ahead log
+traffic and replica lag. With continuous ownership the ceiling is one
+million rows per hour. Actual throughput depends on database latency and
+new lease holders can start a fresh pass. A shorter batch restores the
+hourly check. The badge processor's cursor stays above the purge horizon
 while it runs: it passes rows seconds after their insert, so the purge only
 reaches rows a stopped processor never read (their badges are then not
 counted, which is the accepted cost of the retention).
@@ -13137,7 +13168,7 @@ per call it makes.
 
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
-`auth-api-identity-sweep` job runs every 30 seconds on the fleet lease
+`auth-api-identity-sweep` expiry handler runs every 30 seconds on the fleet lease
 holder. Keep at least one serving process with `FLEET_JOBS_ENABLED=true` in each
 active fleet so shared expiry runs. Each API replica pushes validation events
 and outcomes to its own connected sockets. The lease holder first ends stale relay claims, then
@@ -15637,7 +15668,7 @@ writes nothing. A broken trigger function is not switched off by a stop, and
 uninstalling the triggers is not part of it.
 
 **Pruning.**
-- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs the same pruner every ten minutes with a one-hour margin.
+- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs `account-listings-prune` through `expiry-dispatch` every ten minutes with a one-hour margin. The CLI also runs missing-entry cleanup immediately. On the index role, `account-listings-missing` owns that cleanup on its own lease.
 - Each prune transaction names the next expired keys in key order, at most 512 and at most 256 collections, and recomputes them in its commit phase.
 - A read at a clock older than the watermark uses the exact reader.
 - Every minute the index role recomputes missing entries that no row references, at READ COMMITTED, 256 collections per transaction. While one exists, pages take the wide reader, which applies the set per row.

@@ -10291,6 +10291,22 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
     }
     let worker = crate::jobs::Jobs::new().with_fleet_jobs(false);
     state.spawn_index_jobs(&worker, None);
+    let expiry = worker.expiry_names();
+    assert_eq!(
+        expiry,
+        ["account-listings-missing", "account-listings-prune"]
+    );
+    assert!(
+        api.expiry_names()
+            .iter()
+            .all(|name| !name.starts_with("account-listings-"))
+    );
+    assert!(
+        worker
+            .report()
+            .iter()
+            .all(|job| !expiry.contains(&job.name))
+    );
     let names: Vec<_> = worker.report().into_iter().map(|j| j.name).collect();
     for required in [
         "chain-walk-ethereum",

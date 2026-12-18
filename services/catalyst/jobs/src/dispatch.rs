@@ -806,6 +806,42 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn expiry_batches_can_outlast_one_deadline_and_retry_a_stalled_batch() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let mut attempt = 0;
+        jobs.register_expiry_with_delay(
+            "retention",
+            PeriodicCfg::every(Duration::from_secs(5)).with_error_backoff(Duration::from_secs(60)),
+            move |_| {
+                attempt += 1;
+                let pass = attempt;
+                tx.send(Instant::now()).unwrap();
+                async move {
+                    if pass == 3 {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(40)).await;
+                    Ok(crate::expiry_batch_delay(
+                        pass < 4,
+                        Duration::from_secs(3600),
+                    ))
+                }
+            },
+        );
+        jobs.start_expiry_dispatcher();
+        let mut previous = rx.recv().await.unwrap();
+        for delay_ms in [40_010, 40_010, 65_000, 3_640_000] {
+            let now = rx.recv().await.unwrap();
+            assert_eq!(now - previous, Duration::from_millis(delay_ms));
+            previous = now;
+        }
+        assert_eq!(jobs.expiry_reports()[0].passes, 4);
+        assert!(jobs.expiry_reports()[0].last_error.is_none());
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn expiry_deadlines_do_not_delay_peers_or_start_notification_work() {
         let jobs = Jobs::new();
         let cfg = PeriodicCfg::every(Duration::from_secs(25));

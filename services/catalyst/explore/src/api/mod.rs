@@ -836,7 +836,7 @@ impl State {
     }
 
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        auth_api::spawn_identity_sweeper(self, jobs);
+        auth_api::register_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
         self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();

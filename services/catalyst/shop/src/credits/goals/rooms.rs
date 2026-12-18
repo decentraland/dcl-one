@@ -308,7 +308,7 @@ where
         },
     );
     let state = Arc::clone(state);
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         "credits-room-goal-retention",
         PeriodicCfg::every(Duration::from_secs(60)),
         move |_| {
