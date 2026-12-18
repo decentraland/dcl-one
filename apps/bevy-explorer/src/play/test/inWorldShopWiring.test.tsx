@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useQueryClient } from '@tanstack/react-query'
 import { fakeSession } from '@hud/test/harness'
@@ -10,10 +10,13 @@ vi.mock('@hud/features/engine/EngineHost', () => ({ EngineHost: () => null }))
 vi.mock('@explorer-core/engine/engineRpc', () => ({ EngineRpc: class {} }))
 vi.mock('@explorer-core/lib/isMobile', async (original) => ({ ...await original<typeof import('@explorer-core/lib/isMobile')>(), isMobile: () => false, isChromiumBased: () => true }))
 vi.mock('@explorer-core/lib/gpu', () => ({ probeGpu: async () => ({ usable: true, adapter: null }) }))
+let pending: Promise<void> | undefined
+
 // The new Shop reads server data, so it needs the HUD's query client: useQueryClient throws without one.
 vi.mock('@dcl/one-ui/apps/shop/InWorldShop', () => ({
   default: () => {
     useQueryClient()
+    if (pending) throw pending
     return <div data-testid="in-world-shop" />
   }
 }))
@@ -38,7 +41,20 @@ describe('when the HUD mounts the Shop page', () => {
   })
   afterEach(() => {
     window.history.replaceState({}, '', '/')
+    pending = undefined
     vi.restoreAllMocks()
+  })
+
+  it.each([false, true])('keeps the Shop visible and closable during loading (lobby open = %s)', async (lobby) => {
+    pending = new Promise<void>(() => {})
+    session.lobbyPage.open = lobby
+    await renderApp('', session)
+    const loading = await screen.findByRole('status', { name: 'Loading Shop' })
+    if (lobby) expect(screen.getByRole('dialog', { name: 'Shop' })).toContainElement(loading)
+    else expect(document.querySelector('nav [data-page="shop"]')).toHaveAttribute('aria-current', 'page')
+    const shop = lobby ? within(screen.getByRole('dialog', { name: 'Shop' })) : screen
+    await userEvent.click(shop.getByRole('button', { name: 'Close' }))
+    expect(session.shop.toggle).toHaveBeenCalledTimes(1)
   })
 
   it('should open the in-world Shop, inside the HUD query client, by default', async () => {

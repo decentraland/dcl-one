@@ -3,6 +3,9 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { HudApp, type HudShopProps } from '@hud/App'
+import { Spinner } from '@dcl/one-ui'
+import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
+import { BackpackModal } from '@hud/features/backpack/BackpackModal'
 import { ShopPage } from '@hud/features/shop/ShopPage'
 import { BridgeClient } from '@explorer-core/engine/bridge'
 import { EngineDriver } from '@explorer-core/engine/EngineDriver'
@@ -10,6 +13,7 @@ import { IN_WORLD_SHOP } from '@dcl/one-ui/apps/shop/entry'
 import { inShell } from '@explorer-core/lib/shell'
 import type { ItemPurchaseItem } from '@explorer-core/engine/generated'
 import type { OpenItemPurchase } from '@hud/features/session/useEngineSession'
+import styles from './styles/ShopLoading.module.css'
 
 // The in-world Shop, loaded only when it is first opened. lazy() keeps a failed load, so a crash
 // swaps in a fresh one for the next open.
@@ -30,14 +34,43 @@ function Providers({ children }: { children: ReactNode }): React.JSX.Element {
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 }
 
-function Shop({ session, onNavigate, mock, modal }: HudShopProps): React.JSX.Element | null {
+// Keep the menu and its close action available while the first Shop chunk loads.
+function ShopLoading({ session, onNavigate, modal }: HudShopProps): React.JSX.Element | null {
+  if (!session.shop.open) return null
+  const profile = session.profile.data
+  const loading = (
+    <div className={styles.loading} role="status" aria-label="Loading Shop">
+      <Spinner variant="thick" size={64} />
+    </div>
+  )
+  return modal ? (
+    <BackpackModal label="Shop" size="wide" onClose={() => session.shop.toggle()}>
+      {loading}
+    </BackpackModal>
+  ) : (
+    <MainMenuShell
+      active="shop"
+      profileName={profile?.name}
+      profilePicture={profile?.picture}
+      profileAddress={profile?.address}
+      profileClaimed={profile?.hasClaimedName}
+      onNavigate={onNavigate}
+      onClose={() => session.shop.toggle()}
+    >
+      {loading}
+    </MainMenuShell>
+  )
+}
+
+function Shop(props: HudShopProps): React.JSX.Element | null {
+  const { session, onNavigate, mock, modal } = props
   // mounted for good once the Shop is first opened (unless `?shop=old`)
   const [wanted, setWanted] = useState(false)
   if (IN_WORLD_SHOP && !wanted && session.shop.open) setWanted(true)
   if (!IN_WORLD_SHOP) return <ShopPage shop={session.shop} profile={session.profile} onNavigate={onNavigate} />
   if (!wanted) return null
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<ShopLoading {...props} />}>
       <InWorldShop
         shop={session.shop}
         profile={session.profile}

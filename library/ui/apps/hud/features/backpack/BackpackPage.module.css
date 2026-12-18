@@ -5,6 +5,8 @@
    the avatar midway between the window's left edge and the card. */
 .page {
   --card-left: 532px;
+  --preview-left: max(0px, calc(25% - 700px));
+  --preview-right: min(calc(25% + 260px), calc(50% - 960px + var(--card-left)));
   position: relative;
   height: 100%;
   pointer-events: none;
@@ -14,15 +16,15 @@
   inset: 0;
   overflow: hidden;
   background: linear-gradient(90deg, var(--lava-1) 0%, var(--lava-1) 30%, color-mix(in srgb, var(--lava-1) 55%, var(--lava-2)) 65%, var(--lava-2) 100%);
-  /* The 960px camera is centred at 25% - 220px. Stop the opening at the translucent
-     card, or the edge of the camera on wider screens. */
+  /* Blend the camera into the page inside the visible column. The two backgrounds
+     differ slightly, even where the avatar does not reach the card. */
   mask:
     linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
     linear-gradient(
       to right,
-      transparent calc(25% - 700px),
-      var(--black) 0 min(calc(25% + 260px), calc(50% - 960px + var(--card-left))),
-      transparent 0
+      transparent var(--preview-left),
+      var(--black) calc(var(--preview-left) + 32px) calc(var(--preview-right) - 32px),
+      transparent var(--preview-right)
     ) 0 calc(50% + 23px) / 100% 960px no-repeat;
   mask-composite: exclude;
   -webkit-mask-composite: xor;
@@ -67,15 +69,18 @@
 .headModal {
   padding-right: 82px;
 }
+.inModal {
+  --card-left: 576px;
+  --preview-left: 0px;
+  --preview-right: var(--card-left);
+}
 .inModal .backdrop {
   /* continues the engine's backdrop past the preview; the glow fades out before the preview's edge */
   background:
     radial-gradient(ellipse 45% 95% at 100% 100%, var(--lava-2) 0%, transparent 100%),
     linear-gradient(180deg, var(--lava-1), var(--lava-3)) 0 -83px / 100% 1184px no-repeat;
-  mask:
-    linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
-    linear-gradient(var(--black), var(--black)) calc(50% - 512px) calc(50% + 9px) / 1184px 1184px no-repeat;
-  mask-composite: exclude;
+  mask-position: 0 0, 0 0;
+  mask-size: 100% 100%, 100% 100%;
 }
 .inModal .backdrop::before,
 .inModal .backdrop::after {
@@ -99,7 +104,7 @@
 }
 .inModal .avatarDrag {
   left: 0;
-  width: 576px;
+  width: var(--card-left);
 }
 .inModal .hints {
   left: 20px;
@@ -108,7 +113,6 @@
   left: 288px;
 }
 .inModal .card {
-  left: 576px;
   width: 984px;
   padding-right: 0;
 }

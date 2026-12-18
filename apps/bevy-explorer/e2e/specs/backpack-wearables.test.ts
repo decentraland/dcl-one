@@ -68,6 +68,11 @@ scenario(
   'searching wearables for Punk lists results that match',
   async ({ explorer }) => {
     await openBackpack(explorer, 'wearables')
+    const wide = { role: 'button', name: 'Wide avatar view' } as const
+    await explorer.hud.click(wide)
+    assert.equal((await explorer.hud.get(wide)).checked, true)
+    await explorer.hud.click(wide)
+    assert.equal((await explorer.hud.get(wide)).checked, false)
     const unfiltered = await wearableCards(explorer)
     await searchFor(explorer, SEARCH_TERM)
     await until(() => wearableCards(explorer), (cards) => cards.length > 0 && !sameCards(cards, unfiltered), {

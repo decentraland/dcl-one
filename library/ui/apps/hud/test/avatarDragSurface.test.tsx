@@ -78,6 +78,20 @@ describe('AvatarDragSurface', () => {
     expect(onRotate).not.toHaveBeenCalled()
   })
 
+  it('replaces a queued wheel zoom with wide view and restores the framing on the second press', async () => {
+    const { el, onZoom, view } = surface()
+    const wide = view.getByRole('button', { name: 'Wide avatar view' })
+    fireEvent.wheel(el, { deltaY: -200 })
+    fireEvent.click(wide)
+    await frame()
+    expect(wide).toHaveAttribute('aria-pressed', 'true')
+    expect(onZoom).toHaveBeenCalledTimes(1)
+    expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
+    fireEvent.click(wide)
+    expect(wide).toHaveAttribute('aria-pressed', 'false')
+    expect(onZoom).toHaveBeenLastCalledWith(1, 0.5)
+  })
+
   it('zooms in with the wheel up to its bound, out past the framing to its own, and gives the zoom back on unmount', async () => {
     const { el, onZoom, view } = surface()
     // Out from the framing as it is (an emote's props reach past it), down to the furthest bound and no further.

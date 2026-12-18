@@ -17431,11 +17431,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "5735f8ed232a2aa31217658fbde04804adfea2cede1854383a85ee2892a5429b"
+      "sha256": "2e404630f711bf66fb1dd999cb217765364defe7a2c78c09744a32fc1bd08abd"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "12ae6417e25e6c10b53cd6e250d59e8c5f40bf1770b11fb15413ed8f9b8f08bf"
+      "sha256": "b1b905a36eb545a17d631ddee529960b2a0a5eab4b29167e88f4d53b4de1cd8e"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17739,11 +17739,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
-      "sha256": "b7b03d39a37fcd83667999f63670512f70cc892370ec27abef9434351ecc6425"
+      "sha256": "47f426cb8b115b249678db3c54afeb2a6bfa83229ce5fbf9dbe558bd4df3074e"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "df779ba183bf91158d325ecd614a69a3ba38a8df1a14e4b279bcb7da861707a6"
+      "sha256": "3f0524620603388bb4d17318fdc4c21420ebee11bc7350cfb7142e4070db2a6b"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -18927,7 +18927,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",
-      "sha256": "e57ff49d697df092cd96f3332c0ab626da2e651d6762848487b87e2d98308d57"
+      "sha256": "3a9e46a32b296de69d948fa55347d07bd52f73d43bcd24f6c55cfc6759bb0b18"
     },
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",
@@ -19151,7 +19151,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackPreviewHole.test.tsx",
-      "sha256": "8f285fd0c194cc8e1a93a7fc0c9ed17dda353aef7f598502b23c94bd3f5a883d"
+      "sha256": "5fa94aa2721bcac25af3c02a10f1421faa7761522169ddedd15dea2941d9e627"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackRandomize.test.tsx",
@@ -19591,7 +19591,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "9d4987523aa9cb6ab3abbb727424dcc30588397a13ea1f1eb115edfcfa4e499f"
+      "sha256": "3ca1cf572e6f6ad3eb2f112a47d4440170b0f78b70891752a814a35636eea68e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
@@ -36586,6 +36586,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/apps/hud/design/ControlButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/apps/hud/design/ControlButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/apps/hud/design/ControlButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
       "to": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
       "kind": "native:runtime"
     },
@@ -36612,6 +36627,21 @@
     {
       "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
       "to": "library/ui/apps/hud/features/engine/avatarTurner.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -58527,6 +58557,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/backpackPreviewHole.test.tsx",
       "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackPreviewHole.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackPreviewHole.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackPreviewHole.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "test:runtime"
     },
     {

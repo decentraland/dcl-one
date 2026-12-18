@@ -67,7 +67,7 @@
 .cutout {
   mask:
     linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
-    linear-gradient(var(--black), var(--black)) 0 100% / 573px 942px no-repeat;
+    linear-gradient(to right, transparent, var(--black) 32px calc(100% - 32px), transparent) 0 100% / 573px 942px no-repeat;
   mask-composite: exclude;
   -webkit-mask-composite: xor;
 }

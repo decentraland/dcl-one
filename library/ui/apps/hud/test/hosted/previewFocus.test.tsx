@@ -26,9 +26,26 @@ describe('avatar preview focus', () => {
     expect(backpack.focus).toHaveBeenLastCalledWith('body')
   })
 
+  it('frames the whole body while wide and restores the latest category on the second press', () => {
+    const s = fakeSession()
+    const backpack = { ...s.backpack, open: true, focus: vi.fn(), zoom: vi.fn() }
+    const view = render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Eyes' }))
+    const wide = screen.getByRole('button', { name: 'Wide avatar view' })
+    fireEvent.click(wide)
+    expect(backpack.focus).toHaveBeenLastCalledWith('body')
+    fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
+    expect(backpack.focus).toHaveBeenLastCalledWith('body')
+    fireEvent.click(wide)
+    expect(backpack.focus).toHaveBeenLastCalledWith('shoes')
+    fireEvent.click(wide)
+    view.unmount()
+    expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5)
+  })
+
   it('hands the wheel and the right drag over the avatar to the camera on the wearables, and neither on the emotes', async () => {
     const s = fakeSession()
-    const backpack = { ...s.backpack, open: true, scroll: vi.fn(), pan: vi.fn() }
+    const backpack = { ...s.backpack, open: true, scroll: vi.fn(), pan: vi.fn(), zoom: vi.fn() }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     const surface = screen.getByTestId('avatar-drag-surface')
     const drag = (): void => {
@@ -47,5 +64,6 @@ describe('avatar preview focus', () => {
     await new Promise((r) => setTimeout(r, 40))
     expect(backpack.scroll).toHaveBeenCalledTimes(1)
     expect(backpack.pan).toHaveBeenCalledTimes(1)
+    expect(backpack.zoom).not.toHaveBeenCalled()
   })
 })
