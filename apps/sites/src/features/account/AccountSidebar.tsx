@@ -67,7 +67,14 @@ export function AccountSidebar({ address, active, linkState, className }: Accoun
     <nav className={[styles.root, className].filter(Boolean).join(" ")} aria-labelledby={titleId}>
       <div className={styles.top}>
         <div className={styles.user}>
-          <ProfilePic size={72} name={name} src={own ? auth.avatarUrl : undefined} status="online" />
+          <ProfilePic
+            size={72}
+            name={name}
+            src={own ? auth.avatarUrl : undefined}
+            fallback="blockie"
+            seed={address}
+            status="online"
+          />
           <div className={styles.userInfo}>
             <p className={styles.name} title={name}>
               {name}
