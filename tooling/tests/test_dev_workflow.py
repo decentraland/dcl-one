@@ -737,6 +737,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
         self.assertIn("""app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}""", web)
+        self.assertIn("    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}", web.splitlines())
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         self.assertNotIn('needs.changes.outputs.web-units', ''.join(steps))
         for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),

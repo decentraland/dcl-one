@@ -541,7 +541,7 @@ jobs:
           for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
             nix develop --command pnpm --dir apps/sites "$check"
           done
-      # Both legs install Sites and Play and share a cache key.
+      # The single contracts job reuses the Sites and Play cache.
       - name: Save the pnpm store from main
         if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
