@@ -324,17 +324,16 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     let select = |after, horizon| {
         sqlx::query_scalar::<_,i64>("SELECT e.id FROM camera_reel.photo_events e WHERE e.id>$2 AND e.id<=$3 AND e.kind='photo-taken' AND NOT EXISTS(SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id=e.photo_id) ORDER BY e.id LIMIT $1").bind(limit).bind(after).bind(horizon).fetch_all(&state.credits.pool)
     };
+    let mut reconciliation = None;
     if horizon == 0 {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let reconciled_at = state.goal_scan_reconcile_at_ms.load(Ordering::Relaxed);
-        if state.goal_scan_retry.swap(false, Ordering::Relaxed)
+        if state.goal_scan_retry.load(Ordering::Relaxed)
             || now_ms.saturating_sub(reconciled_at) >= RECONCILE_INTERVAL_MS
         {
             // Retry failed events and reconcile older gaps even under steady uploads.
             after = 0;
-            state
-                .goal_scan_reconcile_at_ms
-                .store(now_ms, Ordering::Relaxed);
+            reconciliation = Some(now_ms);
         } else {
             // Sequence values can commit out of order. Revisit a bounded tail
             // once per new round without rewinding a partially consumed page.
@@ -346,6 +345,14 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
         return Ok(0);
     }
     let ids = select(after, horizon).await?;
+    // Start the clock only after a successful full scan query. A tail pass
+    // must never postpone reconciliation of older, late-committing events.
+    if let Some(started) = reconciliation {
+        state.goal_scan_retry.store(false, Ordering::Relaxed);
+        state
+            .goal_scan_reconcile_at_ms
+            .store(started, Ordering::Relaxed);
+    }
     state.goal_scan_after.store(after, Ordering::Relaxed);
     state.goal_scan_horizon.store(horizon, Ordering::Relaxed);
     let round_complete = ids.len() < usize::try_from(limit).unwrap_or(usize::MAX)
@@ -369,9 +376,6 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     if round_complete {
         state.goal_scan_after.store(horizon, Ordering::Relaxed);
         state.goal_scan_horizon.store(0, Ordering::Relaxed);
-        state
-            .goal_scan_reconcile_at_ms
-            .store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
     }
     if let Some(error) = error {
         return Err(error);
@@ -664,6 +668,14 @@ async fn process_pass(
     last_sample: &parking_lot::Mutex<Option<std::time::Instant>>,
 ) -> Result<(u64, Option<String>), ApiError> {
     let result = process_batch(state, 100).await;
+    let sample = sample_if_due(&state.credits.pool, last_sample).await;
+    result.map(|processed| (processed, sample))
+}
+
+async fn sample_if_due(
+    pool: &sqlx::PgPool,
+    last_sample: &parking_lot::Mutex<Option<std::time::Instant>>,
+) -> Option<String> {
     let should_sample = {
         let mut last = last_sample.lock();
         let now = std::time::Instant::now();
@@ -675,12 +687,11 @@ async fn process_pass(
             false
         }
     };
-    let sample = if should_sample {
-        sample_oldest(&state.credits.pool).await
+    if should_sample {
+        sample_oldest(pool).await
     } else {
         None
-    };
-    result.map(|processed| (processed, sample))
+    }
 }
 
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {

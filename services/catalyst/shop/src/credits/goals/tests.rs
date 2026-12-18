@@ -1627,6 +1627,44 @@ async fn captcha_get_without_an_active_season_keeps_the_source_error() {
 }
 
 #[tokio::test]
+async fn tail_scans_do_not_postpone_reconciliation_of_older_photos() {
+    use std::sync::atomic::Ordering;
+    let Some(db) = OwnDatabase::create("photo_goal_old_gap").await else {
+        return;
+    };
+    seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
+    let state = fixture_state(db.pool.clone(), true);
+    let mut late = db.pool.begin().await.unwrap();
+    photo(&mut *late, OWNER).await;
+    // Sequence values survive abandoned transactions. Move the next
+    // committed upload beyond the overlapping 100-ID scan.
+    sqlx::query(
+        "SELECT nextval(pg_get_serial_sequence('camera_reel.photo_events','id'))
+         FROM generate_series(1, 100)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    photo(&db.pool, OTHER).await;
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 1);
+    late.commit().await.unwrap();
+
+    let previous = chrono::Utc::now().timestamp_millis() - 60_000;
+    state
+        .goal_scan_reconcile_at_ms
+        .store(previous, Ordering::Relaxed);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 0);
+    assert_eq!(
+        state.goal_scan_reconcile_at_ms.load(Ordering::Relaxed),
+        previous
+    );
+    state.goal_scan_reconcile_at_ms.store(0, Ordering::Relaxed);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 1);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 0);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_every_tick() {
     let Some(db) = OwnDatabase::create("photo_goal_diagnostic_failure").await else {
         return;
@@ -1640,16 +1678,15 @@ async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_
         1
     );
 
-    // With nothing new to process the pass leaves the receipts alone; the
-    // oldest-age query needs them and times out behind this lock.
+    // The overlapping event scan reads receipts too. Block only the
+    // diagnostic after processing has committed, as a real lock can do.
     let mut blocker = db.pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE credits.photo_goal_receipts IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocker)
         .await
         .unwrap();
     let timer = parking_lot::Mutex::new(None);
-    let (processed, sample) = process_pass(&state, &timer).await.unwrap();
-    assert_eq!(processed, 0);
+    let sample = sample_if_due(&db.pool, &timer).await;
     assert!(
         sample.is_none(),
         "a failed query cannot invent an oldest age"
