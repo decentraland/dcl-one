@@ -142,8 +142,11 @@ CREATE FUNCTION explore.visit_pointers(target text) RETURNS SETOF text LANGUAGE 
         SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.raw->'positions') = 'array'
                     THEN p.raw->'positions' ELSE '[]'::jsonb END)
         FROM explore.place p WHERE p.id = target AND p.world IS FALSE AND p.disabled IS FALSE
+    ), observed AS MATERIALIZED (
+        SELECT pointer FROM pointers x WHERE (SELECT min(v.taken_at)
+            FROM presence.scene_visitor v WHERE v.pointer = x.pointer) IS NOT NULL
     ), owned AS MATERIALIZED (
-        SELECT pointer FROM pointers x WHERE target = COALESCE(
+        SELECT pointer FROM observed x WHERE target = COALESCE(
             (SELECT p.id FROM explore.place p
              WHERE p.world IS FALSE AND p.disabled IS FALSE AND p.base_position = x.pointer
              ORDER BY p.deployed_at DESC NULLS LAST, p.id LIMIT 1),
@@ -292,6 +295,7 @@ BEGIN
     FROM observations o CROSS JOIN LATERAL jsonb_array_elements_text(o.addresses) a(wallet)
     WHERE o.pointer <> '' AND a.wallet <> ''
       AND o.taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'
+      AND o.taken_at <= timezone('UTC', statement_timestamp()) + interval '5 minutes'
     ORDER BY o.pointer, a.wallet, o.taken_at DESC, o.snapshot_id DESC
     ON CONFLICT (pointer, wallet) DO UPDATE
        SET taken_at = excluded.taken_at, snapshot_id = excluded.snapshot_id
@@ -373,6 +377,7 @@ BEGIN
         WHERE o.snapshot_id BETWEEN batch_start AND seed.through_id
           AND o.pointer <> '' AND a.wallet <> ''
           AND o.taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'
+          AND o.taken_at <= timezone('UTC', statement_timestamp()) + interval '5 minutes'
         ORDER BY o.pointer, a.wallet, o.taken_at DESC, o.snapshot_id DESC
     ), captured AS (
         INSERT INTO presence.scene_visitor (pointer, wallet, taken_at, snapshot_id)

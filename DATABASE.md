@@ -2939,8 +2939,7 @@ reads this projection and uses occupancy history only for clock skew.
   At the default interval thirty days is 43,200 passes, about 4.3 million
   occupancy rows and 21.6 million (pointer, wallet) pairs on a busy node with
   100 occupied scenes of five wallets; a shorter interval scales all three.
-  The cost figures below were measured at the former 300 s interval, a
-  fifth of these volumes. `presence.peer_snapshots`, the largest table,
+  `presence.peer_snapshots`, the largest table,
   gets one row per Genesis member per pass: members times 1,440 a day, so
   about 1.44 million rows a day at 1,000 members.
 - Series continuity: the presence archive's inputs changed meaning at the
@@ -2951,6 +2950,7 @@ reads this projection and uses occupancy history only for clock skew.
   same view; the snapshot interval fell from 300 s to 60 s. Compare a series
   across that date with care. The `scene_occupancy.realm` label is the node's
   `REALM_NAME` (default `main`); `PRESENCE_GENESIS_REALM` is no longer read.
+Capture and upgrade both ignore samples over five minutes ahead of the database clock.
 Each occupancy insert upserts the latest (time, snapshot ID) per pointer and
 wallet. The primary key collapses repeat sightings across realms. An older
 snapshot cannot supersede newer evidence. A reference to the winning
@@ -2993,7 +2993,9 @@ refreshes up to 100 pointers at a time from current membership. Repeating
 the migration resumes after the last committed batch. The archive DDL
 lock ends before the scan. Existing collectors populate
 the new table through the same insert. Legacy replicas and rollback can
-use `explore.place_visits` while their hourly totals may lag.
+use `explore.place_visits` while their hourly totals may lag. Drop that
+table in a subsequent release after legacy writers and rollback builds
+are retired.
 
 A local PostgreSQL 18 fixture used 43,200 snapshots of 100 scenes, each
 with four regular wallets and one rotating across 5,000 values. All 5,000

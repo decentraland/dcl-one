@@ -2912,6 +2912,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",
     "explore.place_source_fetched_idx",
+    "explore.place_visit_base_idx",
     "explore.place_local_upstream_idx",
 ];
 

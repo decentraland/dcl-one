@@ -119,7 +119,7 @@ mod tests {
             .await
             .unwrap();
 
-        let now = Utc::now().naive_utc() + chrono::Duration::hours(1);
+        let now = Utc::now().naive_utc() + chrono::Duration::minutes(2);
         // Older than the window: never counted.
         pass(
             &pool,
@@ -183,7 +183,7 @@ mod tests {
         place(&pool, "at-start", "3,3", &["3,3"], false).await;
         place(&pool, "at-now", "4,4", &["4,4"], false).await;
 
-        let now = Utc::now().naive_utc() + chrono::Duration::hours(1);
+        let now = Utc::now().naive_utc() + chrono::Duration::minutes(2);
         let start = now - chrono::Duration::days(WINDOW_DAYS);
         // The ids follow the order written: the two passes outside the
         // window sit between the window's first and last ids.
@@ -239,6 +239,21 @@ mod tests {
             &[("0,0", &["a", "b"])],
         )
         .await;
+        pass(
+            pool,
+            now + chrono::Duration::days(365),
+            &[("0,0", &["a", "corrupt"])],
+        )
+        .await;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM presence.scene_visitor WHERE taken_at > timezone('UTC',now())"
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            0
+        );
         pass(pool, now - chrono::Duration::days(10), &[("0,0", &["a"])]).await;
         assert_eq!(
             visits(pool, now + chrono::Duration::days(29)).await,
@@ -246,7 +261,7 @@ mod tests {
         );
         pass(
             pool,
-            now + chrono::Duration::hours(1),
+            now + chrono::Duration::minutes(2),
             &[("0,0", &["a", "c"])],
         )
         .await;
@@ -466,6 +481,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(remaining, 0);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_cleanup_is_bounded_and_retries_locked_wallets() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "visits_prune",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = pass(pool, at(30), &[]).await;
+        sqlx::query("INSERT INTO presence.scene_visitor(pointer, wallet, taken_at, snapshot_id)
+            SELECT '0,0', n::text, timezone('UTC',now()) - interval '31 days' + n * interval '1 second', $1
+            FROM generate_series(1,4098) n").bind(id).execute(pool).await.unwrap();
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM presence.scene_visitor WHERE wallet='1' FOR UPDATE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        pass(pool, at(30), &[]).await;
+        let left = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT wallet FROM presence.scene_visitor ORDER BY wallet",
+            )
+            .fetch_all(pool)
+        };
+        assert_eq!(left().await.unwrap(), ["1", "4098"]);
+        holder.rollback().await.unwrap();
+        pass(pool, at(30), &[]).await;
+        assert!(left().await.unwrap().is_empty());
         db.drop().await;
     }
 
