@@ -271,7 +271,9 @@ fn movement_state(
     let requested = step.requested_velocity.or_else(|| {
         player.map(|(movement, _)| Vector3::world_vec_from_vec3(&movement.component.velocity))
     });
-    let reused = diagnostics.get(&REUSED_MOVEMENT_REPLY);
+    let reused = diagnostics
+        .get(&REUSED_MOVEMENT_REPLY)
+        .filter(|replies| replies.history_len() > 0);
     // before the first step, a stationary controller reads as zero
     let actual = step.actual_velocity.or_else(|| {
         player
@@ -302,8 +304,8 @@ fn movement_state(
             "requested":"No active player movement controller.",
             "actual":"No completed player movement step.",
             "external":"No SDK force or impulse in the last movement step.",
-            "reusedReplies":"No movement reply diagnostic.",
-            "longestReusedRun":"No movement reply diagnostic.",
+            "reusedReplies":"No scene reply has moved the player yet.",
+            "longestReusedRun":"No scene reply has moved the player yet.",
         },
     }).to_string());
 }
@@ -366,6 +368,24 @@ mod tests {
             .init_resource::<WalkToggle>()
             .register_diagnostic(crate::avatar_movement::reused_reply_diagnostic())
             .add_systems(Update, movement_state);
+        let report = |app: &mut App| -> serde_json::Value {
+            let (tx, rx) = mpsc::channel();
+            app.world_mut().send_event(ConsoleCommandEntered {
+                command_name: "/movement_state".into(),
+                args: vec![],
+                responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
+            });
+            app.update();
+            serde_json::from_str(&rx.try_recv().unwrap().unwrap()).unwrap()
+        };
+
+        // before a scene's reply moves the player there is nothing to count
+        let empty = report(&mut app);
+        for field in ["reusedReplies", "longestReusedRun"] {
+            assert!(empty[field].is_null(), "{field}");
+            assert!(empty["unavailable"][field].is_string(), "{field}");
+        }
+
         let mut store = app.world_mut().resource_mut::<DiagnosticsStore>();
         let diagnostic = store.get_mut(&REUSED_MOVEMENT_REPLY).unwrap();
         for value in [0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0] {
@@ -374,17 +394,9 @@ mod tests {
                 value,
             });
         }
-        let (tx, rx) = mpsc::channel();
-        app.world_mut().send_event(ConsoleCommandEntered {
-            command_name: "/movement_state".into(),
-            args: vec![],
-            responder: Some(Arc::new(move |result| tx.send(result).unwrap())),
-        });
-        app.update();
-        let report: serde_json::Value =
-            serde_json::from_str(&rx.try_recv().unwrap().unwrap()).unwrap();
-        assert_eq!(report["reusedReplies"], json!([5, 8]));
-        assert_eq!(report["longestReusedRun"], json!(3));
+        let counted = report(&mut app);
+        assert_eq!(counted["reusedReplies"], json!([5, 8]));
+        assert_eq!(counted["longestReusedRun"], json!(3));
     }
 
     #[test]
