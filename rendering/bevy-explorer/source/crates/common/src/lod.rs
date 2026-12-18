@@ -50,6 +50,8 @@ impl Lod {
 
 /// Attach to the object root. Each renderer is a dedicated mesh entity, owned by
 /// one group. The same renderer can occur in several levels of that group.
+/// Renderer entities must exist when the group binds. Meshes and materials
+/// can arrive later. Replace the listed entity ID if a renderer is respawned.
 /// While bound, the group owns renderer visibility. Hide the object on an
 /// ancestor so a level change cannot undo a hide on an already hidden member.
 #[derive(Component, Clone, Debug, Reflect)]
