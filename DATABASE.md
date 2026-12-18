@@ -3020,9 +3020,12 @@ A large catalogue transaction or a seed batch can delay another writer.
 Run `catalyst schema migrate` to completion before deploying new API readers.
 The migration commits capture and a cursor first. After concurrent index
 builds finish, a dedicated session runs the seed without a statement timeout.
-It retains the pool's lock timeout and checks client connectivity every
-10 seconds. Normal pool connections keep their limits. It scans newest
-first in transactions of at most 64 snapshots, advancing the cursor with
+The migration transaction's local lock timeout ends at commit. The seed
+uses the session default for `lock_timeout`. Unless configured otherwise,
+lock waits have no PostgreSQL time limit and can last until the deployment
+deadline. The session checks client connectivity every 10 seconds. Normal
+pool connections keep their limits. The seed scans newest first in transactions
+of at most 64 snapshots, advancing the cursor with
 each batch. The archive scan skips superseded samples before the upsert
 to avoid locking live wallets and records changed pointers in
 `presence.visitor_seed_pointer`. It takes no totals lock. A second phase
