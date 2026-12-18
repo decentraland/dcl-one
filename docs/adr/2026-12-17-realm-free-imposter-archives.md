@@ -47,8 +47,11 @@ and spellings that said which directory a request read.
   queues nothing. Scenes are held for a minute, and read again after 10
   seconds for a key they don't give, so a redeployed scene's new key is taken
   soon. A realm whose scenes cannot be read queues nothing.
-- **A bake names the archive asked for.** The queue keeps the key a miss
-  asked for, and the renderer is given it (`impost --expect-key`): when the
+- **A bake names the archive asked for.** The queue holds archives, not
+  tiles: two worlds with other scenes at one tile wait, bake and fail apart,
+  and realms with the same scenes there share one bake. A realm's miss of
+  another key of a tile it has queued replaces the older one. The renderer
+  is given the key (`impost --expect-key`): when the
   realm's scenes give the tile another key, or the renderer writes another
   version, it bakes nothing, and the tile does not rest. A claimed archive
   already published is not baked. The renderer downloads the tiles the node

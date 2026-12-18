@@ -1494,10 +1494,11 @@ CREATE INDEX asset_bundle_manifests_denied_idx ON ops.asset_bundle_manifests (ke
     WHERE retired_at IS NOT NULL AND assets IS NOT NULL;
 
 -- The bake queue of the imposter publications (`explore::imposters::bake_rows`):
--- one row per realm and tile a replica missed (`realm`: the URL the missing
--- request named, which the bake loads), naming the archive
--- last asked for (`version`, `key`: 32 lowercase hex digits; version 0 and an
--- empty key are a row of the earlier 32-bit keys, never claimed). `queued`: any
+-- one row per archive a replica missed (`version`, `level`, `x`, `y`, `key`: 32
+-- lowercase hex digits), with the URL the missing request named (`realm`),
+-- which the bake loads. A realm has one `queued` row of a tile: its miss of
+-- another key replaces it. Version 0 is a row of the earlier 32-bit keys: its
+-- key names nothing and it is never claimed. `queued`: any
 -- replica inserted it, claimable from `not_before`. `baking`: the lease
 -- holder claimed it (`FOR UPDATE SKIP LOCKED`) and `not_before` is the
 -- claim's expiry; the baker rests an expired row as a failed bake, and any
@@ -1535,15 +1536,14 @@ CREATE TABLE ops.imposter_bakes (
     last_error text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     rebake boolean NOT NULL DEFAULT false,
-    version smallint NOT NULL DEFAULT 0,
-    key text NOT NULL DEFAULT '',
-    CONSTRAINT imposter_bakes_pkey PRIMARY KEY (realm, level, x, y),
+    version smallint NOT NULL,
+    key text NOT NULL,
+    CONSTRAINT imposter_bakes_pkey PRIMARY KEY (version, level, x, y, key),
     CONSTRAINT imposter_bakes_status_check CHECK (status IN ('queued', 'baking', 'resting')),
     CONSTRAINT imposter_bakes_realm_check CHECK (length(realm) BETWEEN 1 AND 255),
     CONSTRAINT imposter_bakes_level_check CHECK (level BETWEEN 0 AND 5),
     CONSTRAINT imposter_bakes_failures_check CHECK (failures >= 0),
-    CONSTRAINT imposter_bakes_archive_check
-        CHECK ((version = 0 AND key = '') OR (version >= 1 AND key ~ '^[0-9a-f]{32}$'))
+    CONSTRAINT imposter_bakes_archive_check CHECK (version >= 0 AND key ~ '^[0-9a-f]{32}$')
 );
 -- The imposter archives that hold a scene that failed to run or load
 -- (`explore::imposters::bake_rows`): its own tiles, and every tile baked from

@@ -279,9 +279,9 @@ refuses to run with `IMPOSTERS_DIR`.
 
 With `IMPOSTERS_DIR`, the bake queue is the `ops.imposter_bakes` table, not
 files. Every replica queues there a tile missed by a request naming a URL of
-a realm in its table, under that URL and with the key asked for (a later miss of
-another key of a queued tile replaces it, and none is queued while a tile
-above it is baking), and the replica with `BVIMPOSTERS_BAKE_ENABLED` that holds
+a realm in its table, as a row of the archive asked for with that URL (a later
+miss of the realm for another key of a queued tile replaces it, and none is
+queued while the realm's bake of the tile or one above it runs), and the replica with `BVIMPOSTERS_BAKE_ENABLED` that holds
 the `imposters-bake` lease bakes it, one tile at a time. A miss is therefore
 baked whichever replica saw it, provided some replica can hold the lease: a
 replica with `FLEET_JOBS_ENABLED=false` and no `FLEET_JOBS_STANDBY` never takes it, and logs a warning
@@ -294,11 +294,11 @@ the request names: the replica reads which it is from the publications.
 `BVIMPOSTERS_BAKE_QUEUE_DEPTH` (1 or 2) bounds the never-baked tiles of a
 realm queued or baking across the fleet, and the rebakes only while all
 open rows stay under it, so rebakes never keep a never-baked tile out; it
-must be the same on every replica. A miss of a tile that is queued, baking,
-resting or refused does not hold back the other tiles; only a full queue or
+must be the same on every replica. A miss of an archive that is queued, baking,
+resting or refused does not hold back the others; only a full queue or
 an unreachable database makes a replica stop asking that class, for 5
 seconds. The rows also hold
-each tile's failure count, its 10-minute cooldown after a bake and its
+each archive's failure count, its 10-minute cooldown after a bake and its
 refusal after `BVIMPOSTERS_BAKE_MAX_FAILURES` failures, which therefore
 survive a restart and a change of lease holder. `IMPOSTER_BAKES_DIR` then
 holds only the renderer's staging, and stays local to the baker.

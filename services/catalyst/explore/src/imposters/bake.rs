@@ -38,10 +38,11 @@
 //!
 //! Without publications the queue lives under the store root
 //! (`BVIMPOSTERS_STORE_ROOT`), or in `IMPOSTER_BAKES_DIR` when set: a miss
-//! leaves a marker `bake/wanted/v<version>,<level>,<x>,<y>,<key>` (at most
-//! `queue_depth` of them, a tile once, the latest key asked for), none while
-//! a held marker's tile covers the missed one (the renderer's own downloads
-//! of the tiles below it miss), and the worker, while its process holds the
+//! leaves a marker `bake/wanted/v<version>,<level>,<x>,<y>,<key>,<realm>` (at
+//! most `queue_depth` of them, an archive once and a realm's tile once, under
+//! the latest key asked for), none while a held marker of the realm has a tile
+//! that covers the missed one (the renderer's own downloads of the tiles below
+//! it miss), and the worker, while its process holds the
 //! `imposters-bake` lease, takes them oldest first, one at a time, holding
 //! the tile under `bake/inflight/` meanwhile; a marker another holder has
 //! locked is left to it. An API replica stands the worker down. The
@@ -500,7 +501,7 @@ pub struct BakeQueue {
     wanted: PathBuf,
     inflight: PathBuf,
     notify: Notify,
-    recent: parking_lot::Mutex<std::collections::HashMap<TileKey, std::time::Instant>>,
+    recent: parking_lot::Mutex<std::collections::HashMap<ImposterKey, std::time::Instant>>,
     /// Names this queue as the holder in the markers it takes.
     token: String,
 }
@@ -701,16 +702,16 @@ impl BakeQueue {
     /// Puts a claimed marker back in the queue with the age it was queued
     /// at, so it keeps its oldest-first place; a marker another holder took
     /// is left to it. Answers whether it went back.
-    fn requeue(&self, tile: &TileKey, wanted: &Path, claim: &Claim) -> bool {
+    fn requeue(&self, archive: &ImposterKey, wanted: &Path, claim: &Claim) -> bool {
         if !self.still_ours(claim) {
-            tracing::warn!(tile = %tile.label(), "bake marker taken by another holder, not requeued");
+            tracing::warn!(archive = %archive.rel(), "bake marker taken by another holder, not requeued");
             return false;
         }
         if let Some(queued) = claim.queued {
             let _ = claim.lock.set_modified(queued);
         }
         if let Err(e) = std::fs::rename(&claim.held, wanted) {
-            tracing::warn!(tile = %tile.label(), error = %e, "bake marker not requeued");
+            tracing::warn!(archive = %archive.rel(), error = %e, "bake marker not requeued");
             return false;
         }
         true
@@ -722,7 +723,6 @@ impl BakeQueue {
     fn reclaim(&self) {
         let now = SystemTime::now();
         for (archive, held) in markers(&self.inflight) {
-            let tile = archive.tile;
             let Ok(file) = std::fs::File::open(&held) else {
                 continue;
             };
@@ -739,25 +739,25 @@ impl BakeQueue {
             if !(gone || overdue) || !same_file(&file, &held) {
                 continue;
             }
-            tracing::warn!(tile = %tile.label(), overdue, "bake failed, its baker died during it");
-            self.quarantine.record_failure(&tile);
+            tracing::warn!(archive = %archive.rel(), overdue, "bake failed, its baker died during it");
+            self.quarantine.record_failure(&archive);
             let _ = std::fs::remove_file(held);
         }
     }
 
-    fn recently_baked(&self, tile: &TileKey) -> bool {
+    fn recently_baked(&self, archive: &ImposterKey) -> bool {
         self.recent
             .lock()
-            .get(tile)
+            .get(archive)
             .is_some_and(|at| at.elapsed() < BAKE_COOLDOWN)
     }
 
-    fn record_baked(&self, tile: TileKey) {
+    fn record_baked(&self, archive: ImposterKey) {
         let mut recent = self.recent.lock();
         if recent.len() >= MAX_RECENT_BAKES {
             recent.retain(|_, at| at.elapsed() < BAKE_COOLDOWN);
         }
-        recent.insert(tile, std::time::Instant::now());
+        recent.insert(archive, std::time::Instant::now());
     }
 
     /// The worker, a fleet-wide job: it bakes in the process holding the
@@ -773,29 +773,30 @@ impl BakeQueue {
         });
     }
 
-    /// Queues `archive` unless its tile was baked within the cooldown, a
-    /// held marker's tile covers it (that bake makes it, and the renderer's
-    /// own downloads of the tiles below miss), or the queue is full. A
-    /// marker of the same tile for another key is replaced: the latest key
-    /// asked for is the one baked.
+    /// Queues `archive` for a bake that loads `realm`, unless it was baked
+    /// within the cooldown, is queued or held already, a held marker of
+    /// `realm` has a tile that covers it (that bake makes it, and the
+    /// renderer's own downloads of the tiles below miss), or the queue is
+    /// full. The marker `realm` has for another key of the tile is replaced:
+    /// the latest key it asked for is the one baked.
     pub fn enqueue(&self, archive: ImposterKey, realm: &str) -> bool {
-        if self.recently_baked(&archive.tile) {
+        if self.recently_baked(&archive) {
             return false;
         }
-        if markers(&self.inflight)
-            .iter()
-            .any(|(held, _)| held.tile.covers(&archive.tile))
-        {
+        let of_realm = |marker: &Path| realm_of(marker).as_deref() == Some(realm);
+        if markers(&self.inflight).iter().any(|(held, marker)| {
+            *held == archive || (held.tile.covers(&archive.tile) && of_realm(marker))
+        }) {
             return false;
         }
         let mut wanted = markers(&self.wanted);
+        if wanted.iter().any(|(queued, _)| *queued == archive) {
+            return false;
+        }
         if let Some(index) = wanted
             .iter()
-            .position(|(queued, _)| queued.tile == archive.tile)
+            .position(|(queued, marker)| queued.tile == archive.tile && of_realm(marker))
         {
-            if wanted[index].0 == archive {
-                return false;
-            }
             let (_, stale) = wanted.remove(index);
             let _ = std::fs::remove_file(stale);
         }
@@ -847,10 +848,10 @@ impl BakeQueue {
             let tile = archive.tile;
             // A claimed marker parsed, so it names its realm.
             let realm = realm_of(&claim.held).unwrap_or_default();
-            if self.quarantine.is_quarantined(&tile) {
-                tracing::info!(tile = %tile.label(), "bake suppressed, tile quarantined");
-            } else if self.recently_baked(&tile) {
-                tracing::info!(tile = %tile.label(), "bake suppressed, tile baked recently");
+            if self.quarantine.is_quarantined(&archive) {
+                tracing::info!(archive = %archive.rel(), "bake suppressed, archive quarantined");
+            } else if self.recently_baked(&archive) {
+                tracing::info!(archive = %archive.rel(), "bake suppressed, archive baked recently");
             } else if self.target.holds(&archive).await {
                 tracing::info!(archive = %archive.rel(), "bake suppressed, archive already stored");
             } else if let Err(reason) = realm_ready(&self.http, &realm).await {
@@ -858,7 +859,7 @@ impl BakeQueue {
             } else {
                 match run_bake(&self.cfg, &self.target, &realm, archive, &[], &cancel).await {
                     Err(e) if e.is::<Cancelled>() => {
-                        self.requeue(&tile, &wanted, &claim);
+                        self.requeue(&archive, &wanted, &claim);
                         return;
                     }
                     Err(e) if e.is::<StaleKey>() => {
@@ -867,8 +868,8 @@ impl BakeQueue {
                     Ok(baked) => {
                         // No table to record them in without publications.
                         tracing::info!(tile = %tile.label(), count = baked.kept, degraded = baked.degraded.len(), "bake harvested");
-                        self.quarantine.record_success(&tile);
-                        self.record_baked(tile);
+                        self.quarantine.record_success(&archive);
+                        self.record_baked(archive);
                     }
                     Err(e) => {
                         tracing::warn!(tile = %tile.label(), error = %format!("{e:#}"), "bake failed");
@@ -876,7 +877,7 @@ impl BakeQueue {
                             .downcast_ref::<Unfinished>()
                             .is_some_and(Unfinished::progressed)
                         {
-                            self.quarantine.record_failure(&tile);
+                            self.quarantine.record_failure(&archive);
                         }
                     }
                 }
@@ -1821,7 +1822,7 @@ mod tests {
             bake_through_the_worker(&dir, published, rows.clone(), &realm, asked(tile)).await;
         assert_eq!(runs, 1);
         assert_eq!(
-            rows.row(&realm, tile),
+            rows.row(&asked(tile)),
             Some((0, 1)),
             "not the tile's failure"
         );
@@ -1874,25 +1875,20 @@ mod tests {
             ));
             kept.push((rel, other));
         }
-        // The tile failed once before and is due again.
+        // The renderer writes both archives, though it was asked for another
+        // key of the tile: the one asked for is not published, so it runs. It
+        // failed once before and is due again.
         let rows = MemoryBakeRows::shared();
         let realm = ready_realm().await;
-        let tile = TileKey::new(0, 2, 4).unwrap();
+        let other_key = ImposterKey::new(1, 0, 2, 4, k(1)).unwrap();
         assert!(
-            rows.enqueue(&realm, asked(tile), false, 1)
+            rows.enqueue(&realm, other_key, false, 1)
                 .await
                 .unwrap()
                 .queued()
         );
         let failed = rows.claim(Duration::from_secs(60)).await.unwrap().unwrap();
-        assert!(
-            rows.rest(&realm, &failed, 1, Duration::ZERO, None)
-                .await
-                .unwrap()
-        );
-        // The renderer writes both archives, though it was asked for another
-        // key of the tile: the one asked for is not published, so it runs.
-        let other_key = ImposterKey::new(1, 0, 2, 4, k(1)).unwrap();
+        assert!(rows.rest(&failed, 1, Duration::ZERO, None).await.unwrap());
         let runs =
             bake_through_the_worker(&dir, published.clone(), rows.clone(), &realm, other_key).await;
         assert_eq!(runs, 1);
@@ -1901,14 +1897,14 @@ mod tests {
         }
         assert!(
             !rows
-                .enqueue(&realm, asked(tile), false, 1)
+                .enqueue(&realm, other_key, false, 1)
                 .await
                 .unwrap()
                 .queued(),
             "the next miss waits out the cooldown"
         );
         assert_eq!(
-            rows.row(&realm, tile),
+            rows.row(&other_key),
             Some((1, 2)),
             "the earlier failure still counts: a conflict is neither a failure nor a success"
         );
@@ -1951,7 +1947,7 @@ mod tests {
             );
             assert!(
                 crate::shared::test_wait::until(async || {
-                    rows.row(&server, tile) == Some((failures, i64::from(failures)))
+                    rows.row(&asked(tile)) == Some((failures, i64::from(failures)))
                         && rows.snapshot(2).await.unwrap().baking.is_empty()
                 })
                 .await,
@@ -2006,7 +2002,7 @@ mod tests {
             );
             assert!(
                 crate::shared::test_wait::until(async || {
-                    rows.row(&realm, tile) == Some((0, claims))
+                    rows.row(&archive) == Some((0, claims))
                         && rows.snapshot(2).await.unwrap().baking.is_empty()
                 })
                 .await
@@ -2110,7 +2106,7 @@ exit 1"#,
             assert!(
                 crate::shared::test_wait::until(async || {
                     let open = rows.snapshot(5).await.unwrap();
-                    rows.row(&realm, tile)
+                    rows.row(&asked(tile))
                         .is_some_and(|(_, claims)| claims == run)
                         && open.queued.is_empty()
                         && open.baking.is_empty()
@@ -2118,7 +2114,7 @@ exit 1"#,
                 .await,
                 "bake {run} never ended"
             );
-            assert_eq!(rows.row(&realm, tile), Some((failures, run)), "{why}");
+            assert_eq!(rows.row(&asked(tile)), Some((failures, run)), "{why}");
             assert!(published.present(&finished.rel()).await);
             assert!(!published.present(&cut.rel()).await, "cut short");
             assert!(!published.present(&asked(tile).rel()).await, "no spec");
@@ -2200,12 +2196,12 @@ exit 1"#,
         // Not ready: claimed and given back, again and again, uncounted.
         assert!(
             crate::shared::test_wait::until(async || {
-                rows.row(&server, tile)
+                rows.row(&asked(tile))
                     .is_some_and(|(_, claims)| claims >= 3)
             })
             .await
         );
-        assert_eq!(rows.row(&server, tile).unwrap().0, 0);
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0);
         assert!(!marker.exists(), "the renderer never ran");
 
         // Ready; once the bake runs its outcome is made unwritable: the
@@ -2224,16 +2220,16 @@ exit 1"#,
         std::fs::write(&gate, b"").unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(ran(), 1, "no other tile is claimed meanwhile");
-        assert_eq!(rows.row(&server, other), Some((0, 0)));
-        let claims = rows.row(&server, tile).unwrap().1;
+        assert_eq!(rows.row(&asked(other)), Some((0, 0)));
+        let claims = rows.row(&asked(tile)).unwrap().1;
 
         rows.unwritable
             .store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(
             crate::shared::test_wait::until(async || {
-                rows.row(&server, tile) == Some((1, claims))
+                rows.row(&asked(tile)) == Some((1, claims))
                     && rows
-                        .row(&server, other)
+                        .row(&asked(other))
                         .is_some_and(|(failures, later)| failures == 1 && later > claims)
             })
             .await,
@@ -2354,7 +2350,7 @@ exit 1"#,
         worker.await.unwrap();
         let open = rows.snapshot(2).await.unwrap();
         assert_eq!((open.queued, open.baking), (vec![tile], vec![]));
-        assert_eq!(rows.row(&server, tile).unwrap().0, 0, "uncounted");
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0, "uncounted");
         assert_eq!(staged_bakes(&workspace), 0, "the staging is removed");
         assert!(!archive.exists(), "a cancelled render publishes nothing");
 
@@ -2379,7 +2375,7 @@ exit 1"#,
             std::fs::read(&archive).unwrap(),
             zips::test_zip_bytes(2, 4, k(777))
         );
-        assert_eq!(rows.row(&server, tile).unwrap().0, 0);
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0);
         assert_eq!(staged_bakes(&workspace), 0);
     }
 
@@ -2438,7 +2434,7 @@ exit 1"#,
         worker.await.unwrap();
         let open = rows.snapshot(2).await.unwrap();
         assert_eq!((open.queued, open.baking), (vec![], vec![]));
-        assert_eq!(rows.row(&server, tile).unwrap().0, 0);
+        assert_eq!(rows.row(&asked(tile)).unwrap().0, 0);
         assert!(
             !rows
                 .enqueue(&server, asked(tile), false, 1)
@@ -3058,7 +3054,7 @@ exit 1"#,
         let queue = BakeQueue::new(cfg, BakeTarget::legacy(store), quarantine);
         let baked = TileKey::new(0, 0, 0).unwrap();
         let other = TileKey::new(0, 1, 0).unwrap();
-        queue.record_baked(baked);
+        queue.record_baked(asked(baked));
         assert!(!queue.enqueue(asked(baked), TEST_REALM));
         assert!(queue.enqueue(asked(other), TEST_REALM));
     }
@@ -3103,7 +3099,7 @@ exit 1"#,
         let held = hold(&queue, &tile, &holder_record("other", SystemTime::now()));
         queue.reclaim();
         assert!(!held.exists());
-        assert!(quarantine.is_quarantined(&tile));
+        assert!(quarantine.is_quarantined(&asked(tile)));
     }
 
     #[test]
@@ -3125,13 +3121,13 @@ exit 1"#,
         queue.reclaim();
         assert!(held.exists(), "a locked, fresh marker is its holder's");
         assert!(other.still_ours(&claim) && !queue.still_ours(&claim));
-        assert!(!quarantine.is_quarantined(&wanted_tile));
+        assert!(!quarantine.is_quarantined(&asked(wanted_tile)));
 
         let overdue = SystemTime::now() - queue.cfg.timeout - HOLD_GRACE - Duration::from_secs(1);
         std::fs::write(&held, holder_record(&other.token, overdue)).unwrap();
         queue.reclaim();
         assert!(!held.exists(), "an overdue marker is reclaimed");
-        assert!(quarantine.is_quarantined(&wanted_tile));
+        assert!(quarantine.is_quarantined(&asked(wanted_tile)));
         drop(claim);
     }
 
@@ -3203,7 +3199,7 @@ exit 1"#,
         assert!(!same_file(&stale, &held), "and is no longer the marker");
         queue.reclaim();
         assert!(held.exists(), "the live marker is kept");
-        assert!(!quarantine.is_quarantined(&tile));
+        assert!(!quarantine.is_quarantined(&asked(tile)));
         drop(claim);
     }
 
@@ -3224,7 +3220,7 @@ exit 1"#,
         let queued = std::fs::metadata(&wanted).unwrap().modified().unwrap();
 
         let claim = queue.claim(&asked(tile), &wanted).unwrap();
-        assert!(queue.requeue(&tile, &wanted, &claim));
+        assert!(queue.requeue(&asked(tile), &wanted, &claim));
         assert!(!claim.held.exists());
         assert_eq!(
             std::fs::metadata(&wanted).unwrap().modified().unwrap(),
@@ -3241,7 +3237,7 @@ exit 1"#,
         let wanted = queue.wanted.join(marker_name(&asked(tile), TEST_REALM));
         let claim = queue.claim(&asked(tile), &wanted).unwrap();
         std::fs::write(&claim.held, holder_record("other", SystemTime::now())).unwrap();
-        assert!(!queue.requeue(&tile, &wanted, &claim));
+        assert!(!queue.requeue(&asked(tile), &wanted, &claim));
         assert!(claim.held.exists() && !wanted.exists());
     }
 
@@ -3286,7 +3282,7 @@ exit 1"#,
             .unwrap();
         queue.reclaim();
         assert!(!held.exists());
-        assert!(quarantine.is_quarantined(&tile));
+        assert!(quarantine.is_quarantined(&asked(tile)));
     }
 
     #[tokio::test]
@@ -3299,7 +3295,7 @@ exit 1"#,
         let jobs = crate::jobs::Jobs::new();
         queue.spawn_worker(&jobs);
         assert!(
-            crate::shared::test_wait::until(async || quarantine.is_quarantined(&tile)).await,
+            crate::shared::test_wait::until(async || quarantine.is_quarantined(&asked(tile))).await,
             "the dead baker's tile was never quarantined"
         );
         assert_eq!(queue.snapshot(), (Vec::new(), None));
@@ -3345,6 +3341,37 @@ exit 1"#,
         let newer = ImposterKey::new(1, 0, 1, 1, k(2)).unwrap();
         assert!(queue.enqueue(asked(tile), TEST_REALM));
         assert!(queue.enqueue(newer, TEST_REALM));
+        let queued: Vec<_> = markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(queued, [newer]);
+    }
+
+    /// Two worlds with other scenes at one tile wait and bake apart; a third
+    /// with the scenes of one of them shares its marker.
+    #[tokio::test]
+    async fn realms_with_other_scenes_at_a_tile_queue_apart() {
+        let dir = tempdir("bake-two-worlds");
+        let quarantine = Arc::new(Quarantine::load(dir.0.join("quarantine.json"), 1, 86400));
+        let mut cfg = test_cfg("/bin/true");
+        cfg.queue_depth = 4;
+        let queue = BakeQueue::new(cfg, BakeTarget::legacy(store(&dir)), quarantine);
+        let ours = asked(TileKey::new(0, 0, 0).unwrap());
+        let theirs = ImposterKey::new(1, 0, 0, 0, k(2)).unwrap();
+        assert!(queue.enqueue(ours, TEST_REALM));
+        assert!(queue.enqueue(theirs, "https://other.example.test"));
+        assert!(!queue.enqueue(theirs, "https://third.example.test"));
+        let queued: std::collections::HashSet<_> =
+            markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(queued, [ours, theirs].into());
+
+        let (held, _, _claim) = queue.claim_next().unwrap();
+        let newer = ImposterKey::new(1, 0, 0, 0, k(3)).unwrap();
+        let (baking, waiting) = if held == ours {
+            (TEST_REALM, "https://other.example.test")
+        } else {
+            ("https://other.example.test", TEST_REALM)
+        };
+        assert!(!queue.enqueue(newer, baking), "its bake of the tile runs");
+        assert!(queue.enqueue(newer, waiting), "in place of its older key");
         let queued: Vec<_> = markers(&queue.wanted).into_iter().map(|(a, _)| a).collect();
         assert_eq!(queued, [newer]);
     }

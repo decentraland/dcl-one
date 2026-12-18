@@ -1544,9 +1544,8 @@ whatever a mount's attribute cache says.
 
 `ops.imposter_bakes` (`schemas/60_ops.sql`, root-owned; read and written only
 by `explore/src/imposters/bake_rows.rs`) is the bake queue of the imposter
-publications (`IMPOSTERS_DIR`): the tiles a replica missed, each under the
-realm address the request named and with the archive last asked for
-(`version`, `key`), for the one replica that runs the renderer. A node without `IMPOSTERS_DIR` keeps its queue as marker
+publications (`IMPOSTERS_DIR`): the archives a replica missed, each with the
+realm address the request named, for the one replica that runs the renderer. A node without `IMPOSTERS_DIR` keeps its queue as marker
 files of its local store and never touches the table.
 
 Workload (expected, not measured):
@@ -1556,23 +1555,23 @@ Workload (expected, not measured):
   `IMPOSTERS_DIR`, queued under that URL up to `realm_base` (lowercase scheme
   and host, no default port, no trailing slash or `/about`). A
   miss inside the tile of a `baking` row of the realm queues nothing: that
-  bake makes it, and the renderer's own downloads of the tiles below miss. A replica asks for one tile at most
+  bake makes it, and the renderer's own downloads of the tiles below miss. A replica asks for one archive at most
   once in 30 seconds and runs at most 2 enqueue transactions at once. It asks
   for nothing for 5 seconds after an enqueue that found the queue full or
   failed, so a fleet whose queue is full sends about one enqueue per replica
-  every 5 seconds whatever its request rate. An enqueue that finds the tile
-  resting tells how long, and the replica does not ask for that tile again
-  before then (it remembers at most 10,000 tiles); one that finds the tile
+  every 5 seconds whatever its request rate. An enqueue that finds the archive
+  resting tells how long, and the replica does not ask for that archive again
+  before then (it remembers at most 10,000 archives); one that finds it
   queued or baking changes nothing. Neither pauses the replica's other
-  tiles. An enqueue that finds the lock taken is tried once more 50 to 250
-  ms later and then dropped, and the tile's next miss asks again.
+  asks. An enqueue that finds the lock taken is tried once more 50 to 250
+  ms later and then dropped, and the archive's next miss asks again.
 - **The class.** Before it asks, the replica reads whether the tile has an
   archive published in the asked version under any key: one range read of
   `ops.file_publications` from the prefix `v<version>/<level>/<x>,<y>.`
   (`WHERE namespace = $1 AND key COLLATE "C" >= $2 AND sha256 IS NOT NULL
   ORDER BY key COLLATE "C" LIMIT 1`, through
   `file_publications_key_bytes_idx`), at most 8 at once per replica, one
-  per tile at a time, each cut at 2 s; a miss past either, or a read that
+  per archive at a time, each cut at 2 s; a miss past either, or a read that
   fails, asks nothing and the tile's next miss asks again. Nothing removes
   an archive, so a replica remembers the tiles it read as published in a
   version (at most 100,000) and reads each of them once: a flood of
@@ -1583,12 +1582,12 @@ Workload (expected, not measured):
   tile with an archive is a rebake (a request for another key of it); one
   without is never baked. The class
   comes only from that read, never from the request, and is stored in the
-  row's `rebake`. The pause, the asked tiles and the 2 enqueue slots above
+  row's `rebake`. The pause, the asked archives and the 2 enqueue slots above
   are kept per class, so rebake asks spend none of a never-baked tile's.
 - **Rows.** At most `BVIMPOSTERS_BAKE_QUEUE_DEPTH` rows (1 or 2) of a realm
   that are not rebakes are `queued` or `baking`, and at most twice that
   many open rows in all. A bake takes minutes, so the `resting` rows are
-  the tiles baked in the last hour (tens) and the tiles whose bakes failed in
+  the archives baked in the last hour (tens) and those whose bakes failed in
   the last 7 days. Hundreds of rows at most.
 - **The baker.** The process that holds the `imposters-bake` lease runs one
   reclaim and one claim every 5 seconds while it has nothing to bake, and one
@@ -1597,7 +1596,7 @@ Workload (expected, not measured):
   the bakes before it have ended. A replica that stands fleet jobs down
   (`FLEET_JOBS_ENABLED=false` without `FLEET_JOBS_STANDBY`) never takes the lease, and warns at startup
   when it is configured to bake.
-- **Reads.** `/bvimposters/status` reads the open rows and the refused tiles
+- **Reads.** `/bvimposters/status` reads the open rows and the refused archives
   of every realm, at most 200 rows, at most once in 10 seconds a replica
   whether the read succeeds or not. One caller reads; callers that arrive
   meanwhile, and a failed read, answer the last rows read.
@@ -1619,16 +1618,22 @@ Workload (expected, not measured):
 
 Invariants:
 
-- **One row per realm and tile.** The primary key is (`realm`, `level`,
-  `x`, `y`). `realm` is the address the bake loads (at most 255
-  characters, `imposter_bakes_realm_check`), so the queue and the failure
-  count share one key; two spellings of one realm queue separately, and the
-  second finds the archive published and bakes nothing. The published archive is keyed
-  by version, tile and key, in no realm. `version` and `key` (32 lowercase
-  hex digits, `imposter_bakes_archive_check`) are the archive the row asks
-  for, the latest a miss named: a miss of another key while the row is
-  `queued` replaces them. A row of the earlier 32-bit keys has version 0 and
-  an empty key: it asks for no archive, is never claimed, counts toward no
+- **One row per archive.** The primary key is (`version`, `level`, `x`,
+  `y`, `key`), the published archive's own (`key`: 32 lowercase hex digits,
+  `imposter_bakes_archive_check`), so the queue, the cooldown and the failure
+  count are the archive's: two worlds at one tile queue, bake and fail apart,
+  realms with the same scenes there share a row, and a failed key refuses no
+  other. `realm` is the address the bake loads (at most 255 characters,
+  `imposter_bakes_realm_check`): the one whose miss queued the row last.
+- **One queued row per realm and tile.** A realm's scenes give a tile one key
+  at a time, so an enqueue deletes the `queued` row its realm has for another
+  key of the tile and gives the new row that one's `queued_at`. The realm's
+  advisory lock keeps two enqueues of one realm apart; no constraint holds
+  this, and a second such row would only end as stale. A redeployed scene is
+  therefore baked under its new key without waiting out the old key's
+  cooldown, at most one bake at a time.
+- **Earlier rows.** A row of the earlier 32-bit keys has version 0 and a
+  random key: it names no archive, is never claimed, counts toward no
   depth, and the sweep removes it with its age. The writers build every tile from a checked key
   (level 0 to 5, coordinates multiples of `2^level`); the table checks the
   level and leaves the alignment to them. A row that names no tile fails its
@@ -1637,12 +1642,13 @@ Invariants:
   claimed, and `not_before` is the claim's expiry (the bake timeout plus 300
   seconds). `resting`: not baked again before `not_before`.
 - **The depth is fleet-wide, per realm.** An enqueue is one transaction of
-  up to five statements. It takes
+  up to six statements. It takes
   `pg_try_advisory_xact_lock(hashtextextended('ops.imposter_bakes:enqueue:' || realm, 0))`.
-  It reads the tile's own row: one that is `queued` takes the asked archive
-  (an `UPDATE` of its `version` and `key` when they differ); one that is
-  `baking` or `resting` before its time is left as it is, and the answer
-  says which, with the rest that remains. It looks for a `baking` row of the
+  It reads the archive's own row: one that is `queued`, `baking` or `resting`
+  before its time is left as it is, whichever realm queued it, and the answer
+  says which, with the rest that remains. It deletes the realm's `queued` row
+  of another key of the tile (kept when the enqueue then finds the depth
+  taken). It looks for a `baking` row of the
   realm whose tile covers the asked one (level at least the asked one's,
   coordinates within `2^level`), and queues nothing when there is one. It
   counts the realm's `queued` and `baking` rows of a version above 0 (through
@@ -1651,15 +1657,16 @@ Invariants:
   (`AND ($2 OR NOT rebake)`), and stops at the depth, so queued rebakes
   never keep a never-baked tile out. Then it inserts the row with its
   class, or sets a `resting` row whose `not_before` has passed back to
-  `queued` with the class of this ask and its `failures` kept; that
+  `queued` with the realm and class of this ask and its `failures` kept; that
   write repeats the row's conditions, because a claim and an outcome take no
-  lock. Without the lock two replicas would both count below the depth and
+  lock, and another realm's enqueue of the same archive holds another one.
+  Without the lock two replicas would both count below the depth and
   both insert. Each realm has its own depth; the claim takes the oldest due
   row of any realm, never-baked rows first.
 - **A miss never waits on the database.** The enqueue runs detached from the
   request, bounded at 10 seconds; with the database down the miss is still a
   404, and nothing is queued.
-- **One claim per tile.** The claim takes the due `queued` row of the bake
+- **One claim per archive.** The claim takes the due `queued` row of any
   realm of a version above 0 first in `ORDER BY rebake, queued_at, level,
   x, y` (tiles never baked before rebakes, oldest first within each) with
   `FOR UPDATE SKIP LOCKED`, returning the archive it asks for, so a never-baked tile waits at most for the bake in progress,
@@ -1763,9 +1770,12 @@ Invariants:
   is configuration.
 
 The table, its index and the sequence `ops.imposter_bake_claims` arrive
-through the additive object pass, and `version` and `key` with their check
-through step `0141_imposter_bake_archives` on a table that predates them
-(`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset.
+through the additive object pass. Step `0141_imposter_bake_archives` gives a
+table that predates them `version` and `key` with their check, and moves its
+primary key from the realm's tile to the archive
+(`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset. From that
+step until it is replaced, a replica of the earlier binary queues nothing: its
+enqueue fails with a warning, and its misses are answered as before.
 
 ## Degraded imposter archives workload
 

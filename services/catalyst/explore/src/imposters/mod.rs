@@ -530,9 +530,9 @@ impl State {
         };
         match &self.bake {
             None => return,
-            Some(Baker::Rows(rows)) if !rows.wants(archive.tile) => return,
-            Some(Baker::Files(_)) if self.quarantine.is_quarantined(&archive.tile) => {
-                tracing::info!(tile = %archive.tile.label(), "bake suppressed, tile quarantined");
+            Some(Baker::Rows(rows)) if !rows.wants(&archive) => return,
+            Some(Baker::Files(_)) if self.quarantine.is_quarantined(&archive) => {
+                tracing::info!(archive = %archive.rel(), "bake suppressed, archive quarantined");
                 return;
             }
             Some(_) => {}
@@ -656,7 +656,9 @@ async fn status(AxState(state): AxState<Shared>) -> Response {
             let refused = snapshot
                 .refused
                 .iter()
-                .map(|r| json!({ "key": r.tile.label(), "until": r.until, "failures": r.failures }))
+                .map(
+                    |r| json!({ "key": r.archive.rel(), "until": r.until, "failures": r.failures }),
+                )
                 .collect();
             rebakes = snapshot.rebakes;
             (
@@ -1221,13 +1223,13 @@ mod tests {
         );
         assert!(
             crate::shared::test_wait::until(async || {
-                poisoned.quarantine.is_quarantined(&tile_key.tile)
+                poisoned.quarantine.is_quarantined(&tile_key)
             })
             .await,
             "the failing tile was never quarantined"
         );
         let status = status_of(&poisoned).await;
-        assert_eq!(status["quarantine"][0]["key"], "0/6,8", "{status}");
+        assert_eq!(status["quarantine"][0]["key"], tile_key.rel(), "{status}");
         get_zip_in(
             &poisoned,
             &tile_key,
@@ -2363,7 +2365,7 @@ mod tests {
         let (status, _, _) = body_of(get_in_realm(&pod, realm, 0, key.zip_name()).await).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(pod.bake_queue().await.0, vec![key.tile]);
-        assert_eq!(rows.row(realm, key.tile), Some((0, 0)));
+        assert_eq!(rows.row(&key), Some((0, 0)));
         let status = status_of(&pod).await;
         assert_eq!(status["bake_enabled"], false, "{status}");
         assert_eq!(status["bake_queue"], json!(["0/2,4"]), "{status}");
