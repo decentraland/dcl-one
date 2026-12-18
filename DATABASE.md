@@ -278,6 +278,9 @@ area's schema is an edge in `[edges]` like any other.
 
 | Write to | Runs | Fires |
 | --- | --- | --- |
+| `presence.scene_occupancy` | `presence.observe_visitors` takes the `explore.place_visit_totals` advisory lock and calls `explore.refresh_visits` for affected parcels | each insert statement |
+| `presence.snapshots` | `presence.expire_visitors` takes the same totals lock and calls `explore.refresh_visits` for up to 100 due totals | each insert statement |
+| `presence.scene_visitor` | `presence.forget_visitors` calls `explore.refresh_visits`, taking the totals lock if a removed visit was still active | each delete statement, including snapshot cascades |
 | `worlds.world_scenes` | `explore.clear_world_removal_admin_keys` | each inserted row |
 | `explore.event` | `social.note_ranking_event` | each inserted, updated or deleted row of a local event (an insert only with a community) |
 | `explore.event` | `social.note_ranking_rebuild` | a truncate |
@@ -2988,12 +2991,10 @@ trigger configuration requires investigation before either operation.
 
 ## Place visits workload
 
-`explore.place_visits` is the `user_visits` a place without a mirrored figure
-answers (a Genesis place derived from this node's content): the distinct
-wallets this node's presence archive saw in it in the last 30 days. Explore
-reads `presence.snapshots` (`id`, `taken_at`) and `presence.scene_occupancy`
-(`snapshot_id`, `taken_at`, `pointer`, `addresses`) by shared SQL and writes
-neither; the presence collector owns them.
+A Genesis place without a mirrored figure answers the number of distinct
+wallets observed in its current parcels over the previous 30 days.
+Presence owns `presence.scene_visitor` and its snapshot lifecycle. Explore
+reads this projection and uses occupancy history only for clock skew.
 
 - Input: one occupancy row per hot scene (at most 100) per collector pass,
   every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (60 s by default), a few wallets
@@ -3001,8 +3002,7 @@ neither; the presence collector owns them.
   At the default interval thirty days is 43,200 passes, about 4.3 million
   occupancy rows and 21.6 million (pointer, wallet) pairs on a busy node with
   100 occupied scenes of five wallets; a shorter interval scales all three.
-  The cost figures below were measured at the former 300 s interval, a
-  fifth of these volumes. `presence.peer_snapshots`, the largest table,
+  `presence.peer_snapshots`, the largest table,
   gets one row per Genesis member per pass: members times 1,440 a day, so
   about 1.44 million rows a day at 1,000 members.
 - Series continuity: the presence archive's inputs changed meaning at the
@@ -3013,50 +3013,68 @@ neither; the presence collector owns them.
   same view; the snapshot interval fell from 300 s to 60 s. Compare a series
   across that date with care. The `scene_occupancy.realm` label is the node's
   `REALM_NAME` (default `main`); `PRESENCE_GENESIS_REALM` is no longer read.
-- Update rule: the leased `place-visits` job runs hourly, in one transaction
-  that sets its own `statement_timeout` (300 s, instead of the serve pool's
-  60 s) and `work_mem` (64 MB). One statement finds the window's first and
-  last snapshot ids (`snapshots_pkey`, `snapshots_taken_at_idx`) and scans
-  the occupancy primary key's `snapshot_id` range between them, so the scan
-  follows the window and not the archive's age; `taken_at` still decides
-  membership. It maps each distinct pointer to one enabled non-world
-  `explore.place` row. A base position match wins, found by a hash join on
-  `base_position`. Otherwise a row whose `raw->'positions'` holds the
-  pointer, through `place_positions_path_gin`. Ties go to the newest
-  `deployed_at`, then `id`. The statement deduplicates (place, wallet) pairs
-  across all pointers and realms of a place, counts them, upserts those rows
-  and deletes every other row. Readers see the old table or the new one,
-  never a mix.
-- Measured cost (local measurements, PostgreSQL 17.12 on an arm64 laptop,
-  default 128 MB `shared_buffers`; `EXPLAIN ANALYZE` of the shipped statement
-  inside a rolled-back transaction). The archive held 60 days of 300 s passes
-  (17,280 snapshots, 1.73 million occupancy rows, 577 MB), 100 scenes per
-  pass out of 400 pointers (one in eight off a base position), five wallets
-  each, and 5,000 places; the window held 864,000 rows and 4.32 million
-  pairs. With repeat visitors (regulars per scene changing hourly plus one
-  random wallet from 50,000: 1.47 million distinct pairs, 45,900 wallets),
-  warm runs took 5.0 s and 5.4 s at 64 MB `work_mem` (9.7 s at 4 MB, where
-  the deduplication spills 236 MB). In the worst case of no repeats (4.32
-  million distinct pairs), warm runs took 5.4 s and 7.7 s; a cold cache
-  took up to 27 s, nearly all of it reading occupancy pages. The previous
-  form of the statement, a full join on the window's snapshots with a
-  sequential scan of the archive, took 29.4 s on the worst case at 4 MB. The
-  figures are from the former 300 s interval. At 60 s the volumes are five
-  times larger, so the cold worst case scales to about 135 s against the
-  300 s bound (about two times of headroom) and the 64 MB `work_mem`
-  deduplication spills; measure it on a node with a full window. A failure
-  leaves the previous table in place and shows in the job's `last_error`.
-- Invariants: `place_id` is the primary key, and a row exists only for a
-  count above zero (`CHECK`). There is no FK to `explore.place`, because the
-  mirror's sweep and the derive delete places. A deleted, disabled or
-  world place loses its row on the next successful pass. The table is
-  derived and can be rebuilt from the archive by the next pass.
-- Read: `rows::USER_VISITS_SQL` answers the mirrored `user_visits_num`, else
-  this count (one primary-key probe per row without a mirrored figure), else
-  0. A mirrored place keeps the network-wide figure even when this node saw
-  it. The `user_visits` order sorts on the same expression. Only
-  `POST /api/places` reaches that order, over at most 100 ids, so no index
-  serves it.
+Capture and upgrade both ignore samples over five minutes ahead of the database clock.
+Each occupancy insert upserts the latest (time, snapshot ID) per pointer and
+wallet. The primary key collapses repeat sightings across realms. An older
+snapshot cannot supersede newer evidence. A reference to the winning
+snapshot cascades deletion through `scene_visitor_snapshot` during the
+archive's oldest-first retention sweep. Each new snapshot prunes up to 4096
+expired rows through `scene_visitor_expiry`. The read window applies even if
+the collector stops or cleanup falls behind.
+
+`explore.local_visits` resolves each pointer of the requested place to an
+enabled Genesis place through `place_visit_base_idx` and
+`place_positions_path_gin`. The base wins, then the newest deployment and
+smallest ID. One winning pointer uses a range count through
+`scene_visitor_window`. Multiple pointers require distinct wallets. If a
+newest sample is in the future, the query checks for an earlier valid
+observation via `scene_occupancy_pointer_idx`. Mirrored figures short
+circuit the lookup. Sorting by visits uses the same projection as display.
+
+`explore.place_visit_totals` stores one row per visited place. A missing
+row means zero. Each batch of observations refreshes the places touching
+its pointers, deduplicating across parcels. The mapping trigger checks
+both the previous and current parcels, including competitors. Snapshot
+deletion refreshes still-active memberships. The snapshot insert also
+refreshes up to 100 due totals through `place_visit_due`. The first possible
+expiry is conservative when a wallet visited several parcels. Before
+pagination and display, a statement outside the validity interval uses
+the exact count. A future sighting forces that fallback until refreshed.
+
+Updates to totals use the same transaction advisory lock across mapping,
+snapshot and seed publication. A separate READ COMMITTED statement after the
+lock observes the previous writer. Normal API reads take no advisory lock.
+A large catalogue transaction or a seed batch can delay another writer.
+
+Run `catalyst schema migrate` to completion before deploying new API readers.
+The migration commits capture and a cursor first. After concurrent index
+builds finish, a dedicated session runs the seed without a statement timeout.
+The migration transaction's local lock timeout ends at commit. The seed
+uses the session default for `lock_timeout`. Unless configured otherwise,
+lock waits have no PostgreSQL time limit and can last until the deployment
+deadline. The session checks client connectivity every 10 seconds. Normal
+pool connections keep their limits. The seed scans newest first in transactions
+of at most 64 snapshots, advancing the cursor with
+each batch. The archive scan skips superseded samples before the upsert
+to avoid locking live wallets and records changed pointers in
+`presence.visitor_seed_pointer`. It takes no totals lock. A second phase
+refreshes up to 100 pointers at a time from current membership. Repeating
+the migration resumes after the last committed batch. The archive DDL
+lock ends before the scan. Existing collectors populate
+the new table through the same insert. Legacy replicas and rollback can
+use `explore.place_visits` while their hourly totals may lag. Drop that
+table in a subsequent release after legacy writers and rollback builds
+are retired.
+
+A local PostgreSQL 18 fixture used 43,200 snapshots of 100 scenes, each
+with four regular wallets and one rotating across 5,000 values. All 5,000
+place counts agreed after adding a fresh pass. Ten warm SQL samples after
+warmup gave a median 0.66 ms to rank 5,000 places and return 24 through
+a join, including 4,900 places with no visits. The legacy keyed lookup
+took 23.44 ms in the same run. Inserting 100 scenes with rotating wallets
+took 82 ms with the totals and 3.28 ms with latest sightings alone.
+These are reduced SQL probes. Larger places, multi-parcel deduplication,
+many simultaneous expirations or competing writes can increase costs.
 
 ## Read request statement bound
 

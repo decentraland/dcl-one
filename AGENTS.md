@@ -101,7 +101,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - A backend module names a table of another area's schema only through an edge in `docs/table-edges.toml`; `tooling/table-edge-check.py` fails on any other, and on a listed edge the code no longer has. Add or remove the edge in the change that adds or removes the SQL. The check also reads the fresh schema: a function's body is SQL of the area that owns the function, and a trigger that runs another area's function is listed under `[triggers]` with its row in `DATABASE.md` "Triggers across areas". A module that reaches the tables of a module `docs/module-layers.toml` does not put below it, or whose writes run that module's trigger functions, gives the pair one reason under `[upward]`; a new pair is a design decision, since the lower module cannot call the other.
 - The chain index writes verified RPC observations to `meta.index_head` (`endpoint`, `chain_id`, `height`, `observed_at`). The index process reads those four columns for metrics only.
 - Keep the fresh-schema bootstrap single.
-- ops, presence, serve and main stay in the root crate.
+- ops, presence, serve and main stay in the root crate. Presence owns latest scene visitors. Presence triggers update Explore totals for current places. Explore recounts expired totals on read ([place visits](docs/adr/2026-12-18-place-visits.md)).
 
 ## Ownership
 
