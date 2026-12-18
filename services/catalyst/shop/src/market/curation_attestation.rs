@@ -2884,7 +2884,7 @@ struct StatusCache {
     failed: Option<Instant>,
 }
 
-type StatusSlot = std::sync::Arc<tokio::sync::Mutex<StatusCache>>;
+type StatusSlot = std::sync::Arc<tokio::sync::RwLock<StatusCache>>;
 static STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, StatusSlot>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -2898,7 +2898,29 @@ pub async fn status(pool: &PgPool) -> Value {
         .entry(status_key(&pool.connect_options()))
         .or_default()
         .clone();
-    let Ok(mut cache) = tokio::time::timeout_at(deadline, slot.lock()).await else {
+    // A hit takes one cursor query without holding a cache lock over I/O.
+    // Misses recheck under the writer lock against the recount snapshot.
+    let warm = match tokio::time::timeout_at(deadline, slot.read()).await {
+        Ok(cache) => cache
+            .last
+            .as_ref()
+            .is_some_and(|last| last.at.elapsed() < STATUS_FOR),
+        Err(_) => return unknown_status(),
+    };
+    if warm {
+        let Ok(Ok(Some((owner, epoch, through, chain, _)))) =
+            tokio::time::timeout_at(deadline, status_cursor(pool)).await
+        else {
+            return unknown_status();
+        };
+        let Ok(cache) = tokio::time::timeout_at(deadline, slot.read()).await else {
+            return unknown_status();
+        };
+        if let Some(value) = cached_status(&cache, (owner, epoch, chain), through) {
+            return value;
+        }
+    }
+    let Ok(mut cache) = tokio::time::timeout_at(deadline, slot.write()).await else {
         return unknown_status();
     };
     if cache
@@ -2966,6 +2988,38 @@ fn unknown_status() -> Value {
     })
 }
 
+// The walk token alone cannot validate a same-epoch rewind. Read height,
+// chain identity and both token fields in a single statement.
+async fn status_cursor<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+) -> sqlx::Result<Option<(i64, i64, Option<i64>, Option<i64>, String)>> {
+    sqlx::query_as::<_, (i64, i64, Option<i64>, Option<i64>, String)>(
+        r#"SELECT c.owner_generation, COALESCE(w.epoch, 0), c.last_block, c.chain_id,
+             to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+           FROM shop.chain_cursor c LEFT JOIN shop.collection_walk w ON w.network=c.network
+           WHERE c.indexer='collections' AND c.network='matic'"#,
+    )
+    .fetch_optional(executor)
+    .await
+}
+
+fn cached_status(
+    cache: &StatusCache,
+    walk: (i64, i64, Option<i64>),
+    through: Option<i64>,
+) -> Option<Value> {
+    if let Some(last) = &cache.last
+        && last.walk == walk
+        && last.at.elapsed() < STATUS_FOR
+        && through.is_some_and(|height| last.value["through"].as_i64().is_some_and(|n| n <= height))
+    {
+        let mut value = last.value.clone();
+        value["ageSeconds"] = json!(last.at.elapsed().as_secs());
+        return Some(value);
+    }
+    None
+}
+
 async fn status_snapshot(
     pool: &PgPool,
     deadline: Instant,
@@ -2977,28 +3031,13 @@ async fn status_snapshot(
         .await?;
     bound_by(&mut tx, deadline).await?;
     let at = Instant::now();
-    let Some((owner, epoch, through, chain, computed)) =
-        sqlx::query_as::<_, (i64, i64, Option<i64>, Option<i64>, String)>(
-            r#"SELECT c.owner_generation, COALESCE(w.epoch, 0), c.last_block, c.chain_id,
-             to_char(timezone('UTC', now()), 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-           FROM shop.chain_cursor c LEFT JOIN shop.collection_walk w ON w.network=c.network
-           WHERE c.indexer='collections' AND c.network='matic'"#,
-        )
-        .fetch_optional(&mut *tx)
-        .await?
-    else {
+    let Some((owner, epoch, through, chain, computed)) = status_cursor(&mut *tx).await? else {
         cache.last = None;
         return Ok(unknown_status());
     };
     let walk = (owner, epoch, chain);
-    if let Some(last) = &cache.last
-        && last.walk == walk
-        && last.at.elapsed() < STATUS_FOR
-        && through.is_some_and(|height| last.value["through"].as_i64().is_some_and(|n| n <= height))
-    {
+    if let Some(value) = cached_status(cache, walk, through) {
         tx.commit().await?;
-        let mut value = last.value.clone();
-        value["ageSeconds"] = json!(last.at.elapsed().as_secs());
         return Ok(value);
     }
     cache.last = None;

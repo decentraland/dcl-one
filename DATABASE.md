@@ -11320,9 +11320,9 @@ correctly indexed view of the same Polygon deployment.
     functions and triggers on existing databases. The first gate refresh fills
     all heights from existing history.
   - **Callers.** The collections gate reads rowless positions up to finality.
-    Before taking walk locks or calling RPC, the mainnet gate checks for
-    unpublished work at most once every 30 seconds per gate instance. The
-    refresh has a ten-second deadline. A failure logs a warning and readers
+    The mainnet gate starts a single publication in parallel with indexing
+    at most once every 30 seconds per gate instance. Dropping the gate cancels
+    its task. The refresh has a ten-second deadline. A failure logs a warning and readers
     still replay outstanding changes. With the walk disabled, pending changes
     accumulate until indexing resumes. API requests never publish debt. A Polygon owner without a
     subgraph reads counts at startup.

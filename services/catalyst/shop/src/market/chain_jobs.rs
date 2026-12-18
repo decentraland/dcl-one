@@ -1381,6 +1381,28 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
+/// Per gate, retain at most one bounded publication. Dropping the gate
+/// cancels it. The chain group never awaits the publication.
+#[derive(Default)]
+struct RepairPublication {
+    next: Option<Instant>,
+    task: JoinSet<()>,
+}
+
+impl RepairPublication {
+    fn schedule(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+        if let Some(Err(error)) = self.task.try_join_next() {
+            tracing::warn!(%error, "curation repair publication task failed");
+        }
+        let now = Instant::now();
+        if !self.task.is_empty() || self.next.is_some_and(|due| now < due) {
+            return;
+        }
+        self.next = Some(now + Duration::from_secs(30));
+        self.task.spawn(work);
+    }
+}
+
 /// The projections `state` enables on `net`, each with its endpoint, as the
 /// switches and endpoints configure them; `rentals` is the rentals index's
 /// switch (`None`: on for each configured Ethereum endpoint).
@@ -1543,30 +1565,20 @@ fn visit_projections(
         }
         let url = state.polygon_index_rpc_url();
         let gate: Gate = {
-            let next = Arc::new(std::sync::Mutex::new(Instant::now()));
+            let publication = Arc::new(std::sync::Mutex::new(RepairPublication::default()));
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
-                let next = next.clone();
+                let publication = publication.clone();
                 async move {
-                    // Run before acquiring any walk locks, including on RPC failure.
-                    let due = mainnet && {
-                        let mut next = next
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let now = Instant::now();
-                        if now >= *next {
-                            *next = now + Duration::from_secs(30);
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if due
-                        && let Err(error) =
-                            super::curation_attestation::publish_debt(&state.pool).await
-                    {
-                        tracing::warn!(%error, "curation repair projection refresh failed");
+                    if mainnet {
+                        let pool = state.pool.clone();
+                        publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .schedule(async move {
+                                if let Err(error) = super::curation_attestation::publish_debt(&pool).await {
+                                    tracing::warn!(%error, "curation repair projection refresh failed");
+                                }
+                            });
                     }
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
@@ -1960,6 +1972,24 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_repair_is_single_flight_and_cancelled_with_the_gate() {
+        let mut publication = RepairPublication::default();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (cancelled, stopped) = tokio::sync::oneshot::channel::<()>();
+        publication.schedule(async move {
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+            drop(cancelled);
+        });
+        ready.await.unwrap();
+        publication.next = None;
+        publication.schedule(async {});
+        assert_eq!(publication.task.len(), 1);
+        drop(publication);
+        assert!(stopped.await.is_err());
+    }
 
     /// A process with the index off says its ownership list takes nothing,
     /// whatever the list holds (a posture lists both networks when only a

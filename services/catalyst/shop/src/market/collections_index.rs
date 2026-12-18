@@ -11020,8 +11020,13 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(RAISE_EPOCH).execute(&pool).await.unwrap();
         assert_eq!(status(&pool).await["through"], json!(1));
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=2 WHERE indexer='collections'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(RAISE_EPOCH).execute(&pool).await.unwrap();
+        assert_eq!(status(&pool).await["through"], json!(2));
         sqlx::query("UPDATE shop.chain_cursor SET last_block=97895000, owner_generation=owner_generation+1 WHERE indexer='collections'").execute(&pool).await.unwrap();
         assert_eq!(status(&pool).await["through"], json!(97895000));
         let mut lock = pool.begin().await.unwrap();
@@ -11049,6 +11054,119 @@ mod tests {
                 .as_i64()
                 .is_some_and(|age| (0..5).contains(&age)),
             "{served}"
+        );
+    }
+
+    /// The refresh, its debt table held five seconds and then the history
+    /// locked, gives up within its ten seconds.
+    #[tokio::test]
+    async fn refresh_uses_one_ten_second_gate_budget() {
+        use super::super::curation_attestation::publish_debt;
+        use std::time::{Duration, Instant};
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        pre_upgrade(&pool, &curation_fixture()).await;
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=97895000 WHERE indexer='collections'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut a = pool.begin().await.unwrap();
+        let mut b = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.curation_repair_debt IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *a)
+            .await
+            .unwrap();
+        sqlx::query("LOCK TABLE shop.collection_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *b)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let (_, result) = tokio::join!(
+            async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                a.rollback().await.unwrap();
+            },
+            publish_debt(&pool)
+        );
+        let elapsed = start.elapsed();
+        b.rollback().await.unwrap();
+        assert!(result.is_err());
+        assert!(
+            elapsed < Duration::from_secs(12),
+            "refresh held the gate {elapsed:?}"
+        );
+    }
+
+    /// Runs only on a cluster that names a synchronous standby
+    /// (`synchronous_standby_names = audit_standby`, the default commit
+    /// `local`) which never connects; elsewhere it returns at once. The
+    /// refresh's commit must not wait for that standby past its deadline.
+    #[tokio::test]
+    async fn refresh_commit_shares_the_writes_remaining_budget() {
+        use super::super::curation_attestation::publish_debt;
+        use std::time::{Duration, Instant};
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        pre_upgrade(&pool, &curation_fixture()).await;
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=97895000 WHERE indexer='collections'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let other = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        // The private test cluster's default is local. Only this one session waits for an acknowledgement.
+        let standby: String = sqlx::query_scalar("SHOW synchronous_standby_names")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if standby != "audit_standby" {
+            return;
+        }
+        sqlx::query("SET synchronous_commit='on'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let mut lock = other.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.curation_repair_debt IN SHARE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let (_, got) = tokio::join!(
+            async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                lock.rollback().await.unwrap();
+            },
+            publish_debt(&pool)
+        );
+        eprintln!(
+            "refresh returned at {:?}, result {:?}",
+            start.elapsed(),
+            got
+        );
+        let waiting: Option<String> =
+            sqlx::query_scalar("SELECT wait_event FROM pg_stat_activity WHERE pid=$1")
+                .bind(pid)
+                .fetch_one(&other)
+                .await
+                .unwrap();
+        let next = tokio::time::timeout(
+            Duration::from_millis(1200),
+            sqlx::query("SELECT 1").execute(&pool),
+        )
+        .await;
+        assert!(
+            matches!(next, Ok(Ok(_))),
+            "after the refresh deadline, backend was {waiting:?} and still unavailable: {next:?}"
         );
     }
 
