@@ -103,6 +103,7 @@ impl Plugin for SceneLifecyclePlugin {
         app.init_resource::<CurrentSceneLoading>();
         app.init_resource::<LiveScenes>();
         app.init_resource::<RequiredScenes>();
+        app.init_resource::<SceneLoadFailures>();
         app.init_resource::<ScenePointers>();
         app.init_resource::<SceneList>();
         app.init_resource::<PortableScenes>();
@@ -168,6 +169,43 @@ pub enum SceneLoading {
 
 #[derive(Component)]
 pub struct SceneEntityDefinitionHandle(pub Handle<EntityDefinition>);
+
+/// On a scene whose load failed (`SceneLoading::Failed`) because its entity definition, main.crdt
+/// or main js could not be downloaded for a reason that may pass (`ipfs::may_pass_on_retry`: a
+/// connection error, a timeout or stall, a 5xx). The lifecycle loads such a scene again while it is
+/// still required (`process_scene_lifecycle`). Every other failure is final while the scene stays
+/// in range: a definitive status for its content, a file that does not parse, a scene that
+/// started and then broke.
+#[derive(Component)]
+pub struct SceneLoadMayPass;
+
+/// When a scene whose load may pass is loaded again, in app time.
+#[derive(Component)]
+pub struct SceneLoadRetryAt(Duration);
+
+/// For each scene within the keep range whose loads failed in a way that may pass: how many
+/// failed in a row. Its next wait grows with it (`scene_load_retry_delay`); a scene that becomes
+/// ready, or leaves the keep range, starts again from none.
+#[derive(Resource, Default)]
+pub struct SceneLoadFailures(pub HashMap<String, u32>);
+
+/// Marks `scene`, whose load failed with `error`, as one to load again if the failure may pass.
+fn mark_may_pass(commands: &mut Commands, scene: Entity, error: &bevy::asset::AssetLoadError) {
+    if ipfs::may_pass_on_retry(error) {
+        commands.entity(scene).try_insert(SceneLoadMayPass);
+    }
+}
+
+/// The wait before a scene whose load failed `failures` times in a row in a way that may pass is
+/// loaded again: the downloader's own window first (a sooner request reads the failure it
+/// remembers, `ipfs::DOWNLOAD_RETRY_AFTER`), then twice as long each time, at most the longest
+/// wait a server may ask for (`platform::http::MAX_RETRY_AFTER`).
+pub fn scene_load_retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    ipfs::DOWNLOAD_RETRY_AFTER
+        .saturating_mul(1 << doublings)
+        .min(::platform::http::MAX_RETRY_AFTER)
+}
 
 /// The portion of an immutable deployment still active in a pinned parcel snapshot.
 #[derive(Component)]
@@ -264,8 +302,9 @@ pub(crate) fn load_scene_json(
 
         match ipfas.load_state(h_scene.0.id()) {
             bevy::asset::LoadState::Loaded => (),
-            bevy::asset::LoadState::Failed(_) => {
+            bevy::asset::LoadState::Failed(error) => {
                 fail("Scene entity could not be loaded");
+                mark_may_pass(&mut commands, entity, &error);
                 continue;
             }
             _ => continue,
@@ -341,8 +380,9 @@ pub(crate) fn load_scene_javascript(
         if let Some(ref h_crdt) = crdt {
             match ipfas.load_state(h_crdt) {
                 bevy::asset::LoadState::Loaded => (),
-                bevy::asset::LoadState::Failed(_) => {
-                    fail("scene.json could not be loaded");
+                bevy::asset::LoadState::Failed(error) => {
+                    fail("main.crdt could not be loaded");
+                    mark_may_pass(&mut commands, root, &error);
                     continue;
                 }
                 _ => continue,
@@ -756,8 +796,9 @@ pub(crate) fn initialize_scene(
 
         match asset_server.load_state(initial_data.js.id()) {
             bevy::asset::LoadState::Loaded => (),
-            bevy::asset::LoadState::Failed(_) => {
+            bevy::asset::LoadState::Failed(error) => {
                 fail("main js could not be loaded");
+                mark_may_pass(&mut commands, root, &error);
                 continue;
             }
             _ => continue,
@@ -2208,11 +2249,16 @@ pub fn process_scene_lifecycle(
             Option<&SceneLoading>,
             Has<SuperUserScene>,
             Option<&WaveSlotSince>,
+            (Has<SceneLoadMayPass>, Option<&SceneLoadRetryAt>),
         ),
         Or<(With<SceneLoading>, With<RendererSceneContext>)>,
     >,
     range: Res<SceneLoadDistance>,
-    (mut live_scenes, mut required_scenes): (ResMut<LiveScenes>, ResMut<RequiredScenes>),
+    (mut live_scenes, mut required_scenes, mut load_failures): (
+        ResMut<LiveScenes>,
+        ResMut<RequiredScenes>,
+        ResMut<SceneLoadFailures>,
+    ),
     mut spawn: EventWriter<LoadSceneEvent>,
     pointers: Res<ScenePointers>,
     imposter_scene: Res<CurrentImposterScene>,
@@ -2354,22 +2400,16 @@ pub fn process_scene_lifecycle(
     let mut startup_loading = false;
     // the scenes holding a wave slot: spawned into one, still loading and not stalled
     let mut wave_loading = 0usize;
-    for (entity, scene_hash, maybe_ctx, maybe_loading, is_super, slot_since) in &scene_entities {
-        let kept = match keep_entities.get(&entity) {
-            Some((hash, _)) => {
-                existing_ids.insert(*hash);
-                true
-            }
-            None => {
-                if let Ok(mut commands) = commands.get_entity(entity) {
-                    info!("despawning {:?}", entity);
-                    commands.despawn();
-                }
-                removed_hashes.push(&scene_hash.0);
-                false
-            }
-        };
-
+    for (
+        entity,
+        scene_hash,
+        maybe_ctx,
+        maybe_loading,
+        is_super,
+        slot_since,
+        (may_pass, retry_at),
+    ) in &scene_entities
+    {
         // a failed load is terminal: the entity is kept (so the scene isn't respawned while
         // in range) but it will never get further, so it must not defer other scenes. a
         // frozen scene never advances its tick, so it's as loaded as it's going to get;
@@ -2380,6 +2420,52 @@ pub fn process_scene_lifecycle(
             && maybe_ctx.is_none_or(|ctx| {
                 ctx.tick_number <= 6 && !ctx.broken() && !ctx.blocked.contains(FROZEN_BLOCK)
             });
+
+        // a load that failed in a way that may pass is the exception: once its wait is over, a
+        // scene still required is despawned here and spawned again below, as a new scene
+        let mut retry = false;
+        if let (true, true, Some((hash, urn))) = (failed, may_pass, keep_entities.get(&entity)) {
+            match retry_at {
+                None => {
+                    let failures = load_failures.0.entry((*hash).clone()).or_default();
+                    *failures = failures.saturating_add(1);
+                    let delay = scene_load_retry_delay(*failures);
+                    warn!(
+                        "scene {hash} failed to load ({failures} in a row); loading it again in {delay:?}"
+                    );
+                    commands
+                        .entity(entity)
+                        .try_insert(SceneLoadRetryAt(time.elapsed() + delay));
+                }
+                Some(at) => {
+                    retry = time.elapsed() >= at.0
+                        && required_scene_ids.contains_key(&((*hash).clone(), (*urn).clone()));
+                }
+            }
+        }
+        // a ready scene starts its count of failures again
+        if !failed && !still_loading {
+            load_failures.0.remove(&scene_hash.0);
+        }
+
+        let kept = match keep_entities.get(&entity) {
+            Some((hash, _)) if !retry => {
+                existing_ids.insert(*hash);
+                true
+            }
+            _ => {
+                if let Ok(mut commands) = commands.get_entity(entity) {
+                    if retry {
+                        info!("loading scene {} again: {:?}", scene_hash.0, entity);
+                    } else {
+                        info!("despawning {:?}", entity);
+                    }
+                    commands.despawn();
+                }
+                removed_hashes.push(&scene_hash.0);
+                false
+            }
+        };
 
         // check if the current scene is still loading
         let is_current = current_scene
@@ -2412,6 +2498,14 @@ pub fn process_scene_lifecycle(
         }
     }
     drop(keep_entities);
+    // a scene out of the keep range starts its count of failures again when it comes back
+    let kept_hashes: HashSet<&str> = keep_scene_ids
+        .iter()
+        .map(|(hash, _)| hash.as_str())
+        .collect();
+    load_failures
+        .0
+        .retain(|hash, _| kept_hashes.contains(hash.as_str()));
 
     for removed_hash in removed_hashes {
         live_scenes.scenes.remove(removed_hash);

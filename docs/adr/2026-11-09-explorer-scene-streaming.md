@@ -51,6 +51,15 @@ the spawn order was left to this decision.
   download slots use: the Chebyshev parcel ring first, then in front of the camera before behind,
   then distance. The partition of a scene that is not yet spawned is measured from the parcels of
   its pointers in range and in the live ring.
+- **Loading again after a failure that may pass.** A scene whose entity definition, main.crdt
+  or main js could not be downloaded for a reason that may pass (`ipfs::may_pass_on_retry`: a
+  connection error, a timeout or stall, a status that is not a definitive client error) is
+  despawned and spawned again, as a new scene, while it is still required. It waits first for
+  the downloader's failure window (10 s, so the new request is sent), then twice as long after
+  each failure in a row, at most 60 s. Every other failure (a definitive status, a file that does
+  not parse, a scene that started and broke) stays final while the scene is kept. The count
+  starts again when the scene is ready or leaves the keep range. A failed or reloading scene
+  shows no content, so a stand-in it has within its band stays over its parcels meanwhile.
 
 How many scenes are live stays set by the live ring and the two distance settings; this decision
 adds no cap on the total and no memory reaction.

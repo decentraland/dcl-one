@@ -28,6 +28,7 @@ fn setup_lifecycle(world: &mut World) {
     world.init_resource::<PortableScenes>();
     world.init_resource::<LiveScenes>();
     world.init_resource::<RequiredScenes>();
+    world.init_resource::<SceneLoadFailures>();
     world.init_resource::<Events<LoadSceneEvent>>();
     world.init_resource::<Events<RuntimeAnalytics>>();
     world.init_resource::<CurrentImposterScene>();
@@ -635,6 +636,293 @@ fn empty_definition_is_kept_without_deferring_and_despawned_out_of_range() {
         .resource::<LiveScenes>()
         .scenes
         .contains_key("current"));
+}
+
+#[test]
+fn a_scene_load_retry_waits_longer_each_time_up_to_a_bound() {
+    let waits: Vec<u64> = (1..=6)
+        .map(|failures| scene_load_retry_delay(failures).as_secs())
+        .collect();
+    assert_eq!(waits, [10, 20, 40, 60, 60, 60]);
+    // never sooner than the downloader answers the same failure from memory
+    assert_eq!(scene_load_retry_delay(0), ipfs::DOWNLOAD_RETRY_AFTER);
+    assert_eq!(
+        scene_load_retry_delay(u32::MAX),
+        ::platform::http::MAX_RETRY_AFTER
+    );
+}
+
+fn advance(world: &mut World, by: Duration) {
+    world.resource_mut::<Time>().advance_by(by);
+}
+
+#[test]
+fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
+    let mut world = lifecycle_world();
+    let failed = spawn_current_scene(&mut world, SceneLoading::Failed);
+    world.entity_mut(failed).insert(SceneLoadMayPass);
+
+    // the failure is counted and its wait starts: nothing is spawned again yet
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
+    assert_eq!(
+        world.resource::<SceneLoadFailures>().0.get("current"),
+        Some(&1)
+    );
+    advance(&mut world, Duration::from_secs(9));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(failed).is_ok());
+    assert_eq!(spawned_hashes(&world).len(), 1);
+
+    // once the wait is over the failed scene goes and a new one loads in its place
+    advance(&mut world, Duration::from_secs(1));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(failed).is_err());
+    assert_eq!(
+        spawned_hashes(&world),
+        vec!["neighbour".to_owned(), "current".to_owned()]
+    );
+    let again = world.resource::<LiveScenes>().scenes["current"];
+    assert_ne!(again, failed);
+
+    // it fails again in a way that may pass: the next wait is twice as long
+    world
+        .entity_mut(again)
+        .insert((SceneLoading::Failed, SceneLoadMayPass));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert_eq!(
+        world.resource::<SceneLoadFailures>().0.get("current"),
+        Some(&2)
+    );
+    advance(&mut world, Duration::from_secs(19));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(again).is_ok());
+    advance(&mut world, Duration::from_secs(1));
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.get_entity(again).is_err());
+    assert_eq!(spawned_hashes(&world).len(), 3);
+
+    // a scene that leaves the keep range forgets its failures
+    move_player(&mut world, 1000.0);
+    world.run_system_once(process_scene_lifecycle).unwrap();
+    assert!(world.resource::<SceneLoadFailures>().0.is_empty());
+}
+
+#[test]
+fn a_definitive_load_failure_is_not_loaded_again_while_in_range() {
+    let mut world = lifecycle_world();
+    let failed = spawn_current_scene(&mut world, SceneLoading::Failed);
+
+    for _ in 0..10 {
+        world.run_system_once(process_scene_lifecycle).unwrap();
+        advance(&mut world, Duration::from_secs(60));
+    }
+
+    assert!(world.get_entity(failed).is_ok());
+    assert_eq!(spawned_hashes(&world), vec!["neighbour".to_owned()]);
+    assert!(world.resource::<SceneLoadFailures>().0.is_empty());
+}
+
+/// The default asset source of a scene load test: the files of a memory directory, with the next
+/// reads of the current scene's entity definition failing as a download does, each saying whether
+/// it may pass.
+struct FlakyReader {
+    files: bevy::asset::io::memory::MemoryAssetReader,
+    failures: std::sync::Arc<std::sync::Mutex<VecDeque<bool>>>,
+    definition_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl bevy::asset::io::AssetReader for FlakyReader {
+    async fn read<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> Result<impl Reader + 'a, bevy::asset::io::AssetReaderError> {
+        if path.ends_with("current.entity_definition") {
+            self.definition_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(may_pass) = self.failures.lock().unwrap().pop_front() {
+                return Err(ipfs::DownloadFailed::reader_error(
+                    format!("{} failed", path.display()),
+                    may_pass,
+                ));
+            }
+        }
+        self.files.read(path).await
+    }
+
+    async fn read_meta<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> Result<impl Reader + 'a, bevy::asset::io::AssetReaderError> {
+        self.files.read_meta(path).await
+    }
+
+    async fn read_directory<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> Result<Box<bevy::asset::io::PathStream>, bevy::asset::io::AssetReaderError> {
+        self.files.read_directory(path).await
+    }
+
+    async fn is_directory<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+    ) -> Result<bool, bevy::asset::io::AssetReaderError> {
+        self.files.is_directory(path).await
+    }
+}
+
+/// An app that spawns and loads the scenes around the player from `FlakyReader`, whose next reads
+/// of the current scene's entity definition fail as `failures` say. With it, how many times that
+/// definition was read.
+fn flaky_load_app(failures: &[bool]) -> (App, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use bevy::{
+        asset::io::{
+            memory::{Dir, MemoryAssetReader},
+            AssetSourceBuilder, AssetSourceId,
+        },
+        time::TimeUpdateStrategy,
+    };
+    use ipfs::{EntityDefinitionLoader, IpfsIo, IpfsResource};
+
+    let dir = Dir::default();
+    dir.insert_asset_text(
+        std::path::Path::new("$ipfs/$entity/current.entity_definition"),
+        r#"{"id":"current","pointers":["0,0"],"content":[],"metadata":{}}"#,
+    );
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(
+        failures.iter().copied().collect::<VecDeque<_>>(),
+    ));
+    let definition_reads = std::sync::Arc::<std::sync::atomic::AtomicUsize>::default();
+    let reads = definition_reads.clone();
+
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::default().with_reader(move || {
+            Box::new(FlakyReader {
+                files: MemoryAssetReader { root: dir.clone() },
+                failures: failures.clone(),
+                definition_reads: reads.clone(),
+            })
+        }),
+    );
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<EntityDefinition>()
+        .init_asset_loader::<EntityDefinitionLoader>()
+        .insert_resource(IpfsResource {
+            inner: std::sync::Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                }),
+                None,
+                Default::default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        })
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            500,
+        )))
+        .add_systems(
+            Update,
+            (load_scene_entity, load_scene_json, process_scene_lifecycle).chain(),
+        );
+    app.world_mut()
+        .resource_mut::<Time<Virtual>>()
+        .set_max_delta(Duration::from_secs(1));
+    setup_lifecycle(app.world_mut());
+    (app, definition_reads)
+}
+
+/// The load state of the scene the player stands in.
+fn current_load_state(app: &App) -> Option<&SceneLoading> {
+    let entity = app.world().resource::<LiveScenes>().scenes.get("current")?;
+    app.world().get::<SceneLoading>(*entity)
+}
+
+/// Runs frames until `done` (at most a minute of the app's clock and a few seconds of wall time
+/// for the loads), and says whether it came.
+fn update_until(app: &mut App, done: impl Fn(&App) -> bool) -> bool {
+    for _ in 0..120 {
+        for _ in 0..50 {
+            if done(app) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.world_mut()
+                .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                    Duration::ZERO,
+                ));
+            app.update();
+        }
+        app.world_mut()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(500),
+            ));
+        app.update();
+    }
+    done(app)
+}
+
+#[test]
+fn a_scene_whose_definition_download_failed_in_a_way_that_may_pass_loads_on_a_retry() {
+    let (mut app, definition_reads) = flaky_load_app(&[true]);
+    let player_at = |app: &mut App| {
+        *app.world_mut()
+            .query_filtered::<&GlobalTransform, With<PrimaryUser>>()
+            .single(app.world())
+            .unwrap()
+    };
+    let start = player_at(&mut app);
+
+    assert!(
+        update_until(&mut app, |app| matches!(
+            current_load_state(app),
+            Some(SceneLoading::Failed)
+        )),
+        "the first download fails"
+    );
+    assert!(
+        update_until(&mut app, |app| matches!(
+            current_load_state(app),
+            Some(SceneLoading::MainCrdt { .. })
+        )),
+        "the scene is loaded again and its definition read"
+    );
+    assert_eq!(
+        definition_reads.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    // the player never moved
+    assert_eq!(player_at(&mut app), start);
+}
+
+#[test]
+fn a_scene_whose_definition_download_failed_definitively_is_not_loaded_again() {
+    let (mut app, definition_reads) = flaky_load_app(&[false]);
+
+    assert!(update_until(&mut app, |app| matches!(
+        current_load_state(app),
+        Some(SceneLoading::Failed)
+    )));
+    let failed = app.world().resource::<LiveScenes>().scenes["current"];
+    // a minute of the app's clock: past several waits
+    assert!(!update_until(&mut app, |app| app
+        .world()
+        .resource::<LiveScenes>()
+        .scenes
+        .get("current")
+        != Some(&failed)));
+    assert!(matches!(
+        current_load_state(&app),
+        Some(SceneLoading::Failed)
+    ));
+    assert_eq!(
+        definition_reads.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
 }
 
 /// an L of three parcels and one parcel apart from it: two connected regions
