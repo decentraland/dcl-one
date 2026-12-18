@@ -24,6 +24,7 @@ pub mod runtime_analytics;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scene_http;
 pub mod scrub;
+pub mod seeded_draws;
 pub mod sets;
 pub mod sky_preset;
 pub mod structs;

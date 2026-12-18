@@ -114,7 +114,8 @@ pub struct Loopback {
 
 impl Loopback {
     /// The network of `net` between the sender of wallet `wallet` and the observer, with its
-    /// draws from `seed`.
+    /// draws from `seed`. The server's count of ticks starts at `seed`, so runs of different seeds
+    /// meet a further tier's steps at different ticks.
     pub fn new(net: &Net, seed: u64, wallet: Address, clock: Instant) -> Self {
         let draws = seed.wrapping_mul(16);
         Self {
@@ -123,7 +124,7 @@ impl Loopback {
             resyncs: Link::new(observer_hop(net, net.pulse), draws + 4),
             livekit_up: Link::new(net.livekit, draws + 5),
             livekit_down: Link::new(observer_hop(net, net.livekit), (draws + 5) ^ 0x5555),
-            server: Server::new(wallet),
+            server: Server::new(wallet).at_tier(net.pulse_tier, seed as u32),
             wallet,
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
             clock,

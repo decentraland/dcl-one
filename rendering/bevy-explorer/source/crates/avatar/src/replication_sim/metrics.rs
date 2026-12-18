@@ -275,15 +275,15 @@ fn playhead(source: &[Sample], observer: &[Sample]) -> Playhead {
     p
 }
 
-/// The value at quantile `q` of `values`, nearest rank: the smallest value with a share `q` of
-/// them at or below it. Not a number for none: nothing measured is a miss, not a perfect score.
-fn quantile(values: &mut [f32], q: f32) -> f32 {
+/// The `p`th percentile of `values` as the frame-time summaries read one
+/// ([`common::perf::percentile`]), 100 for the largest. Not a number for none: nothing measured
+/// is a miss, not a perfect score.
+fn quantile(values: &mut [f32], p: usize) -> f32 {
     if values.is_empty() {
         return f32::NAN;
     }
     values.sort_by(f32::total_cmp);
-    let rank = ((q * values.len() as f32).ceil() as usize).clamp(1, values.len());
-    values[rank - 1]
+    common::perf::percentile(values, p)
 }
 
 /// The source's position at `t`, between its frames.
@@ -347,7 +347,7 @@ fn best_shift(source: &[Sample], frames: &[&Sample]) -> Option<(f64, f32)> {
         if gaps.len() < 10 {
             continue;
         }
-        let median = quantile(&mut gaps, 0.5);
+        let median = quantile(&mut gaps, 50);
         if best.is_none_or(|(_, b)| median < b) {
             best = Some((shift, median));
         }
@@ -372,7 +372,7 @@ fn lag_windows(observer: &[Sample]) -> Vec<f64> {
             if lags.is_empty() {
                 f64::NAN
             } else {
-                f64::from(quantile(&mut lags, 0.5))
+                f64::from(quantile(&mut lags, 50))
             }
         })
         .collect()
@@ -643,15 +643,15 @@ pub fn measure(recording: &Recording) -> Metrics {
             None => None,
         },
         lag_windows_ms: lag_windows(&recording.observer),
-        pos_p50_cm: quantile(&mut pos, 0.5),
-        pos_p95_cm: quantile(&mut pos, 0.95),
-        pos_max_cm: quantile(&mut pos, 1.0),
-        pos_p95_at_latency_cm: quantile(&mut pos_at_latency, 0.95),
-        yaw_p95_deg: quantile(&mut yaw, 0.95),
+        pos_p50_cm: quantile(&mut pos, 50),
+        pos_p95_cm: quantile(&mut pos, 95),
+        pos_max_cm: quantile(&mut pos, 100),
+        pos_p95_at_latency_cm: quantile(&mut pos_at_latency, 95),
+        yaw_p95_deg: quantile(&mut yaw, 95),
         peak_cm,
         jerks,
-        velocity_jump_p99: quantile(&mut velocity_jumps, 0.99),
-        velocity_jump_max: quantile(&mut velocity_jumps, 1.0),
+        velocity_jump_p99: quantile(&mut velocity_jumps, 99),
+        velocity_jump_max: quantile(&mut velocity_jumps, 100),
         hard_resets,
         playhead: playhead(source, &recording.observer),
         extrapolating,
@@ -660,8 +660,8 @@ pub fn measure(recording: &Recording) -> Metrics {
         } else {
             matched as f32 / compared as f32
         },
-        weights_p50: quantile(&mut weights, 0.5),
-        weights_p95: quantile(&mut weights, 0.95),
+        weights_p50: quantile(&mut weights, 50),
+        weights_p95: quantile(&mut weights, 95),
         anim_offset_ms,
         anim_offset_at_latency_ms,
         missed_changes,
@@ -693,6 +693,19 @@ mod tests {
             .take_while(|t| *t <= until)
             .map(at)
             .collect()
+    }
+
+    /// the rig reads a percentile as the frame-time summaries do, and nothing measured as a miss
+    #[test]
+    fn percentiles_read_as_the_frame_time_summaries_do() {
+        let values: Vec<f32> = (1..=20).rev().map(|v| v as f32).collect();
+        let summary =
+            common::perf::FrameTimeSampleSummary::from_frame_times(&mut values.clone(), 50.0)
+                .expect("frame times");
+        assert_eq!(quantile(&mut values.clone(), 50), summary.p50_ms);
+        assert_eq!(quantile(&mut values.clone(), 95), summary.p95_ms);
+        assert_eq!(quantile(&mut values.clone(), 100), summary.max_ms);
+        assert!(quantile(&mut [], 50).is_nan());
     }
 
     /// an observer that shows the source exactly, 120 ms late, measures that and nothing else

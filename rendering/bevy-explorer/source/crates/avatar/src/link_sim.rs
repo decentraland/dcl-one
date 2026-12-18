@@ -1,9 +1,9 @@
 //! A seeded model of one network path, for replaying the movement and animation of another player
 //! under chosen network conditions: delay, jitter, rare long delays, loss in bursts, reordering and
-//! a stall. It knows nothing of Bevy or of what it carries, and draws from its own generator, so
-//! the same seed gives the same deliveries on every run and platform. The replication rig's tests
-//! replay scripted players through it, and the self replica (`crate::self_replica`) sends this
-//! client's own player through it.
+//! a stall. It knows nothing of Bevy or of what it carries, and draws from a seeded generator
+//! ([`SeededDraws`]), so the same seed gives the same deliveries on every run and platform. The
+//! replication rig's tests replay scripted players through it, and the self replica
+//! (`crate::self_replica`) sends this client's own player through it.
 //!
 //! A [`Link`] is one direction of one connection, and each send names the delivery of its channel:
 //! Pulse inputs and deltas go unreliable and sequenced, Pulse joins, full states, emotes and
@@ -23,6 +23,10 @@
 //! Times are milliseconds on the caller's clock, as `f64`.
 
 use std::collections::VecDeque;
+
+use common::seeded_draws::SeededDraws;
+
+use crate::self_replica::server::Tier;
 
 /// How far a non-reordering jitter's draws may fall from the mean, in standard deviations.
 pub(crate) const TRUNCATION_STD: f64 = 3.0;
@@ -157,7 +161,7 @@ struct Reliable<T> {
 /// One direction of one connection, with its channels.
 pub struct Link<T> {
     spec: LinkSpec,
-    random: u64,
+    draws: SeededDraws,
     /// Whether the Gilbert-Elliott chain is in its losing state.
     losing: bool,
     next_index: u64,
@@ -178,8 +182,7 @@ impl<T> Link<T> {
     pub fn new(spec: LinkSpec, seed: u64) -> Self {
         Self {
             spec,
-            // xorshift never leaves zero
-            random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            draws: SeededDraws::new(seed),
             losing: false,
             next_index: 0,
             last_reliable_arrival_ms: f64::NEG_INFINITY,
@@ -209,10 +212,7 @@ impl<T> Link<T> {
 
     /// A uniform draw in `[0, 1)`.
     fn draw(&mut self) -> f64 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 7;
-        self.random ^= self.random << 17;
-        (self.random >> 11) as f64 / (1u64 << 53) as f64
+        self.draws.draw()
     }
 
     /// Whether the path loses the next transmission.
@@ -444,6 +444,9 @@ pub struct Net {
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
     /// sends on every frame.
     pub sender_fps: Option<(f64, f64)>,
+    /// Not the network's but the Pulse server's: how often it sends the observer the source,
+    /// which it picks by their distance ([`Tier`]).
+    pub pulse_tier: Tier,
 }
 
 impl Net {
@@ -455,6 +458,7 @@ impl Net {
             observer_stall: None,
             observer_stall_every_ms: None,
             sender_fps: None,
+            pulse_tier: Tier::Near,
         }
     }
 
@@ -530,6 +534,7 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
+        pulse_tier: Tier::Near,
     };
     /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
     pub const N5_PULSE_LATE: Net = Net {
@@ -545,6 +550,7 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
+        pulse_tier: Tier::Near,
     };
     /// N6: 150 ± 30 ms each hop.
     pub const N6: Net = Net::both(
@@ -634,7 +640,7 @@ pub struct SenderFrames {
     fps: Option<(f64, f64)>,
     /// When the sender renders its next frame, milliseconds.
     next_ms: f64,
-    random: u64,
+    draws: SeededDraws,
 }
 
 impl SenderFrames {
@@ -642,7 +648,8 @@ impl SenderFrames {
         Self {
             fps,
             next_ms: f64::NEG_INFINITY,
-            random: seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1,
+            // a stream of its own, apart from the links' of the same seed
+            draws: SeededDraws::mixed(seed, 0xD1B5_4A32_D192_ED03),
         }
     }
 
@@ -655,10 +662,7 @@ impl SenderFrames {
         if now_ms < self.next_ms {
             return false;
         }
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 7;
-        self.random ^= self.random << 17;
-        let draw = (self.random >> 11) as f64 / (1u64 << 53) as f64;
+        let draw = self.draws.draw();
         let fps = low + (high - low) * draw;
         self.next_ms = now_ms + 1000.0 / fps;
         true

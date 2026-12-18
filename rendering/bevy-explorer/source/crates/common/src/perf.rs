@@ -79,14 +79,14 @@ pub struct FrameTimeSampleSummary {
 
 impl FrameTimeSampleSummary {
     /// Sorts `frame_times_ms` in place and computes every field. `None` when the sample has no
-    /// frame times. A percentile is the value at index `count * p / 100` of the sorted times.
+    /// frame times. Each percentile is [`percentile`] of the sorted times.
     pub fn from_frame_times(frame_times_ms: &mut [f32], hiccup_threshold_ms: f32) -> Option<Self> {
         if frame_times_ms.is_empty() {
             return None;
         }
         frame_times_ms.sort_by(f32::total_cmp);
         let count = frame_times_ms.len();
-        let percentile = |p: usize| frame_times_ms[(count * p / 100).min(count - 1)];
+        let percentile = |p: usize| percentile(frame_times_ms, p);
         let sum: f64 = frame_times_ms.iter().map(|&ms| f64::from(ms)).sum();
         let over =
             &frame_times_ms[frame_times_ms.partition_point(|&ms| ms <= hiccup_threshold_ms)..];
@@ -123,6 +123,14 @@ impl FrameTimeSampleSummary {
             0.0
         }
     }
+}
+
+/// The `p`th percentile of `sorted`, which is in ascending order and not empty: the value at index
+/// `len * p / 100`, the last for `p` 100. That is the smallest value with more than `p` % of the
+/// values at or below it, so a p50 of an even count is the upper of the middle two. Integer
+/// arithmetic, so a percentile lands on the same value on every platform.
+pub fn percentile(sorted: &[f32], p: usize) -> f32 {
+    sorted[(sorted.len() * p / 100).min(sorted.len() - 1)]
 }
 
 /// Hiccup threshold for a frame-rate target: the larger of 50 ms and two target frame times.
@@ -374,6 +382,17 @@ pub const PERF_ALLOCATED_BYTES_PER_FRAME: DiagnosticPath =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_percentile_is_the_smallest_value_with_more_than_its_share_at_or_below_it() {
+        let twenty: Vec<f32> = (1..=20).map(|v| v as f32).collect();
+        assert_eq!(percentile(&twenty, 50), 11.0);
+        assert_eq!(percentile(&twenty, 95), 20.0);
+        assert_eq!(percentile(&twenty, 94), 19.0);
+        assert_eq!(percentile(&twenty, 100), 20.0);
+        assert_eq!(percentile(&twenty, 0), 1.0);
+        assert_eq!(percentile(&[3.0], 99), 3.0);
+    }
 
     #[test]
     fn the_threshold_is_fifty_ms_or_two_target_frames() {
