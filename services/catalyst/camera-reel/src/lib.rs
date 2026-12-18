@@ -306,7 +306,7 @@ impl State {
             }
             Err(error) => tracing::warn!(%error, "camera moderation projection reload failed"),
         }
-        jobs::shared_cache::hint(self.db.pool(), "camera-withheld-reload");
+        jobs::hint(self.db.pool(), "camera-withheld-reload");
     }
 
     async fn verify(

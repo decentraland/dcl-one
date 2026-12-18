@@ -380,6 +380,19 @@
     font-weight: 400;
   }
 
+  .root[data-variant='label'][data-emphasis='secondaryOnBrand'] {
+    color: var(--dcl-text-secondary-on-brand);
+    font-weight: 400;
+  }
+
+  /* Figma's `tag` at size=sm: 24px at every width, radius/xs, 2px over and under a 20px line. */
+  .root[data-variant='label'][data-size='sm'] {
+    min-height: var(--dcl-space-24);
+    padding-block: 2px;
+    border-radius: var(--dcl-radius-xs);
+    line-height: 20px;
+  }
+
   .root[data-tone='updates'] {
     background: var(--dcl-brand-orange);
     color: var(--dcl-neutrals-black);
@@ -425,6 +438,7 @@
     .root[data-variant='item'],
     .root[data-variant='label'],
     .root[data-variant='label'][data-emphasis='secondary'],
+    .root[data-variant='label'][data-emphasis='secondaryOnBrand'],
     .root[data-appearance='overlay'] {
       background: Canvas;
       color: CanvasText;

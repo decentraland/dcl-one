@@ -15,7 +15,7 @@
 use crate::shared::postgres::write_connection_unavailable;
 use chrono::{DateTime, Duration, Timelike, Utc};
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 
 use super::json_date;
 use super::moderation::{finish_at_of, parse_rfc3339};
@@ -258,7 +258,11 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
     let mut changed = 0;
     let mut failed = 0;
     for id in due_series(pool, now).await? {
-        match reroll(pool, &id, now).await {
+        // SQLx queues rollback on the connection when a transaction drops.
+        // Keep the failure stamp on that same connection so SKIP LOCKED
+        // cannot race our own failed write from a second session.
+        let mut connection = pool.acquire().await?;
+        match reroll(&mut connection, &id, now).await {
             Ok(true) => changed += 1,
             Ok(false) => {}
             Err(error) if write_connection_unavailable(&error) => return Err(error.into()),
@@ -272,7 +276,7 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
                      (SELECT id FROM explore.event WHERE id=$1 AND origin='local' FOR UPDATE SKIP LOCKED)",
                 )
                 .bind(&id)
-                .execute(pool)
+                .execute(&mut *connection)
                 .await
                 {
                     if write_connection_unavailable(&stamp_error) {
@@ -324,8 +328,8 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
 /// delete: `raw` changes, the series does not) lands before or after this
 /// one, never under it, and a row rejected or deleted since the batch was
 /// read is left alone. Answers whether the row changed.
-async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<bool> {
-    let mut tx = pool.begin().await?;
+async fn reroll(connection: &mut PgConnection, id: &str, now: DateTime<Utc>) -> sqlx::Result<bool> {
+    let mut tx = connection.begin().await?;
     let raw: Option<Value> = sqlx::query_scalar(
         "SELECT raw FROM explore.event \
          WHERE id = $1 AND origin = 'local' AND NOT rejected AND NOT deleted FOR UPDATE SKIP LOCKED",
@@ -739,7 +743,11 @@ mod tests {
             due_series(&pool, now).await.unwrap(),
             ["a-too-old", "b-valid"]
         );
-        assert!(!reroll(&pool, "a-too-old", now).await.unwrap());
+        assert!(
+            !reroll(&mut pool.acquire().await.unwrap(), "a-too-old", now)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             due_series(&pool, now).await.unwrap(),
             ["b-valid", "a-too-old"]
@@ -796,11 +804,33 @@ mod tests {
         for id in ["a-broken", "b-valid"] {
             insert(&pool, id, "local", &raw).await;
         }
-        sqlx::raw_sql("CREATE FUNCTION explore.fail_one_expansion() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN IF NEW.id='a-broken' THEN RAISE EXCEPTION 'failed expansion'; END IF; RETURN NEW; END $$;
-            CREATE TRIGGER fail_one_expansion BEFORE UPDATE OF raw ON explore.event
-            FOR EACH ROW EXECUTE FUNCTION explore.fail_one_expansion()")
-            .execute(&pool).await.unwrap();
+        // The sequence keeps the failing backend's ID across rollback.
+        // Require the independent check-time update to use that backend.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE explore.failure_backend;
+             CREATE FUNCTION explore.fail_one_expansion() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.id='a-broken' THEN
+                     PERFORM setval('explore.failure_backend', pg_backend_pid());
+                     RAISE EXCEPTION 'failed expansion';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER fail_one_expansion BEFORE UPDATE OF raw ON explore.event
+             FOR EACH ROW EXECUTE FUNCTION explore.fail_one_expansion();
+             CREATE FUNCTION explore.check_backend() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.id='a-broken' AND pg_backend_pid() <> (SELECT last_value FROM explore.failure_backend) THEN
+                     RAISE EXCEPTION 'rotation switched sessions';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER verify_rotation AFTER UPDATE OF recurrence_checked_at ON explore.event
+             FOR EACH ROW EXECUTE FUNCTION explore.check_backend()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let error = run_once(&pool, now).await.unwrap_err();
         assert!(
             error
@@ -866,7 +896,9 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !reroll(&pool, &id, now).await.unwrap(),
+            !reroll(&mut pool.acquire().await.unwrap(), &id, now)
+                .await
+                .unwrap(),
             "the row rejected meanwhile is left alone"
         );
         let (first, rejected): (String, bool) = sqlx::query_as(
