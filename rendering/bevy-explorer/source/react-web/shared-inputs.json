@@ -14599,7 +14599,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/world.test.tsx",
-      "sha256": "4417641a90cb65da8ff13f1ad11c83e8d3d6da30060961462a74e1cad64686a6"
+      "sha256": "58d19a8745c7780bccced41cdfd94b568d4d205bbc6fac430170494b38f9a7d6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/vite-env.d.ts",
@@ -18595,7 +18595,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "a7fcc1c3fc982b499c4b8d8b872b0e744e66c02eecc1b7b3472aa95a49fe11e4"
+      "sha256": "700932c2144bac945e3e2ac9cdbc5bd569ea263223b1da41d7d30bbbe35f4c2e"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19439,7 +19439,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
-      "sha256": "9c9c8d13617e16bee76194f5fc26462bdcb8826ba18b5244fa5a7423c97890ea"
+      "sha256": "95035a003dc20e60509d7cc62d9a716c74647a8ecb7e26789ddd1461b8aea6f3"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
@@ -62442,6 +62442,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
       "to": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "kind": "test:runtime"
     },
     {

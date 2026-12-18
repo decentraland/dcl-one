@@ -1,11 +1,87 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { SceneLoadingOverlay } from '../../features/session/SceneLoadingOverlay'
 import { createLoadingProgress, type LoadingInput } from '@explorer-core/features/session/loadingProgress'
+import { BRIDGE_CALL_TIMEOUT_MS } from '../../features/session/useEngineSession'
 import { enterAsGuest, FakeDriver, renderSession } from '../harness'
 
 const scene = (pendingAssets: number | null, visible = true, realmConnected = true) => ({ visible, realmConnected, title: '', pendingAssets })
 const input = (over: Partial<LoadingInput>): LoadingInput => ({ scene: scene(null), playerReady: false, revealing: false, travelling: false, ...over })
+
+describe('teleport loading screen', () => {
+  it('covers the world as the map closes and stays up between acceptance and scene loading', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().map.toggle())
+    act(() => {
+      h.session().map.teleport(5, -3)
+      h.session().map.toggle()
+    })
+    expect(h.session().map.open).toBe(false)
+    expect(h.session().phase).toBe('entering')
+    expect(h.session().travellingTo).toBeNull()
+    const travelId = h.driver.last('teleport')!.travelId!
+    h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
+    expect(h.session().phase).toBe('entering')
+    h.driver.emit({ kind: 'sceneLoading', state: scene(12) })
+    expect(h.session().phase).toBe('entering')
+    h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('ignores an older refusal and uncovers the world when the current teleport fails', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().map.teleport(5, -3))
+    act(() => h.session().map.teleport(6, -3))
+    const [first, second] = h.driver.sentOf('teleport')
+    h.driver.emit({ kind: 'travelResult', travelId: first.travelId!, realm: '', ok: false })
+    expect(h.session().phase).toBe('entering')
+    h.driver.emit({ kind: 'travelResult', travelId: second.travelId!, realm: '', ok: false })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('lets the scene finish before the result without reopening the loader on a late reply', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().map.teleport(5, -3))
+    const travelId = h.driver.last('teleport')!.travelId!
+    h.driver.emit({ kind: 'sceneLoading', state: scene(12) })
+    h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
+    expect(h.session().phase).toBe('world')
+    h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('returns to the world if the bridge loses the request', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().map.teleport(5, -3))
+      act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      expect(h.session().phase).toBe('world')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reveals an already loaded parcel even when the loading stream stays silent', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().map.teleport(5, -3))
+      const travelId = h.driver.last('teleport')!.travelId!
+      h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
+      expect(h.session().phase).toBe('entering')
+      act(() => vi.advanceTimersByTime(600))
+      expect(h.session().phase).toBe('world')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 // Reported: the bar ran 0→99%, dropped back to 0%, finished, then showed LOADING with no number
 // while the loader kept going (it also waits for the player spawn and the render settle).
