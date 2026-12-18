@@ -5,6 +5,7 @@ const signer = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock("../auth/signer", () => ({ signedFetch: signer.fetch }));
 
 import type { AuthIdentity } from "../auth/types";
+import { fetchCreditsStatus, optOutOfCredits } from "./credits";
 import {
   SUBSCRIPTION_GROUPS,
   SUBSCRIPTION_GROUP_COLUMNS,
@@ -250,6 +251,163 @@ describe("subscription helpers", () => {
 
     it("should lay out every group", () => {
       expect([...laid].sort()).toEqual(Object.keys(SUBSCRIPTION_GROUPS).sort());
+    });
+  });
+});
+
+describe("credits status", () => {
+  describe("when the program knows the signer", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ data: { status: "enrolled", optedOutAt: null } }));
+    });
+
+    describe("and no mode is given", () => {
+      it("should answer the status", async () => {
+        await expect(fetchCreditsStatus(identity)).resolves.toEqual({ status: "enrolled", optedOutAt: null });
+      });
+
+      it("should read the lowercased signer from the shop routes", async () => {
+        await fetchCreditsStatus(identity);
+        expect(lastCall().url.pathname).toBe(`/shop-api/v1/users/${SIGNER.toLowerCase()}/status`);
+      });
+    });
+
+    describe("and the node runs the Shop API in legacy mode", () => {
+      it("should answer the status", async () => {
+        await expect(fetchCreditsStatus(identity, { mode: "legacy" })).resolves.toEqual({
+          status: "enrolled",
+          optedOutAt: null,
+        });
+      });
+
+      it("should read the legacy credits route", async () => {
+        await fetchCreditsStatus(identity, { mode: "legacy" });
+        expect(lastCall().url.pathname).toBe(`/credits/users/${SIGNER.toLowerCase()}/status`);
+      });
+    });
+
+    describe("and the page was served in legacy mode", () => {
+      beforeEach(() => {
+        (window as { __SHOP_API_MODE__?: string }).__SHOP_API_MODE__ = "legacy";
+      });
+
+      afterEach(() => {
+        delete (window as { __SHOP_API_MODE__?: string }).__SHOP_API_MODE__;
+      });
+
+      it("should default to the page's mode", async () => {
+        await fetchCreditsStatus(identity);
+        expect(lastCall().url.pathname).toBe(`/credits/users/${SIGNER.toLowerCase()}/status`);
+      });
+    });
+  });
+
+  describe("when the program has never seen the wallet", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ error: "not found" }, 404));
+    });
+
+    it("should read it as not registered", async () => {
+      await expect(fetchCreditsStatus(identity)).resolves.toEqual({
+        status: "not_registered",
+        optedOutAt: null,
+      });
+    });
+  });
+
+  describe("when the node does not serve the route yet", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ error: "unavailable" }, 503));
+    });
+
+    it("should fail with the status and error", async () => {
+      await expect(fetchCreditsStatus(identity)).rejects.toMatchObject({ status: 503, message: "unavailable" });
+    });
+  });
+
+  describe("when the status value is unknown", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ data: { status: "paused", optedOutAt: null } }));
+    });
+
+    it("should reject it", async () => {
+      await expect(fetchCreditsStatus(identity)).rejects.toThrow(/status/);
+    });
+  });
+});
+
+describe("optOutOfCredits", () => {
+  describe("when the signer leaves the program", () => {
+    beforeEach(async () => {
+      signer.fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await optOutOfCredits(identity);
+    });
+
+    it("should target the lowercased signer's credits user", () => {
+      expect(lastCall().url.pathname).toBe(`/shop-api/v1/users/${SIGNER.toLowerCase()}`);
+    });
+
+    it("should DELETE", () => {
+      expect(lastCall().init.method).toBe("DELETE");
+    });
+
+    it("should send no body", () => {
+      expect(lastCall().init.body).toBeUndefined();
+    });
+  });
+
+  describe("when the node runs in legacy mode", () => {
+    beforeEach(async () => {
+      signer.fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await optOutOfCredits(identity, { mode: "legacy" });
+    });
+
+    it("should target the legacy credits user", () => {
+      expect(lastCall().url.pathname).toBe(`/credits/users/${SIGNER.toLowerCase()}`);
+    });
+
+    it("should DELETE", () => {
+      expect(lastCall().init.method).toBe("DELETE");
+    });
+  });
+
+  describe("when the wallet was never registered", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ error: "not found" }, 404));
+    });
+
+    it("should succeed", async () => {
+      await expect(optOutOfCredits(identity)).resolves.toBeUndefined();
+    });
+  });
+
+  describe("when the wallet already left the program", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ ok: false, message: "User already unregistered" }, 400));
+    });
+
+    it("should succeed", async () => {
+      await expect(optOutOfCredits(identity)).resolves.toBeUndefined();
+    });
+  });
+
+  describe("when the server refuses with another 400, such as credits claimed this week", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ ok: false, message: "Cannot unregister with credits claimed this week" }, 400));
+    });
+
+    it("should fail with the status and the server's message", async () => {
+      await expect(optOutOfCredits(identity)).rejects.toMatchObject({ status: 400, message: "Cannot unregister with credits claimed this week" });
+    });
+  });
+
+  describe("when the server refuses otherwise", () => {
+    beforeEach(() => {
+      signer.fetch.mockResolvedValueOnce(json({ error: "boom" }, 500));
+    });
+
+    it("should fail with the status and error", async () => {
+      await expect(optOutOfCredits(identity)).rejects.toMatchObject({ status: 500, message: "boom" });
     });
   });
 });

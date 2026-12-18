@@ -63,6 +63,7 @@ export async function putEmail(
 export type SubscriptionGroupKey =
   | "marketplace"
   | "worlds"
+  | "credits"
   | "streaming"
   | "events"
   | "rewards"
@@ -86,6 +87,12 @@ export const SUBSCRIPTION_GROUPS: Record<SubscriptionGroupKey, readonly string[]
     "worlds_missing_resources",
     "worlds_permission_granted",
     "worlds_permission_revoked",
+  ],
+  credits: [
+    "credits_reminder_complete_goals",
+    "credits_reminder_claim_credits",
+    "credits_reminder_usage",
+    "credits_reminder_do_not_miss_out",
   ],
   streaming: [
     "streaming_key_expired",
@@ -111,7 +118,7 @@ export const SUBSCRIPTION_GROUPS: Record<SubscriptionGroupKey, readonly string[]
 
 /** Two independent columns on desktop; mobile reads them in this order as one. */
 export const SUBSCRIPTION_GROUP_COLUMNS: readonly (readonly SubscriptionGroupKey[])[] = [
-  ["marketplace", "events", "rewards", "dao"],
+  ["marketplace", "credits", "events", "rewards", "dao"],
   ["worlds", "streaming", "tips", "referral"],
 ];
 

@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
+import { joinCredits, optOutOfCredits } from "@/data/lib/account/credits";
 import {
   confirmEmail,
   putEmail,
@@ -21,6 +22,7 @@ import {
 import {
   ACCOUNT_STALE_MS,
   accountKeys,
+  creditsStatusQuery,
   subscriptionQuery,
 } from "@/data/lib/account/queries";
 
@@ -120,6 +122,34 @@ export function useSetEmail() {
     ...mutation,
     awaitingRead: mutation.isSuccess && subscriptionReadCount(mutation.variables.identity.signer) === mutation.data,
   };
+}
+
+export function useCreditsStatus(identity: AuthIdentity | null) {
+  return useQuery(
+    identity
+      ? creditsStatusQuery(identity)
+      : { queryKey: accountKeys.creditsStatus(""), queryFn: skipToken, staleTime: ACCOUNT_STALE_MS },
+  );
+}
+
+/** The DELETE has no reply body, so the status is read again rather than written from the browser. */
+export function useOptOutOfCredits() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ identity }: { identity: AuthIdentity }) => optOutOfCredits(identity),
+    onSuccess: (_result, { identity }) =>
+      client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
+  });
+}
+
+/** The POST answers only that it was taken, so the status is read again. */
+export function useJoinCredits() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ identity }: { identity: AuthIdentity }) => joinCredits(identity),
+    onSuccess: (_result, { identity }) =>
+      client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
+  });
 }
 
 /** Unsigned: the emailed link names the account, which this browser may not be signed in as. */

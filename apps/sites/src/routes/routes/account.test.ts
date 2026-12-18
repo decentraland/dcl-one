@@ -1,11 +1,15 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { RouterContextProvider } from "react-router";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { markPublicResponse, requestSessionContext } from "@/core/lib/telemetry/session";
 
+const flag = vi.hoisted(() => ({ creditsSettingsEnabled: vi.fn<() => Promise<boolean>>() }));
+vi.mock("@/data/lib/account/credits-settings-flag.server", () => flag);
+
 import { headers as accountHeaders, loader as accountLoader } from "./account";
+import { loader as creditsLoader } from "./account.credits";
 import { loader as notFoundLoader } from "./account_.$";
 
 const WALLET = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -14,29 +18,31 @@ function request(url: string, wallet?: string) {
   return new Request(url, { headers: wallet ? { cookie: `dcl_wallet=${wallet}` } : {} });
 }
 
-function thrown(fn: () => unknown): unknown {
+async function thrown(fn: () => unknown): Promise<unknown> {
   try {
-    fn();
+    await fn();
   } catch (error) {
     return error;
   }
   throw new Error("expected the loader to throw");
 }
 
-type Wrapped = { data: { sid: string }; init?: { status?: number } };
+type Wrapped = { data: { sid: string; creditsSettings: boolean }; init?: { status?: number } };
 
 describe("/account layout loader", () => {
   let context: RouterContextProvider;
 
   beforeEach(() => {
     context = new RouterContextProvider();
+    flag.creditsSettingsEnabled.mockResolvedValue(false);
   });
+  afterEach(() => vi.resetAllMocks());
 
   describe("when the reader has no wallet cookie", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() => accountLoader({ request: request("https://site.test/account/notifications?utm=mail"), context } as never)) as Response;
+    beforeEach(async () => {
+      response = await thrown(() => accountLoader({ request: request("https://site.test/account/credits?utm=mail"), context } as never)) as Response;
     });
 
     it("should redirect", () => {
@@ -44,15 +50,15 @@ describe("/account layout loader", () => {
     });
 
     it("should send the reader to sign in, coming back to the same page and query", () => {
-      expect(response.headers.get("Location")).toBe(`/auth/login?redirectTo=${encodeURIComponent("/account/notifications?utm=mail")}`);
+      expect(response.headers.get("Location")).toBe(`/auth/login?redirectTo=${encodeURIComponent("/account/credits?utm=mail")}`);
     });
   });
 
   describe("when the wallet cookie is malformed", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() =>
+    beforeEach(async () => {
+      response = await thrown(() =>
         accountLoader({ request: request("https://site.test/account/notifications", "not-a-wallet"), context } as never),
       ) as Response;
     });
@@ -65,22 +71,41 @@ describe("/account layout loader", () => {
   describe("when the reader is signed in", () => {
     let result: Wrapped;
 
+    const load = async () =>
+      (await accountLoader({ request: request("https://site.test/account/notifications", WALLET), context } as never)) as unknown as Wrapped;
+
     beforeEach(() => {
       context.set(requestSessionContext, { sid: "from-middleware", created: false });
-
-      result = accountLoader({ request: request("https://site.test/account/notifications", WALLET), context } as never) as unknown as Wrapped;
     });
 
-    it("should let the reader through with the request's session", () => {
-      expect(result.data).toEqual({ sid: "from-middleware" });
+    describe("and Credits Settings is switched off", () => {
+      beforeEach(async () => {
+        flag.creditsSettingsEnabled.mockResolvedValue(false);
+        result = await load();
+      });
+
+      it("should let the reader through with the request's session and no Credits Settings", () => {
+        expect(result.data).toEqual({ sid: "from-middleware", creditsSettings: false });
+      });
+    });
+
+    describe("and Credits Settings is switched on", () => {
+      beforeEach(async () => {
+        flag.creditsSettingsEnabled.mockResolvedValue(true);
+        result = await load();
+      });
+
+      it("should tell the page to offer Credits Settings", () => {
+        expect(result.data).toEqual({ sid: "from-middleware", creditsSettings: true });
+      });
     });
   });
 
   describe("when the request is on the account host", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() => accountLoader({ request: request("https://account.site.test/account/notifications"), context } as never)) as Response;
+    beforeEach(async () => {
+      response = await thrown(() => accountLoader({ request: request("https://account.site.test/account/notifications"), context } as never)) as Response;
     });
 
     it("should move the request to the same page on the main host first", () => {
@@ -93,8 +118,35 @@ describe("/account layout loader", () => {
       markPublicResponse(context);
     });
 
-    it("should refuse it, so no sid reaches a shared cache", () => {
-      expect(() => accountLoader({ request: request("https://site.test/account", WALLET), context } as never)).toThrow(/publicly cacheable/);
+    it("should refuse it, so no sid reaches a shared cache", async () => {
+      await expect(accountLoader({ request: request("https://site.test/account", WALLET), context } as never)).rejects.toThrow(
+        /publicly cacheable/,
+      );
+    });
+  });
+});
+
+describe("/account/credits loader", () => {
+  describe("when Credits Settings is switched off", () => {
+    let error: { init: { status: number } };
+
+    beforeEach(async () => {
+      flag.creditsSettingsEnabled.mockResolvedValue(false);
+      error = (await thrown(() => creditsLoader())) as { init: { status: number } };
+    });
+
+    it("should answer 404, as an unknown section does", () => {
+      expect(error.init.status).toBe(404);
+    });
+  });
+
+  describe("when Credits Settings is switched on", () => {
+    beforeEach(() => {
+      flag.creditsSettingsEnabled.mockResolvedValue(true);
+    });
+
+    it("should let the page render", async () => {
+      await expect(creditsLoader()).resolves.toBeNull();
     });
   });
 });
@@ -112,8 +164,8 @@ describe("/account unknown sections", () => {
   ])("when the reader is %s", (_case, wallet) => {
     let error: { init: { status: number } };
 
-    beforeEach(() => {
-      error = thrown(() => notFoundLoader({ request: request("https://site.test/account/wallets", wallet) } as never)) as {
+    beforeEach(async () => {
+      error = await thrown(() => notFoundLoader({ request: request("https://site.test/account/wallets", wallet) } as never)) as {
         init: { status: number };
       };
     });
@@ -126,8 +178,8 @@ describe("/account unknown sections", () => {
   describe("when the request is on the account host", () => {
     let response: Response;
 
-    beforeEach(() => {
-      response = thrown(() => notFoundLoader({ request: request("https://account.site.test/account/nope") } as never)) as Response;
+    beforeEach(async () => {
+      response = await thrown(() => notFoundLoader({ request: request("https://account.site.test/account/nope") } as never)) as Response;
     });
 
     it("should move the request before answering", () => {

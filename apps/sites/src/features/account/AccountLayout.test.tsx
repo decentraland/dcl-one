@@ -43,10 +43,12 @@ function Where() {
 
 function show({
   active = "notifications",
+  creditsSettings = true,
   chrome = signedOutChrome,
   entries = [`/account/${active ?? ""}`],
 }: {
   active?: AccountSection | null;
+  creditsSettings?: boolean;
   chrome?: ChromeAuth;
   entries?: (string | { pathname: string; state: unknown })[];
 } = {}) {
@@ -56,7 +58,9 @@ function show({
         path: "/account/:section?",
         element: (
           <ChromeAuthContext.Provider value={chrome}>
-            <AccountLayout active={active}>{(id) => <Section signer={id.signer} />}</AccountLayout>
+            <AccountLayout active={active} creditsSettings={creditsSettings}>
+              {(id) => <Section signer={id.signer} />}
+            </AccountLayout>
           </ChromeAuthContext.Provider>
         ),
       },
@@ -93,6 +97,17 @@ describe("AccountLayout", () => {
       state.auth = { identity, status: "connected" };
     });
 
+    describe("and Credits Settings is switched off", () => {
+      beforeEach(() => {
+        show({ creditsSettings: false });
+      });
+
+      it("should list the sections without it", () => {
+        const links = screen.getAllByRole("link").filter((link) => link.closest("nav"));
+        expect(links.map((link) => link.getAttribute("href"))).toEqual(["/account/wallets", "/account/notifications"]);
+      });
+    });
+
     describe("and the notifications section is open", () => {
       beforeEach(() => {
         show();
@@ -100,13 +115,13 @@ describe("AccountLayout", () => {
 
       it("should list only the built sections, with their links", () => {
         const links = screen.getAllByRole("link").filter((link) => link.closest("nav"));
-        expect(links.map((link) => link.textContent)).toEqual(["Wallets", "Notifications"]);
-        expect(links.map((link) => link.getAttribute("href"))).toEqual(["/account/wallets", "/account/notifications"]);
+        expect(links.map((link) => link.textContent)).toEqual(["Wallets", "Notifications", "Credits Settings"]);
+        expect(links.map((link) => link.getAttribute("href"))).toEqual(["/account/wallets", "/account/notifications", "/account/credits"]);
       });
 
       it("should mark the current section", () => {
         const links = screen.getAllByRole("link").filter((link) => link.closest("nav"));
-        expect(links.map((link) => link.getAttribute("aria-current"))).toEqual([null, "page"]);
+        expect(links.map((link) => link.getAttribute("aria-current"))).toEqual([null, "page", null]);
       });
 
       it("should render the section for the signed-in member", () => {
@@ -210,9 +225,9 @@ describe("AccountLayout", () => {
       });
     });
 
-    describe("and a section is open", () => {
+    describe("and the credits section is open", () => {
       beforeEach(() => {
-        ({ container, router } = show({ active: "notifications" }));
+        ({ container, router } = show({ active: "credits" }));
       });
 
       it("should show the section view", () => {
@@ -220,12 +235,12 @@ describe("AccountLayout", () => {
       });
 
       it("should name the section screen with a level-one heading for the phone header", () => {
-        expect(screen.getByRole("heading", { level: 1, name: "Notifications, back to Account Settings" })).toBeTruthy();
+        expect(screen.getByRole("heading", { level: 1, name: "Credits Settings, back to Account Settings" })).toBeTruthy();
       });
 
       describe("and its header's back link is clicked", () => {
         beforeEach(async () => {
-          await user.click(screen.getByRole("link", { name: "Notifications, back to Account Settings" }));
+          await user.click(screen.getByRole("link", { name: "Credits Settings, back to Account Settings" }));
         });
 
         it("should go back to the menu", () => {
@@ -280,7 +295,7 @@ describe("AccountLayout", () => {
       describe("and another section is opened from the menu", () => {
         beforeEach(async () => {
           ({ router } = show({ entries: [{ pathname: "/account/notifications", state: { accountEntry: 1 } }] }));
-          await user.click(screen.getByRole("link", { name: "Notifications" }));
+          await user.click(screen.getByRole("link", { name: "Credits Settings" }));
         });
 
         it("should carry the entry to the next section", () => {
@@ -309,7 +324,11 @@ describe("AccountLayout", () => {
         function Host() {
           const [, setTick] = useState(0);
           switchAccount = () => setTick((n) => n + 1);
-          return <AccountLayout active="notifications">{(id) => <FirstSigner signer={id.signer} />}</AccountLayout>;
+          return (
+            <AccountLayout active="notifications" creditsSettings>
+              {(id) => <FirstSigner signer={id.signer} />}
+            </AccountLayout>
+          );
         }
         const hostRouter = createMemoryRouter([{ path: "/", element: <Host /> }]);
         render(<RouterProvider router={hostRouter} />);

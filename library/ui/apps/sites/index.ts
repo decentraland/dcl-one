@@ -1,6 +1,7 @@
 // The app-scoped Sites UI that consumers import through @dcl/one-ui.
 export { CopyAddress } from './CopyAddress'
 export { EmailConfirmation, type EmailConfirmationState } from './account/EmailConfirmation'
+export { LeaveCreditsDialog } from './account/LeaveCreditsDialog'
 export { WalletTransactions } from './account/WalletTransactions'
 export { WalletBalance, type WalletNetworkDisplay, WalletsPanel } from './account/WalletsPanel'
 export { DesktopLogin } from './auth/DesktopLogin'
