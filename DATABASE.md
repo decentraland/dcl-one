@@ -12239,9 +12239,12 @@ lambdas catalogue falls back to asking the subgraphs only when the mirrors
 refused and no network in scope is owned by the index or awaiting
 configured native ownership.
 
-A memo over catalogue rows is filed under what its read saw: each mirror's
-pass on each network it may take rows from, configured or not (the oldest
-alone would not move when a newer network's pass does), and each owned
+Catalogue pages, collection contracts and Lambdas catalogue responses read
+a fresh snapshot per request whenever any network in scope can supply
+mirror rows. They also skip sharing in-flight responses. A mirror commits
+each page separately and its last complete pass stays unchanged across
+those commits, including a pagination restart. This costs a database read
+on repeat requests. Index-only reads can reuse responses keyed by each
 network's publication and projection generation.
 
 **The creator directory** (`search::CREATOR_DIRECTORY_SQL`) is a display

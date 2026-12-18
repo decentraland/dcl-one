@@ -565,10 +565,11 @@ enum UrnSource {
 
 impl UrnSource {
     /// What the URNs were read from, for a memo key.
-    fn key(&self) -> String {
+    fn memo_key(&self) -> Option<String> {
         match self {
-            UrnSource::Catalogue(read) => format!("catalogue:{}", read.key()),
-            UrnSource::Subgraphs => "subgraphs".to_string(),
+            UrnSource::Catalogue(read) if read.reads_mirrors() => None,
+            UrnSource::Catalogue(read) => Some(format!("catalogue:{}", read.key())),
+            UrnSource::Subgraphs => Some("subgraphs".to_string()),
         }
     }
 }
@@ -1033,18 +1034,22 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
         Ok(s) => s,
         Err(envelope) => return envelope,
     };
-    let key = format!(
-        "emote|{}|{}|{}|{:?}",
-        source.key(),
-        query.limit,
-        query.last_id.as_deref().unwrap_or(""),
-        query.filters
-    );
+    let key = source.memo_key().map(|copy| {
+        format!(
+            "emote|{copy}|{}|{}|{:?}",
+            query.limit,
+            query.last_id.as_deref().unwrap_or(""),
+            query.filters
+        )
+    });
     // A hit answers without the read. A miss reads its URNs on the read and
     // releases it before entering the memo: a request waiting on another's
     // fetch holds no connection, and the definitions are read through the
     // pool.
-    let page = match state.lambdas.catalog.get_fresh(&key) {
+    let page = match key
+        .as_ref()
+        .and_then(|key| state.lambdas.catalog.get_fresh(key))
+    {
         Some(page) => {
             drop(source);
             Ok(page)
@@ -1065,7 +1070,7 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
             };
             drop(source);
             let q = &query;
-            super::readers::shared_response(&state.lambdas.catalog, key, || async move {
+            let fetch = || async move {
                 let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
                 let definitions = definitions_for(state, pointers, extract_emote_definition).await;
                 let Ok(definitions) = definitions else {
@@ -1073,8 +1078,13 @@ async fn catalog_emotes(state: &MarketplaceState, query: CatalogQuery) -> Respon
                 };
                 let (items, next_last_id) = paginate(definitions, q.limit);
                 Ok::<Value, Response>(json!({ "items": items, "next": next_last_id }))
-            })
-            .await
+            };
+            match key {
+                Some(key) => {
+                    super::readers::shared_response(&state.lambdas.catalog, key, fetch).await
+                }
+                None => fetch().await,
+            }
         }
     };
     let page = match page {
@@ -1171,10 +1181,13 @@ pub async fn nfts_collections(State(state): State<SharedState>) -> Response {
         Err(refusal) if refusal.refused.is_none() => return lambdas_internal_error(),
         Err(refusal) => return refusal.into_response(),
     };
-    let key = read.key();
+    let key = (!read.reads_mirrors()).then(|| read.key());
     // A hit answers without the read; a miss reads on its own connection and
     // files the answer, so no request waits on another while holding one.
-    if let Some(v) = state.lambdas.collections.get_fresh(&key) {
+    if let Some(v) = key
+        .as_ref()
+        .and_then(|key| state.lambdas.collections.get_fresh(key))
+    {
         return Json(v).into_response();
     }
     let items = match mirrored_collections(&mut read.tx).await {
@@ -1193,7 +1206,9 @@ pub async fn nfts_collections(State(state): State<SharedState>) -> Response {
             .map(|(urn, name)| json!({ "id": urn, "name": name })),
     );
     let v = json!({ "collections": collections });
-    state.lambdas.collections.insert(key, v.clone());
+    if let Some(key) = key {
+        state.lambdas.collections.insert(key, v.clone());
+    }
     Json(v).into_response()
 }
 
