@@ -48,6 +48,8 @@ struct Mock {
     bodies: Mutex<Vec<Value>>,
     /// A satellite tile under a `held` version answers once a permit is added here.
     satellite_held: tokio::sync::Semaphore,
+    /// The version of the base chunk set the satellite manifest names; none names no set.
+    satellite_base: Mutex<Option<&'static str>>,
 }
 
 impl Mock {
@@ -107,6 +109,7 @@ fn mock() -> Arc<Mock> {
         hits: Mutex::new(HashMap::new()),
         bodies: Mutex::new(Vec::new()),
         satellite_held: tokio::sync::Semaphore::new(0),
+        satellite_base: Mutex::new(None),
     })
 }
 
@@ -306,12 +309,34 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
     /// The satellite map's manifest: each section the tests read, at the version its tiles answer for.
     async fn satellite_manifest(AxState(m): AxState<Arc<Mock>>) -> Json<Value> {
         m.hit("satellite:manifest");
-        Json(json!({"sections": {
+        let mut document = json!({"sections": {
             "3,3": "2026-11-09-143044", "2,2": "missing", "4,4": "broken", "5,5": "held",
-        }}))
+        }});
+        if let Some(base) = *m.satellite_base.lock() {
+            document["base"] = base.into();
+        }
+        Json(document)
+    }
+    /// The base chunks: bytes that make a JPEG for each cell, a 404 for `7,7` and bytes that are none for `6,6`.
+    async fn satellite_base_object(
+        AxState(m): AxState<Arc<Mock>>,
+        axum::extract::Path(path): axum::extract::Path<String>,
+    ) -> Response {
+        m.hit(&format!("satellite:base/{path}"));
+        if path.ends_with("/7,7.jpg") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if path.ends_with("/6,6.jpg") {
+            return (StatusCode::OK, b"not a jpeg".to_vec()).into_response();
+        }
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpeg.extend_from_slice(path.as_bytes());
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        (StatusCode::OK, [(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response()
     }
     let app = Router::new()
         .route("/sections/{*path}", get(satellite_object))
+        .route("/base/{*path}", get(satellite_base_object))
         .route("/manifest.json", get(satellite_manifest))
         .route("/v49/{*path}", get(ab_object))
         .route("/LOD/{*path}", get(ab_object))
@@ -1167,6 +1192,121 @@ async fn satellite_map_limits_pending_tiles_and_clients_per_tile() {
         call(&app, "GET", excess, None).await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+#[tokio::test]
+async fn satellite_map_base_chunks_are_read_through_at_the_version_the_manifest_names() {
+    let mock = mock();
+    *mock.satellite_base.lock() = Some("base-1");
+    let addr = serve_mock(mock.clone()).await;
+    let node = node_without_db(Settings::for_tests(sources_at(addr))).await;
+    let app = router(node.state.clone());
+    let tiles = &node.state.satellite_maps.supply;
+    let store = tiles.store().unwrap();
+
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "base-1");
+    assert_eq!(manifest["sections"]["3,3"], "2026-11-09-143044");
+
+    let path = "/satellite-maps/base/base-1/3%2C4.jpg";
+    let (status, headers, body) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(headers["x-satellite-source"], "upstream");
+    assert!(
+        body.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "the upstream's JPEG as it is"
+    );
+    tiles.landed().await;
+    let (status, headers, again) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "store");
+    assert_eq!(again, body);
+    // the comma needs no encoding either
+    let (status, _, plain) = call(&app, "GET", "/satellite-maps/base/base-1/3,4.jpg", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(plain, body);
+    assert_eq!(mock.hits("satellite:base/base-1/3,4.jpg"), 1);
+    assert!(store.path("base/base-1/3_4.jpg").unwrap().exists());
+
+    // a set the manifest does not name never reaches the upstream
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/base-0/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:base/base-0/3,4.jpg"), 0);
+
+    // a chunk the upstream lacks is remembered as missing
+    let missing = "/satellite-maps/base/base-1/7%2C7.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", missing, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    }
+    assert_eq!(mock.hits("satellite:base/base-1/7,7.jpg"), 1);
+
+    // bytes that are no JPEG answer 502 and are not kept
+    let broken = "/satellite-maps/base/base-1/6%2C6.jpg";
+    for _ in 0..2 {
+        let (status, headers, _) = call(&app, "GET", broken, None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    }
+    assert_eq!(mock.hits("satellite:base/base-1/6,6.jpg"), 2);
+    assert!(!store.path("base/base-1/6_6.jpg").unwrap().exists());
+
+    for outside in [
+        "/satellite-maps/base/base-1/8%2C0.jpg",
+        "/satellite-maps/base/base-1/0%2C8.jpg",
+        "/satellite-maps/base/base-1/3%2C4.png",
+        "/satellite-maps/base/base-1/x.jpg",
+        "/satellite-maps/base/..%2Fx/3%2C4.jpg",
+        "/satellite-maps/base/base-1",
+    ] {
+        assert_eq!(
+            call(&app, "GET", outside, None).await.0,
+            StatusCode::NOT_FOUND,
+            "{outside}"
+        );
+    }
+    assert_eq!(mock.hits("satellite:base/base-1/8,0.jpg"), 0);
+}
+
+#[tokio::test]
+async fn satellite_map_without_a_base_set_in_its_manifest_serves_no_base_chunk() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let node = node_without_db(Settings::for_tests(sources_at(addr))).await;
+    let app = router(node.state.clone());
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert!(manifest.get("base").is_none(), "{manifest}");
+    let (status, headers, _) =
+        call(&app, "GET", "/satellite-maps/base/base-1/3%2C4.jpg", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(mock.hits("satellite:base/base-1/3,4.jpg"), 0);
+
+    // a node whose tiles are off serves none either, and says it is off
+    let mut settings = Settings::for_tests(sources_at(addr));
+    settings.ab_cdn_enabled = false;
+    let node = node_without_db(settings).await;
+    let (status, headers, _) = call(
+        &router(node.state.clone()),
+        "GET",
+        "/satellite-maps/base/base-1/3%2C4.jpg",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
 }
 
 #[tokio::test]
