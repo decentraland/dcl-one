@@ -1307,6 +1307,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publication_hint_bypasses_cold_backoff() {
+        let sender = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: serve_list(200, "blocked.example".into()).await,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        );
+        let hint = sender.hint.get_or_init(|| Arc::new(Notify::new()));
+        *sender.failed_fetch.lock().await = Some(Instant::now());
+        assert!(sender.ensure_domains().await.is_err());
+        hint.notify_one();
+        assert!(sender.check_domain("x@blocked.example").await.unwrap());
+        assert!(sender.failed_fetch.lock().await.is_none());
+    }
+
+    #[tokio::test]
     async fn follower_reclaims_an_expired_slot() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;

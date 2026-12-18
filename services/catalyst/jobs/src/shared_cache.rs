@@ -556,6 +556,17 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
+    async fn expired_refresh_deadlines_reach_the_backoff_handler() {
+        let result = measured_refresh(
+            "test-refresh-deadline",
+            Duration::from_millis(10),
+            std::future::pending(),
+        )
+        .await;
+        assert!(result.unwrap_err().is::<tokio::time::error::Elapsed>());
+    }
+
+    #[tokio::test]
     async fn matching_scalar_markers_skip_only_the_authoritative_reload() {
         let current = std::sync::atomic::AtomicI64::new(7);
         let calls = AtomicUsize::new(0);
