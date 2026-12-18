@@ -21,7 +21,7 @@ use crate::{
         build_segment_event_batch_item, SegmentEvent, SegmentEventCommonExplorerFields,
         SegmentEventExplorerError,
     },
-    segment_system::{batch_body, SegmentConfig, SEGMENT_BATCH_URL},
+    segment_system::{batch_body, SegmentConfig, SEGMENT_HOST},
     settings_snapshot::snapshot,
 };
 
@@ -100,7 +100,7 @@ pub fn crash_batch(message: &str, source: &str) -> Option<(String, String)> {
     }
     let item = item.to_string();
     Some((
-        SEGMENT_BATCH_URL.to_owned(),
+        format!("{SEGMENT_HOST}/v1/batch"),
         batch_body(&snapshot.write_key, &[item]),
     ))
 }
@@ -128,7 +128,7 @@ mod tests {
         assert!(crash_batch("panicked at x", "panic").is_none());
         set(true, None, Default::default());
         let (url, body) = crash_batch("panicked at x", "panic").unwrap();
-        assert_eq!(url, SEGMENT_BATCH_URL);
+        assert_eq!(url, "https://api.e.decentraland.org/v1/batch");
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["writeKey"], "k");
         let item = &body["batch"][0];
