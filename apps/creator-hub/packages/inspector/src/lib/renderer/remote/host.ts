@@ -212,6 +212,7 @@ export class RendererHost {
 const EVENT_NAMES = {
   ready: true,
   pick: true,
+  areaSelect: true,
   gizmoCommit: true,
   gizmoCommitEnd: true,
   cameraChange: true,

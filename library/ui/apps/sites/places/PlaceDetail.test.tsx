@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { PlaceDetail } from './PlaceDetail'
+import modalStyles from './JumpInModal.module.css'
 
 type Props = Parameters<typeof PlaceDetail>[0]
 
@@ -26,6 +27,29 @@ describe('PlaceDetail', () => {
 
   afterEach(() => {
     vi.resetAllMocks()
+  })
+
+  it('keeps a live place in a dismissible dialog when opened over another page', () => {
+    const onClose = vi.fn()
+    mount({ overlayShareUrl: 'https://example.test/places/p1', onClose })
+    const dialog = screen.getByRole('dialog', { name: place.title })
+    expect(dialog).toHaveClass(modalStyles.overList)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('shares the canonical place URL when the address bar still shows the list', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      const overlayShareUrl = 'https://example.test/places/p1'
+      mount({ overlayShareUrl })
+      const dialog = within(screen.getByRole('dialog'))
+      fireEvent.click(dialog.getByRole('button', { name: 'Share Meta GamiMall' }))
+      fireEvent.click(dialog.getByRole('menuitem', { name: 'Share on X' }))
+      expect(new URL(String(open.mock.calls[0]?.[0])).searchParams.get('url')).toBe(overlayShareUrl)
+    } finally {
+      open.mockRestore()
+    }
   })
 
   describe('when the cover address has a quote', () => {

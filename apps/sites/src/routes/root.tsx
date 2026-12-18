@@ -51,12 +51,13 @@ import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page
 import { sitesSegmentPublicConfig } from "@/core/lib/telemetry/public-config.server";
 import { installSigningIntentReporter } from "@/data/lib/auth/signing-intent-report";
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
-import { browserCatalystBase } from "@/data/lib/catalyst/bases";
+import { browserCatalystBase, playUrl } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
 import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
 import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
+import { documentScrollbarClass } from "./lib/document-scrollbar";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
 import { HolidayDecorationsServerContext, holidayDecorationsOffIn } from "./shop/frames/holidayDecorations";
@@ -115,6 +116,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     /** The address the node serves lambdas at, which a collection it publishes names as its token metadata base. */
     nodeLambdasUrl: about?.lambdasUrl,
     catalystBase,
+    playBase: playUrl(),
     publicPageBase: catalystBase || requestUrl.origin,
     shopApiMode,
     wallet,
@@ -258,7 +260,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     // The docs theme boot script sets data-docs-theme* on <html> before hydration.
-    <html lang={localized ? locale : "en"} suppressHydrationWarning>
+    <html
+      lang={localized ? locale : "en"}
+      className={documentScrollbarClass(path)}
+      suppressHydrationWarning
+    >
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />

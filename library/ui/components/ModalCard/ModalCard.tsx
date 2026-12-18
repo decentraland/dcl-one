@@ -24,10 +24,8 @@ export interface ModalCardProps {
    * the Explorer modal's size: 600px wide (up to 800 when given a `width`), 48px above and below the content and 64px
    * at the sides; below 640px it is 358px wide with 48px all round.
    * The caller lays out the content and has no close button: the modal's buttons dismiss it.
-   * `confirmation` is the confirmation dialog's card: 600px wide with a 396px column and two fainter glows of its
-   * own. It is a positioned box, so its caller can lay a picture's light behind the content.
    */
-  look?: 'hud' | 'explorer' | 'confirmation'
+  look?: 'hud' | 'explorer'
   ariaLabel?: string
   role?: string
   /** `false` sets `aria-modal="false"`. */
