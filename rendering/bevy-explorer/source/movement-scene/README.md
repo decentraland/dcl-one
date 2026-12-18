@@ -49,11 +49,11 @@ non-idle, a playing emote included (`src/start-blend.ts`), the movement sounds e
 and closing timed with the clips that open and close it (`src/sounds.ts`), the glider's loops, their
 volumes and where they play (`src/glider-sound.ts`), the files the scene preloads, which must hold
 every audio file under `assets/` (`src/index.ts`), the locomotion effects' events, intervals and
-emitter pool (`src/locomotion-vfx.ts`), and the textures the scene bakes itself
-(`tools/textures.ts`, the dust's from `tools/dust-lump.fbx` through `tools/fbx.ts`). A test also
-checks that the files in `assets/textures` are the tool's and no others. CI fetches the textures
-and the mesh from Git LFS for these checks, so there they fail on a Git LFS pointer; elsewhere they
-skip one. They fail on any other file. `node tools/write-textures.ts` writes the textures again.
+emitter pool, and what they and the sounds do while the avatar is hidden (`src/locomotion-vfx.ts`),
+and the textures the scene bakes itself (`tools/textures.ts`, the dust's from `tools/dust-lump.fbx`
+through `tools/fbx.ts`). A test also checks that the files in `assets/textures` are the tool's and
+no others. CI fetches the textures and the mesh from Git LFS for these checks, so there they fail on
+a Git LFS pointer; elsewhere they skip one. They fail on any other file. `node tools/write-textures.ts` writes the textures again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
@@ -167,10 +167,15 @@ saw it. An emitter waits stopped, which costs the engine nothing; an event plays
 Once the particles are gone it stops, and it stays stopped for two ticks so the engine sees the
 stop before the next play. An event that finds every emitter of its pool busy is dropped.
 
-Every emitter hangs under the player's entity or under an entity attached to the avatar. Where an
-avatar modifier area hides the avatar, the effects still show until the engine hides the player's
-children and avatar attachments with the avatar
-([#3484](https://github.com/decentraland/dcl-one/pull/3484)).
+Every emitter hangs under the player's entity or under an entity attached to the avatar, which the
+engine does not hide with the avatar. While the engine reports the avatar hidden from the player
+(`AvatarMovementInfo.hidden`: an avatar modifier area hides it, or the player is out of the world),
+the scene stops every emitter that plays and plays no burst; the engine clears a stopped emitter's
+particles, so the lumps in the air go with the avatar. The tick's sounds go out empty, the glider's
+opening and closing among them, so the clients that play the animation hear none of them either,
+and the glider's loops stop; a glider still out when the avatar shows again fades its loops in. The
+sounds and the steps keep following the avatar meanwhile, so it shows again with nothing held over:
+a step or a landing that came while it was hidden does not play late.
 
 Other players get no effects: the scene does not see when they jump, land, step or glide.
 

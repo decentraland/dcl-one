@@ -2077,6 +2077,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
     (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
     small to sound puffs nothing.
+  - While the engine hides the local player's avatar from the player (an avatar modifier area
+    that hides avatars, or out of the world), it says so in `AvatarMovementInfo.hidden`, and the
+    scene stops every effect, the footstep dust included, and plays none until the avatar shows.
+    A stopped emitter's particles are cleared at once, so the lumps in the air go with the avatar.
+    The engine hides the avatar alone, as unity-explorer's avatar modifier area does: what a scene
+    places under the player or attaches to the avatar stays shown, as a scene that hides an avatar
+    to stand something else in its place expects, so the movement scene stops its own effects.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
   sound plays (see "The local player's footsteps"), behind the sounds' gates and interval, as
   unity-explorer plays a step's sound and its particles together behind one interval. Each puff is
@@ -2457,10 +2464,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to
     about 0.71 with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
   - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
-    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
-    one-shots keep playing under an area: the movement scene can't tell that an area hides the
-    avatar. Blocking and banning don't reach the loops either way: they play for the local player
-    only, whom neither hides.
+    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the movement scene
+    silences the local player's while the engine reports the avatar hidden
+    (`AvatarMovementInfo.hidden`): the loops stop and the one-shots, the steps', jumps' and
+    landings' with them, are not sent, so the clients that play the animation hear none of them
+    either. A glider still out when the avatar shows again fades its loops in. Blocking and banning
+    don't reach the loops either way: they play for the local player only, whom neither hides.
 - **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
   a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
   and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound
