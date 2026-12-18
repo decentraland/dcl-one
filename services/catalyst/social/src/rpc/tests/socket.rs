@@ -150,7 +150,7 @@ async fn a_socket_handshake_checks_a_contract_wallet_under_its_client_source() {
     let pool = closed_pool();
     let ctx = test_ctx(
         Db::new(pool.clone()),
-        Arc::new(FakeVoiceRooms::new(pool.clone())),
+        Arc::new(crate::comms::gatekeeper::voice::rooms::NoVoiceRuntime),
     );
     let state = Arc::new(State::with_context(settings, ctx, Some(records.clone())));
     let jobs = Jobs::new();

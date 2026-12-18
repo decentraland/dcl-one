@@ -12,7 +12,21 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     config.resolve_secret_files()?;
     let metrics_bind =
         dcl_metrics::loopback_bind("INDEX_METRICS_BIND", &config.node.index_metrics_bind)?;
-    registry()?.listen(dcl_metrics::PrometheusBuilder::new(), metrics_bind)?;
+    let monitor = Arc::new(std::sync::OnceLock::<metrics::Sampler>::new());
+    let reader = monitor.clone();
+    registry()?.listen_with_scrape_hook(
+        dcl_metrics::PrometheusBuilder::new(),
+        metrics_bind,
+        axum::Router::new().route("/health", axum::routing::any(|| async { "OK" })),
+        move || {
+            let reader = reader.clone();
+            async move {
+                if let Some(sample) = reader.get() {
+                    sample.refresh().await;
+                }
+            }
+        },
+    )?;
     tracing::info!(%metrics_bind, "index /metrics listening");
     let pool = db::connect_pool(
         &config.node.database_url,
@@ -67,12 +81,13 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         land_settings(&config)?,
     ));
     land.spawn_jobs(&jobs);
-    metrics::spawn(
-        &jobs,
-        &market,
-        &land.settings,
-        config.shop.shop_rentals_index_enabled,
-    );
+    monitor.get_or_init(|| {
+        metrics::Sampler::new(
+            &market,
+            &land.settings,
+            config.shop.shop_rentals_index_enabled,
+        )
+    });
     jobs.verify_lease_names().await?;
     let shutdown = crate::serve::shutdown_signal();
     tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), "index worker started");

@@ -152,12 +152,9 @@ base context with write permission, and checks out only the action. It resolves 
 (`resolve-comment-pr.sh`: the run's own, else the open pull request whose head is the run's
 commit) and whether the run's *Changes* job selected an explorer job (`explorer-run-selected.sh`:
 *Test Suite*, *Headless Smoke*, *Clippy* or the web build not skipped). A run that selected none,
-such as a backend-only change, leaves the pull request without a comment. When the run is
-requested, both sections go to pending; when its test jobs, or its build jobs, end while the run
-goes on (`explorer-section-ended.sh`, a wait with a limit in a job without write permission),
-that section is written from the jobs. The build section does not wait for the preview
-publication: its row says publishing until the completed run links the preview. The preview is
-served from `cdn.decentraland.org`, which has no sign-in page: there MetaMask and Coinbase sign in
+such as a backend-only change, leaves the pull request without a comment. For selected runs, both sections
+stay pending until CI finishes. The preview is served from `cdn.decentraland.org`, which has no
+sign-in page: there MetaMask and Coinbase sign in
 with the browser wallet on the Explorer's own page, for a day and for that tab only, since every
 package on that origin reads its `localStorage`; the social methods and WalletConnect are refused
 with a message (`library/explorer-core/shell/walletLogin.ts`). When the run
