@@ -129,6 +129,7 @@ CREATE TABLE presence.scene_visitor (
     snapshot_id bigint NOT NULL REFERENCES presence.snapshots(id) ON DELETE CASCADE,
     PRIMARY KEY (pointer, wallet)
 );
+CREATE INDEX scene_visitor_window ON presence.scene_visitor(pointer,taken_at);
 CREATE INDEX scene_visitor_snapshot ON presence.scene_visitor(snapshot_id);
 CREATE INDEX scene_visitor_expiry ON presence.scene_visitor(taken_at);
 
@@ -186,19 +187,32 @@ CREATE FUNCTION explore.local_visits(target text, as_of timestamp) RETURNS integ
                     THEN p.raw->'positions' ELSE '[]'::jsonb END)
         FROM explore.place p WHERE p.id = target AND p.world IS FALSE AND p.disabled IS FALSE
     ), owned AS MATERIALIZED (
-        SELECT pointer FROM pointers x WHERE target = (
-            SELECT p.id FROM explore.place p
-            WHERE p.world IS FALSE AND p.disabled IS FALSE
-              AND (p.base_position = x.pointer OR p.raw->'positions' @> jsonb_build_array(x.pointer))
-            ORDER BY (p.base_position = x.pointer) DESC, p.deployed_at DESC NULLS LAST, p.id LIMIT 1
+        SELECT pointer FROM pointers x WHERE target = COALESCE(
+            (SELECT p.id FROM explore.place p
+             WHERE p.world IS FALSE AND p.disabled IS FALSE AND p.base_position = x.pointer
+             ORDER BY p.deployed_at DESC NULLS LAST, p.id LIMIT 1),
+            (SELECT p.id FROM explore.place p
+             WHERE p.world IS FALSE AND p.disabled IS FALSE
+               AND p.raw->'positions' @> jsonb_build_array(x.pointer)
+             ORDER BY p.deployed_at DESC NULLS LAST, p.id LIMIT 1)
         )
     )
-    SELECT count(DISTINCT v.wallet COLLATE "C")::integer FROM owned x JOIN presence.scene_visitor v USING (pointer)
-    WHERE v.taken_at > as_of - interval '30 days'
-      AND (v.taken_at <= as_of OR EXISTS (
-          -- Clock skew can put the latest sample in the future.
-          SELECT 1 FROM presence.scene_occupancy o WHERE o.pointer = v.pointer
-            AND o.taken_at > as_of - interval '30 days' AND o.taken_at <= as_of
-            AND o.addresses ? v.wallet
-      ))
+    -- A single pointer has one row per wallet already. With a skewed
+    -- timestamp, fall back to the exact archive check below.
+    SELECT CASE WHEN (SELECT count(*) FROM owned) = 1 AND NOT EXISTS (
+        SELECT 1 FROM presence.scene_visitor WHERE pointer = (SELECT min(pointer) FROM owned)
+            AND taken_at > as_of
+    ) THEN (
+        SELECT count(*)::integer FROM presence.scene_visitor
+        WHERE pointer = (SELECT min(pointer) FROM owned) AND taken_at > as_of - interval '30 days'
+    ) ELSE (
+        SELECT count(DISTINCT v.wallet COLLATE "C")::integer FROM owned x JOIN presence.scene_visitor v USING (pointer)
+        WHERE v.taken_at > as_of - interval '30 days'
+          AND (v.taken_at <= as_of OR EXISTS (
+              -- Clock skew can put the latest sample in the future.
+              SELECT 1 FROM presence.scene_occupancy o WHERE o.pointer = v.pointer
+                AND o.taken_at > as_of - interval '30 days' AND o.taken_at <= as_of
+                AND o.addresses ? v.wallet
+          ))
+    ) END
 $$;

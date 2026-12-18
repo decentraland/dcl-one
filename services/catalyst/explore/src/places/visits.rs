@@ -218,6 +218,45 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn late_samples_and_clock_skew_preserve_a_valid_visit() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "place_visits_skew",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        place(pool, "plaza", "0,0", &["0,0"], false).await;
+        let now = Utc::now().naive_utc();
+        pass(
+            pool,
+            now - chrono::Duration::hours(1),
+            &[("0,0", &["a", "b"])],
+        )
+        .await;
+        pass(pool, now - chrono::Duration::days(10), &[("0,0", &["a"])]).await;
+        assert_eq!(
+            visits(pool, now + chrono::Duration::days(29)).await,
+            vec![("plaza".to_string(), 2)]
+        );
+        pass(
+            pool,
+            now + chrono::Duration::hours(1),
+            &[("0,0", &["a", "c"])],
+        )
+        .await;
+        assert_eq!(visits(pool, now).await, vec![("plaza".to_string(), 2)]);
+        assert_eq!(
+            visits(pool, now + chrono::Duration::hours(2)).await,
+            vec![("plaza".to_string(), 3)]
+        );
+        db.drop().await;
+    }
+
     /// The served `user_visits` and its order read the mirrored figure when
     /// the row has one, this node's count otherwise, else 0: a mirrored place
     /// this node saw a few times keeps the network's figure.
