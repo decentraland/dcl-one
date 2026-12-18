@@ -4,6 +4,8 @@ import type { SendBinaryRequest, SendBinaryResponse } from '~system/Communicatio
 
 import type { ClosingSignal } from './server-closing'
 import { createServerClosing } from './server-closing'
+import { createPublisher, createRecovery } from './recovery'
+import { createSnapshotIndex } from './snapshot'
 import { syncFilter } from './filter'
 import { engineToCrdt } from './state'
 import { BinaryMessageBus, CommsMessage } from './binary-message-bus'
@@ -63,8 +65,12 @@ export function addSyncTransport(
   // List of MessageBuss messsages to be sent on every frame to comms
   const pendingMessageBusMessagesToSend: { data: Uint8Array[]; address: string[] }[] = []
 
+  const publisher = createPublisher()
   const binaryMessageBus = BinaryMessageBus((data, address) => {
-    pendingMessageBusMessagesToSend.push({ data: [data], address: address ?? [] })
+    pendingMessageBusMessagesToSend.push({
+      data: [isServerAtom.getOrNull() ? publisher.tag(data) : data],
+      address: address ?? []
+    })
   })
 
   function getMessagesToSend(): typeof pendingMessageBusMessagesToSend {
@@ -147,79 +153,81 @@ export function addSyncTransport(
   engine.addTransport(transport)
   // End add sync transport
 
-  // Receive & Process CRDT_STATE
-  binaryMessageBus.on(CommsMessage.REQ_CRDT_STATE, async (data, sender) => {
-    // Requests arriving before role resolution are recovered by the requester's retry.
-    if (!isServerAtom.getOrNull()) return
+  function markReady() {
+    requestingState = false
+    stateIsSyncronized = true
+    isRoomReadyAtom.swap(true)
+  }
 
-    DEBUG_NETWORK_MESSAGES() && console.log('[REQ_CRDT_STATE]', sender, Date.now())
-    closing.reply(sender)
-    const chunks = engineToCrdt(engine)
-    if (chunks.length === 0) {
-      DEBUG_NETWORK_MESSAGES() && console.log('[Emiting empty state:]', sender, Date.now())
-      binaryMessageBus.emit(CommsMessage.RES_CRDT_STATE, new Uint8Array(), [sender])
-    } else {
+  const index = createSnapshotIndex(engine)
+  function applyDelta(data: Uint8Array, correction: boolean) {
+    index.record(data)
+    transport.onmessage!(serverValidator.processClientMessages(data, AUTH_SERVER_PEER_ID, correction))
+  }
+  const recovery = createRecovery(
+    () => {
+      stateIsSyncronized = requestingState = false
+      isRoomReadyAtom.swap(false)
+      requestState()
+    },
+    (chunks, replace) => {
+      requestingState = false
+      index.replace(chunks)
       for (const chunk of chunks) {
-        DEBUG_NETWORK_MESSAGES() && console.log('[Emiting:]', sender, Date.now())
+        if (chunk.length)
+          transport.onmessage!(serverValidator.processClientMessages(chunk, AUTH_SERVER_PEER_ID, replace))
+      }
+    },
+    applyDelta,
+    markReady,
+    () => {
+      elapsedTimeSinceRequest = 0
+    }
+  )
+
+  binaryMessageBus.on(CommsMessage.REQ_CRDT_STATE, (data, sender) => {
+    if (!isServerAtom.getOrNull()) return
+    closing.reply(sender)
+    const chunks = engineToCrdt(engine, data.length === 4)
+    if (data.length === 4) {
+      for (const part of publisher.snapshot(data, chunks))
+        binaryMessageBus.emit(CommsMessage.STATE_PART, part, [sender])
+    } else {
+      for (const chunk of chunks.length ? chunks : [new Uint8Array()]) {
         binaryMessageBus.emit(CommsMessage.RES_CRDT_STATE, chunk, [sender])
       }
     }
   })
-  binaryMessageBus.on(CommsMessage.RES_CRDT_STATE, async (data, sender) => {
-    if (isServerAtom.getOrNull() || sender !== AUTH_SERVER_PEER_ID) return
 
-    requestingState = false
-    elapsedTimeSinceRequest = 0
-    DEBUG_NETWORK_MESSAGES() && console.log('[Processing CRDT State]', data.byteLength / 1024, 'KB')
-    if (data.byteLength > 0) {
-      transport.onmessage!(serverValidator.processClientMessages(data, sender))
-    }
-    stateIsSyncronized = true
-
-    // IMPORTANT: Only mark room as ready AFTER state is synchronized
-    // This ensures comms is truly connected and working
-    const realmInfo = RealmInfo.getOrNull(engine.RootEntity)
-    if (realmInfo) {
-      DEBUG_NETWORK_MESSAGES() && console.log('[isRoomReady] Marking room as ready after state sync')
-      isRoomReadyAtom.swap(true)
-    }
+  function fromServer(sender: string) {
+    return (
+      sender === AUTH_SERVER_PEER_ID &&
+      !isServerAtom.getOrNull() &&
+      RealmInfo.getOrNull(engine.RootEntity)?.isConnectedSceneRoom
+    )
+  }
+  binaryMessageBus.on(CommsMessage.SERVER_HEARTBEAT, (data, sender) => {
+    if (fromServer(sender)) recovery.heartbeat(data)
   })
-
-  // received message from the network
+  binaryMessageBus.on(CommsMessage.STATE_PART, (data, sender) => {
+    if (fromServer(sender)) recovery.receivePart(data)
+  })
+  binaryMessageBus.on(CommsMessage.RES_CRDT_STATE, (data, sender) => {
+    if (!fromServer(sender) || !recovery.legacy()) return
+    if (data.length) applyDelta(data, false)
+    markReady()
+  })
+  function receiveDelta(value: Uint8Array, correction: boolean) {
+    const realm = RealmInfo.getOrNull(engine.RootEntity)
+    if (!realm) applyDelta(value, correction)
+    else if (realm.isConnectedSceneRoom) recovery.receive(value, correction)
+  }
   binaryMessageBus.on(CommsMessage.CRDT, (value, sender) => {
-    const isServer = isServerAtom.getOrNull()
-    DEBUG_NETWORK_MESSAGES() &&
-      console.log(
-        transport.type,
-        ...Array.from(serializeCrdtMessages('[NetworkMessage received]:', value, engine)),
-        isServer
-      )
-    if (isServer) {
-      transport.onmessage!(serverValidator.processServerMessages(value, sender))
-    } else if (sender === AUTH_SERVER_PEER_ID) {
-      // Process network messages from server and convert to regular messages
-      transport.onmessage!(serverValidator.processClientMessages(value, sender))
-    }
+    if (isServerAtom.getOrNull()) transport.onmessage!(serverValidator.processServerMessages(value, sender))
+    else if (sender === AUTH_SERVER_PEER_ID) receiveDelta(value, false)
   })
-
-  // received authoritative message from server - force apply to fix invalid local state
   binaryMessageBus.on(CommsMessage.CRDT_AUTHORITATIVE, (value, sender) => {
-    // Only accept authoritative messages from authoritative server
-    if (sender !== AUTH_SERVER_PEER_ID) return
-
-    // DEBUG_NETWORK_MESSAGES() &&
-    console.log('[AUTHORITATIVE] Received authoritative message from server:', value.byteLength, 'bytes')
-
-    // Process authoritative messages by forcing them through normal CRDT processing
-    // but with a timestamp that's guaranteed to be accepted
-    const authoritativeBuffer = serverValidator.processClientMessages(value, sender, true)
-    if (authoritativeBuffer.byteLength > 0) {
-      // Apply authoritative message through normal transport, but the server's messages
-      // should be processed as authoritative with special timestamp handling
-      transport.onmessage!(authoritativeBuffer)
-
-      DEBUG_NETWORK_MESSAGES() && console.log('[AUTHORITATIVE] Applied server authoritative message to local state')
-    }
+    if (sender === AUTH_SERVER_PEER_ID && !isServerAtom.getOrNull()) receiveDelta(value, true)
   })
 
   players.onEnterScene((player) => {
@@ -241,6 +249,9 @@ export function addSyncTransport(
         value.realmName !== previousRealm?.realmName)
     ) {
       closing.reset()
+      recovery.reset()
+      stateIsSyncronized = requestingState = false
+      isRoomReadyAtom.swap(false)
     }
     previousRealm = value ?? null
 
@@ -282,16 +293,25 @@ export function addSyncTransport(
    */
   function requestState() {
     if (isServerAtom.getOrNull()) return
-    if (RealmInfo.getOrNull(engine.RootEntity)?.isConnectedSceneRoom && !requestingState) {
+    if (RealmInfo.getOrNull(engine.RootEntity)?.isConnectedSceneRoom && !requestingState && !stateIsSyncronized) {
       requestingState = true
       elapsedTimeSinceRequest = 0
       DEBUG_NETWORK_MESSAGES() && console.log('Requesting state...')
-      binaryMessageBus.emit(CommsMessage.REQ_CRDT_STATE, new Uint8Array())
+      binaryMessageBus.emit(CommsMessage.REQ_CRDT_STATE, recovery.request())
     }
   }
 
   // System to retry state request if no response is received within the retry interval
+  let heartbeat = 0
   engine.addSystem((dt: number) => {
+    if (isServerAtom.getOrNull()) {
+      if ((heartbeat += dt) >= 2) {
+        heartbeat = 0
+        binaryMessageBus.emit(CommsMessage.SERVER_HEARTBEAT, publisher.heartbeat())
+      }
+      return
+    }
+    recovery.tick(dt)
     if (requestingState && !stateIsSyncronized) {
       elapsedTimeSinceRequest += dt
       if (elapsedTimeSinceRequest >= STATE_REQUEST_RETRY_INTERVAL) {
@@ -313,6 +333,8 @@ export function addSyncTransport(
 
   return {
     ...entityDefinitions,
+    onServerReady: recovery.onServerReady,
+    onServerDisconnected: recovery.onServerDisconnected,
     onServerClosing: closing.onServerClosing,
     myProfile,
     isStateSyncronized,

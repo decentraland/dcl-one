@@ -66,7 +66,7 @@ export function getDesyncedComponents(engine: IEngine): ComponentDefinition<unkn
   ) as ComponentDefinition<unknown>[]
 }
 
-export function engineToCrdt(engine: IEngine): Uint8Array[] {
+export function engineToCrdt(engine: IEngine, complete = false): Uint8Array[] {
   const crdtBuffer = new ReadWriteByteBuffer()
   const networkBuffer = new ReadWriteByteBuffer()
   const NetworkEntity = engine.getComponent(_NetworkEntity.componentId) as INetowrkEntity
@@ -90,7 +90,7 @@ export function engineToCrdt(engine: IEngine): Uint8Array[] {
 
       // Check if adding this message would exceed the size limit
       const currentBufferSize = networkBuffer.currentWriteOffset()
-      const messageSize = message.data.byteLength
+      const messageSize = message.data.byteLength + (complete ? 28 + 21 : 0)
 
       if ((currentBufferSize + messageSize) / 1024 > LIVEKIT_MAX_SIZE) {
         // If the current buffer has content, save it as a chunk
@@ -100,7 +100,7 @@ export function engineToCrdt(engine: IEngine): Uint8Array[] {
         }
 
         // If the message itself is larger than the limit, we need to handle it specially
-        if (messageSize / 1024 > LIVEKIT_MAX_SIZE) {
+        if (!complete && messageSize / 1024 > LIVEKIT_MAX_SIZE) {
           console.error(
             `Message too large (${messageSize} bytes), skipping component ${message.componentId} for entity ${message.entityId}`
           )

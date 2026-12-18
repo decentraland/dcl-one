@@ -157,3 +157,31 @@ Clients accept message type 10 only from `authoritative-server`. The 13-byte pay
 (1 for shutdown, 2 for redeploy), the server deadline as a little-endian Float64 and the remaining
 milliseconds as a little-endian Uint32. The remaining time must be between 1 and 60,000 milliseconds.
 Clients also accept nine-byte packets without the remaining time, which require synchronized clocks.
+
+## Rejoining an authoritative server
+
+```ts
+import { onServerDisconnected, onServerReady } from '@dcl/sdk/network'
+
+onServerDisconnected(() => {
+  pauseInputs()
+  showReconnecting()
+})
+onServerReady(() => {
+  hideReconnecting()
+  resumeInputs()
+})
+```
+
+These scene functions control input and UI. Ready fires after the first complete snapshot
+and again after recovery. The server announces its execution ID and broadcast sequence
+every two seconds. Eight seconds of silence, a sequence gap or a new execution triggers
+a fresh request, even while the player stays connected to the room. A stalled scene
+can also cause a timeout. Elapsed time uses scene updates.
+
+Both ends need the updated SDK for these callbacks. Legacy peers retain their original
+state exchange. A four-byte request ID opts into numbered replies. The receiver retains
+up to 512 parts and 4096 intervening changes within an 8 MiB budget. Incomplete transfers
+retry after two seconds without a new part. A scene exceeding these limits cannot become ready.
+Recovery replaces previously received network state and preserves client-only entities.
+It does not migrate players across deployments or persist game progress.
