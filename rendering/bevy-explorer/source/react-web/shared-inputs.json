@@ -7211,6 +7211,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopContractLink.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopContractLink.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopContractLink.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopCreditMark.tsx",
           "kind": "regular"
         },
@@ -20014,6 +20026,14 @@
       "sha256": "5030da8863ee04329c4f90bd275361e296e4d6437fcf946c9cef7e012af23ea1"
     },
     {
+      "path": "library/ui/apps/shop/ShopContractLink.module.css",
+      "sha256": "8ff93680be8d046f907a52eb73da2d009eeb64d1918a2a87c303c2fa7032cb56"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopContractLink.tsx",
+      "sha256": "57567c9f7994c65221aebe23687e2f43186ca94ffb5fdef536470118583486d7"
+    },
+    {
       "path": "library/ui/apps/shop/ShopCreditMark.tsx",
       "sha256": "ef189f2c7aa1ff0cc46f993c6c03badc78c8b8f3e0cdbedda055d5e155c001bf"
     },
@@ -20547,7 +20567,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "3bb5379b4b5eb30b64d7292a8a91aac69e524dc2ea5566b6b30fb3efba46c998"
+      "sha256": "e0f793d4e8b74eac823a866ac90d5188f7998cf3175cd526e02b206dd02d1b67"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -69960,6 +69980,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopContractLink.tsx",
+      "to": "library/ui/apps/shop/ShopContractLink.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopContractLink.tsx",
+      "to": "library/ui/apps/shop/ShopContractLink.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopContractLink.tsx",
+      "to": "library/ui/apps/shop/ShopContractLink.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopContractLink.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopContractLink.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopContractLink.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopCreditMark.tsx",
       "to": "library/ui/components/CurrencyTip/CurrencyTip.tsx",
       "kind": "native:runtime"
@@ -74412,6 +74462,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopCollection.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopContractLink.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopContractLink.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopContractLink.tsx",
       "kind": "test:runtime"
     },
     {
@@ -99842,6 +99907,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopCollection.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopContractLink.tsx",
       "kind": "type"
     },
     {
