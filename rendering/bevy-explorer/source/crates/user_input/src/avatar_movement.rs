@@ -1381,6 +1381,7 @@ fn broadcast_movement_info(
         physics_force: None,
         collider_velocity: None,
         controlled: false,
+        hidden: false,
     }
 }
 
