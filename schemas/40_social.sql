@@ -202,9 +202,9 @@ CREATE TABLE social.voice_socket (
     token uuid PRIMARY KEY,
     address text NOT NULL,
     valid_until timestamp without time zone NOT NULL
-);
+) WITH (fillfactor=45);
 CREATE INDEX voice_socket_address ON social.voice_socket (address);
-CREATE INDEX voice_socket_expiry ON social.voice_socket (valid_until);
+
 
 -- Presence in the call room (the old comms voice_chat_users); follows the
 -- transport's lifecycle and the call row's.

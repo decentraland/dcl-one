@@ -5905,7 +5905,9 @@ atomically. Only pending creation commits a call without participants. It
 normalizes and sorts both wallets, acquires their transaction advisory locks,
 and probes pending rows in a fresh statement under explicit `READ COMMITTED`,
 including when the role default is stronger. Those locks enforce one pending
-per wallet across both roles. Pending expiry, rejection and disconnect delete
+per wallet across both roles. A disconnect must release its own live
+[authenticated socket](#authenticated-social-socket-membership) and see
+no other active membership. Pending expiry, rejection and verified disconnect delete
 whole pending calls; media cleanup deletes whole media calls and cascades their
 participants. No path removes the last participant while retaining its call.
 
@@ -13092,10 +13094,20 @@ every replica keeps the relay's state.
 Voice-enabled Social replicas insert a random token, lowercase address and
 two-minute UTC deadline into `social.voice_socket` for each admitted
 connection. Every 30 seconds one batched update by token renews the active
-set. The address index checks for peers during disconnect. The deadline
-index lets the existing unanswered-call sweep collect up to 1,024 stale
+set. The address index checks for peers during disconnect. At 20,000 sockets a
+replica updates about 667 rows per second on average. The mutable deadline
+is unindexed and heap fillfactor is 45 to leave room for a full
+generation of heap-only updates on the same pages. A PostgreSQL 18 probe
+with 10,000 sockets generated a median of 797,468 WAL bytes per renewal
+over five warm updates. This projects to 2.30 GB each day at steady load
+before commits, checkpoints and connection churn. The extra heap space
+also increases the number of pages scanned for cleanup.
+The existing unanswered-call sweep scans the table for up to 1,024 stale
 registrations per pass. A cancelled upgrade can leave a temporary row.
-An expired row cannot authorize call cancellation. The private-voice
+Expired rows neither count as peers nor authorize cancellation. The
+database transaction clock bounds the disconnect cutoff. During an outage
+replicas retry after three seconds and close only sockets whose confirmation
+is at least 110 seconds old. The private-voice
 transaction lock serializes starts, admission and final removal per wallet.
 
 Migrate first and drain old socket owners during cutover. Older builds can

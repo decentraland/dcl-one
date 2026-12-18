@@ -11,9 +11,9 @@ fresh snapshot to account for a concurrent acceptance.
 
 A stale token may delay immediate cancellation. Its expiry alone never
 authorizes ending a call. The existing unanswered-call deadline bounds
-the fallback. A partitioned server closes sockets after repeated missed
-renewals. Coordinate the transition from older builds that do not register
-tokens. Keep the database and instance clocks synchronized.
+the fallback. A partitioned server closes sockets after 110 seconds
+without confirmation for that socket. Coordinate the transition from older builds that do not register
+tokens. The release transaction uses the database clock.
 
 Subscribers are counted per process on wallet and receiver transitions.
 The exporter takes a weak reference and samples both counters at scrape

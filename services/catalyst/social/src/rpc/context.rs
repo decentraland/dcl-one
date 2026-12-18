@@ -56,7 +56,7 @@ pub struct ContextInner {
     presence: DashMap<String, u32>,
     wallets: AtomicUsize,
     pub(super) voice_started: tokio::sync::Notify,
-    pub(super) voice_sockets: DashMap<uuid::Uuid, std::sync::Weak<SocketClose>>,
+    pub(super) voice_sockets: DashMap<uuid::Uuid, super::socket_presence::LocalSocket>,
     topology: std::sync::OnceLock<Arc<crate::comms::topology::Topology>>,
     /// The communities state, attached in `serve`: a community voice start
     /// reads its places and thumbnail through it.
@@ -760,17 +760,10 @@ impl Context {
     /// have their own lifecycle and survive the Social socket disconnect.
     #[cfg(test)]
     pub async fn end_private_voice_chat_on_disconnect(&self, address: &str) {
-        let pending =
-            crate::comms::gatekeeper::voice::db::PendingPrivateCall::Address(address.to_string());
-        let chat = match self.0.voice.finish_pending_private_call(pending).await {
-            Ok(Some(c)) => c,
-            Ok(None) => return,
-            Err(e) => {
-                tracing::warn!(error = %e, %address, "disconnect voice-cleanup failed");
-                return;
-            }
-        };
-        self.notify_disconnected(&chat, address).await;
+        let close = Arc::new(SocketClose::default());
+        let membership = self.enter_voice_presence(address, &close).await.unwrap();
+        assert!(membership.is_some());
+        self.leave_voice_presence(membership).await;
     }
 
     pub(super) async fn notify_disconnected(
@@ -838,6 +831,19 @@ impl Context {
             .await;
     }
 
+    pub(super) async fn clean_expired_sockets(&self) {
+        if let Err(error) = sqlx::query(
+            "DELETE FROM social.voice_socket WHERE token IN
+            (SELECT token FROM social.voice_socket WHERE valid_until < timezone('UTC',now())
+             ORDER BY valid_until LIMIT 1024 FOR UPDATE SKIP LOCKED)",
+        )
+        .execute(self.db().pool())
+        .await
+        {
+            tracing::warn!(%error,"expired socket cleanup failed");
+        }
+    }
+
     /// The periodic tick. The DELETE runs only once a call can have expired
     /// (the earliest due instant is noted on local starts and re-read from the
     /// table after each sweep) or every [`PRIVATE_VOICE_SWEEP_FALLBACK_MS`]
@@ -849,20 +855,13 @@ impl Context {
         batch_size: i64,
     ) -> usize {
         let now = chrono::Utc::now().timestamp_millis();
+        if self.0.db.private_voice_sweep_due(now) {
+            self.clean_expired_sockets().await;
+        }
         if !self.0.db.private_voice_sweep_due(now) {
             return 0;
         }
         self.0.db.claim_private_voice_sweep();
-        if let Err(error) = sqlx::query(
-            "DELETE FROM social.voice_socket WHERE token IN
-            (SELECT token FROM social.voice_socket WHERE valid_until < timezone('UTC',now())
-             ORDER BY valid_until LIMIT 1024 FOR UPDATE SKIP LOCKED)",
-        )
-        .execute(self.db().pool())
-        .await
-        {
-            tracing::warn!(%error,"expired socket cleanup failed");
-        }
         let total = self
             .expire_private_voice_chats(expiration_ms, batch_size)
             .await;

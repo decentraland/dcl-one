@@ -97,10 +97,19 @@ async fn handle_connection(state: Arc<State>, paths: Vec<String>, socket: WebSoc
     // Transport attach runs later on the server loop; its callback order
     // must not decide authentication-time eviction.
     let address_key = address.to_string();
-    let membership = state
+    let membership = match state
         .ctx
         .enter_voice_presence(&address_key, &slot.close)
-        .await?;
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error,"Social socket registration failed");
+            dcl_metrics::counter!("ws_close_codes","code"=>"1013").increment(1);
+            let _ = socket.send(close_message((1013, "Please retry"))).await;
+            return Ok(());
+        }
+    };
     state
         .ctx
         .admission()
