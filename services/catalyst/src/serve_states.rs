@@ -747,6 +747,7 @@ pub(super) fn social_states(
                 notifications_cdn_url: config.notifications_cdn_url(),
                 shop_email_assets_url: config.shop_email_assets_url(),
                 sendgrid_api_key: non_empty(&config.social.sendgrid_api_key),
+                sendgrid_account_api_key: non_empty(&config.social.sendgrid_account_api_key),
                 api_url: config.social.sendgrid_api_url.clone(),
                 disposable_list_url: config.social.disposable_email_domains_url.clone(),
                 disposable_min_domains: config.social.disposable_email_domains_min,

@@ -1633,7 +1633,13 @@ fn mirror_follows_decentraland_and_derives_the_trade_rpcs() {
     c.derive_trade_rpc_urls();
     assert!(c.node.sync_enabled && !c.node.serve_unsynced);
     assert!(c.content.sync_source.contains("peer.decentraland.org"));
-    assert!(c.explore.explorer_mirrors_enabled && c.social.communities_mirror_upstream);
+    assert!(c.explore.explorer_mirrors_enabled);
+    assert!(!c.social.communities_mirror_upstream);
+    assert!(!c.explore.places_mirror_upstream);
+    assert!(!c.explore.events_mirror_upstream);
+    assert!(c.explore.events_poster_upstream_url.is_empty());
+    assert!(!c.explore.worlds_mirror_upstream);
+    assert!(!c.worlds_content.worlds_content_mirror_enabled);
     assert!(c.marketplace.marketplace_nft_index_enabled && c.land_authz.land_authz_index_enabled);
     assert!(c.marketplace.marketplace_collections_index_enabled);
     assert!(c.shop.credits_usage_index_enabled);
@@ -2188,6 +2194,7 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
     for posture in ["island", "journey"] {
         for (secret, api) in [
             ("SENDGRID_API_KEY", "SendGrid"),
+            ("SENDGRID_ACCOUNT_API_KEY", "SendGrid"),
             ("MAGIC_SECRET_KEY", "Magic"),
             ("SLACK_BOT_TOKEN", "Slack"),
             ("SHOP_SLACK_BOT_TOKEN", "Slack"),
@@ -2199,12 +2206,11 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             assert!(err.contains(secret) && err.contains(api), "{err}");
             assert!(!err.contains("s3cr3t"), "{err}");
         }
-        let map = env(&[
-            (ENV, posture),
-            ("SENDGRID_API_KEY_FILE", "/run/credentials/sg"),
-        ]);
         let p = Posture::parse(posture).unwrap();
-        assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
+        for file in ["SENDGRID_API_KEY_FILE", "SENDGRID_ACCOUNT_API_KEY_FILE"] {
+            let map = env(&[(ENV, posture), (file, "/run/credentials/sg")]);
+            assert!(refuse_third_party_secrets(p, &lookup(&map)).is_err());
+        }
         // A captcha verifier named on loopback is the journey's own fake.
         assert_eq!(
             refusal(&[
@@ -2219,10 +2225,9 @@ fn island_refuses_the_secrets_that_call_a_third_party() {
             None
         );
     }
-    assert_eq!(
-        refusal(&[db, (ENV, "mirror"), ("SENDGRID_API_KEY", "s3cr3t")]),
-        None
-    );
+    for secret in ["SENDGRID_API_KEY", "SENDGRID_ACCOUNT_API_KEY"] {
+        assert_eq!(refusal(&[db, (ENV, "mirror"), (secret, "s3cr3t")]), None);
+    }
 }
 
 #[test]

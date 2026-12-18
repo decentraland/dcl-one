@@ -298,6 +298,31 @@ async fn the_notification_fixtures_replay_against_the_mounted_router() {
     scratch.teardown().await;
 }
 
+fn inbox_router(pool: &sqlx::PgPool) -> Router {
+    Router::new().nest(
+        "/notifications",
+        router(Arc::new(State::new(
+            pool.clone(),
+            Settings::default(),
+            Outbound::for_tests(),
+            None,
+        ))),
+    )
+}
+
+async fn set_preferences(app: &Router, wallet: &Wallet, details: Value) {
+    let path = "/notifications/subscription";
+    let (status, body) = send(
+        app,
+        "PUT",
+        path,
+        wallet.headers("put", path).await,
+        Some(details),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
 async fn unread(app: &Router, wallet: &Wallet) -> Vec<Value> {
     let path = "/notifications/notifications";
     let (status, body) = send(
@@ -319,15 +344,7 @@ async fn a_paid_signed_bid_reaches_both_inboxes_but_only_the_bidder_can_get_mail
         return;
     };
     let pool = &scratch.pool;
-    let app = Router::new().nest(
-        "/notifications",
-        router(Arc::new(State::new(
-            pool.clone(),
-            Settings::default(),
-            Outbound::for_tests(),
-            None,
-        ))),
-    );
+    let app = inbox_router(pool);
     let seller = Wallet(PrivateKeySigner::random());
     let bidder = Wallet(PrivateKeySigner::random());
     let other = Wallet(PrivateKeySigner::random());
@@ -420,5 +437,134 @@ async fn a_paid_signed_bid_reaches_both_inboxes_but_only_the_bidder_can_get_mail
         "SELECT count(*), count(*) FILTER (WHERE state='pending') FROM social.notification_deliveries")
         .fetch_one(pool).await.unwrap();
     assert_eq!(deliveries, (4, 1));
+    scratch.teardown().await;
+}
+
+#[tokio::test]
+async fn shop_preferences_apply_to_new_notices_independently_of_email() {
+    use catalyst::shared::identity::Address;
+    use catalyst::shared::notifications::{
+        NewNotification, insert_keyed_shop_notification, queue_shop_notifications,
+    };
+
+    let Some(scratch) = db::scratch_database().await else {
+        return;
+    };
+    let pool = &scratch.pool;
+    let app = inbox_router(pool);
+    let me = Wallet(PrivateKeySigner::random());
+    let other = Wallet(PrivateKeySigner::random());
+    sqlx::query("INSERT INTO social.subscriptions(address,email) VALUES($1,'shop@example.org')")
+        .bind(me.address())
+        .execute(pool)
+        .await
+        .unwrap();
+    let preferences = |mute: bool| {
+        json!({
+            "ignore_all_in_app": mute,
+            "ignore_all_email": false,
+            "message_type": {
+                "bid_received": {"in_app": true, "email": false},
+                "item_sold": {"in_app": false, "email": true},
+                "credits_reminder_claim_credits": {"in_app": false, "email": true},
+                "credits_reminder_usage": {"in_app": true, "email": true}
+            }
+        })
+    };
+    set_preferences(&app, &me, preferences(false)).await;
+
+    let notice = |wallet: &Wallet, kind: &str| {
+        NewNotification::now(Address::parse(&wallet.address()).unwrap(), kind, json!({}))
+    };
+    let bid = notice(&me, "bid_received");
+    let sale = notice(&me, "item_sold");
+    let batch = [bid.clone(), sale.clone(), notice(&other, "item_sold")];
+    assert_eq!(
+        queue_shop_notifications(pool, &batch).await.unwrap(),
+        (3, true)
+    );
+    assert_eq!(unread(&app, &other).await[0]["type"], "item_sold");
+    let claim = notice(&me, "credits_reminder_claim_credits");
+    assert_eq!(
+        insert_keyed_shop_notification(pool, "claim-week-1", &claim)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // A global mute takes precedence over an enabled type on both write paths.
+    set_preferences(&app, &me, preferences(true)).await;
+    assert_eq!(
+        queue_shop_notifications(pool, std::slice::from_ref(&bid))
+            .await
+            .unwrap(),
+        (0, false)
+    );
+    let during_mute = unread(&app, &me).await;
+    assert_eq!(during_mute.len(), 1);
+    assert_eq!(during_mute[0]["id"], bid.id.to_string());
+    let muted_bid = notice(&me, "bid_received");
+    assert_eq!(
+        queue_shop_notifications(pool, std::slice::from_ref(&muted_bid))
+            .await
+            .unwrap(),
+        (1, false)
+    );
+    let reminder = notice(&me, "credits_reminder_usage");
+    assert_eq!(
+        insert_keyed_shop_notification(pool, "week-1", &reminder)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // Re-enabling delivery cannot expose or re-email muted history.
+    set_preferences(
+        &app,
+        &me,
+        json!({
+            "ignore_all_in_app": false, "ignore_all_email": false,
+            "message_type": {"item_sold": {"in_app": true, "email": true}}
+        }),
+    )
+    .await;
+    assert_eq!(
+        queue_shop_notifications(pool, &batch).await.unwrap(),
+        (0, false)
+    );
+    let retry = notice(&me, "credits_reminder_usage");
+    assert_eq!(
+        insert_keyed_shop_notification(pool, "week-1", &retry)
+            .await
+            .unwrap(),
+        0
+    );
+    let path = "/notifications/notifications";
+    let (status, body) = send(&app, "GET", path, me.headers("get", path).await, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let visible = unread(&app, &me).await;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["id"], bid.id.to_string());
+    assert_eq!(body["notifications"], json!(visible));
+    for (id, shown, expected) in [
+        (bid.id, true, "skipped"),
+        (sale.id, false, "pending"),
+        (claim.id, false, "pending"),
+        (muted_bid.id, false, "skipped"),
+        (reminder.id, false, "pending"),
+    ] {
+        let flags: (bool, bool, bool, String) = sqlx::query_as(
+            "SELECT n.in_app, n.read, n.read_at IS NOT NULL, d.state
+             FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id
+             WHERE n.id=$1 AND d.channel='email'",
+        ).bind(id).fetch_one(pool).await.unwrap();
+        assert_eq!(flags, (shown, !shown, !shown, expected.into()));
+    }
+    let fresh = notice(&me, "item_sold");
+    assert_eq!(
+        queue_shop_notifications(pool, &[fresh]).await.unwrap(),
+        (1, true)
+    );
+    assert_eq!(unread(&app, &me).await.len(), 2);
     scratch.teardown().await;
 }

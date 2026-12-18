@@ -18,6 +18,7 @@ import {
 import * as debugLogStore from '../../logic/debug-log-store';
 import * as mobileDebugStore from '../../logic/mobile-debug-store';
 import { publishSceneBuildEvent, type SceneBuildEvent } from '../../logic/scene-build-events';
+import { requestSmartItemUpdate } from '../../logic/smart-item-update-requests';
 import { setFeatureFlags } from '../../../redux/feature-flags';
 import { type EnumEntity } from '../../sdk/enum-entity';
 import {
@@ -29,8 +30,11 @@ import { resolveActiveSceneComponent } from '../../sdk/components/scene-metadata
 import { getViewportRect, type ViewportRect } from '../../logic/viewport-rect';
 import {
   ANIMATED_PREVIEW_PATH,
+  COMPOSITE_PATH,
+  getVersionedCompositePath,
   fetchLatestCatalog,
   getAssetById,
+  getAssetFolderName,
   getBuiltInEmote,
   isFileOnly,
 } from '../../logic/catalog';
@@ -46,6 +50,7 @@ import { withAssetDir } from '../../data-layer/host/fs-utils';
 import type { SessionRecorder } from '../../recorder';
 import { isSdkTooOld } from '../../sdk/operations/add-asset/compatibility';
 import { getSdkRequirement } from '../../sdk/operations/add-asset/scene-sdk';
+import { hasOutdatedCopies } from '../../sdk/smart-item-updates';
 import {
   fromSceneSpawnPoint,
   isSceneSpawnAxis,
@@ -107,6 +112,7 @@ enum Method {
   SET_SCENE_SETTINGS = 'set_scene_settings',
   GET_VIEWPORT_RECT = 'get_viewport_rect',
   SAVE_SCENE = 'save_scene',
+  UPDATE_SMART_ITEMS = 'update_smart_items',
   SET_RECORDING = 'set_recording',
 }
 
@@ -173,6 +179,7 @@ type Params = {
   [Method.SET_SCENE_SETTINGS]: Record<string, unknown>;
   [Method.GET_VIEWPORT_RECT]: Record<string, never>;
   [Method.SAVE_SCENE]: Record<string, never>;
+  [Method.UPDATE_SMART_ITEMS]: Record<string, never>;
   [Method.SET_RECORDING]: { enabled: boolean };
 };
 
@@ -218,6 +225,7 @@ type Result = {
   [Method.SET_SCENE_SETTINGS]: { settings: Record<string, unknown> };
   [Method.GET_VIEWPORT_RECT]: { rect: ViewportRect | null };
   [Method.SAVE_SCENE]: void;
+  [Method.UPDATE_SMART_ITEMS]: void;
   [Method.SET_RECORDING]: { ok: true };
 };
 
@@ -404,6 +412,10 @@ export class SceneServer extends RPC<Method, Params, Result> {
       store.dispatch(updateCanSave({ dirty: false }));
     });
 
+    // Only asks for the update: it can wait on the creator and on downloads, far past the host's
+    // request timeout, so how it goes is told with `notify_smart_items`.
+    this.handle('update_smart_items', async () => requestSmartItemUpdate());
+
     // The 3D viewport's screen rect (inspector-window coords), so the host can crop a
     // compositor screenshot to just the viewport — the Bevy screenshot fallback (#1526).
     // DOM-only, so it's available for both renderers regardless of the operations layer.
@@ -574,14 +586,19 @@ export class SceneServer extends RPC<Method, Params, Result> {
 
         // Fetch the asset's files from the content server and import them under
         // assets/asset-packs/<pkg>/… (the same layout the drag-and-drop path uses).
-        const pkg = asset.name.trim().replaceAll(' ', '_').toLowerCase();
+        const pkg = getAssetFolderName(asset);
+        const keepsComposite = await hasOutdatedCopies(engine, dataLayer, asset);
         const contentBase = getConfig().contentUrl;
         const content = new Map<string, Uint8Array>();
         for (const [rel, hash] of Object.entries(asset.contents)) {
           if (rel === ANIMATED_PREVIEW_PATH) continue;
           const res = await fetch(`${contentBase}/contents/${hash}`);
           if (!res.ok) throw new Error(`Failed to fetch "${rel}" (HTTP ${res.status}).`);
-          content.set(rel, new Uint8Array(await res.arrayBuffer()));
+          const path =
+            keepsComposite && rel === COMPOSITE_PATH && asset.version !== undefined
+              ? getVersionedCompositePath(asset.version)
+              : rel;
+          content.set(path, new Uint8Array(await res.arrayBuffer()));
         }
         await dataLayer.importAsset({
           content,

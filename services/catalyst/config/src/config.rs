@@ -462,13 +462,17 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 95] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
             (
                 "CATALYRST_CONTENT_ADMIN_TOKEN",
                 &mut self.writes.catalyrst_content_admin_token,
+            ),
+            (
+                "DRIVE_VIDEO_ALLOWED_FILE_IDS",
+                &mut self.social.drive_video_allowed_file_ids,
             ),
             ("LIVEKIT_API_KEY", &mut self.social.livekit_api_key),
             ("LIVEKIT_API_SECRET", &mut self.social.livekit_api_secret),
@@ -504,6 +508,10 @@ impl Config {
                 &mut self.social.catalyrst_badges_admin_token,
             ),
             ("SENDGRID_API_KEY", &mut self.social.sendgrid_api_key),
+            (
+                "SENDGRID_ACCOUNT_API_KEY",
+                &mut self.social.sendgrid_account_api_key,
+            ),
             ("SIGNING_KEY", &mut self.social.signing_key),
             ("SLACK_WEBHOOK", &mut self.explore.events_slack_webhook),
             (
@@ -1257,6 +1265,7 @@ mod tests {
         "WAREHOUSE_TOKEN",
         "FORUM_API_KEY",
         "EVENTS_FEATURE_FLAGS_USER_ID",
+        "DRIVE_VIDEO_ALLOWED_FILE_IDS",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",
@@ -1264,6 +1273,7 @@ mod tests {
         "ANALYTICS_API_TOKEN",
         "OPEN_AI_API_KEY",
         "SENDGRID_API_KEY",
+        "SENDGRID_ACCOUNT_API_KEY",
         "MAGIC_SECRET_KEY",
         "SIGNING_KEY",
         "SLACK_WEBHOOK",

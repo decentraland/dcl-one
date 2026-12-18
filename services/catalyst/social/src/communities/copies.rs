@@ -10,7 +10,6 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use chrono::NaiveDateTime;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::SharedState;
@@ -22,7 +21,7 @@ pub const MARKER_TTL: Duration = Duration::from_secs(10);
 
 /// `social.community_mirror_state.last_complete_pass_at` by source (`None`:
 /// the newest over every source).
-pub type Markers = TtlMap<Option<String>, Option<NaiveDateTime>>;
+pub type Markers = TtlMap<Option<String>, Freshness>;
 
 /// A community's mirror source (`None`: the node's own), reused as the
 /// markers are, so a community page costs no lookup of its own per read.
@@ -50,42 +49,21 @@ fn read(request: &Request) -> Option<Read> {
     }
 }
 
-async fn last_pass(pool: &PgPool, source: Option<&str>) -> sqlx::Result<Option<NaiveDateTime>> {
-    match source {
-        Some(source) => Ok(sqlx::query_scalar(
-            "SELECT last_complete_pass_at FROM social.community_mirror_state WHERE source_url = $1",
-        )
-        .bind(source)
-        .fetch_optional(pool)
-        .await?
-        .flatten()),
-        None => {
-            sqlx::query_scalar(
-                "SELECT max(last_complete_pass_at) FROM social.community_mirror_state",
-            )
-            .fetch_one(pool)
-            .await
-        }
-    }
-}
-
-async fn marker(
-    state: &SharedState,
-    source: Option<String>,
-) -> sqlx::Result<Option<NaiveDateTime>> {
+async fn marker(state: &SharedState, source: Option<String>) -> sqlx::Result<Freshness> {
     let pool = state.pool.clone();
-    state
-        .pass_markers
-        .get_or_fetch(source.clone(), || async move {
-            last_pass(&pool, source.as_deref()).await
-        })
-        .await
+    state.pass_markers.get_or_fetch(source.clone(), || async move {
+        // A recorded but interrupted first import is not a live local listing.
+        let (started, last): (bool, Option<NaiveDateTime>) = sqlx::query_as(
+            "SELECT count(*) > 0, max(last_complete_pass_at) FROM social.community_mirror_state WHERE $1::text IS NULL OR source_url = $1",
+        ).bind(source.as_deref()).fetch_one(&pool).await?;
+        Ok(Freshness::of(source.is_some() || started, last))
+    }).await
 }
 
 async fn freshness(state: &SharedState, read: Read) -> sqlx::Result<Freshness> {
     let configured = state.mirror_source.get().cloned();
     Ok(match read {
-        Read::List => Freshness::of(configured.is_some(), marker(state, configured).await?),
+        Read::List => marker(state, configured).await?,
         Read::One(id) => {
             let pool = state.pool.clone();
             let source = state
@@ -100,7 +78,7 @@ async fn freshness(state: &SharedState, read: Read) -> sqlx::Result<Freshness> {
                 })
                 .await?;
             match source {
-                Some(source) => Freshness::of(false, marker(state, Some(source)).await?),
+                Some(source) => marker(state, Some(source)).await?,
                 None => Freshness::Live,
             }
         }

@@ -1,23 +1,113 @@
-import { Button, CopyFeedback, Modal, ProfilePic, SearchBar, Spinner } from '../../../index'
+import {
+  Button,
+  CopyFeedback,
+  Modal,
+  ProfilePic,
+  ScrollThumb,
+  SearchBar,
+  Spinner
+} from '../../../index'
 import { FriendEntry } from '../../../components/FriendEntry/FriendEntry'
-import { GeneralPlayers, GeneralSearch, MenusShare } from '../../../foundations/icons'
+import {
+  GeneralPlayers,
+  GeneralSearch,
+  GeneralVerified,
+  MenusShare
+} from '../../../foundations/icons'
+import { palette } from '../../../foundations/colors/colors'
+import { mixColors, mixWithWhite, readableOnDark } from '../../../components/ProfilePic/nameColor'
 
 import {
+  useEffect,
+  useRef,
   useState,
   type ComponentType,
+  type CSSProperties,
   type MouseEvent,
   type ReactNode,
   type RefObject
 } from 'react'
 import styles from './ProfileOwnerActions.module.css'
 
-type Friend = { key: string; href: string; name: string; addressLabel: string; picture?: string }
+// The titled modal's lower glow peaks at its bottom edge, 12% from the centre of a 30% radius.
+const glow = mixColors(palette.brand.purpleDark, palette.rarities.mythic, 0.42 * (1 - 12 / 30))
+const NAME_SURFACES = [palette.brand.purpleDark, glow].flatMap((surface) => [
+  surface,
+  mixWithWhite(surface, 0.1)
+])
+
+/** The member's colour, lifted toward white only as far as the name needs to read on the card and its hover. */
+function readableNameColor(color: string): string {
+  return readableOnDark(color, NAME_SURFACES)
+}
+
+type Friend = {
+  key: string
+  href: string
+  name: string
+  addressLabel: string
+  picture?: string
+  /** The member's own name colour, as their profile shows it. */
+  nameColor?: string
+  /** A claimed NAME shows the verified mark beside it. */
+  verified?: boolean
+}
 type FriendLink = ComponentType<{
   to: string
   className?: string
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void
   children?: ReactNode
 }>
+
+/**
+ * Asks for the next page once the end of the list scrolls into view. Without an IntersectionObserver the list shows
+ * its Load more button instead.
+ */
+function useLoadOnScroll(
+  list: RefObject<HTMLElement | null>,
+  end: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  onMore: () => void
+) {
+  const more = useRef(onMore)
+  useEffect(() => {
+    more.current = onMore
+  })
+  const [supported] = useState(() => typeof IntersectionObserver === 'function')
+  useEffect(() => {
+    const root = list.current
+    const target = end.current
+    if (!supported || !enabled || !root || !target) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) more.current()
+      },
+      { root, rootMargin: '0px 0px 120px 0px' }
+    )
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [list, end, enabled, supported])
+  return supported
+}
+
+/** Whether the list has rows under its visible part, for the fade at its bottom edge. */
+function useMoreBelow(list: RefObject<HTMLElement | null>, rows: number) {
+  const [below, setBelow] = useState(false)
+  useEffect(() => {
+    const el = list.current
+    if (!el) return
+    const read = () => setBelow(el.scrollTop + el.clientHeight < el.scrollHeight - 1)
+    read()
+    el.addEventListener('scroll', read, { passive: true })
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(read) : null
+    resize?.observe(el)
+    return () => {
+      el.removeEventListener('scroll', read)
+      resize?.disconnect()
+    }
+  }, [list, rows])
+  return below
+}
 
 export function ProfileFriendsDialog({
   mutual = false,
@@ -51,6 +141,8 @@ export function ProfileFriendsDialog({
   linkComponent: FriendLink
 }) {
   const [search, setSearch] = useState('')
+  const listRef = useRef<HTMLUListElement>(null)
+  const endRef = useRef<HTMLLIElement>(null)
   const needle = search.trim().toLowerCase()
   const visible = friends?.filter(
     ({ name, key, addressLabel }) =>
@@ -64,76 +156,131 @@ export function ProfileFriendsDialog({
     ? 'No matches in the loaded friends.'
     : 'No friends match your search.'
   const title = `${mutual ? 'Mutual friends' : 'Friends'} (${total})`
+  // A search filters the loaded rows only, so it does not page in more while it runs.
+  const autoLoad = useLoadOnScroll(
+    listRef,
+    endRef,
+    showMore && !loadingMore && !moreFailed && !needle,
+    onMore
+  )
+  const moreBelow = useMoreBelow(listRef, matches)
 
   return (
     <Modal
-      layout="list"
+      layout="titled"
+      className={styles.friendsDialog}
       title={title}
       returnFocusRef={returnFocusRef}
       returnFocusFallbackRef={returnFocusFallbackRef}
       onClose={close}
     >
-      <div className={styles.search}>
+      <div className={styles.friendsBody}>
         <SearchBar
+          appearance="semiTransparent"
           label="Search friends"
           placeholder="Search friends"
           value={search}
           onValueChange={setSearch}
           onClear={() => setSearch('')}
-          leading={<GeneralSearch size={18} />}
-          appearance="pill"
+          leading={<GeneralSearch size={22} />}
         />
-      </div>
-      {pending ? <Spinner label={mutual ? 'Loading mutual friends' : 'Loading friends'} /> : null}
-      {failed ? (
-        <div role="status">
-          <p>
-            {mutual
-              ? 'Mutual friends are unavailable right now.'
-              : 'Friends are unavailable right now.'}
+        {pending ? <Spinner label={mutual ? 'Loading mutual friends' : 'Loading friends'} /> : null}
+        {failed ? (
+          <div role="status">
+            <p>
+              {mutual
+                ? 'Mutual friends are unavailable right now.'
+                : 'Friends are unavailable right now.'}
+            </p>
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          </div>
+        ) : null}
+        {friends?.length === 0 ? (
+          <p className={styles.empty}>
+            {mutual ? 'You have no mutual friends.' : "You don't have any friends yet."}
           </p>
-          <Button variant="outline" size="sm" onClick={onRetry}>
-            Try again
-          </Button>
-        </div>
-      ) : null}
-      {friends?.length === 0 ? (
-        <p className={styles.empty}>
-          {mutual ? 'You have no mutual friends.' : "You don't have any friends yet."}
+        ) : null}
+        <p className={noMatch ? styles.empty : styles.srOnly} role="status">
+          {noMatch
+            ? noMatchMessage
+            : needle && matches > 0
+              ? `${matches} ${matches === 1 ? 'friend matches' : 'friends match'} your search.`
+              : null}
         </p>
-      ) : null}
-      <p className={noMatch ? styles.empty : styles.srOnly} role="status">
-        {noMatch
-          ? noMatchMessage
-          : needle && matches > 0
-            ? `${matches} ${matches === 1 ? 'friend matches' : 'friends match'} your search.`
-            : null}
-      </p>
-      {visible?.length ? (
-        <ul className={styles.friends}>
-          {visible.map((friend) => (
-            <li key={friend.key}>
-              <FriendEntry
-                appearance="web"
-                href={friend.href}
-                linkComponent={Link}
-                onOpen={close}
-                avatar={<ProfilePic name={friend.name} src={friend.picture} size={40} alt="" />}
-                name={friend.name}
-                description={friend.addressLabel === friend.name ? undefined : friend.addressLabel}
-              />
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {showMore ? (
-        <div className={styles.more}>
-          {moreFailed ? <p role="status">More friends could not be loaded.</p> : null}
-          <Button variant="outline" size="sm" loading={loadingMore} onClick={onMore}>
-            {moreFailed ? 'Try again' : 'Load more'}
-          </Button>
-        </div>
-      ) : null}
+        {visible?.length ? (
+          <div className={styles.listArea} data-more-below={moreBelow || undefined}>
+            <ul ref={listRef} className={styles.friends}>
+              {visible.map((friend) => (
+                <li key={friend.key}>
+                  <FriendEntry
+                    appearance="web"
+                    href={friend.href}
+                    linkComponent={Link}
+                    onOpen={close}
+                    cta={
+                      <Button variant="secondaryLight" size="sm" viewport="desktop">
+                        View profile
+                      </Button>
+                    }
+                    avatar={
+                      <ProfilePic
+                        name={friend.name}
+                        src={friend.picture}
+                        nameColor={friend.nameColor}
+                        size={40}
+                        alt=""
+                      />
+                    }
+                    name={
+                      <span
+                        className={styles.friendName}
+                        style={
+                          friend.nameColor
+                            ? ({
+                                '--name-color': readableNameColor(friend.nameColor)
+                              } as CSSProperties)
+                            : undefined
+                        }
+                      >
+                        <span className={styles.friendNameText}>{friend.name}</span>
+                        {friend.verified ? (
+                          <span
+                            className={styles.verified}
+                            role="img"
+                            aria-label="Verified"
+                            title="Verified"
+                          >
+                            <GeneralVerified size={12} aria-hidden="true" />
+                          </span>
+                        ) : null}
+                      </span>
+                    }
+                    description={
+                      friend.addressLabel === friend.name ? undefined : friend.addressLabel
+                    }
+                  />
+                </li>
+              ))}
+              {showMore && !needle ? (
+                <li ref={endRef} className={styles.listEnd}>
+                  {loadingMore ? <Spinner label="Loading more friends" /> : null}
+                </li>
+              ) : null}
+            </ul>
+            <ScrollThumb target={listRef} tone="web" className={styles.thumb} />
+          </div>
+        ) : null}
+        {showMore && (moreFailed || !autoLoad || needle) ? (
+          <div className={styles.more}>
+            {moreFailed ? <p role="status">More friends could not be loaded.</p> : null}
+            <Button variant="outline" size="sm" loading={loadingMore} onClick={onMore}>
+              {moreFailed ? 'Try again' : 'Load more'}
+            </Button>
+          </div>
+        ) : null}
+      </div>
     </Modal>
   )
 }

@@ -4995,7 +4995,7 @@ async fn every_route_answers_its_contract() {
     });
     assert_eq!(*other.0.lock().unwrap(), 2);
     assert_eq!(
-        f.state.presence.world_participant_count(world.key()),
+        f.state.presence.livekit_lobby_count(world.key()),
         0,
         "the live presence is the gatekeeper's webhook to feed"
     );
@@ -7362,6 +7362,44 @@ async fn wallet_contribute_lists_the_signer_grants() {
     ];
     want.sort_by_key(|d| d["name"].as_str().unwrap().to_string());
     assert_eq!(domains, want);
+}
+
+#[tokio::test]
+async fn creator_hub_reads_storage_contributions_without_land_or_world_writes() {
+    let Some(mut f) = fixture().await else { return };
+    let wallet = "0xAa00000000000000000000000000000000000001";
+    let path = format!("/account-holdings/{wallet}");
+    expect(&f.app, Case::new("post", "/account-holdings/invalid"), 400).await;
+    // A byte cap by itself cannot supply a breakdown.
+    expect(&f.app, Case::new("post", &path), 503).await;
+    drop(f.app);
+    let holdings = Arc::new(super::holdings::tests::name_and_mana_only().await);
+    Arc::get_mut(&mut f.state).unwrap().allowance = holdings.clone();
+    let app = crate::writes::guard(router(f.state.clone()), false);
+    let busy = super::holdings::tests::occupy_public_slots(&holdings);
+    expect(&app, Case::new("post", &path), 503).await;
+    drop(busy);
+    let body = expect(&app, Case::new("post", &path), 200).await;
+    assert_eq!(
+        body,
+        json!({"data": {
+            "owner": wallet,
+            "ownedNames": 1,
+            "ownedLands": 0,
+            "ownedMana": 2000.5,
+            "spaceAllowance": 200
+        }})
+    );
+    let stats = expect(
+        &app,
+        Case::new("get", format!("/wallet/{wallet}/stats")),
+        200,
+    )
+    .await;
+    assert_eq!(
+        stats["maxAllowedSpace"],
+        (200 * super::quota::MIB).to_string()
+    );
 }
 
 #[tokio::test]
