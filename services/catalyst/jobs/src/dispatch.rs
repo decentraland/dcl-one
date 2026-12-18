@@ -101,25 +101,6 @@ impl Jobs {
         self.register_route(&self.deliveries, Scope::Fleet, name.into(), cfg, pass);
     }
 
-    /// A source may have a separate deadline for remote reconciliation.
-    pub fn register_delivery_with_delay<F, Fut>(
-        &self,
-        name: impl Into<String>,
-        cfg: PeriodicCfg,
-        body: F,
-    ) where
-        F: FnMut(JobContext) -> Fut + Send + 'static,
-        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
-    {
-        self.register_route(
-            &self.deliveries,
-            Scope::Fleet,
-            name.into(),
-            cfg,
-            boxed_body(body),
-        );
-    }
-
     /// Run on each enabled fleet worker when SQL claims individual rows.
     /// A single route lease would strand work needing a different provider.
     pub fn register_claimed_delivery<F, Fut>(
@@ -134,6 +115,25 @@ impl Jobs {
         self.register_route(
             &self.deliveries,
             Scope::Worker,
+            name.into(),
+            cfg,
+            boxed_body(body),
+        );
+    }
+
+    /// A source may have a separate deadline for remote reconciliation.
+    pub fn register_delivery_with_delay<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        body: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        self.register_route(
+            &self.deliveries,
+            Scope::Fleet,
             name.into(),
             cfg,
             boxed_body(body),
