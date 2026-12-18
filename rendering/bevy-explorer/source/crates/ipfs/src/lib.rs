@@ -661,12 +661,12 @@ impl Plugin for IpfsIoPlugin {
         let default_reader = HttpWasmAssetReader::new(file_path.clone());
 
         #[cfg(not(target_arch = "wasm32"))]
-        let cache_root = Some(
+        let cache_root = (!common::structs::multi_tenant()).then(|| {
             project_directories()
                 .unwrap()
                 .data_local_dir()
-                .join("cache"),
-        );
+                .join("cache")
+        });
         #[cfg(target_arch = "wasm32")]
         let cache_root = None;
         info!("cache folder {cache_root:?}");

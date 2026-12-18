@@ -8,6 +8,25 @@ use serde::Deserialize;
 
 const INLINE_MAP: &str = "//# sourceMappingURL=data:application/json;base64,";
 
+/// The executable part of an SDK bundle when no profile needs the inline source map.
+pub fn without_inline_source_map(bundle: &str) -> &str {
+    let Some((code, last)) = bundle.trim_end_matches(['\r', '\n']).rsplit_once('\n') else {
+        return bundle;
+    };
+    let Some(encoded) = last.strip_prefix(INLINE_MAP) else {
+        return bundle;
+    };
+    // A closing quote or backtick could make this part of a string instead of a comment.
+    if encoded.is_empty()
+        || !encoded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    {
+        return bundle;
+    }
+    &bundle[..=code.len()]
+}
+
 const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn digit(byte: u8) -> Option<u32> {
@@ -154,6 +173,27 @@ mod tests {
 
     fn all() -> HashSet<u32> {
         (1..10).collect()
+    }
+
+    #[test]
+    fn only_a_final_inline_map_on_its_own_line_is_omitted() {
+        let script = bundle(r#"["src/a.ts"]"#, ";AAAA");
+        let code = "\"use strict\";\nfirst();\nsecond(); third();\n";
+        assert_eq!(without_inline_source_map(&script), code);
+        assert!(Places::of(&script, &all()).is_some());
+        for ending in ["", "\n", "\r\n"] {
+            let script = format!("run();\r\n{INLINE_MAP}e30={ending}");
+            assert_eq!(without_inline_source_map(&script), "run();\r\n");
+        }
+        for script in [
+            format!("{script}run();"),
+            format!("const s = `\n{INLINE_MAP}e30=`;"),
+            format!("run();\n{INLINE_MAP}e30=\u{2028}more();"),
+            format!("run();{INLINE_MAP}e30="),
+            "run();\n//# sourceMappingURL=scene.js.map".to_owned(),
+        ] {
+            assert_eq!(without_inline_source_map(&script), script);
+        }
     }
 
     #[test]

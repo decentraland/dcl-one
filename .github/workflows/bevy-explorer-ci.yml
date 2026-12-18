@@ -752,8 +752,9 @@ jobs:
       - name: Smoke test
         timeout-minutes: 4
         run: |
+          profile=$(mktemp -d)
           : > smoke.log
-          ../../../apps/bevy-explorer/dist/headless/native/headless \
+          DCL_PROFILE_DIR="$profile" ../../../apps/bevy-explorer/dist/headless/native/headless \
             --realm https://decentraland.github.io/scene-explorer-tests/scene-explorer-tests \
             --location 52,-52 --server-mode --preview --timeout 120 --scene-host-sandbox require > smoke.log 2>&1 &
           engine=$!
@@ -762,6 +763,7 @@ jobs:
           status=0
           wait "$engine" || status=$?
           cat smoke.log
+          test -d "$profile/cache"
           exit "$status"
       - name: Assert scenes ticked
         run: |
@@ -785,7 +787,8 @@ jobs:
           echo "ok: ticks advanced $first -> $last"
       - name: Smoke test the orchestrated server with required scene host confinement
         run: |
-          python3 - ../../../apps/bevy-explorer/dist/headless/native/headless <<'EOF'
+          profile=$(mktemp -d)
+          DCL_PROFILE_DIR="$profile" python3 - ../../../apps/bevy-explorer/dist/headless/native/headless <<'EOF'
           import json, subprocess, sys, threading, urllib.request
           realm = "https://decentraland.github.io/scene-explorer-tests/scene-explorer-tests"
           about = json.load(urllib.request.urlopen(realm + "/about", timeout=30))
@@ -827,6 +830,7 @@ jobs:
           assert "scene-live" in events and "scene-broken" not in events, events
           assert ticking, events
           EOF
+          test ! -e "$profile/cache"
       - name: Smoke test the headless image
         if: ${{ !cancelled() && steps.strip-headless.outcome == 'success' }}
         run: |
