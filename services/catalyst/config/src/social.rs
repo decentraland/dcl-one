@@ -729,7 +729,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TURNSTILE_SECRET_KEY", hide_env_values = true)]
     pub turnstile_secret_key: Option<String>,
 
-    /// The disposable email domain list set-email and confirm-email refuse, fetched hourly; empty
+    /// The disposable email domain list set-email and confirm-email refuse, refreshed on demand after an hour; empty
     /// (the default outside the mirror posture) fetches none.
     #[arg(long, env = "DISPOSABLE_EMAIL_DOMAINS_URL", default_value = "")]
     pub disposable_email_domains_url: String,

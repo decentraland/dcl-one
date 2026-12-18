@@ -223,7 +223,8 @@ const titleBarVariants: TitleBarControls[] = [
         </Button>
       )
     }
-  }
+  },
+  { variant: 'communities', controls: { filters, search: <Search /> } }
 ]
 
 function TitleBarDemo({ controls }: { controls: TitleBarControls }) {

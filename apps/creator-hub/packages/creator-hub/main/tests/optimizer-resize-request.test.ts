@@ -49,6 +49,22 @@ describe('assertResizeRequest', () => {
     });
   });
 
+  describe('when a texture is larger than a file the import takes', () => {
+    it('should refuse the request', () => {
+      const data = new Uint8Array(50 * 1024 * 1024 + 1);
+      expect(() => assertResizeRequest([texture({ data })])).toThrow(/50 MB/);
+    });
+  });
+
+  describe('when the textures are larger together than a request may be', () => {
+    it('should refuse the request', () => {
+      const data = new Uint8Array(40 * 1024 * 1024);
+      expect(() => assertResizeRequest(Array.from({ length: 7 }, () => texture({ data })))).toThrow(
+        /256 MB/,
+      );
+    });
+  });
+
   describe('when the request is not a list', () => {
     it('should refuse it', () => {
       expect(() => assertResizeRequest({ textures: [] })).toThrow(/list/);

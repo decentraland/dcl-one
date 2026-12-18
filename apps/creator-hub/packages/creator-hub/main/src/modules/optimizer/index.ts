@@ -95,6 +95,7 @@ async function runJob<T>(
   job: OptimizeWorkerJob,
   pick: (message: OptimizeWorkerMessage) => T | undefined,
   onProgress?: (progress: Omit<OptimizeProgress, 'path'>) => void,
+  timeoutMs?: number,
 ): Promise<T> {
   const info = await getToolsInfo();
   if (info.status !== 'ready') throw new Error('The optimizer tools are not installed yet.');
@@ -137,13 +138,23 @@ async function runJob<T>(
   let stdout: Buffer;
   let stderr: Buffer = Buffer.alloc(0);
   let exitError: Error | null = null;
+  let timedOut = false;
+  const timer = timeoutMs
+    ? setTimeout(() => {
+        timedOut = true;
+        void child.kill();
+      }, timeoutMs)
+    : undefined;
   try {
     stdout = await child.wait();
   } catch (error) {
     stdout = error instanceof StreamError ? error.stdout : Buffer.alloc(0);
     stderr = error instanceof StreamError ? error.stderr : Buffer.alloc(0);
     exitError = error instanceof Error ? error : new Error(String(error));
+  } finally {
+    clearTimeout(timer);
   }
+  if (timedOut) throw new Error('The optimizer worker took too long and was stopped.');
 
   let result: T | undefined;
   let failure: string | null = null;
@@ -170,6 +181,10 @@ function runWorker(projectPath: string, options: OptimizeOptions): Promise<Optim
     progress => emitProgress(projectPath, progress),
   );
 }
+
+// A resize has no progress to show and the import dialog stays open until it answers, so a worker
+// that hangs is stopped. An optimization is not: it reports its progress and can be long.
+const RESIZE_TIMEOUT_MS = 3 * 60_000;
 
 async function ensureTools(): Promise<void> {
   if ((await getToolsInfo()).status === 'ready') return;
@@ -203,6 +218,8 @@ export async function resizeTextures(textures: TextureResizeRequest[]): Promise<
         })),
       },
       message => (message.type === 'resized' ? message.count : undefined),
+      undefined,
+      RESIZE_TIMEOUT_MS,
     );
     return await Promise.all(
       files.map(async file => new Uint8Array(await fs.readFile(path.join(dir, `${file}.resized`)))),

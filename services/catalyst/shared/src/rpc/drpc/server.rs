@@ -637,7 +637,6 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
             RpcMessageTypes::StreamAck => self
                 .messages_handler
                 .streams_handler
-                .clone()
                 .message_acknowledged_by_peer(message_number, payload),
             RpcMessageTypes::StreamMessage => self
                 .messages_handler

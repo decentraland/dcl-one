@@ -379,8 +379,12 @@ pub async fn walk_together(
     shadow: Option<&Shadow>,
     portal: Option<&Admission>,
 ) -> Vec<(usize, MemberEnd)> {
+    let recorder = crate::chain_index::observation::Recorder::new(pool);
     let source = Shadowed::new(
-        AdmittedPortal::new(RpcSource::new(rpc.counting(sent)), portal),
+        AdmittedPortal::new(
+            RpcSource::new(rpc.counting(sent)).recording(&recorder),
+            portal,
+        ),
         shadow,
     );
     let mut ends = Vec::new();

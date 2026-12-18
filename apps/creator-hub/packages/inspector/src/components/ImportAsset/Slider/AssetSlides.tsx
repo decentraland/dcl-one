@@ -1,12 +1,13 @@
 import { useCallback, useId } from 'react';
 import { IoIosArrowBack, IoIosArrowForward } from 'react-icons/io';
-import { FiInfo } from 'react-icons/fi';
+import { FiAlertTriangle, FiInfo } from 'react-icons/fi';
 import { cx } from '../../../lib/utils/cx';
 
 import { AssetPreview } from '../../AssetPreview';
 import { Input } from '../../Input';
 
 import { getAssetSize, getAssetResources } from '../utils';
+import { isModelAsset } from '../types';
 import type { Asset } from '../types';
 import type { AssetWithEmote } from './types';
 
@@ -46,6 +47,8 @@ export function AssetSlides({
 
   const manyAssets = uploadedAssets.length > 1;
   const current = uploadedAssets[currentSlide];
+  // The dialog's notice counts the textures of the whole import; this says which models they are.
+  const resized = current && isModelAsset(current) ? (current.textureIssues?.length ?? 0) : 0;
 
   return (
     <div className="content">
@@ -109,6 +112,12 @@ export function AssetSlides({
             <FiInfo aria-hidden />
             {getAssetSize(current)}
           </span>
+          {manyAssets && resized > 0 && (
+            <span className="hint texture-hint">
+              <FiAlertTriangle aria-hidden />
+              {resized === 1 ? '1 texture' : `${resized} textures`} of this model will be resized
+            </span>
+          )}
         </div>
       )}
     </div>
