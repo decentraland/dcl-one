@@ -337,7 +337,7 @@ async fn get(state: &SharedState, uri: &str) -> (StatusCode, Value) {
     get_via(router(state.clone()), uri).await
 }
 
-async fn deploy(
+pub(super) async fn deploy(
     pool: &PgPool,
     entity_id: &str,
     entity_type: &str,
@@ -3941,5 +3941,64 @@ async fn the_faces_route_applies_the_current_denylist_on_every_call() {
     denylist.set_remote("https://registry.example/denylist", Vec::<String>::new());
     let (_, faces) = post_faces(&listed, &ids).await;
     assert_eq!(addresses(&faces), [OWNER, NAMED_ELSEWHERE], "{faces}");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_committed_mirror_page_is_visible_before_the_pass_finishes() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    seed_indexes(&db.pool).await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = true")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let settings = Settings {
+        matic_collections_subgraph_url: Some(serve_graph(matic_collections).await),
+        market: MarketSettings {
+            catalog_cache_ttl: std::time::Duration::from_secs(60),
+            ..MarketSettings::default()
+        },
+        ..Settings::for_tests()
+    };
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        super::owned_items::test_support::walking(settings),
+    ));
+    let catalog = format!("/v1/catalog?network=MATIC&id={COFFEE}-1");
+    for (collection, item, count) in [("Coffee", "Hat", 1), ("Tea", "Cap", 0)] {
+        let (status, body) = get(&state, "/lambdas/collections").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["collections"][2]["name"], collection, "{body}");
+        let (status, body) = get(&state, "/lambdas/collections/emotes?textSearch=dance").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["emotes"].as_array().unwrap().len(), count, "{body}");
+        let (status, body) = get_via(
+            super::market_router(state.clone()),
+            "/v1/contracts?network=MATIC",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["name"], collection, "{body}");
+        let (status, body) = get_via(super::market_router(state.clone()), &catalog).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["name"], item, "{body}");
+        if count == 1 {
+            // Each mirror commits rows before advancing its last complete pass.
+            sqlx::query("UPDATE shop.collections SET name='Tea'")
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE shop.items SET name=CASE WHEN item_id=1 THEN 'Cap' ELSE 'Wave' END",
+            )
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    }
     db.drop().await;
 }

@@ -104,6 +104,13 @@ UUID, or the base parcel of a Genesis scene (`ActiveDeployment::place_key`). A
 redeploy of the same place keeps the admins, their stream key access and their
 presenter control. A scene on a different place starts without them.
 
+LiveKit webhook initialization and periodic room refresh project current
+scene admins and bans. A World with no current owner keeps its applicable
+deployment and streaming grantees. A Genesis parcel with no LAND document
+or an invalid owner still keeps valid operators, lease holders and explicit
+admins. A failed authority read or a missing LAND reader leaves the projection
+pending for retry. Room initialization sends no streaming notice.
+
 Streaming notices retain one normalized recipient snapshot: owner, applicable
 LAND/World permission holders and explicit scene admins. Explore captures the
 Genesis admins, and each World scene admin with its granter, in the catalogue
@@ -269,7 +276,7 @@ handshake success and latency, upgrade 429 and 503 responses, and pending-handsh
 - Every serving replica can hold the SQL-only `comms-webhook-compaction` lease. Each candidate needs a session-affine PostgreSQL connection in the shared lease namespace. With leases disabled, each replica compacts locally. Webhook budget sampling and effect recovery run on each replica.
 - An API replica with `FLEET_JOBS_STANDBY=true` contends for every fleet job lease, the four below included, and stays out of the connector role: it serves no connector WebSocket and runs no island subscriber ([ADR](../../../../docs/adr/2026-12-11-fleet-jobs-standby.md)).
 - An API replica with `COMMS_CLEANUP_STANDBY=true` also contends for four media cleanup leases: `comms-livekit-ban-removal`, `comms-streaming-cleanup`, `comms-place-removal` (the durable place-removal feed), and `comms-voice-expiration`. Every media-cleanup candidate uses `JOB_LEASES_ENABLED=true`, the same database and `JOB_LEASE_NAMESPACE`, a direct or session-pooled PostgreSQL connection, the same `NATS_URL` and `ARCHIPELAGO_CONTROL_V4_AUDIENCE`, and credentials for the same LiveKit API. These jobs can run on any eligible instance while the connector is healthy.
-- The primary, or a fleet-jobs standby that holds the lease, runs World access reconciliation under `comms-room-maintenance` every minute. Each LiveKit-configured replica runs `comms-room-inventory` and `comms-room-metadata`. A schema-compatible primary that bundles room and place work can acquire `comms-place-maintenance` during an upgrade or rollback while a standby holds `comms-place-removal`. If both drain the same event, its row lock and cleanup checkpoint protect the revocations. Social deduplicates each recipient's notice and email delivery by event, and each cursor update checks the last delivered position.
+- The primary, or a fleet-jobs standby that holds the lease, runs World access reconciliation under `comms-room-maintenance` every minute. Each LiveKit-configured replica runs the local `comms-room-recovery` dispatcher. The operator console reports `comms-room-inventory` and `comms-room-metadata` as handlers with their own pass counts and errors. The same SQL claims protect mixed deployments and rollback. A schema-compatible primary that bundles room and place work can acquire `comms-place-maintenance` during an upgrade or rollback while a standby holds `comms-place-removal`. If both drain the same event, its row lock and cleanup checkpoint protect the revocations. Social deduplicates each recipient's notice and email delivery by event, and each cursor update checks the last delivered position.
 - Gatekeeper checks World secret windows on admission. Its `comms-secret-attempts-sweep` handler in `expiry-dispatch` uses its own fleet lease to reclaim expired windows and Pulse password admissions every five minutes. API-only replicas remain outside that lease.
 - The lease poll defaults to 15 seconds plus jitter. An interrupted ban-removal claim can last 60 seconds and a stream cleanup claim five minutes. Unknown island removal dispatches retain their admission barrier. Voice expiry can discover surviving SQL rows. A process lost after deleting those rows can leave a LiveKit room without a pending teardown.
 - The gateway's subdomain-prefix mapping sends `archipelago-ea-stats.<domain>` to `/archipelago-ea-stats/*` and `archipelago-ea-ws-connector.<domain>` to `/archipelago-ea-ws-connector/*`. Route both connector hosts and WebSockets to the primary. Additional host aliases require explicit proxy mappings. The complete standalone mounts sit outside shared path normalization and CORS; root content `/status` remains unchanged. Existing `/ws` and `/archipelago-ea-stats/ws` entrypoints remain, with `/archipelago-ea-ws-connector/ws` available at the connector mount. No public Pulse listener is added. Shared-root `/stats/*` aliases, including `/stats/health`, remain available at the root and are excluded from the standalone Stats mount. Optional WebSocket subprotocol names are echoed in offered order; they never select authentication or enable extended control fields.
@@ -1061,8 +1068,8 @@ when it receives a recognized room join/leave. Complete presence reads remain th
 
 Explicit room-creating presenter operations use the live `CreateRoom` response
 and conditional SQL adoption, including the captured webhook lifecycle state.
-Passive inventory cannot replace a SID or discard its grants. Every serve drains
-due metadata work independently of its sixty-second inventory job; a successful
+Passive inventory cannot replace a SID or discard its grants. Each configured serve drains
+due metadata work independently of its sixty-second inventory pass. A successful
 complete absence parks only unchanged schedules while preserving authority.
 Root forwards recognized world hints to the host, which prioritizes hosted worlds
 without starving its global authority pass. Cast parses supported command packets

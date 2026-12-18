@@ -853,57 +853,58 @@ impl Context {
         &self,
         expiration_ms: i64,
         batch_size: i64,
-    ) -> usize {
+    ) -> anyhow::Result<usize> {
         let now = chrono::Utc::now().timestamp_millis();
         if self.0.db.private_voice_sweep_due(now) {
             self.clean_expired_sockets().await;
         }
         if !self.0.db.private_voice_sweep_due(now) {
-            return 0;
+            return Ok(0);
         }
-        self.0.db.claim_private_voice_sweep();
+        let claim = self.0.db.claim_private_voice_sweep();
         let total = self
             .expire_private_voice_chats(expiration_ms, batch_size)
-            .await;
+            .await?;
         let next = match self.0.db.private_voice_next_expiry_ms(expiration_ms).await {
-            Ok(Some(remaining)) => now + remaining.max(0),
+            Ok(Some(remaining)) => now.saturating_add(remaining.max(0)),
             Ok(None) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
-            Err(_) => now,
+            Err(_) => now + PRIVATE_VOICE_SWEEP_FALLBACK_MS,
         };
-        self.0
-            .db
-            .note_private_voice_due(next.min(now + PRIVATE_VOICE_SWEEP_FALLBACK_MS));
-        total
+        claim.finish(next.min(now + PRIVATE_VOICE_SWEEP_FALLBACK_MS));
+        Ok(total)
     }
 
-    pub async fn expire_private_voice_chats(&self, expiration_ms: i64, batch_size: i64) -> usize {
-        let mut total = 0usize;
-        loop {
-            let expired = match self
-                .0
-                .voice
-                .expire_pending_private_calls(expiration_ms, batch_size)
-                .await
-            {
-                Ok(rows) => rows,
-                Err(e) => {
-                    tracing::warn!(error = %e, "private voice chat expiry sweep failed");
-                    break;
-                }
-            };
-            if expired.is_empty() {
-                break;
-            }
+    pub async fn expire_private_voice_chats(
+        &self,
+        expiration_ms: i64,
+        batch_size: i64,
+    ) -> anyhow::Result<usize> {
+        let expired = self
+            .0
+            .voice
+            .expire_pending_private_calls(expiration_ms, batch_size)
+            .await?;
+        let count = expired.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        // Once deletion commits, finish the notices even if the dispatcher
+        // drops this pass at its deadline.
+        let ctx = self.clone();
+        if let Err(error) = crate::shared::task::spawn(async move {
             for chat in &expired {
-                self.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
+                ctx.publish_private_voice(chat, PrivateVoiceChatStatus::VoiceChatExpired)
                     .await;
-                if let Some(state) = self.communities() {
+                if let Some(state) = ctx.communities() {
                     state.fire_analytics("EXPIRE_CALL", serde_json::json!({"call_id":chat.id}));
                 }
             }
-            total += expired.len();
+        })
+        .await
+        {
+            tracing::warn!(%error,"private expiry publication failed");
         }
-        total
+        Ok(count)
     }
 }
 

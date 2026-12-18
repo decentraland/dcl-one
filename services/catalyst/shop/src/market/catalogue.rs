@@ -32,10 +32,10 @@
 //! first publication requires those mirror passes on the served chain,
 //! even without a configured subgraph or any catalogue rows.
 //!
-//! [`CatalogueRead::key`] names what was read (source, network and copy), so
-//! a memo filed under one read never answers for another: a mirror pass, a
-//! projection (every one raises the generation, a same-height repair and a
-//! hand-back too) or an ownership change gives a new key.
+//! [`CatalogueRead::key`] identifies an index publication and its projection
+//! generation. A mirror contributes only its last complete pass. Each page
+//! commits separately, so reads that need current rows must bypass response
+//! memos whenever [`CatalogueRead::reads_mirrors`] holds.
 
 use axum::response::Response;
 use chrono::{DateTime, NaiveDateTime, Utc};

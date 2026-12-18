@@ -330,6 +330,31 @@ One `file-maintenance` dispatcher runs on each pod with eligible work. It
 uses the same scheduler as notification delivery, with independent operations,
 deadlines and reports. A slow mount delays only its own next pass.
 
+- **Shared cleanup.** The dispatcher also runs five fleet operations under
+  their original lease names. A rolling upgrade can hand off each one
+  independently between a dedicated loop and the dispatcher. The operator
+  console shows each operation and its latest result alongside the parent.
+  - `storage-staging-sweep` checks the last successful walk of each CID
+    tree on acquisition and schedules the earliest next walk.
+  - `content-partial-uploads-cleanup` reclaims expired uploads on nodes
+    taking writes, using the configured cleanup interval.
+  - `worlds-partial-upload-cleanup` reclaims expired Worlds uploads at
+    the configured interval and reports failures to the dispatcher.
+  - `community-content-gc` collects orphaned community bodies every 15
+    minutes with startup jitter and a 30-minute maximum error backoff.
+  - `ab-cdn-holding-sweep` retires obsolete published files after its
+    first hourly interval and startup jitter, then hourly.
+
+  On lease acquisition the two partial-upload operations independently add
+  up to 10% of their configured interval, capped at 15 seconds, before the
+  first pass. Storage staging still checks its durable deadline immediately.
+  These operations still run when there are no requests. They keep
+  their own deadlines so a long storage walk can overlap another sweep.
+  The dispatcher starts all eligible operations, including cache, bake
+  and tombstone cleanup, after community registration and before serving
+  traffic. Startup closes registration even on replicas without eligible
+  work. A late registration fails immediately.
+
 - **Local caches.** Every serving pod, including an API-only pod, maintains
   its own asset bundle, satellite map and imposter caches where configured.
   Every ten minutes it clears abandoned temporary files, flushes access times
@@ -540,7 +565,7 @@ source answers 404 or 403 for is served from its row.
   reached: a pod serves a retired bundle from memory until it is evicted,
   and a later request streams it from the sources, since a bundle's key
   names no entity. Denial stops a shared bundle being stored, not served.
-- **The holding sweep.** The leased job `ab-cdn-holding-sweep` runs every hour
+- **The holding sweep.** The leased operation `ab-cdn-holding-sweep` runs every hour
   (first pass one interval after start, up to 5 minutes of jitter) on one
   replica.
   - *Guard.* It retires nothing unless the content sync is complete (state

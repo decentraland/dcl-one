@@ -596,6 +596,10 @@ enum SchemaCommand {
     Status {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
+        /// When the layout is current, also run serve's read-only startup
+        /// checks for writable sessions, collation and required data conversions.
+        #[arg(long, conflicts_with = "exit_code_file")]
+        for_serve: bool,
         /// Write the exit code to this file and exit 0 instead, for a
         /// container without a shell whose next step reads the verdict.
         #[arg(long)]
@@ -839,6 +843,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command:
                 SchemaCommand::Status {
                     database_url,
+                    for_serve,
                     exit_code_file,
                 },
         } => {
@@ -853,6 +858,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .context("connecting to DATABASE_URL")?;
             let status =
                 catalyst::schema_migrate::status(&pool, db::SCHEMA_SQL, db::MIGRATIONS_SQL).await?;
+            if for_serve && status.exit_code() == 0 {
+                catalyst::serve::check_database(&pool).await?;
+            }
             for line in status.lines() {
                 println!("schema status: {line}");
             }

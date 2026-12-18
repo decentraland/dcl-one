@@ -480,6 +480,11 @@ impl Settings {
     }
 }
 
+const ROOM_PASS_CONCURRENCY: usize = 4;
+const INVENTORY_CONCURRENCY: usize = 2;
+const BACKGROUND_ROOM_SLOTS: usize = 6;
+const _: () = assert!(INVENTORY_CONCURRENCY + ROOM_PASS_CONCURRENCY <= BACKGROUND_ROOM_SLOTS);
+
 /// The dapps flag whose variant payload lists the moderator wallets.
 pub const PLATFORM_USER_MODERATORS_FLAG: &str = "platform_user_moderators";
 
@@ -495,6 +500,9 @@ crate::shared::send_sync_once! {
         pub moderation: Moderation,
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
+        // Only metadata inventory (listing or projections) and due repairs.
+        // Voice teardown has its own budget and cannot delay repair permits.
+        background_rooms: tokio::sync::Semaphore,
         metadata_cursor: Mutex<Option<String>>,
         authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
@@ -556,6 +564,13 @@ crate::shared::send_sync_once! {
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
+    async fn background_room(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.background_rooms
+            .acquire()
+            .await
+            .expect("the room budget is never closed")
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the state takes each shared service it wires"
@@ -576,6 +591,7 @@ impl CommsState {
             moderation: Moderation::with_social(pool.clone(), social.clone()),
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
+            background_rooms: tokio::sync::Semaphore::new(BACKGROUND_ROOM_SLOTS),
             metadata_cursor: Mutex::new(None),
             authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
