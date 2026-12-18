@@ -156,7 +156,7 @@ mod metrics_tests {
                 .unwrap();
             replica.attach_fleet(pool.clone());
         }
-        super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
+        let samples = super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
         assert!(!replica.is_ready());
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(2))
@@ -169,9 +169,32 @@ mod metrics_tests {
             .unwrap();
         assert!(response.status().is_success());
         let rendered = response.text().await.unwrap();
-        if published.is_some() {
+        if let Some(pool) = &published {
             assert!(replica.is_ready());
             assert!(rendered.contains("dcl_content_server_sync_state 1"));
+            samples.get_or_init(|| {
+                crate::comms::metrics::ServeSample::new(Default::default(), pool.clone())
+            });
+            let scrape = || async {
+                client
+                    .get(format!("http://{bind}/metrics"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap()
+            };
+            let success = "comms_webhook_budget_sample_ok 1";
+            assert!(scrape().await.contains(success));
+            // A saturated pool forces the 500 ms deadline. Scrapes during
+            // the background refresh still see the last completed observation.
+            let _connection = pool.acquire().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            assert!(scrape().await.contains(success));
+            assert!(scrape().await.contains(success));
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            assert!(scrape().await.contains("comms_webhook_budget_sample_ok 0"));
         }
         for sample in ["comms_nats_connected 0", "comms_cluster_work_running 0"] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
@@ -303,7 +326,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
     let sync_status = Arc::new(content::SyncStatus::default());
-    install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
+    let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
@@ -1364,6 +1387,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await?;
 
+    samples.get_or_init(|| {
+        comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
+    });
     match about_comms {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
@@ -1830,7 +1856,17 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
-    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
+    let server = run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone());
+    tokio::pin!(server);
+    if let Some(host) = &stage5.scene_host {
+        // Poll HTTP first. An optional development file must never gate readiness.
+        tokio::select! {
+            biased;
+            result = &mut server => return result,
+            () = host.preload_local() => {}
+        }
+    }
+    server.await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.

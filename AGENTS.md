@@ -99,6 +99,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - Reach other files through `env!("DCL_ONE_ROOT")`, never `../` chains.
 - Domain crates follow `docs/module-layers.toml`; no upward dependency.
 - A backend module names a table of another area's schema only through an edge in `docs/table-edges.toml`; `tooling/table-edge-check.py` fails on any other, and on a listed edge the code no longer has. Add or remove the edge in the change that adds or removes the SQL. The check also reads the fresh schema: a function's body is SQL of the area that owns the function, and a trigger that runs another area's function is listed under `[triggers]` with its row in `DATABASE.md` "Triggers across areas". A module that reaches the tables of a module `docs/module-layers.toml` does not put below it, or whose writes run that module's trigger functions, gives the pair one reason under `[upward]`; a new pair is a design decision, since the lower module cannot call the other.
+- The chain index writes verified RPC observations to `meta.index_head` (`endpoint`, `chain_id`, `height`, `observed_at`). The index process reads those four columns for metrics only.
 - Keep the fresh-schema bootstrap single.
 - ops, presence, serve and main stay in the root crate.
 
@@ -123,6 +124,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - Guest code reaches storage through a scoped host API, never the shared pool.
 - Service crates declare their own metrics and record through `library/dcl-metrics`. Each Catalyst process composes its declarations and exposes one canonical Prometheus scrape. See the [shared metrics ADR](docs/adr/2026-11-24-shared-service-metrics.md).
 - `comms` (layer 8): Pulse, the archipelago connector (`/ws`), the gatekeeper (admission, moderation, player reports, voice, streaming, LiveKit webhook, room events), the Cast presenter (`cast_presenter`, its LiveKit side in `cast-bot` processes) and presence; all but Pulse and `cast-bot` run in `catalyst serve`.
+  - Serve attaches comms measurements to its metrics endpoint after startup. Comms owns [connector diagnostics and webhook budget sampling on scrape](docs/adr/2026-12-17-comms-metrics-on-scrape.md). Recovery and compaction run independently of scrapes.
   - Worlds supplies access and scene identity via `comms::interfaces`; social supplies membership, privacy and notification persistence via `SocialDirectory`, and referral login credit via `LoginRecorder` (called after each completed `/ws` challenge handshake, so only on the primary `serve`, and only while `SOCIAL_WRITES_ENABLED` is on), and keeps MLS.
   - Comms owns streaming lifecycle and cleanup intent; social owns notification delivery records.
   - The Cast presenter owns PDF and PPTX rendering, playback state and Drive authorization on the primary. Embedded media goes over the existing bot channel. Only `cast-bot` runs the local FFmpeg decoder and publishes the media tracks. Remote client playback stays with the viewer.
