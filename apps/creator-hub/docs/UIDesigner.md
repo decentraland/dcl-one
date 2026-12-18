@@ -113,6 +113,27 @@ Never add a member to an already-released `inspector::UIState` version in `versi
 - **react-resizable-panels layout quirks (`App.tsx`).** The top `<Panel>` omits `defaultSize` — pinning it wouldn't sum to 100 once the bottom panel asks for its 2D height, and the library rescales any layout that doesn't total 100. The bottom panel's `id` switches between `palette` (2D) and `assets` (3D) because the library keys saved layout by `id` and only re-reads it on (un)register, so a shared id would leak one mode's height into the other.
 - **`isReady` doubles as the e2e readiness gate**, so it must include `modeResolved` — otherwise tests race the mode restore.
 
+## UI files outside `src/ui/`
+
+The GUIs list shows two kinds of entry (`LeftPanel/CodeRootsList.tsx`):
+
+- **Roots**: `src/ui/<Name>.tsx`, a component-named file directly in `src/ui/`. The editor owns their lifecycle: create, rename, delete, top-level toggle, and the generated `src/ui/index.tsx` that wires them (`refreshRoots`, `code/store-core.ts`).
+- **UI files**: every other `src/**/*.tsx` that imports `@dcl/sdk/react-ecs` or `@dcl/react-ecs`, such as `src/ui.tsx`, `src/client/ui/Hud.tsx` or `src/ui/widgets/card.tsx` (`refreshUiFiles`, `code/ui-files.ts`). They are listed by their path below `src/` and kept in `CodeState.uiFiles`, apart from `roots`, so nothing that treats a root as a nestable, aggregator-wired component sees them.
+
+A UI file opens like a root and is spliced in place, but the editor never wires, renames or deletes it, and it has no top-level toggle or Scene Inset: the scene's own code calls `setUiRenderer` for it. The canvas shows the first top-level function that returns JSX, the parser's rule when it is given no component name.
+
+A UI file is listed grayed out, with the reason on its warning glyph and row title, when the editor can't open it: it has a syntax error, or no top-level function in it returns a JSX element directly (a file that only calls `setUiRenderer`, or whose component returns a variable).
+
+Discovery leaves out the roots, the generated helpers (`interaction.tsx`, `platform.tsx`), and `src/ui/index.tsx` while the editor owns it: when there is at least one root, or when the file is the empty aggregator the editor wrote. A hand-written `src/ui/index.tsx` in a scene with no root is listed.
+
+A scan lists `src/` recursively and reads every `.tsx` over the storage bridge, so it runs at bootstrap and on every fifth disk poll (`UI_FILES_SCAN_EVERY`), up to `MAX_DEPTH` folders deep and `MAX_FILES` files, and judges a file again only when its content changed. With no root, bootstrap opens the first UI file the editor can open.
+
+### Roots beside a scene's own `src/ui.tsx`
+
+`src/ui.tsx` and the generated `src/ui/index.tsx` both resolve as `./ui`, and a scene's `src/ui.tsx` usually holds the main renderer (`setUiRenderer`). The editor never moves or deletes a `src/ui.tsx` that has content. While one exists (`hasSceneUiModule`), the aggregator takes its other form (`generateUiIndex(roots, { besideSceneUi: true })`): it exports `setupGuis()` instead of `setupUi()` and calls `ReactEcsRenderer.addUiRenderer(engine.addEntity(), …)`, which renders beside the main renderer and exists in every react-ecs the editor supports (7.20.0+). `ensureMainWired` then imports `setupGuis` from `./ui/index` in `src/index.ts` and calls it after the scene's own `setupUi()` call, or first thing in `main` when there is none; it leaves the scene's `./ui` import and calls alone and never enables a commented `// setupUi()`.
+
+When `src/ui.tsx` goes away, or appears, the disk poll regenerates the aggregator in the other form and rewires `src/index.ts` on its next scan: `setupGuis()` becomes `setupUi()`, or is dropped when the scene already calls `setupUi()`. A blank `src/ui.tsx` is still removed (`removeBlankSceneUiModule`), since it would shadow the aggregator as `./ui`. `restoreOrphanedUiImport` still restores a `src/ui.tsx.bak` that an earlier version of the editor left when `./ui` resolves to nothing.
+
 ## Scene Inset (screenInset)
 
 Each top-level root is placed in a screen area via react-ecs' `UiScreenInset` (`'device'` | `'interactable'` | `'none'`), chosen with the **Scene Inset** dropdown in the property panel. The control shows only for top-level roots (`isGuiRoot && activeRoot.topLevel`) — that is "only for Parents". Default: `'device'`.

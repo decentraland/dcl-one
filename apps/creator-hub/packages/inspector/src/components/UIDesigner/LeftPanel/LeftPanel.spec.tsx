@@ -24,6 +24,7 @@ vi.mock('../code/store', () => ({
   createRoot: mocks.createRoot,
   useCodeState: () => ({
     roots: mocks.roots,
+    uiFiles: [],
     filename: mocks.filename,
     emptyRoot: mocks.emptyRoot,
   }),
