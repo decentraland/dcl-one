@@ -813,7 +813,7 @@ impl State {
     /// every 5 s, a failed pass backing off to five minutes), and so is the
     /// world manifest (`explorer-world-manifest`, leased: recomputed every
     /// 15 s); local maintenance, the denylist snapshot reload and the tile
-    /// grid reload (`explorer-map-grid-reload`, every 10 s) run on every
+    /// grid observer (shared cache recovery and commit hints) run on every
     /// process.
     fn spawn_projection_reload(self: &Arc<Self>, jobs: &Jobs, every: Duration) {
         projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
@@ -864,17 +864,6 @@ impl State {
             let s = s.clone();
             async move { world_manifest::native::watch(&s, &ctx).await }
         });
-        let s = self.clone();
-        jobs.spawn_periodic(
-            map::RELOAD_JOB,
-            PeriodicCfg::every(map::FOLLOW_INTERVAL)
-                .with_jitter(Duration::from_secs(10))
-                .after_first_interval(),
-            move |_ctx| {
-                let s = s.clone();
-                async move { map::follow(&s).await }
-            },
-        );
         ab_cdn::spawn_jobs(self, jobs);
         if !self.settings.mirrors_enabled {
             tracing::info!(

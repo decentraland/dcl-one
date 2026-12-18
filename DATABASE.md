@@ -598,9 +598,13 @@ locks its candidates. Locked rows wait for a later pass. A persistent
 backlog or repeated failure extends retention.
 
 The scheduled client event, profile image, retired World scene and both
-account listing handlers return after one batch. The profile and scene
-handlers resume after 10 ms when a batch fills. Listing handlers use the
-same delay for more work. The listing handlers retry a serialization conflict (SQLSTATE
+account listing handlers return after one batch. Profile images, retired
+scenes, both listing handlers and auth normally resume after 10 ms when
+there is more work. A batch lasting at least 100 ms waits its elapsed time
+up to 250 ms. A full local pool with no idle connection at batch start
+always selects 250 ms for a continuation. The sample includes sibling
+background work. Idle intervals and error retries are independent.
+The listing handlers retry a serialization conflict (SQLSTATE
 `40001`) up to three times in the same pass, with 10 ms between attempts.
 A fourth conflict fails the pass and activates the dispatcher backoff.
 Full client event batches use 18 seconds to pace writes to the primary.
@@ -6210,7 +6214,8 @@ Invariants:
   day after they closed, drawn and failed ones after 30 days (`profile_image_jobs_closed_idx`,
   `(status, updated_at)`), deployment and backfill jobs nobody claimed within 7 days and
   readers' jobs nobody claimed within a day, up to 5,000 per category. A full
-  batch schedules another pass after 10 ms. Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
+  batch schedules another pass after 10–250 ms (see Shared expiry scheduling).
+  Each delete checks the row again as it takes it, so a job a reader reopened meanwhile
   stays. A backlog or failed passes can delay removal beyond the retention window.
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
@@ -13207,10 +13212,35 @@ admission's hourly count reads that last index too. The sweep's end of stale
 relay claims (`state = 'in_flight' AND in_flight_until < now`) scans
 `auth_request_relays` without an index: it holds one row per relayed
 request, at most about 10,000 open ones (the request cap) plus the expired
-ones still kept (until their `kept_until`). Every other read and
-write is by primary key. Only `auth_request_relays` references another row
-(its request's, `ON DELETE CASCADE`); nothing else here has a foreign key. The bootstrap defines the tables; an existing
-database gains them from the object pass, so no step exists. A restart of
+ones still kept (until their `kept_until`).
+
+`auth_relay_recovery` holds at most one checkpoint per claim, keyed by
+`request_id`. The claim references its request and the checkpoint references
+the claim, both with `ON DELETE CASCADE`. Only `catalyst_shared::auth_relays`
+accesses checkpoints. A direct signer saves the signed hash, chain ID, signer
+and nonce before sending. A pending hosted relay saves an endpoint digest
+and provider ID when available. A validated send response can replace
+lookup data with the accepted hash. Never store a signing key, raw signed
+transaction, provider URL or credentials here.
+
+Shop uses `auth_relay_recovery_due_idx` to reserve up to eight due records
+with `SKIP LOCKED` for one minute. Each enabled fleet worker runs one
+due-page query every 15 seconds when idle. Before the page limit, accept
+confirmed hashes on any worker and restrict lookups to that worker's RPC
+chain or hosted endpoint digest. A worker can scan past incompatible rows
+but cannot change their deadlines or attempts. Monitor due rows separately
+from retries because a missing provider can leave rows unattempted.
+The worker releases the locks before provider reads. A lookup key becomes
+due at the send ceiling and an accepted hash
+after 30 seconds. Recovery checks the claim token under the request lock,
+confirms the matching quota reservation and settles in one transaction.
+Success deletes the checkpoint. Hosted lookups are also retired before
+provider cancellation, on a terminal status or when recovery finds a
+consumed reservation. If revocation fails, the provider transaction is
+left untouched. Unverified sends remain protected until
+the usual request cleanup. All other checkpoint writes use the primary key.
+The bootstrap defines the tables. An existing database gains them from
+the object pass, so no step exists. A restart of
 every replica keeps the relay's state.
 
 ## Authenticated Social socket membership
@@ -13416,11 +13446,16 @@ builds it from its own indexes.
     the row does not store them. The pass marker, `map-grid` in
     `explore_api.mirror_passes` (`GET /mirrors`), records build passes
     only; a check is not one.
-  Every process also runs `explorer-map-grid-reload` every 10 s (`follow`):
-  one primary-key read of the row's stamp and `checked_at`, a reload only
-  when another process stored a newer grid, `checkedAt` only for the
-  revision it serves, and one read of the pass marker for what the build
-  waits for.
+  Every API process registers `explorer-map-grid-reload` as a shared cache
+  observer. The map builder signals after a pass records success or failure
+  and after a check commits. The five-second recovery query already shared
+  by the Explorer projections reads the map stamp, check time and pass error
+  using the two primary keys. This adds two lookups to that statement and
+  removes the standalone timer. An unchanged observation skips independent
+  reads. A signal, mismatch or failed probe calls `follow`, which checks
+  the stored revision before fetching bytes. The local check time advances
+  only for the grid being served. A failed load leaves the old stamp in
+  memory, so recovery retries even if the database stamp stays unchanged.
 - **One snapshot:** every read below runs in one REPEATABLE READ, READ ONLY
   transaction, the one the land-authz index opens once it finds itself
   published for the configured registries
@@ -17031,12 +17066,14 @@ and a thirty-second cooperative claim. Claim expiry permits recovery but cannot
 cancel an already executing LiveKit request. Conditional acknowledgement cannot
 clear a newer edit; every apparently successful room remains due for readback.
 
-Each serve drains up to sixteen due rooms every five seconds after work, with
-at most four projections concurrently. A separate job checks the rotating
-inventory every sixty seconds after its own work, so inventory I/O cannot block
-the due callback. Each job admits at most four projections concurrently; the
-two independent jobs can overlap, for at most eight across these jobs per serve.
-Both run independently of fleet leases. Complete inventory
+Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher.
+It drains up to sixteen due rooms five seconds after the previous repair
+pass finishes and checks the rotating inventory sixty seconds after its own
+previous pass. The dispatcher polls both operations concurrently, so waiting
+for inventory I/O leaves repair free to run. Inventory starts after a jittered
+60–75 second delay. Inventory allows two simultaneous projections.
+Due repairs can run four at once, so a slow inventory pass leaves enough room
+for a full repair pass. They share six slots per serve including the listing. Neither takes a fleet lease. Complete inventory
 absence can park the unchanged projection and logical-header schedules at
 infinity; exact captured-row comparisons prevent parking a concurrent edit.
 Parking retains SID, grants, initialization and moderation facts. Errors remain

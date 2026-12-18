@@ -22,7 +22,8 @@
 //!
 //! Separate notification and expiry dispatchers run handlers registered with
 //! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
-//! rules as an independent periodic job.
+//! rules as an independent periodic job. [`Jobs::spawn_local_group`] configures
+//! and starts [`LocalGroup`] operations on every enabled replica without leases.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the
@@ -40,6 +41,7 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
+pub use dispatch::LocalGroup;
 pub mod file_maintenance;
 mod hints;
 mod instrumentation;
@@ -349,6 +351,8 @@ pub struct Jobs {
     deliveries: Mutex<dispatch::Deliveries>,
     media: Mutex<dispatch::Routes>,
     files: Mutex<dispatch::FileOperations>,
+    local_handlers: Mutex<Vec<dispatch::Handler>>,
+    report_names: Mutex<HashMap<String, dispatch::ReportSource>>,
     expiries: Mutex<dispatch::Expiries>,
 }
 
@@ -375,6 +379,8 @@ impl Jobs {
             deliveries: Mutex::default(),
             media: Mutex::default(),
             files: Mutex::default(),
+            local_handlers: Mutex::default(),
+            report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
     }
@@ -398,6 +404,8 @@ impl Jobs {
             deliveries: Mutex::default(),
             media: Mutex::default(),
             files: Mutex::default(),
+            local_handlers: Mutex::default(),
+            report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
         .with_wake_pool(pool);
@@ -536,6 +544,21 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let name = name.into();
+        self.record_report_name(&name);
+        self.spawn_registered(name, cancel, fleet_wide, body)
+    }
+
+    fn spawn_registered<F, Fut>(
+        &self,
+        name: String,
+        cancel: CancellationToken,
+        fleet_wide: bool,
+        body: F,
+    ) -> CancellationToken
+    where
+        F: FnOnce(JobContext) -> Fut,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
         let trace = Arc::new(Mutex::new(Trace {
             fleet_wide,
             ..Trace::default()
@@ -1996,6 +2019,56 @@ pub fn expiry_batch_delay(more: bool, idle: Duration) -> Duration {
     }
 }
 
+/// A continuation is explicit even if the idle interval is also 10 ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetentionBatch {
+    More,
+    Idle(Duration),
+}
+
+impl RetentionBatch {
+    pub fn new(more: bool, idle: Duration) -> Self {
+        if more { Self::More } else { Self::Idle(idle) }
+    }
+}
+
+/// Feedback for non-urgent retention only. Sample before starting the batch
+/// so its own checkout cannot make a small pool look busy. Never sleep while
+/// holding a transaction or change the handler's error or idle schedule.
+/// The local pool sample includes sibling background handlers and API work.
+pub struct RetentionPace {
+    started: tokio::time::Instant,
+    busy: bool,
+}
+
+impl RetentionPace {
+    pub fn start(pool: &PgPool) -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            busy: pool.size() >= pool.options().get_max_connections() && pool.num_idle() == 0,
+        }
+    }
+
+    pub fn after(self, batch: RetentionBatch) -> Duration {
+        Self::pace(batch, self.started.elapsed(), self.busy)
+    }
+
+    fn pace(batch: RetentionBatch, elapsed: Duration, busy: bool) -> Duration {
+        if let RetentionBatch::Idle(delay) = batch {
+            return delay;
+        }
+        // Give queued API calls a turn. Even a long batch cannot add more
+        // than a quarter second of delay to the next catch-up attempt.
+        if busy {
+            Duration::from_millis(250)
+        } else if elapsed >= Duration::from_millis(100) {
+            elapsed.min(Duration::from_millis(250))
+        } else {
+            expiry_batch_delay(true, Duration::ZERO)
+        }
+    }
+}
+
 /// Timing of one [`Jobs::spawn_periodic`] loop.
 #[derive(Clone, Debug)]
 pub struct PeriodicCfg {
@@ -2165,6 +2238,50 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    #[test]
+    fn retention_pacing_relaxes_only_full_batches_under_pressure() {
+        let ms = Duration::from_millis;
+        let pace = RetentionPace::pace;
+        use RetentionBatch::{Idle, More};
+        assert_eq!(pace(More, ms(5), false), ms(10));
+        assert_eq!(pace(More, ms(100), false), ms(100));
+        assert_eq!(pace(More, ms(900), false), ms(250));
+        assert_eq!(pace(More, ms(5), true), ms(250));
+        assert_eq!(pace(Idle(ms(5000)), ms(900), true), ms(5000));
+        assert_eq!(pace(Idle(ms(10)), ms(900), true), ms(10));
+    }
+
+    #[tokio::test]
+    async fn retention_pacing_samples_saturation_before_the_batch() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let available = RetentionPace::start(&pool);
+        let held = pool.acquire().await.unwrap();
+        let saturated = RetentionPace::start(&pool);
+        assert!(!available.busy);
+        assert!(saturated.busy);
+        drop(held);
+        assert_eq!(
+            saturated.after(RetentionBatch::More),
+            Duration::from_millis(250)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retention_pacing_uses_dispatcher_time() {
+        let started = tokio::time::Instant::now();
+        let timed = RetentionPace {
+            started,
+            busy: false,
+        };
+        tokio::time::advance(Duration::from_millis(137)).await;
+        assert_eq!(
+            timed.after(RetentionBatch::More),
+            Duration::from_millis(137)
+        );
+    }
 
     #[test]
     fn expiry_batch_delay_drains_full_batches_and_restores_idle_cadence() {

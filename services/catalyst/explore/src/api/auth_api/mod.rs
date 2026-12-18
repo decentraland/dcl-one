@@ -123,6 +123,7 @@ pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
                     // stopped past its ceiling ends as unknown, with the node's indeterminate
                     // outcome for the app. A failure is left to the next sweep (or the request's
                     // next claim or outcome), not to the sweeps after it.
+                    let pace = crate::jobs::RetentionPace::start(&state.pool);
                     let relay_full = match relays.lock().await.sweep(&state.pool).await {
                         Ok(batch) => batch.more,
                         Err(err) => {
@@ -141,10 +142,10 @@ pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
                         sweep_expired_requests(&mut conn, now).await?,
                         accounts::sweep_attempts(&mut conn).await?,
                     ];
-                    return Ok(crate::jobs::expiry_batch_delay(
+                    return Ok(pace.after(crate::jobs::RetentionBatch::new(
                         relay_full || rows.iter().any(|n| i32::try_from(*n) == Ok(SWEEP_BATCH)),
                         IDENTITY_SWEEP_INTERVAL,
-                    ));
+                    )));
                 }
                 Ok(IDENTITY_SWEEP_INTERVAL)
             }
@@ -3023,8 +3024,8 @@ mod tests {
         assert_eq!(first.ended, 0);
         assert!(first.more);
         assert_eq!(
-            crate::jobs::expiry_batch_delay(first.more, IDENTITY_SWEEP_INTERVAL),
-            std::time::Duration::from_millis(10)
+            crate::jobs::RetentionBatch::new(first.more, IDENTITY_SWEEP_INTERVAL),
+            crate::jobs::RetentionBatch::More
         );
         let tail = cursor.sweep(&state.pool).await.unwrap();
         assert_eq!(tail.ended, 1);
