@@ -245,8 +245,9 @@ pub enum PulseEvent {
 }
 
 /// Why a Pulse movement state reached this client. Only a regular delta left the server close to
-/// its `server_tick`; every other kind can carry the tick of an older state, so its arrival says
-/// nothing about the network.
+/// its `server_tick` (the subject's sample time, which is up to the sender's uplink jitter, at
+/// most 250 ms, and a sweep before it); every other kind can carry the tick of an older state, so
+/// its arrival says nothing about the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PulseSampleKind {
     /// A delta in the regular stream.
@@ -1822,7 +1823,7 @@ impl PulseDecoder {
         let flags = state.state_flags;
 
         rfc4::Movement {
-            // Pulse has no client-side send timestamp; the unified server clock (ms→s) is
+            // The Pulse server tick (the sender's sample time on the server's clock, ms→s) is
             // monotonic per subject, which is what the interpolator needs.
             // The Pulse server tick rides `PulseEvent::Movement::timestamp` as an `f64`; this
             // proto float is too narrow to hold it (see there). Left at 0: nothing reads it on

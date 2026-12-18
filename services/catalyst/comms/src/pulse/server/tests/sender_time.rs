@@ -113,7 +113,7 @@ fn every_observer_reads_when_the_sender_sampled_the_state() {
     assert_eq!(delta_tick(&out, PLAIN), Some(1900 - 250));
 }
 
-/// A sender that sends no time, as every client did before the field, keeps its arrival time.
+/// A sender that sends no time keeps its arrival time.
 #[test]
 fn an_input_without_a_time_keeps_its_arrival() {
     let mut srv = observed();
@@ -211,6 +211,28 @@ fn emote_events_and_deltas_share_the_subjects_clock() {
     let out = srv.simulate(1810);
     let stopped = tick_to(&out, PLAIN);
     assert_eq!(stopped, [("emote stopped", 1810 - 80)]);
+}
+
+/// An observer that comes into view while the emote plays is told the same start as one that
+/// saw it begin, whatever the sender's latest input: one emote has one start.
+#[test]
+fn a_late_observer_is_told_the_same_emote_start() {
+    let mut srv = observed();
+    srv.dispatch(SENDER, 0, &input_at(8.0, Some(100)), 0, 1100);
+    // 80 ms slower than the first.
+    srv.dispatch(SENDER, 0, &input_at(9.0, Some(200)), 0, 1280);
+    srv.dispatch(SENDER, 0, &emote_start(9.0, 5_000), 0, 1310);
+    let out = srv.simulate(1350);
+    assert_eq!(tick_to(&out, PLAIN), [("emote started", 1230)]);
+    // The next input comes as fast as the first: no longer placed early.
+    srv.dispatch(SENDER, 0, &input_at(10.0, Some(400)), 0, 1400);
+    srv.simulate(1450);
+
+    let peer = 3;
+    authed(&mut srv, peer, "wallet-3");
+    teleport_in(&mut srv, peer, 1460);
+    let out = srv.simulate(1500);
+    assert_eq!(tick_to(&out, peer), [("emote started", 1230)]);
 }
 
 /// A subject's states never go back in time, nor share a time: an observer that drops a state no

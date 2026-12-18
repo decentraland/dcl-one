@@ -40,7 +40,8 @@ message PlayerStateInput {
   // The server maps it onto its own clock per sender and sends that time as the state's
   // `server_tick` to every observer: never later than the input's arrival, at most 250 ms before
   // it, and after the sender's previous state. An input without it keeps its arrival time. It is
-  // not part of the state: an input that differs from the last one only here changes nothing.
+  // not part of the state: an input that differs from the last one only here publishes nothing,
+  // and still times the sender's clock.
   optional uint32 sample_ms = 2;
 }
 

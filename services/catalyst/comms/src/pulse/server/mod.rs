@@ -1271,6 +1271,7 @@ impl PulseServer {
                 emote_id: None,
                 start_seq: active.start_seq,
                 start_tick: active.start_tick,
+                start_sample_tick: active.start_sample_tick,
                 duration_ms: None,
                 mask: None,
                 stop_reason: Some(reason),

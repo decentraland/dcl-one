@@ -52,9 +52,14 @@ impl SenderClock {
         // stay under 32 s. An input faster than the fastest has an excess past half the ring.
         let transit = arrival.wrapping_sub(sample_ms) & RING;
         let crept = self.offset.map(|offset| {
-            self.creep_carry_ms = self
-                .creep_carry_ms
-                .saturating_add(arrival.wrapping_sub(self.last_arrival));
+            self.creep_carry_ms = self.creep_carry_ms.saturating_add(
+                // A server clock that stepped back creeps nothing.
+                arrival
+                    .wrapping_sub(self.last_arrival)
+                    .cast_signed()
+                    .max(0)
+                    .cast_unsigned(),
+            );
             let creep = self.creep_carry_ms / CREEP_PERIOD_MS;
             self.creep_carry_ms %= CREEP_PERIOD_MS;
             offset.wrapping_add(creep.min(RING >> 1)) & RING
@@ -101,7 +106,38 @@ impl SenderClock {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
+
+    proptest! {
+        /// Whatever a sender sends, each state lies within the window before its arrival, never
+        /// after it, and after the previous state unless both arrived in the same millisecond.
+        #[test]
+        fn any_input_stays_within_its_window(
+            start in any::<u32>(),
+            inputs in proptest::collection::vec(
+                (0u32..400, proptest::option::of(any::<u32>())),
+                1..200,
+            ),
+        ) {
+            let mut clock = SenderClock::default();
+            let mut arrival = start;
+            let mut previous: Option<u32> = None;
+            for (gap, sample_ms) in inputs {
+                arrival = arrival.wrapping_add(gap);
+                clock.observe(arrival, sample_ms);
+                let placed = clock.place(arrival, previous);
+                let before = arrival.wrapping_sub(placed);
+                prop_assert!(before <= SAMPLE_WINDOW_MS, "{before} ms before arrival");
+                if let Some(previous) = previous {
+                    let after = placed.wrapping_sub(previous).cast_signed();
+                    prop_assert!(after > 0 || (after == 0 && previous == arrival));
+                }
+                previous = Some(placed);
+            }
+        }
+    }
 
     /// Feed `(arrival, sample)` pairs and return where each state is placed.
     fn placements(inputs: &[(u32, u32)]) -> Vec<u32> {

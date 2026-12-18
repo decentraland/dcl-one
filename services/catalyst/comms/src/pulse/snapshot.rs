@@ -16,7 +16,11 @@ pub const NO_SEQ: u32 = u32::MAX;
 pub struct EmoteState {
     pub emote_id: Option<Arc<str>>,
     pub start_seq: u32,
+    /// When the server took the start in: the emote's timer runs on this.
     pub start_tick: u32,
+    /// When the emote started on the subject's own time (`PeerSnapshot::sample_tick`): what
+    /// observers are told. Set by [`SnapshotBoard::publish`] on the snapshot that starts it.
+    pub start_sample_tick: u32,
     pub duration_ms: Option<u32>,
     pub mask: Option<i32>,
 
@@ -449,10 +453,18 @@ impl SnapshotBoard {
     pub fn publish(&mut self, id: u32, snapshot: PeerSnapshot) -> PeerSnapshot {
         let index = id as usize;
         let sample_tick = self.sample_tick(id, snapshot.server_tick);
-        let emote = snapshot
-            .emote
-            .clone()
-            .or_else(|| self.inherit_emote_state(index));
+        let emote = match snapshot.emote.clone() {
+            // An emote this snapshot starts begins as much earlier on the subject's time as the
+            // snapshot is placed before its arrival; every later state carries that start.
+            Some(mut emote) if emote.start_seq == snapshot.seq => {
+                let placed_before = snapshot.server_tick.wrapping_sub(sample_tick);
+                let placed_before = placed_before.cast_signed().max(0).cast_unsigned();
+                emote.start_sample_tick = emote.start_tick.wrapping_sub(placed_before);
+                Some(emote)
+            }
+            Some(emote) => Some(emote),
+            None => self.inherit_emote_state(index),
+        };
         let realm = snapshot.realm.clone().or_else(|| self.inherit_realm(index));
         let last_teleport_seq = if snapshot.is_teleport {
             snapshot.seq
@@ -666,6 +678,8 @@ impl PeerSnapshotPublisher<'_> {
             emote_id: Some(e.emote_id.into()),
             start_seq: seq,
             start_tick: e.start_tick.unwrap_or(now),
+            // placed by `publish`
+            start_sample_tick: e.start_tick.unwrap_or(now),
             duration_ms: e.duration_ms,
             mask: e.mask,
             stop_reason: None,
@@ -1108,6 +1122,7 @@ mod tests {
                     emote_id: Some("wave".into()),
                     start_seq: 0,
                     start_tick: 100,
+                    start_sample_tick: 100,
                     duration_ms: None,
                     mask: Some(5),
                     stop_reason: None,
@@ -1141,6 +1156,7 @@ mod tests {
                     emote_id: None,
                     start_seq: 0,
                     start_tick: 100,
+                    start_sample_tick: 100,
                     duration_ms: None,
                     mask: None,
                     stop_reason: Some(EmoteStopReason::Cancelled),

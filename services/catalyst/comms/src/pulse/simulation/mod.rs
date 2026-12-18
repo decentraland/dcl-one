@@ -1315,7 +1315,7 @@ impl PeerSimulation {
                 message: Some(server_message::Message::EmoteStarted(EmoteStarted {
                     subject_id,
                     sequence: snapshot.seq,
-                    server_tick: emote_start_on_subject_clock(snapshot, emote),
+                    server_tick: emote.start_sample_tick,
                     emote_id: emote.emote_id.as_deref().unwrap_or_default().to_string(),
                     player_state: Some(create_player_state(snapshot, self.sends_scene_animation())),
                     mask: emote.mask,
@@ -1599,19 +1599,6 @@ fn age_on_subject_clock(to: &PeerSnapshot, made: Option<&ChangeMoment>) -> u32 {
         .sample_tick
         .wrapping_sub(made.map_or(to.sample_tick, |made| made.sample_tick));
     if age.cast_signed() < 0 { 0 } else { age }
-}
-
-/// When an emote started, on the subject's own time: the server's start moved by as much as the
-/// state that carries it was placed before its arrival, so an observer that joins while the emote
-/// plays still reads how far into it the subject is. The emote's timer stays on arrival time.
-fn emote_start_on_subject_clock(snapshot: &PeerSnapshot, emote: &EmoteState) -> u32 {
-    let placed_before = snapshot.server_tick.wrapping_sub(snapshot.sample_tick);
-    let placed_before = if placed_before.cast_signed() > 0 {
-        placed_before
-    } else {
-        0
-    };
-    emote.start_tick.wrapping_sub(placed_before)
 }
 
 fn resolve_event_pose<'a>(event: &'a PeerSnapshot, latest: &'a PeerSnapshot) -> &'a PeerSnapshot {
