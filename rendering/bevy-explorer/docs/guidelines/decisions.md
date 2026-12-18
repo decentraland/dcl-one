@@ -645,13 +645,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   pending comes from the user's own join requests, read when the grid's first page loads and when a
   closed community's card opens, and kept from the request's answer, as unity-explorer's. The
   card always shows its member count; unity-explorer shows it only behind its members-counter
-  flag. Live streams show as a card's LIVE chip and the grid's Streaming filter, not as
+  flag. Live streams show as a card's stream tag and the title bar's Voice Streaming switch, not as
   unity-explorer's separate Voice Streaming section (for an invited card, see Community invites
   below). A failed read shows unity-explorer's error toast
   and leaves the grid empty, with no count, where unity-explorer leaves its spinner running. A
   card shows no spinner while its join or request runs. My Communities is every membership, read
   apart from the grid; when that read fails the list stays as it was and the page asks again the
-  next time it opens, without unity-explorer's "error loading My Communities" toast.
+  next time it opens, without unity-explorer's "error loading My Communities" toast. While it is
+  read the column shows placeholder rows, with no VIEW ALL and no Invites & Requests; a first read
+  that fails ends them, leaving the title over an empty list with Invites & Requests. VIEW ALL and
+  the My Communities title both show every membership in the main area and keep their labels; the
+  main area's Back returns to every community.
 - **Community invites and join requests.** As unity-explorer: the browser's Invites & Requests
   opens Invites, Requests Received (only for a user who owns or moderates a community; one group
   per community, each request with ACCEPT, REJECT and the member menu without owner actions) and
@@ -2289,7 +2293,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   would off the ground, and while an air jump holds the height a push keeps its speed, as in the
   air. A fall of more than 8 m stuns where it reaches the face; the slide adds nothing to the
   drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
-  the glider stays closed. On the face the ground for the air jump is the walkable floor under
+  the glider does not open; one already open glides on along the face (next entry). On the face
+  the ground for the air jump is the walkable floor under
   the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
   Faces that hold it still, such as a groove, leave it stuck, which counts as ground for the
   jump, the fall and the pose, not for the horizontal move, which keeps the air's acceleration:
@@ -2334,6 +2339,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the part up to g that pushes up. unity-explorer adds that force to gravity, so it speeds the
     slide up. A legacy force is outside this rule: while one acts, `legacy-push.ts` carries the
     vertical speed (above).
+- **The local player's glider stays open when it meets a wall or a face too steep to stand on.**
+  The glider's height above the ground counts from the ray straight down from the centre: it
+  closes within 0.12 m of what that ray finds, or on walkable ground (`vstep` in
+  `movement-scene/src/vertical.ts`). The capsule cast that finds the ground for the rest of the
+  model also hits a wall or a tree beside the body, the corner of a ledge under its rim and a
+  steep face the capsule rests on. Counted from that hit the height was about 0, so meeting any
+  of them closed the glider: the 72° cone of the Genesis Plaza Christmas tree, and the brick
+  facade on the plaza's west side, whose hit has a horizontal normal. On a steep face the avatar
+  is not stuck on, an open glider takes the face as air (`underGlider`): the move into the face
+  is cut, as for a slide, and the avatar sinks along it at the glide's sink speed, with no slide,
+  no landing stun and nothing sent along the face. Releasing the key closes the glider, and the
+  slide starts from the speed it sank at. Stuck on faces is ground, which closes it, and the
+  glider still does not open on a steep face. unity-explorer counts the height from a 0.1 m
+  sphere cast down from the feet (`GroundDistanceSystem`), so a face beside the body is not
+  under it there either. Its glider also closes whenever the character controller reports a
+  collision below (`ApplyGliding`, through `IsGrounded`), and PhysX's controller sets that flag
+  for any face its downward pass touches, steep or not (`eCOLLISION_DOWN` has no slope test); a
+  side contact with a vertical wall sets only `eCOLLISION_SIDES`. So by its code, read with the
+  PhysX 4.1 source and not seen in a build, Unity's glider also closes on the tree's cone. Don't
+  copy that close: a glide that grazes a slope drops into a slide, which players reported as the
+  glider disappearing.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
   `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
