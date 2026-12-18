@@ -19,11 +19,13 @@ corepack pnpm@12.21.0 run build
 
 `build` bundles `src/index.ts` into `bin/game.js` and type-checks it.
 
-The scene builds with the SDK published from the `experimental-bevy`
-branch of `decentraland/js-sdk-toolchain`, its final build (the version is in `package.json`).
-The SDK in `library/js-sdk-toolchain` does not export `AvatarMovement` or
-`AvatarMovementInfo`, and its `raycastSystem` has no `shape` or `includeWorld` option
-([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)); the scene uses all of them.
+The scene builds with an SDK preview this repository publishes: `sdk.yml` publishes the SDK of
+each pull request from this repository as `@dcl-regenesislabs/*` packages, and `package.json`
+aliases `@dcl/sdk` and `@dcl/js-runtime` to one such version. The pin is a preview of the draft
+#5057, which adds `AvatarMovementInfo.hidden` on top of the draft #3940; #3940 makes `@dcl/ecs`
+export every protocol component. The SDK in `library/js-sdk-toolchain` leaves out the movement
+components the scene uses, `AvatarMovement` and `AvatarMovementInfo`
+([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)).
 
 ## Tests
 
@@ -53,7 +55,8 @@ emitter pool, and what they and the sounds do while the avatar is hidden (`src/l
 and the textures the scene bakes itself (`tools/textures.ts`, the dust's from `tools/dust-lump.fbx`
 through `tools/fbx.ts`). A test also checks that the files in `assets/textures` are the tool's and
 no others. CI fetches the textures and the mesh from Git LFS for these checks, so there they fail on
-a Git LFS pointer; elsewhere they skip one. They fail on any other file. `node tools/write-textures.ts` writes the textures again.
+a Git LFS pointer; elsewhere they skip one. They fail on any other file.
+`node tools/write-textures.ts` writes the textures again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
