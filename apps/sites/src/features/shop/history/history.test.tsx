@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { createDemo, DemoShell, type DemoScenario } from "../checkout/demo";
 import { BOOK } from "@shop/payment/fixtures";
 import ActivityPage from "./ActivityPage";
@@ -50,6 +51,28 @@ describe("the activity page", () => {
     fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
     expect(await screen.findByTestId("activity-sale")).toBeInTheDocument();
     expect(screen.queryByTestId("activity-error")).toBeNull();
+  });
+
+  it("names who bought and who sold by their profile, and tells an unclaimed name by the end of the address", async () => {
+    const names: Record<string, object> = {
+      [BOOK.buyer.toLowerCase()]: { name: "Ada", hasClaimedName: true },
+      [BOOK.reseller.toLowerCase()]: { name: "Ada", hasClaimedName: false },
+    };
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (async (url: string, init?: RequestInit) => {
+      if (!String(url).includes("/profiles")) return real(url, init);
+      const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+      return new Response(JSON.stringify(ids.filter((id) => names[id]).map((id) => ({ avatars: [{ ethAddress: id, userId: id, avatar: {}, ...names[id] }] }))));
+    }) as typeof fetch);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      invalidateShopQueries();
+    });
+    const bought = { ...SOLD, id: "s2", txHash: "0xs2" };
+    renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: [] }), sales: ({ query }) => ({ data: [query.get("seller") ? SOLD : bought], total: 1 }) } });
+    await waitFor(() => expect(screen.getByTestId("activity-sale")).toHaveTextContent(/Sold to Ada(?!#)/));
+    await waitFor(() => expect(screen.getByTestId("activity-mana-purchase")).toHaveTextContent(`Bought from Ada#${BOOK.reseller.slice(-4)}`));
   });
 
   it("a purchases read that fails leaves the others in place, says some are missing and reads only that one again", async () => {

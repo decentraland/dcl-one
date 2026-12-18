@@ -355,6 +355,7 @@ struct PeerCursor {
 /// the counts scan the bounded retry backlog, not a history table).
 pub async fn sync(_session: AdminSession, State(state): State<SharedState>) -> Response {
     let status = &state.content.sync;
+    status.refresh().await;
     let (sync_state, ready_types) = match status.state() {
         SyncState::PartiallySynced { ready_types } => ("PartiallySynced", Some(ready_types)),
         SyncState::Bootstrapping => ("Bootstrapping", None),

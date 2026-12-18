@@ -21,7 +21,11 @@ pub struct PostItem {
     pub description: Option<String>,
     pub rarity: Option<String>,
     pub category: Option<String>,
+    /// Empty when the item names no thumbnail file, whose link the post keeps as
+    /// builder-server does; `None` leaves the image out.
     pub thumbnail_hash: Option<String>,
+    /// Whether the item has changes not sent to review.
+    pub unsent: bool,
 }
 
 /// What a post says of its collection.
@@ -126,12 +130,17 @@ fn items_text(collection: &PostCollection, links: &Links, files: &str) -> String
             if let Some(c) = item.category.as_deref().filter(|c| !c.is_empty()) {
                 sections.push(format!("- Category: {}", category(c)));
             }
+            let image = item
+                .thumbnail_hash
+                .as_deref()
+                .map_or_else(String::new, |hash| {
+                    let files = files.trim_end_matches('/');
+                    format!("\n      ![]({files}/v1/storage/contents/{hash})")
+                });
             format!(
-                "**{}**\n      {}\n      ![]({}/v1/storage/contents/{})\n      [Link to editor]({})",
+                "**{}**\n      {}{image}\n      [Link to editor]({})",
                 sanitize(&item.name),
                 sections.join("\n"),
-                files.trim_end_matches('/'),
-                item.thumbnail_hash.as_deref().unwrap_or_default(),
                 links.item_editor(collection.id, item.id)
             )
         })
@@ -193,10 +202,12 @@ mod tests {
                     rarity: Some("common".into()),
                     category: Some("hat".into()),
                     thumbnail_hash: Some("bafkreithumb".into()),
+                    unsent: false,
                 },
                 PostItem {
                     id: ID,
                     name: "Bare".into(),
+                    thumbnail_hash: Some(String::new()),
                     ..PostItem::default()
                 },
             ],

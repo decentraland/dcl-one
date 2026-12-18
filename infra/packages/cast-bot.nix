@@ -79,7 +79,7 @@ let
       lib.throwIf (source != sdkSource) "cast-bot: ${source} is not the patched SDK (${sdkSource})"
         (patchedSource.vendoredCrates crane.craneUtils fetched sdk packages);
   });
-  cargoArtifacts = crane.buildDepsOnly (common // { inherit cargoVendorDir; });
+  cargoArtifacts = crane.buildDepsOnly (common // { inherit cargoVendorDir; cargoCheckCommand = "true"; });
   # The test executables, built here with the package's toolchain and libwebrtc and run outside
   # the sandbox, where WebRTC can reach a livekit-server (.github/workflows/cast-presenter.yml):
   # bin/test-cast-bot (unit tests) and bin/test-livekit (tests/livekit.rs; CAST_BOT_BIN names

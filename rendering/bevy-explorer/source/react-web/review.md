@@ -124,6 +124,11 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
+a web link and jumping to coordinates, opened from a link in a chat message; the teleport card's loading,
+loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
+`chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+
 Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter and
 storage-full mark, the grid, the loading and empty states; `?mock=1&mockphotos=<n>` sets the reel's size and
 `mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
@@ -427,6 +432,12 @@ Run through this on every diff (it encodes `AGENTS.md`):
 6. List its expectations here.
 
 ---
+
+### Minimap settings menu
+
+`library/ui/apps/hud/test/hosted/minimap.render.test.tsx` covers the keyboard and pointer paths.
+Check that pointer exit leaves a focused submenu open, arrows cross the labelled rotation and
+style groups, and the selected rotation survives remounting the minimap.
 
 ## 7. Input routing contracts
 
@@ -857,6 +868,23 @@ Not yet baselined: the Auto Graphics toast (tier-1.5 visual baseline). Its contr
 `library/ui/apps/hud/test/hosted/autoGraphics.test.tsx` and `autoGraphicsHud.test.tsx`. The tier-1.5
 `panel-settings` baseline also needs refreshing for the mock's new Performance tab (its Auto Graphics row).
 
+## Notifications panel
+
+The notifications open one at a time with the rail's own panels. Expectations:
+
+- **Rail**: every panel, popover and menu the rail opens (Volume, Camera, Scene permissions, Nearby Voice,
+  Portables, the "…" menu, Me, Discover, System) closes the notifications, and opening the notifications closes
+  whatever the rail had open (`features/sidebar/Sidebar.tsx`). The rail doesn't auto-hide while they are open.
+- **Lobby**: opening anything over the lobby closes them, and the bell closes the profile menu
+  (`features/lobby/LobbyHome.tsx`).
+- **Drawn or closed**: in the world the panel is drawn only with the rail, so it is never open while undrawn,
+  where it would keep the UI's focus and take the scene's or the editor's input. HideUi closes it, photo mode
+  and the scene editor don't open it, and the session closes it whenever it can't be drawn
+  (`notificationsDrawable`). Opening it while HideUi hid the HUD, from a toast for example, brings the HUD
+  back. The in-world lobby keeps it under its own bell.
+- Tests: `library/ui/apps/hud/test/hosted/notificationsChrome.test.tsx`, `sidebar.test.tsx`,
+  `sidebarAutoHide.test.tsx`, `lobby.test.tsx`.
+
 ## Rewards
 
 A reward's two notifications, on every host. Expectations:
@@ -991,6 +1019,18 @@ translation set aside show only while the message is hovered or the icon is focu
 state but a waiting one on the local user's message and in a conversation that translates by itself.
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
+
+## Chat link prompts
+
+A link in a chat message asks before it acts (`features/chat/chatLinkPrompts.tsx`): a World name before
+the realm changes, coordinates before the teleport (the card names the parcel's place, or `x,y` when there
+is no realm to ask or the lookup fails; Cancel answers while it loads) and a web link before it opens. The
+link prompt shows the parsed host whole, never cut, and the parsed URL. Its "Always allow links from this
+domain" box trusts the link's scheme and host for the rest of the session: a later link with the same
+scheme and host opens without the prompt, after the same scheme checks (https only on the native HUD,
+http and https on the web). The trust lives in memory only, is never stored, and the session's sign-out
+forgets it, so the next account is asked again. Tests:
+`library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
 
 ## User menu
 

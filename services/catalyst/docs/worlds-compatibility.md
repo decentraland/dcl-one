@@ -42,11 +42,23 @@ A difference not listed here is a gap, not a decision.
   keeps existing blocks. An answered allowance is reused for 60 seconds and
   a failed lookup for 15 seconds. At most 8 publish and `/limits` lookups
   run at once, and one that waits over 5 seconds for a slot answers 503;
-  the stats route has 2 slots of its own and, when they are busy, reports
-  the per-scene caps instead of waiting. The 12-hourly quota pass evaluates
-  both the stored owner and the live holder of each DCL NAME world.
+  the two public wallet reads share 2 separate slots. Concurrent requests
+  for the same wallet share one lookup and its result, even when the other
+  slot is busy. When both slots serve other wallets and the requested wallet
+  is uncached, wallet stats reports the per-scene caps. The 12-hourly quota
+  pass evaluates both the stored owner and the live holder of each DCL
+  NAME world.
   A publish credits back only the replaced scenes of a world charged to
   the same owner.
+- **Creator Hub storage breakdown.** In the dcl-one environment, Creator Hub
+  sends `POST /worlds-content-server/account-holdings/{wallet}`. The read
+  works with Worlds writes disabled. The `data` object contains `owner`,
+  `ownedNames`, `ownedLands` (including estate parcels), `ownedMana` across
+  both chains and `spaceAllowance` in MiB. It reuses the quota snapshot and
+  computes the allowance from integer wei before rounding the display balance.
+  An invalid address returns 400. A missing source, failed read or full public
+  lookup pool without a cached result returns 503. The storage breakdown
+  does not control [Places visibility](places.md#world-visibility).
 - **Allowance monitoring.** Before enabling production Worlds writes,
   verify that every serving node has effective `ETH_RPC_URL` and
   `RPC_ENDPOINT_POLYGON` values for the intended chains. Mirror nodes and

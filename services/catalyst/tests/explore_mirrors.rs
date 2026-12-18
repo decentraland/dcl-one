@@ -3336,20 +3336,6 @@ async fn mirror_rows(pool: &PgPool) -> String {
     .unwrap()
 }
 
-/// The report of the job `name` once it finished `passes` passes, polled
-/// every 10 ms for at least 30 s.
-async fn after_passes(jobs: &Jobs, name: &str, passes: u64) -> catalyst::jobs::JobReport {
-    for _ in 0..3000 {
-        if let Some(job) = jobs.report().into_iter().find(|j| j.name == name)
-            && job.passes >= passes
-        {
-            return job;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{name} did not finish {passes} passes: {:?}", jobs.report());
-}
-
 /// A worlds catalogue mirrored by one complete pass, and a row of this
 /// node's that an older binary left `origin = 'upstream'` (what the pass's
 /// RECLAIM_LOCAL reclassifies).
@@ -3384,18 +3370,6 @@ async fn mirrored_worlds(pool: &PgPool) -> Upstream {
     up
 }
 
-/// The wait a deferred run's progress line announces, in seconds.
-fn deferred_wait_s(progress: Option<String>) -> u64 {
-    let progress = progress.unwrap_or_default();
-    assert!(progress.contains("deferred"), "{progress}");
-    progress
-        .rsplit("next run in ")
-        .next()
-        .and_then(|rest| rest.strip_suffix(" s"))
-        .and_then(|secs| secs.parse().ok())
-        .unwrap_or_else(|| panic!("{progress}"))
-}
-
 /// Every place row's id and row version: an update of any row changes it.
 async fn row_versions(pool: &PgPool) -> String {
     sqlx::query_scalar(
@@ -3414,12 +3388,28 @@ async fn unreclaimed(pool: &PgPool) -> i64 {
     .await
 }
 
-/// A deploy restarts the mirror jobs within the interval of their last
-/// complete passes: none runs a pass. They ask the upstreams nothing, write
-/// no row (the local reclassification included) and no pass marker, and wait
-/// out the rest of the interval.
 #[tokio::test]
-async fn a_start_within_the_interval_of_a_complete_pass_reads_and_writes_nothing() {
+async fn retiring_an_incomplete_catalogue_does_not_make_it_live() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO explore.mirror_state (mirror, source_url) VALUES ('places', 'https://places.example.org')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let state = Arc::new(ExploreState::new(
+        db.pool.clone(),
+        Settings::for_tests(),
+        None,
+    ));
+    let (status, _) = get_json_with(state, "GET", "/api/places?limit=10").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_start_never_registers_discovery_imports() {
     let Some(db) = db::scratch_database().await else {
         return;
     };
@@ -3457,13 +3447,7 @@ async fn a_start_within_the_interval_of_a_complete_pass_reads_and_writes_nothing
     let jobs = Jobs::new().with_first_pass_now(true);
     state.spawn_jobs(&jobs, client());
     for name in ["places-mirror", "worlds-mirror", "events-mirror"] {
-        let job = after_passes(&jobs, name, 1).await;
-        let wait_s = deferred_wait_s(job.progress);
-        assert!(
-            (HOUR.as_secs() - 60..HOUR.as_secs()).contains(&wait_s),
-            "{name}: the rest of the interval: {wait_s} s"
-        );
-        assert_eq!(job.last_error, None, "{name}");
+        assert!(jobs.report().iter().all(|job| job.name != name));
     }
 
     assert_eq!(worlds.offsets(), asked, "no worlds page was read");
@@ -3476,61 +3460,6 @@ async fn a_start_within_the_interval_of_a_complete_pass_reads_and_writes_nothing
     );
     assert_eq!(unreclaimed(&pool).await, 1, "RECLAIM_LOCAL did not run");
     assert_eq!(row_versions(&pool).await, versions, "no row was rewritten");
-    jobs.shutdown(Duration::from_secs(2)).await;
-    db.teardown().await;
-}
-
-/// The deferred job passes once the rest of its interval ran out, not a
-/// whole interval later: the wait it answered is the delay before its next
-/// run. The pass is 50 s into its 60 s interval, so the first report stays
-/// the deferral for about 10 s: a poll stalled for less than that reads it.
-#[tokio::test]
-async fn a_deferred_mirror_passes_once_the_rest_of_its_interval_ran_out() {
-    let Some(db) = db::scratch_database().await else {
-        return;
-    };
-    let pool = db.pool.clone();
-    let up = mirrored_worlds(&pool).await;
-    let asked = up.offsets().len();
-    let interval = Duration::from_secs(60);
-    sqlx::query(
-        "UPDATE explore.mirror_state SET last_pass_at = last_pass_at - interval '50 seconds' \
-         WHERE mirror = $1",
-    )
-    .bind(places_mirror::WORLDS_MIRROR)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let mut settings = Settings::for_tests();
-    settings.worlds_upstream = Some(up.source());
-    settings.worlds_interval = interval;
-    let state = Arc::new(ExploreState::new(pool.clone(), settings, None));
-    let jobs = Jobs::new().with_first_pass_now(true);
-    state.spawn_jobs(&jobs, client());
-    let first = after_passes(&jobs, "worlds-mirror", 1).await;
-    assert_eq!(
-        first.passes, 1,
-        "the deferral's report: {:?}",
-        first.progress
-    );
-    assert!(
-        deferred_wait_s(first.progress) <= 10,
-        "the rest of the interval"
-    );
-
-    let second = after_passes(&jobs, "worlds-mirror", 2).await;
-    let progress = second.progress.unwrap_or_default();
-    assert!(progress.contains("upserted 5"), "{progress}");
-    assert!(
-        up.offsets().len() > asked,
-        "the second run read the upstream"
-    );
-    assert_eq!(
-        unreclaimed(&pool).await,
-        0,
-        "and reclassified the local row"
-    );
     jobs.shutdown(Duration::from_secs(2)).await;
     db.teardown().await;
 }

@@ -162,6 +162,11 @@ fn map_is_configured(land: &land_authz::Settings, market: &shop::market::Setting
         && (market.data_writes_enabled || market.trades_sync_upstream_url.is_some())
 }
 
+async fn content_ready(sync: Arc<crate::content::SyncStatus>) -> bool {
+    sync.refresh().await;
+    sync.is_ready()
+}
+
 pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     let mut checks = Checks::default();
     let pool = routes.content.pool.clone();
@@ -188,7 +193,7 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     if !config.node.serve_unsynced {
         // Sync state can describe another replica, including during a lease handoff.
         let sync = routes.content.sync.clone();
-        checks.register("content", Diagnostic, move || ready(sync.is_ready()));
+        checks.register("content", Diagnostic, move || content_ready(sync.clone()));
     }
     if let Some(about_comms) = routes.content.about_comms().cloned() {
         checks.register("comms", Diagnostic, move || {
@@ -212,6 +217,22 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::atomic::AtomicUsize;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn the_content_diagnostic_reads_the_leader_on_a_cold_replica() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let leader = crate::content::SyncStatus::default();
+        leader.set_state(crate::content::SyncState::Syncing);
+        crate::content::sync::status_mirror::publish(&pool, &leader, "leader")
+            .await
+            .unwrap();
+        let replica = Arc::new(crate::content::SyncStatus::default());
+        replica.attach_fleet(pool);
+        assert!(!replica.is_ready());
+        assert!(content_ready(replica).await);
+    }
 
     #[test]
     fn node_readiness_requires_a_map_only_with_all_its_sources() {

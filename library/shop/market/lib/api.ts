@@ -19,6 +19,7 @@ import type { Owner } from "@catalyst-api/market/Owner";
 import type { Sale } from "@catalyst-api/market/Sale";
 import { isShopApiError } from "../../api/client";
 import { catalogCategoryParams } from "../../discovery/lib/categories";
+import { CATALOG_IDS_PER_READ, catalogRowsByIds } from "../../discovery/lib/catalogRows";
 import { type ShopClient } from "../../api/shop";
 import { isPolygon } from "../../model/chain";
 import { parseManaWei, type ManaWei } from "../../model/money";
@@ -299,49 +300,60 @@ type BidTarget = Pick<Bid, "chainId" | "contractAddress" | "tokenId" | "itemId">
 export const bidAssetKey = (bid: BidTarget): string => `${bid.chainId}:${bid.tokenId ? "token" : "item"}:${assetId(bid)}`;
 
 /** The id the API gives an asset, which says no chain. */
-const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId ?? bid.itemId ?? ""}`;
+const assetId = (bid: BidTarget): string => `${bid.contractAddress.toLowerCase()}-${bid.tokenId || bid.itemId || ""}`;
 
-/** Assets asked for at once: a token's id and its contract take up to 190 characters of the address. */
-const ASSETS_PER_READ = 40;
-
-function chunks<T>(all: readonly T[], size: number): T[][] {
-  return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.slice(i * size, (i + 1) * size));
-}
+/** Tokens asked for at once: each one's id and contract take up to 190 characters of the address. */
+const TOKENS_PER_READ = 40;
 
 /**
- * The assets of a list of bids. Of each chain, the items in one read, Polygon's tokens in another and Ethereum's in one for
- * each contract (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset is
- * kept only under its own chain, kind, contract and number, and only if that read asked for it: one the server doesn't know,
- * or answers for another chain, is left out.
+ * The assets of a list of bids, with the items, Polygon's tokens and each Ethereum contract's tokens read apart
+ * (the server answers a read that names its contracts sooner, and one of LAND or NAMEs alone). An asset is kept only under
+ * its own chain, kind, contract and number, and only if a bid is on it: one the server doesn't know, or answers for another
+ * chain, is left out. So are those of a read that fails twice, unless every read does.
  */
 export async function fetchBidAssets(client: ShopClient, bids: readonly BidTarget[]): Promise<Record<string, BidAsset>> {
-  const groups = new Map<string, Map<string, BidTarget>>();
-  for (const bid of bids) {
-    const group = `${bid.chainId}:${!bid.tokenId ? "items" : isPolygon(bid.chainId) ? "tokens" : bid.contractAddress.toLowerCase()}`;
-    if (!groups.has(group)) groups.set(group, new Map());
-    groups.get(group)!.set(bidAssetKey(bid), bid);
-  }
+  const asked = new Set(bids.map(bidAssetKey));
   const assets: Record<string, BidAsset> = {};
-  const read = async (targets: BidTarget[]) => {
-    const asked = new Set(targets.map(bidAssetKey));
-    const keep = (of: BidTarget, asset: BidAsset) => {
-      const key = bidAssetKey(of);
-      if (asked.has(key)) assets[key] = asset;
-    };
-    const id = targets.map(assetId);
-    if (!targets[0]!.tokenId) {
-      for (const item of (await client.catalog.items<{ data?: Item[] }>({ id, first: id.length })).data ?? []) {
-        keep({ chainId: item.chainId, contractAddress: item.contractAddress, itemId: item.itemId }, { name: item.name, image: item.thumbnail, rarity: item.rarity || null, category: item.category, issuedId: null });
-      }
-      return;
+  const keep = (of: BidTarget, asset: BidAsset) => {
+    const key = bidAssetKey(of);
+    if (asked.has(key)) assets[key] = asset;
+  };
+  const readItems = async (id: string[]) => {
+    for (const item of await catalogRowsByIds<Item>(client, id)) {
+      keep({ chainId: item.chainId, contractAddress: item.contractAddress, itemId: item.itemId }, { name: item.name, image: item.thumbnail, rarity: item.rarity || null, category: item.category, issuedId: null });
     }
-    const contractAddress = [...new Set(targets.map((bid) => bid.contractAddress.toLowerCase()))];
-    for (const { nft } of (await client.market.nfts({ id, contractAddress, first: id.length })).data) {
+  };
+  const readTokens = async (id: string[]) => {
+    const contractAddress = [...new Set(id.map((token) => token.slice(0, token.indexOf("-"))))];
+    // Room for two rows per id: Ethereum and Polygon contracts can share an address.
+    for (const { nft } of (await client.market.nfts({ id, contractAddress, first: id.length * 2 })).data) {
       const data = nft.data as { wearable?: { rarity?: string }; emote?: { rarity?: string } };
       keep({ chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId }, { name: nft.name, image: nft.image, rarity: data.wearable?.rarity ?? data.emote?.rarity ?? null, category: nft.category, issuedId: nft.issuedId });
     }
   };
-  await Promise.all([...groups.values()].flatMap((targets) => chunks([...targets.values()], ASSETS_PER_READ).map(read)));
+
+  const items = new Set<string>();
+  const tokens = new Map<string, Set<string>>();
+  for (const bid of bids) {
+    if (!bid.tokenId) {
+      items.add(assetId(bid));
+      continue;
+    }
+    const group = isPolygon(bid.chainId) ? "polygon" : bid.contractAddress.toLowerCase();
+    if (!tokens.has(group)) tokens.set(group, new Set());
+    tokens.get(group)!.add(assetId(bid));
+  }
+  // One request each, so that one that fails is asked again, and goes missing, alone.
+  const reads: (() => Promise<void>)[] = [];
+  const schedule = (all: Iterable<string>, size: number, read: (id: string[]) => Promise<void>) => {
+    const ids = [...all];
+    for (let i = 0; i < ids.length; i += size) reads.push(() => read(ids.slice(i, i + size)));
+  };
+  schedule(items, CATALOG_IDS_PER_READ, readItems);
+  for (const group of tokens.values()) schedule(group, TOKENS_PER_READ, readTokens);
+  const done = await Promise.allSettled(reads.map((read) => read().catch(read)));
+  const failed = done.filter((read) => read.status === "rejected");
+  if (failed.length > 0 && failed.length === done.length) throw failed[0]!.reason;
   return assets;
 }
 

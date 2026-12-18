@@ -20,7 +20,7 @@ vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid, item }: {
 const { default: BidRow } = await import("./BidRow");
 
 const ON_ETHEREUM = { ...MADE_BIDS[0]!, bidder: ACCOUNT, chainId: 1 as const, network: "ETHEREUM", tradeContractAddress: latestOffChainMarketplace(1).address, contractAddress: landNetwork(1).land };
-const mount = (over: object = {}, asset: BidAsset | null | undefined = null) =>
+const mount = (over: object = {}, asset?: BidAsset | null) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
@@ -54,6 +54,8 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
     ["its number when nobody knows the item", null, `Token #${ON_ETHEREUM.tokenId}`],
   ])("should name what it cancels in the dialog by %s, and cancel the bid's own trade", (_what, asset, name) => {
     mount({}, asset);
+    // Nothing links to an item that is still being read.
+    expect(screen.queryAllByRole("link").some((link) => link.getAttribute("href")?.includes(`/token/${ON_ETHEREUM.contractAddress}/`))).toBe(asset !== undefined);
     fireEvent.click(cancel());
     expect(screen.getByText(`item: ${name}`)).toBeInTheDocument();
     expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();

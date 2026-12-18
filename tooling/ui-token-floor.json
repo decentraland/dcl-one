@@ -709,7 +709,7 @@
   },
   "library/ui/components/HintsButton/HintsButton.module.css": {
     "primitives": 0,
-    "tokens": 11
+    "tokens": 9
   },
   "library/ui/components/InputExplorerNames/InputExplorerNames.module.css": {
     "primitives": 0,
@@ -877,7 +877,7 @@
   },
   "library/ui/components/WearableCard/WearableCard.module.css": {
     "primitives": 0,
-    "tokens": 34
+    "tokens": 28
   },
   "library/ui/components/WearableCard/rarity.module.css": {
     "primitives": 0,

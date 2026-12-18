@@ -413,9 +413,10 @@ async fn read_inputs(
 /// state says, since nothing would ever move it; unless it reads content
 /// through from its peers on demand, which leaves it a part of their city
 /// for good.
-fn waiting_for_content(state: &Shared) -> Option<String> {
+async fn waiting_for_content(state: &Shared) -> Option<String> {
     let sync = &state.content.sync;
     if state.settings.content_sync_enabled {
+        sync.refresh().await;
         return (!sync.is_type_ready("scene")).then(|| {
             format!(
                 "content sync has not caught up on scenes (it reports {})",
@@ -487,7 +488,7 @@ impl Watcher {
         } else {
             Mode::Serve
         };
-        if let Some(why) = waiting_for_content(state) {
+        if let Some(why) = waiting_for_content(state).await {
             // Nothing was computed: the shrink hold starts again.
             self.shrink_since = None;
             self.steady = None;
