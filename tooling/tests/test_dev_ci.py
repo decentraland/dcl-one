@@ -48,11 +48,13 @@ class DevCiTest(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertFalse(self.macos(*changed))
 
-    def test_the_self_replica_table_runs_its_test_on_linux_only(self):
-        table = 'rendering/bevy-explorer/source/local-harness/replication/self-replica-table.py'
-        self.assertEqual(dev.watched_changes([table], self.dev), [table])
-        self.assertEqual(dev.needs_macos([table], self.dev), (False, 'Only Linux-covered inputs changed'))
-        self.assertEqual(dev.watched_changes(['rendering/bevy-explorer/source/local-harness/replication/rig-table.py'],
+    def test_the_replication_tables_run_their_tests_on_linux_only(self):
+        for name in ('self-replica-table.py', 'rig-table.py'):
+            table = f'rendering/bevy-explorer/source/local-harness/replication/{name}'
+            with self.subTest(table=table):
+                self.assertEqual(dev.watched_changes([table], self.dev), [table])
+                self.assertEqual(dev.needs_macos([table], self.dev), (False, 'Only Linux-covered inputs changed'))
+        self.assertEqual(dev.watched_changes(['rendering/bevy-explorer/source/local-harness/replication/self-replica.mjs'],
                                              self.dev), [])
 
     def test_the_play_web_host_runs_the_jobs_on_linux_only(self):

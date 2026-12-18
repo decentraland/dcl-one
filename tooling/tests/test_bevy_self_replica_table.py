@@ -1,6 +1,8 @@
 """The self-replica table: the same output for a self-replica matrix, live two-client input, event metrics.
 
-The analyzer needs numpy (`uv run` reads it from the script's header); without numpy these tests are skipped.
+The analyzer needs numpy (`uv run` reads it from the script's header); without numpy these tests are skipped,
+except in the dev shell (`nix develop`, which the tooling CI job runs them in), whose Python carries numpy: there
+a missing numpy fails them, so they never pass by skipping.
 """
 import importlib.util
 import json
@@ -111,6 +113,27 @@ def write_matrix(directory, seed=1):
             seed += 1
 
 
+def write_perfect(path, at, until, delay=0.2, ghost=None, fps=60):
+    """A recording of `until` s whose ghost plays the player exactly `delay` s behind (a 40 ms uplink).
+    `at(t)` gives the player's (x, y, z, yaw, grounded); `ghost(tau, values)`, when given, changes what the
+    ghost draws at the playhead `tau`."""
+    lines = [{'type': 'header', 'format': 'dcl-self-replica/2',
+              'net': {'profile': 'custom', 'pulse': {'oneWayMs': 40.0, 'jitterMs': 0.0}}}]
+    for i in range(int(until * fps)):
+        t = i / fps
+        x, y, z, yaw, grounded = at(t)
+        frame = {'type': 'frame', 'i': i, 't': t, 'dt': 1 / fps, 'ghost': None, 'io': {},
+                 'player': {'pos': [x, y, z], 'yaw': yaw, 'grounded': grounded}}
+        tau = t - delay
+        if tau >= 0:
+            gx, gy, gz, gyaw, gg = ghost(tau, at(tau)) if ghost else at(tau)
+            frame['ghost'] = {'pos': [gx, gy, gz], 'yaw': gyaw, 'grounded': gg,
+                              'play': {'d': delay, 'tSrc': tau + 0.04, 'tSent': tau, 'extrapolating': False}}
+        lines.append(frame)
+    lines.append({'type': 'footer', 'frames': int(until * fps), 'dropped': 0})
+    write_jsonl(path, lines)
+
+
 def run_full(*argv):
     """The analyzer's exit code, stdout and stderr bytes."""
     r = subprocess.run([sys.executable, str(SCRIPT), *map(str, argv)], capture_output=True, timeout=300)
@@ -122,8 +145,8 @@ def run(*argv):
     return run_full(*argv)[:2]
 
 
-# The output of a matrix of `write_matrix(dir, AFTER)` (`--before`: BEFORE), as the analyzer printed it before it
-# read live pairs and events: those may add output, never change this. The seeds are chosen so that no printed
+# The output of a matrix of `write_matrix(dir, AFTER)` (`--before`: BEFORE): the other options may add output,
+# never change this. The seeds are chosen so that no printed
 # number lies within 0.001 of a rounding tie (the median of two L values an odd number of ms apart, x.5, would
 # print by the last bit of its float), so the bytes hold on every platform.
 AFTER, BEFORE = 3, 13
@@ -182,7 +205,7 @@ def assert_close(case, got, want, where='json'):
         case.assertEqual(got, want, where)
 
 
-@unittest.skipUnless(HAVE_NUMPY, 'the analyzer needs numpy')
+@unittest.skipUnless(HAVE_NUMPY or os.environ.get('IN_NIX_SHELL'), 'the analyzer needs numpy')
 class SelfReplicaTableTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -367,6 +390,82 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertEqual(srt.wall_zero({'footer': None, 'frames': frames}), 10.1)
         self.assertIsNone(srt.wall_zero({'footer': {}, 'frames': [{'wz': False}]}))
 
+    def test_a_walk_off_a_ledge_is_no_jump(self):
+        def at(t):
+            fall = min(max(t - 2.0, 0.0), 0.4)
+            return 4.0 * min(t, 3.0), -5.0 * fall ** 2, 0.0, -90.0, not 2.0 < t < 2.4
+        path = self.dir / 'custom__ledge.jsonl'
+        write_perfect(path, at, 4.0)
+        self.assertEqual(srt.measure(str(path), with_events=True)[2]['jumps'], [])
+
+    def test_an_air_jumps_first_apex_counts(self):
+        def y_of(t):
+            s = t - 1.0
+            if s <= 0:
+                return 0.0
+            if s < 0.5:
+                return 4 * s - 5 * s * s
+            return max(0.0, 0.75 + 4 * (s - 0.5) - 5 * (s - 0.5) ** 2)
+
+        def at(t):
+            y = y_of(t)
+            return 0.0, y, 0.0, 0.0, y <= 0.0 and not 1.0 < t < 2.0
+
+        def lower_first(tau, v):  # the first rise drawn 10 % lower
+            return (v[0], v[1] * (0.9 if 1.0 <= tau < 1.5 else 1.0), *v[2:])
+        path = self.dir / 'custom__air.jsonl'
+        write_perfect(path, at, 3.0, ghost=lower_first)
+        jumps = srt.measure(str(path), with_events=True)[2]['jumps']
+        self.assertEqual(len(jumps), 2, jumps)
+        self.assertAlmostEqual(jumps[0]['apex_cm'], -8.0, delta=0.3)
+        self.assertAlmostEqual(jumps[0]['height_m'], 0.8, delta=0.01)
+        self.assertAlmostEqual(jumps[1]['apex_cm'], 0.0, delta=0.3)
+        self.assertAlmostEqual(jumps[1]['height_m'], 0.8, delta=0.01)
+
+    def test_a_quick_reversal_of_the_facing_keeps_its_yaw_lag(self):
+        def at(t):
+            yaw = 90 * min(max((t - 1.0) / 0.25, 0.0), 1.0) - 90 * min(max((t - 1.4) / 0.25, 0.0), 1.0)
+            return 0.0, 0.0, 0.0, yaw, True
+        path = self.dir / 'custom__reverse.jsonl'
+        write_perfect(path, at, 3.0)
+        turns = srt.measure(str(path), with_events=True)[2]['turns']
+        self.assertEqual([round(t['angle']) for t in turns], [90, -90])
+        for turn in turns:
+            self.assertAlmostEqual(turn['lag_ms'], 0.0, delta=2)
+
+    def test_the_players_own_ease_out_is_no_yaw_overshoot(self):
+        def at(t):
+            if t < 1.25:
+                yaw = 85 * max(t - 1.0, 0.0) / 0.25
+            else:
+                yaw = 90 - 5 * math.exp(-(t - 1.25) / 0.1)
+            return 0.0, 0.0, 0.0, yaw, True
+        path = self.dir / 'custom__ease.jsonl'
+        write_perfect(path, at, 3.0)
+        (turn,) = srt.measure(str(path), with_events=True)[2]['turns']
+        self.assertLess(turn['yaw_over'], 0.05)
+
+    def test_overrun_time_counts_no_frame_left_out(self):
+        path = self.dir / 'custom__events.jsonl'
+        srt.synthetic_events(path)
+        rec, ctx = srt.Recording(str(path)), {}
+        srt.analyze(rec, ctx)
+        ctx['use'] = ctx['use'] & ~((ctx['tau'] >= 2.65) & (ctx['tau'] < 2.75))
+        (stop,) = srt.recording_events(rec, ctx)['stops']
+        self.assertAlmostEqual(stop['over_ms'], 167, delta=1000 / 60 + 1)
+
+    def test_matrix_events_before_reach_the_json(self):
+        after, before = self.dir / 'after', self.dir / 'before'
+        after.mkdir()
+        before.mkdir()
+        write_matrix(after, AFTER)
+        write_matrix(before, BEFORE)
+        out = self.dir / 'out.json'
+        code, _ = run(after, '--before', before, '--events', '--json', out)
+        self.assertEqual(code, 0)
+        got = json.loads(out.read_text(encoding='utf-8'))
+        self.assertEqual(sorted(got['before']['events']), sorted(got['events']))
+
     def test_live_offset_is_printed(self):
         _, a, b = self.split()
         out = self.dir / 'live.json'
@@ -377,6 +476,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         live = json.loads(out.read_text(encoding='utf-8'))['live']
         self.assertAlmostEqual(live['fitMs'], 40.0, delta=1)
         self.assertFalse(live['fitFallback'])
+        self.assertFalse(live['fitAtBound'])
 
     def test_live_offset_at_the_edge_of_its_search_warns(self):
         # the observer's wall clock 0.5 s ahead: the offset needed (540 ms) is past the search; L takes the skew
@@ -388,6 +488,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertIn(b'is at the edge of its search, 0..400 ms', err)
         got = json.loads(out.read_text(encoding='utf-8'))
         self.assertAlmostEqual(got['live']['fitMs'], 400.0, delta=1)
+        self.assertTrue(got['live']['fitAtBound'])
         self.assertAlmostEqual(got['numbers']['L'], srt.measure(str(one))[1]['L'] + 500, delta=2)
 
     def test_live_offset_without_moving_frames_warns(self):

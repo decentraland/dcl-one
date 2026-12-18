@@ -33,7 +33,7 @@ MACOS = ('tooling/dev*', 'tooling/catalyst-test*', 'tooling/tests/test_catalyst_
 # source whose compiled code is the same on both platforms. Main pushes still run them on macOS.
 LINUX_ONLY = ('apps/sites/**', 'apps/bevy-explorer/src/play/**', 'apps/creator-hub/packages/zip-extract/**',
               'tooling/*.py', 'tooling/tests/**', 'tooling/migration/**', 'services/catalyst/**', 'library/**', 'schemas/**',
-              'rendering/bevy-explorer/source/local-harness/replication/self-replica-table.py',
+              'rendering/bevy-explorer/source/local-harness/replication/*.py',
               '.github/workflows/closed-pr-cache.yml', '.github/workflows/creator-hub-ci.yml',
               '.github/workflows/bevy-explorer-benchmark-dispatch.yml')
 # What the Rust job reads besides the paths its Rust sources name: the crates it compiles, the SQL, protocol

@@ -82,18 +82,24 @@ window. Times are the player's clock, s.
            than 50 ms apart joined), extended both ways while faster than 10°/s.
              angle, deg      the facing's change from the turn's start to its end
              yaw overshoot   how far the ghost's facing goes past the final facing, deg, over the playheads
-                             from the turn's end to 0.5 s after (or the next turn)
+                             from the turn's end to 0.5 s after (or the next turn), less how far the
+                             player's own facing goes on past it at the same playheads
              yaw lag, ms     the playhead at which the ghost's facing crosses the turn's middle facing, less
                              the time the player's does (both interpolated linearly): > 0 the ghost turns
                              later than the state it plays. The ghost frames read start 0.3 s before the
-                             turn's start, so its facing before the turn is seen
+                             turn's start, or at the end of the turn before if later, so its facing before
+                             the turn is seen
              E max, cm       the largest E (as E P95) over the playheads from the turn's start to 0.3 s past
                              its end
-  Jump     the player off the ground (`grounded` false) for >= 0.2 s, from its first frame off the
-           ground to its first frame back on it.
-             height, m       the player's apex over its height on the last frame on the ground
-             apex error, cm  the ghost's highest point over the playheads from 0.1 s before the take-off
-                             to 0.2 s after the landing, less the player's apex (< 0: lower)
+  Jump     a take-off of the player, a jump or an air jump, as the rig's `peak_cm` (metrics.rs
+           TAKE_OFF): its climb from one frame to the next grows upward by more than 2 m/s over the
+           climb before, and the next frame is off the ground (`grounded` false). The jump runs to the
+           next take-off, or to 0.2 s after its landing (the first frame back on the ground) if sooner.
+             airtime, s      from the take-off to the landing; none when the next take-off comes first
+             height, m       the player's apex over its height at the take-off
+             apex error, cm  the ghost's highest point over the playheads in the jump, less the player's
+                             apex (< 0: lower). The rig's `peak_cm` is the largest size of this over a run;
+                             its jump runs to the next take-off however long after the landing
              apex time, ms   that frame's playhead less the time of the player's apex
 """
 import argparse
@@ -136,7 +142,8 @@ NEAR = 0.05              # a ghost this close to the stop point has stopped ther
 TURN_RATE, TURN_HOLD, TURN_TAIL = 90.0, 0.05, 10.0   # a turn: > TURN_RATE deg/s for TURN_HOLD s, ends < TURN_TAIL
 TURN_BEFORE = 0.3        # a turn's ghost frames start this long before it, so the ghost's facing before it is seen, s
 TURN_AFTER, TURN_E_AFTER = 0.5, 0.3        # yaw overshoot and E max windows past a turn's end, s
-AIR_MIN, APEX_BEFORE, APEX_AFTER = 0.2, 0.1, 0.2     # a jump's shortest airtime; ghost apex window, s
+TAKE_OFF = 2.0           # a take-off: the climb grows upward by more than this from one frame to the next, m/s
+APEX_AFTER = 0.2         # a jump's ghost apex window ends this long after the landing, s
 EVENT_METRICS = (("stops", "Stops", 0), ("over_cm", "Overrun max, cm", 1), ("over_ms", "Overrun max, ms", 0),
                  ("return_cm", "Return max, cm", 1), ("settle_ms", "Settle max, ms", 0), ("unsettled", "Unsettled", 0),
                  ("turns", "Turns", 0), ("yaw_over", "Yaw overshoot max, deg", 1),
@@ -519,7 +526,7 @@ def find_stops(rec, ctx, ts, sps, smask):
             continue
         rel = go[idx] - src.at(tau_s)
         along = (rel[:, 0] * v[0] + rel[:, 2] * v[2]) / n
-        dur = np.append(np.diff(gt[idx]), 0.0)
+        dur = np.append(np.diff(gt), 0.0)[idx]  # to the next ghost frame, kept or not
         far = np.flatnonzero(hnorm(rel) > NEAR)
         unsettled = bool(far.size) and bool(far[-1] == idx.size - 1)
         if far.size == 0 or far[-1] < reached[0]:
@@ -570,17 +577,21 @@ def find_turns(rec, ctx, ts, smask):
     out = []
     for k, (ta, tb) in enumerate(spans):
         nxt = spans[k + 1][0] if k + 1 < len(spans) else math.inf
+        prev = spans[k - 1][1] if k else -math.inf
         ys, ye = float(yaw_src(ta)), float(yaw_src(tb))
         if abs(ye - ys) < 1e-6:
             continue
         sgn = 1.0 if ye > ys else -1.0
-        idx = np.flatnonzero(use & np.isfinite(gy) & (tau >= ta - TURN_BEFORE) & (tau <= min(tb + TURN_AFTER, nxt)))
+        idx = np.flatnonzero(use & np.isfinite(gy) & (tau >= max(ta - TURN_BEFORE, prev))
+                             & (tau <= min(tb + TURN_AFTER, nxt)))
         if idx.size < 5:
             continue
         k0 = idx[np.argmin(np.abs(tau[idx] - ta))]
         po = gy[idx] + 360.0 * round((float(yaw_src(tau[k0])) - gy[k0]) / 360.0)
         after = tau[idx] >= tb
-        over = max(0.0, float((sgn * (po[after] - ye)).max())) if after.any() else NAN
+        # past the final facing, less the player's own turning on past it at the same playheads
+        own = np.maximum(0.0, sgn * (yaw_src(tau[idx]) - ye))
+        over = max(0.0, float((sgn * (po[after] - ye) - own[after]).max())) if after.any() else NAN
         mid = (ys + ye) / 2
         sg = ts[(ts >= ta) & (ts <= tb)]
         cs = sgn * (yaw_src(sg) - mid)
@@ -599,21 +610,39 @@ def find_turns(rec, ctx, ts, smask):
     return out
 
 
+def take_offs(rec):
+    """The player's take-offs, jumps and air jumps, as indices of its frames: its climb between two frames
+    grows upward by more than TAKE_OFF m/s over the one before (metrics.rs TAKE_OFF), and the frame after
+    is off the ground, so a step up a stair is none and walking off a ledge has no climb."""
+    t, y = rec.p_t, rec.p_pos[:, 1]
+    if t.size < 3:
+        return np.array([], int)
+    c = np.diff(y) / np.diff(t)
+    k = np.flatnonzero((c[1:] > 0) & (c[1:] - c[:-1] > TAKE_OFF)) + 1
+    return k[~rec.p_grounded[k + 1]]
+
+
 def find_jumps(rec, ctx):
     tau, use, go = ctx["tau"], ctx["use"], rec.g_pos
     out = []
-    for a, b in runs(~rec.p_grounded):
-        if a == 0 or b >= rec.p_t.size:
+    ks = take_offs(rec)
+    for n, a in enumerate(ks):
+        nxt = int(ks[n + 1]) if n + 1 < ks.size else rec.p_t.size
+        land = next((j for j in range(a + 2, nxt) if rec.p_grounded[j]), None)
+        b = nxt if land is None else land + 1
+        t_to = float(rec.p_t[a])
+        t_end = float(rec.p_t[nxt]) if nxt < rec.p_t.size else math.inf
+        if land is not None:
+            t_end = min(t_end, float(rec.p_t[land]) + APEX_AFTER)
+        if ctx["src_masked"](np.arange(t_to, min(t_end, float(rec.p_t[-1])) + 1e-9, GRID)).any():
             continue
-        t_to, t_land = float(rec.p_t[a]), float(rec.p_t[b])
-        if t_land - t_to < AIR_MIN or ctx["src_masked"](np.arange(t_to, t_land + 1e-9, GRID)).any():
-            continue
-        idx = np.flatnonzero(use & (tau >= t_to - APEX_BEFORE) & (tau <= t_land + APEX_AFTER))
+        idx = np.flatnonzero(use & (tau >= t_to) & (tau < t_end))
         if idx.size < 5:
             continue
         k = a + int(np.argmax(rec.p_pos[a:b, 1]))
         kg = idx[int(np.argmax(go[idx, 1]))]
-        out.append({"t": t_to, "air_s": t_land - t_to, "height_m": float(rec.p_pos[k, 1] - rec.p_pos[a - 1, 1]),
+        out.append({"t": t_to, "air_s": float(rec.p_t[land]) - t_to if land is not None else NAN,
+                    "height_m": float(rec.p_pos[k, 1] - rec.p_pos[a, 1]),
                     "apex_cm": float(go[kg, 1] - rec.p_pos[k, 1]) * 100,
                     "apex_ms": float(tau[kg] - rec.p_t[k]) * 1000})
     return out
@@ -742,14 +771,15 @@ def live_fit(rec, ctx):
     if not net.get("live"):
         return None
     _, low, high, u, fallback = ctx["fit"]["segments"][0]
+    at_bound = not fallback and (u - low <= FIT_EDGE_MS or high - u <= FIT_EDGE_MS)
     if fallback:
         print(f"{rec.name}: fewer than 10 moving frames to fit the live playhead offset; it is taken as "
               f"{u:.0f} ms, the middle of {low:.0f}..{high:.0f} ms", file=sys.stderr)
-    elif u - low <= FIT_EDGE_MS or high - u <= FIT_EDGE_MS:
+    elif at_bound:
         print(f"{rec.name}: the live playhead offset fit {u:.0f} ms is at the edge of its search, "
               f"{low:.0f}..{high:.0f} ms; E P95 may be too high (the clocks disagree or the delay is outside it)",
               file=sys.stderr)
-    return dict(_obj(rec.header.get("live")), fitMs=u, fitFallback=fallback)
+    return dict(_obj(rec.header.get("live")), fitMs=u, fitFallback=fallback, fitAtBound=at_bound)
 
 
 def measure(path=None, live=None, merged_out=None, with_events=False):
@@ -1009,17 +1039,6 @@ def selftest():
         checks += [("receiver delay P50 = 200 ms", abs(m["d_p50"] - 200) < 0.5, m["d_p50"]),
                    ("one stop, one turn, one jump", (len(st), len(tu), len(ju)) == (1, 1, 1),
                     len(st) * 100 + len(tu) * 10 + len(ju))]
-        if (len(st), len(tu), len(ju)) == (1, 1, 1):
-            s, tn, j = st[0], tu[0], ju[0]
-            checks += [("stop overrun 10 cm", abs(s["over_cm"] - 10) < 0.5, s["over_cm"]),
-                       ("stop overrun past 5 cm for 267 ms", abs(s["over_ms"] - 267) < 34, s["over_ms"]),
-                       ("stop return 10 cm", abs(s["return_cm"] - 10) < 0.5, s["return_cm"]),
-                       ("stop settle 333 ms", abs(s["settle_ms"] - 333) < 34, s["settle_ms"]),
-                       ("turn of 90°", abs(tn["angle"] - 90) < 1, tn["angle"]),
-                       ("yaw overshoot 5°", abs(tn["yaw_over"] - 5) < 0.5, tn["yaw_over"]),
-                       ("yaw lag 0 ms", abs(tn["lag_ms"]) < 5, tn["lag_ms"]),
-                       ("apex error -6.25 cm", abs(j["apex_cm"] + 6.25) < 0.5, j["apex_cm"]),
-                       ("apex time error 0 ms", abs(j["apex_ms"]) < 20, j["apex_ms"])]
 
         p = os.path.join(d, "custom__live.jsonl")
         synthetic(p, 0.15)
@@ -1120,6 +1139,8 @@ def main():
         }
         if a.events:
             payload["events"] = ev_after
+            if ev_before is not None:
+                payload["before"] = {"events": ev_before}
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(jsonable(payload), f, indent=1)
     return 0

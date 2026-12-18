@@ -123,8 +123,10 @@ playhead, each defined exactly in `--help`:
 - **Turns**: the player's facing turning faster than 90°/s. Yaw overshoot past the final facing,
   yaw lag (when the ghost's facing crosses the turn's middle, less when the player's does, on the
   playhead) and the largest position error during the turn.
-- **Jumps**: the player off the ground for at least 0.2 s. Apex error (the ghost's highest point
-  less the player's, cm, below zero when lower) and apex time error (ms).
+- **Jumps**: each take-off of the player, a jump or an air jump, found as the rig finds it (its
+  climb grows upward by more than 2 m/s from one frame to the next, the next frame off the ground),
+  up to the next take-off or 0.2 s past the landing. Apex error (the ghost's highest point less the
+  player's, cm, below zero when lower) and apex time error (ms).
 
 It prints a summary row per recording (with `--before`, `before → after`) and one row per event.
 
@@ -157,10 +159,9 @@ Live latency includes the uplink, the server and the downlink, and varies by ses
 run.
 
 When each client records its own player and the other player as it draws it, in the self replica's
-format with the wall clock on every frame (`self-replica-table.py --help` lists the fields the merge
-reads), the table measures A as B draws it. The client does not write such recordings yet: the
-recorder that adds the wall clock (`wz`, `wallAtZero`) and the wallets (`wallet`, `peer`) comes with
-a separate change, so this input is tested on recordings split from a self replica's.
+format with the wall clock (`wz`, `wallAtZero`) and the wallets (`wallet`, `peer`, `ghost.wallet`)
+that `self-replica-table.py --help` lists, the table measures A as B draws it. Its tests split a self
+replica's recording into such a pair.
 
 ```sh
 uv run local-harness/replication/self-replica-table.py --live a.jsonl b.jsonl --events --merged-out live-after.jsonl
@@ -185,8 +186,8 @@ node local-harness/replication/self-replica.mjs --dry-run
 ```
 
 The self-test checks the four metrics on synthetic recordings (a ghost that plays the player
-exactly reads L at its delay and no error), the events on a recording with a known overrun, yaw
-overshoot and low apex, and a live pair split from one recording and merged back; the dry run
-checks the options and the timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the
-self-test and holds the table of a fixed self-replica matrix to the same bytes, so a change to the
-live input or the events cannot move the self replica's numbers.
+exactly reads L at its delay and no error), finds the events of a recording with one stop, turn and
+jump, and merges back a live pair split from one recording; the dry run checks the options and the
+timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the self-test, measures each event
+metric on recordings with known errors, and holds the table of a fixed self-replica matrix to the
+same bytes, so the other options cannot move the self replica's numbers.
