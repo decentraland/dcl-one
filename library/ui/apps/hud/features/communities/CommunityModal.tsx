@@ -759,7 +759,7 @@ export function CommunityModal({
   }, [showPlacesPlus])
   const confirmRemovePlace = (place: CommunityPlace): void => {
     void showConfirmation({
-      text: `Are you sure you want to remove ${place.title} from ${community.name}'s Places?`,
+      text: `Are you sure you want to remove ${place.title} from ${community.name}’s Places?`,
       subText: "Photos and events associated with this Place won't appear on the Community's profile anymore.",
       image: deleteImage,
       confirmLabel: 'DELETE',

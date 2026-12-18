@@ -328,7 +328,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <div style={{ ...row, alignItems: 'flex-start', gap: 24 }}>
         <ConfirmationDialog text="Are you sure you want to leave All Hail The Cube?" cancelLabel="CANCEL" confirmLabel="LEAVE" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
         <ConfirmationDialog
-          text="Are you sure you want to remove Genesis Plaza from All Hail The Cube's Places?"
+          text="Are you sure you want to remove Genesis Plaza from All Hail The Cube’s Places?"
           subText="Photos and events associated with this Place won't appear on the Community's profile anymore."
           cancelLabel="CANCEL"
           confirmLabel="DELETE"

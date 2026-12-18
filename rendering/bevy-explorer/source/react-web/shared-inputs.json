@@ -17343,7 +17343,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "e8b6780bca4453fa8283c3402be95ada9745bb83bf5ad0a378b624db5bb8df89"
+      "sha256": "5ef6af406eb884d0763785ca690fa5055a35448faac786d976558857fe2e6994"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
@@ -17599,7 +17599,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
-      "sha256": "613405a12705542a2bd5d4373585558a203a4e507db3d2ad455fe55524abbd29"
+      "sha256": "b31f0027d9123b37e732ebf66e762bf681eeba692305918491a40ced1001834b"
     },
     {
       "path": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
@@ -19235,7 +19235,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "7ab2e60135553173749176f821cf54d2d318f79b2ae298682944b164e825b426"
+      "sha256": "d916b8bc0f8c3c1f7c119debadbd6569d201f7acce1199836b3f3acc678dd64e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.events.test.tsx",
