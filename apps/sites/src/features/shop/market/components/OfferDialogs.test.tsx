@@ -2,7 +2,7 @@
 // How accepting an offer and cancelling one of one's own end, each with what can be done next.
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
@@ -37,7 +37,8 @@ const LOST: [string, () => Response | Promise<Response>][] = [
 let restoreChain: (() => void) | null = null;
 let relay: () => Response | Promise<Response>;
 let posts = 0;
-let approved = true;
+/** Whether the marketplace may move the collection's tokens, or `unread`: the network doesn't answer that read. */
+let approved: boolean | "unread" = true;
 const originalFetch = globalThis.fetch;
 
 /** The chain of these tests: `over` for what the network does, `more` for other contracts it holds. */
@@ -46,7 +47,12 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, more: Rec
   restoreChain = fakeChain({
     contracts: {
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
-      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "isApprovedForAll" ? approved : 0n) },
+      [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => {
+          if (fn !== "isApprovedForAll") return 0n;
+          if (approved === "unread") throw new Error("The node didn't answer.");
+          return approved;
+        },
+      },
       [manaToken(CHAIN.POLYGON).address]: { abi: [...ERC20_ABI, ...COLLECTION_V2_ABI], answer: () => 0n },
       ...more,
     },
@@ -209,39 +215,60 @@ describe("AcceptOfferDialog", () => {
     });
   });
 
-  describe("the permission its marketplace may ask for", () => {
-    /** The notice on screen now, naming the marketplace's version, its contract and how long the permission lasts. */
+  describe("the permission its marketplace asks for", () => {
+    const ASKS = "Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.";
+    const MAY = "If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.";
+    /** The notice on screen now, naming the marketplace's version and its contract. */
     const notice = () => {
       const said = screen.getByTestId("shop-accept-approval");
-      expect(said).toHaveTextContent(/This offer uses Decentraland Marketplace V\d+ on Polygon\./);
-      expect(said).toHaveTextContent("you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.");
+      expect(said).toHaveTextContent(/^This offer uses Decentraland Marketplace V\d+ on Polygon\. /);
       expect(within(said).getByRole("link").getAttribute("href")?.toLowerCase()).toContain(MARKET.toLowerCase());
       return said;
     };
+    const typeTheAmount = async () => userEvent.type(await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" }), "8");
+    const acceptIt = () => userEvent.click(screen.getByRole("button", { name: "Accept offer" }));
 
-    /** Types the amount the way the owner does, which gives the review time to learn whatever it reads, and returns the notice at that moment. */
-    const typeTheAmount = async () => {
-      await userEvent.type(await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" }), "8");
-      return notice();
-    };
-
-    it("should be said while the marketplace holds it, and then only the acceptance is sent", async () => {
+    it("should say that the wallet will ask for it when it is missing, and ask for it before the acceptance", async () => {
+      approved = false;
       const { wallet } = await review();
       await typeTheAmount();
-      await userEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+      await waitFor(() => expect(notice()).toHaveTextContent(ASKS));
+      await acceptIt();
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      // The permission went through the relay, and then the acceptance from the wallet.
+      expect([posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it("should say nothing of it while the marketplace holds it, and then only the acceptance is sent", async () => {
+      const { wallet } = await review();
+      await typeTheAmount();
+      await waitFor(() => expect(screen.queryByTestId("shop-accept-approval")).toBeNull());
+      await acceptIt();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
       expect([posts, wallet.sent.length]).toEqual([0, 1]);
       expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
     });
 
-    it("should still be said when the permission is gone by the time the owner confirms, and is then asked for", async () => {
+    it("should ask for nothing when it is gone after a review that said nothing of it, and say it before asking", async () => {
       const { wallet } = await review();
       await typeTheAmount();
+      await waitFor(() => expect(screen.queryByTestId("shop-accept-approval")).toBeNull());
       approved = false;
-      await userEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+      await acceptIt();
+      expect(await screen.findByTestId("shop-accept-approval-needed")).toHaveTextContent("The Marketplace needs your permission first. Review it and accept again.");
+      expect(notice()).toHaveTextContent(ASKS);
+      expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
+      // The amount typed is kept: accepting again asks for the permission, and then accepts.
+      await acceptIt();
       expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
-      // The permission went through the relay, and then the acceptance from the wallet.
       expect([posts, wallet.sent.length]).toEqual([1, 1]);
+    });
+
+    it("should say that the wallet may ask for it while it can't be read", async () => {
+      approved = "unread";
+      await review();
+      await typeTheAmount();
+      expect(notice()).toHaveTextContent(MAY);
     });
 
     it("should not be said of a legacy offer, whose token goes to the Bid contract", async () => {
@@ -387,7 +414,7 @@ describe("every write of an offer is the account that confirmed it", () => {
     approved = false;
     const owner = A();
     const bid = await signedOffer(bidderWallet());
-    await expect(acceptBid({ review: reviewAttempt(), provider: B(), account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(acceptBid({ review: reviewAttempt(), approvalShown: true, provider: B(), account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect(posts).toBe(0);
   });
 
@@ -399,7 +426,7 @@ describe("every write of an offer is the account that confirmed it", () => {
     let moved = false;
     relay = () => ((moved = true), took());
     const provider = naming(owner, () => (moved ? other.address : owner.address));
-    await expect(acceptBid({ review: reviewAttempt(), provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect([posts, owner.sent.length]).toEqual([1, 0]);
   });
 
@@ -409,7 +436,7 @@ describe("every write of an offer is the account that confirmed it", () => {
     const other = B();
     const bid = await signedOffer(bidderWallet());
     const provider = { request: (request: { method: string; params?: unknown }) => (request.method === "eth_signTypedData_v4" ? other.request(request as never) : owner.request(request as never)) };
-    await expect(acceptBid({ review: reviewAttempt(), provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    await expect(acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid, token, wait: noWait })).rejects.toBeInstanceOf(WalletAccountChangedError);
     expect(posts).toBe(0);
   });
 

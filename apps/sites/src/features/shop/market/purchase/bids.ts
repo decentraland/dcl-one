@@ -192,6 +192,11 @@ export async function acceptBid(opts: {
   token: { contractAddress: string; tokenId: string; chainId: number };
   /** The owner who confirmed it: every write is that account's, read again right before it, or is not sent. */
   account: string;
+  /**
+   * Whether the review said that the marketplace's permission is, or may be, asked for. When it didn't, a missing permission
+   * throws `ApprovalNotShownError` and nothing is asked: the owner sees what it covers first.
+   */
+  approvalShown: boolean;
   /** Which of its two writes the wallet is about to be asked for. */
   onStep?: (step: AcceptStep) => void;
   onSubmitted?: (hash: string) => void;
@@ -213,7 +218,7 @@ export async function acceptBid(opts: {
     if (!Number.isSafeInteger(expiration)) throw new OfferMismatchError();
     if (wholeSeconds(expiration) <= wholeSeconds(Date.now())) throw new OfferClosedError();
     opts.onStep?.("approve");
-    await guardStep(opts.provider, (to) => ensureApproval({ ...to, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account }));
+    await guardStep(opts.provider, (to) => ensureApproval({ ...to, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown }));
     opts.onStep?.("accept");
     return guardStep(opts.provider, (to) => acceptTrade({ provider: to.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait, buyer: opts.account }));
   }

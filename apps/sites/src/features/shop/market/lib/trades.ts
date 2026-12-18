@@ -432,18 +432,28 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
   })) as boolean;
 }
 
+/** The marketplace's permission is missing and its owner wasn't shown what it covers, so it wasn't asked for: nothing was sent. */
+export class ApprovalNotShownError extends Error {
+  constructor() {
+    super("The Marketplace's permission is needed first, and nothing was sent.");
+    this.name = "ApprovalNotShownError";
+  }
+}
+
 /**
  * Lets a marketplace move the owner's tokens of one contract: `operator`, the one an offer was signed for, or the newest,
  * where a new listing is signed. `onPosted`: the relay was handed the approval, which may land whatever it answers.
  * `account`: the owner who confirmed it. Another account on the wallet is asked nothing, and a signature by another one
- * is never posted.
+ * is never posted. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
+ * `ApprovalNotShownError` instead of being asked for.
  */
-export async function ensureApproval(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; operator?: ContractData; wait?: WaitOptions; onPosted?: () => void; account?: string }): Promise<string | null> {
+export async function ensureApproval(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; operator?: ContractData; wait?: WaitOptions; onPosted?: () => void; account?: string; shown?: boolean }): Promise<string | null> {
   const owner = await walletAccount(opts.provider);
   if (opts.account && owner !== opts.account.toLowerCase()) throw new WalletAccountChangedError();
   const bound = opts.account ? { account: owner, readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS } : {};
   const operator = (opts.operator ?? latestOffChainMarketplace(opts.chainId)).address;
   if (await hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator })) return null;
+  if (opts.shown === false) throw new ApprovalNotShownError();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   const hash = isPolygon(opts.chainId)
     ? await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data, fetchImpl: postingWith(opts.onPosted), ...bound })

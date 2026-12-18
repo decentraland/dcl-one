@@ -4,10 +4,10 @@
 // network, and how it ended. The wallet may be asked twice: to let the offer's marketplace move the collection's tokens, and
 // to accept. An acceptance that went out, or may have, is never sent again from here.
 
-import { InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
+import { Alert, InputWebCreatorTools, ShopManaMark } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
@@ -23,6 +23,7 @@ import { formatMana, parseTypedMana, typedManaProblem } from "@shop/model/money"
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
+import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferMismatchError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
@@ -78,14 +79,11 @@ function offerContract(bid: Bid): { name: string; address: string } | null {
 }
 
 /**
- * What a signed offer asks its owner first when its marketplace may not move the collection's tokens yet: a permission that
- * covers the whole collection and outlives the sale. Said for every signed offer, whether or not the permission is held.
+ * What a signed offer asks its owner first when its marketplace can't move the collection's tokens yet: a permission that
+ * covers the whole collection and outlives the sale. `asks`: it is missing, so the wallet will ask for it. Otherwise it may
+ * be: the permission couldn't be read.
  */
-function ApprovalNotice({ bid }: { bid: Bid }) {
-  const contract = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
-  const version = contract && marketplaceVersion({ contract, chainId: bid.chainId });
-  // Acceptance reads the permission again after the confirmation and may ask for it then, so what it covers is said first.
-  if (!contract || !version) return null;
+function ApprovalNotice({ bid, contract, version, asks }: { bid: Bid; contract: string; version: string; asks: boolean }) {
   const name = `Decentraland Marketplace ${version}`;
   const explorer = explorerAddressUrl(bid.chainId, contract);
   return (
@@ -98,7 +96,12 @@ function ApprovalNotice({ bid }: { bid: Bid }) {
       ) : (
         name
       )}{" "}
-      on {chainLabel(bid.chainId)}. If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.
+      on {chainLabel(bid.chainId)}.{" "}
+      {asks ? (
+        <>Your wallet will first ask you to let it transfer all your tokens in this collection until you revoke that permission.</>
+      ) : (
+        <>If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.</>
+      )}
     </DialogHint>
   );
 }
@@ -132,6 +135,20 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
   const [phase, setPhase] = useState<Phase>({ kind: "review" });
   const [typed, setTyped] = useState("");
   const block = useAcceptBlock(token, bid, moved);
+  // A signed offer is taken by the marketplace it names, which needs the owner's permission over the collection.
+  const marketplace = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
+  const version = marketplace ? marketplaceVersion({ contract: marketplace, chainId: bid.chainId }) : null;
+  const approvalKey = ["offer-approval", bid.chainId, bid.contractAddress.toLowerCase(), marketplace?.toLowerCase(), openedAs?.toLowerCase()];
+  const approval = useQuery({
+    queryKey: approvalKey,
+    queryFn: () => hasApproval({ contractAddress: bid.contractAddress, chainId: bid.chainId as ChainId, owner: openedAs!, operator: marketplace! }),
+    enabled: !!marketplace && !!version && !!openedAs,
+    retry: false,
+  });
+  /** Acceptance found the permission missing after the review said nothing of it, so it asked for nothing. */
+  const [needed, setNeeded] = useState(false);
+  // Held, the review says nothing of it. Missing, it says the wallet will ask. Unread, it says the wallet may.
+  const notice = !marketplace || !version ? null : needed || approval.data === false ? "asks" : approval.data === true ? null : "may";
   const price = acceptablePrice(bid);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
@@ -156,6 +173,7 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
         bid,
         token,
         account: openedAs ?? "",
+        approvalShown: notice !== null,
         wait,
         onStep: (next) => {
           step = next;
@@ -171,6 +189,16 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
       // The offer's MANA reaches the seller's wallet: the header's balances read it again.
       void qc.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] });
     } catch (error) {
+      // What the permission covers is said before it is asked for.
+      if (error instanceof ApprovalNotShownError) {
+        qc.setQueryData(approvalKey, false);
+        setNeeded(true);
+        setPhase({ kind: "review" });
+        return;
+      }
+      // The permission may have gone through before it failed: a review after this one reads it again.
+      setNeeded(false);
+      void qc.invalidateQueries({ queryKey: approvalKey });
       // The list is read again, so going back shows the offer as it is now.
       if (error instanceof OfferMismatchError || error instanceof OfferClosedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -245,7 +273,12 @@ export function AcceptOfferDialog({ token, bid, onAccepted, onClose, wait }: { t
           />
           {token.isOnSale ? <DialogHint>Your open listing for this item stops working once it is sold.</DialogHint> : null}
           {token.openRentalId ? <DialogHint>This LAND has an open rental listing, and accepting ends it.</DialogHint> : null}
-          <ApprovalNotice bid={bid} />
+          {needed ? (
+            <Alert tone="warning" role="alert" data-testid="shop-accept-approval-needed">
+              The Marketplace needs your permission first. Review it and accept again.
+            </Alert>
+          ) : null}
+          {notice && marketplace && version ? <ApprovalNotice bid={bid} contract={marketplace} version={version} asks={notice === "asks"} /> : null}
           <InputWebCreatorTools
             label="Enter the offer amount to confirm"
             inputMode="decimal"
