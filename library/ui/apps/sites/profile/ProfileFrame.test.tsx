@@ -94,6 +94,36 @@ describe('ProfileFrame phone navigation', () => {
   })
 })
 
+describe('ProfileFrame tab bar', () => {
+  it('scrolls sideways when its tabs do not fit, with the sliding indicator', () => {
+    frame('section')
+    const bar = screen.getByRole('tablist', { name: 'Profile sections' })
+    expect(bar.className).toMatch(/scrollable/)
+    expect(bar.querySelector('[role="presentation"]')).not.toBeNull()
+  })
+
+  it('returns the bar to its start for the first tab and reveals any other', () => {
+    const scrollTo = vi.fn()
+    Element.prototype.scrollTo = scrollTo
+    const view = (active: string) => (
+      <ProfileFrame
+        header={null}
+        tabs={TABS}
+        active={active}
+        onTab={() => {}}
+        linkComponent={Anchor}
+        mobile={{ view: 'section', items: [], title: '', menuHref: '/', onMenu: () => {} }}
+      >
+        {null}
+      </ProfileFrame>
+    )
+    const { rerender } = render(view('places'))
+    expect(scrollTo).not.toHaveBeenCalled()
+    rerender(view('overview'))
+    expect(scrollTo).toHaveBeenCalledWith({ left: 0 })
+  })
+})
+
 describe('ProfileMenuAction', () => {
   it('runs its action when pressed', () => {
     const onClick = vi.fn()

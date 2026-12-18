@@ -1,7 +1,8 @@
-import { useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useId, type ComponentType, type MouseEvent, type ReactNode } from 'react'
 import { Tabs, TabsBar, type TabsLinkProps } from '../../../index'
 import { GeneralLogout, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './ProfileFrame.module.css'
+import { revealTab } from './reveal-tab'
 
 export type ProfileShellTab = { id: string; label: string; href: string }
 
@@ -64,6 +65,22 @@ export function ProfileFrame({
   const Link = linkComponent
   const ids = useId()
   const tabId = (id: string) => `${ids}-tab-${id}`
+  // Between a phone and a desktop the owner's six tabs are wider than the bar, which then scrolls sideways
+  // and opens at its start, where a late tab is out of sight.
+  const activeTabId = tabId(active)
+  const first = tabs[0]?.id === active
+  useEffect(() => {
+    const reveal = () => {
+      const tab = document.getElementById(activeTabId)
+      // The first tab goes back to the bar's own start, past the gutter a revealed tab gets.
+      if (first) tab?.closest('[role="tablist"]')?.scrollTo({ left: 0 })
+      else revealTab(tab)
+    }
+    reveal()
+    // A resized window can put the tab out of sight again.
+    window.addEventListener('resize', reveal)
+    return () => window.removeEventListener('resize', reveal)
+  }, [activeTabId, first])
   const panelId = `${ids}-panel`
 
   return (
@@ -74,6 +91,7 @@ export function ProfileFrame({
           label="Profile sections"
           variant="compact"
           indicator="slide"
+          scrollable
           className={styles.tabs}
         >
           {tabs.map((tab) => (
