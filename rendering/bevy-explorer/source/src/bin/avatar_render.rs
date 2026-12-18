@@ -139,7 +139,6 @@ use bevy::{
     diagnostic::FrameCount,
     prelude::*,
     render::{
-        camera::RenderTarget,
         render_resource::Extent3d,
         view::{
             screenshot::{Screenshot, ScreenshotCaptured},
@@ -153,7 +152,6 @@ use common::{
 };
 use comms::profile::UserProfile;
 use dcl_deno_ipc::init_runtime;
-use platform::default_camera_components;
 use serde::Deserialize;
 use webgpu_build::{offline_app::offline_app, serialized_app_config};
 
@@ -503,34 +501,13 @@ fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut com
                 .frozen(&mut commands),
         });
         for shot in job.shots.iter() {
-            commands.spawn((
-                Camera3d::default(),
-                Camera {
-                    // as a texture camera
-                    hdr: true,
-                    clear_color: ClearColorConfig::Custom(Color::NONE),
-                    target: RenderTarget::Image(shot.target.clone().into()),
-                    ..default()
-                },
+            commands.spawn(picture::shot_camera(
+                shot.target.clone(),
                 shot.projection.clone(),
-                // the engine's tonemapping, grading and bloom, and a flat ambient; no light is
-                // spawned
-                default_camera_components(),
-                // the colour is the global ambient colour, which a layer with no colour override
-                // takes and which is white unless a scene tints it. At this brightness the toon and mask shaders
-                // light every channel at one (`toon_light` saturates the ambient times 4 once a
-                // channel is above 0.05), so the colour does not change the picture
-                AmbientLight {
-                    color: Color::WHITE,
-                    brightness: texture_camera::layer_ambient_brightness(
-                        Some(picture::AMBIENT_OVERRIDE),
-                        1.0,
-                        config.graphics.ambient_brightness,
-                    ),
-                    affects_lightmapped_meshes: false,
-                },
-                job.layer.clone(),
                 shot.transform,
+                job.layer.clone(),
+                config.graphics.ambient_brightness,
+                true,
             ));
         }
     }

@@ -15,13 +15,14 @@ use bevy::{
     color::Srgba,
     prelude::*,
     render::{
-        camera::ScalingMode,
+        camera::{RenderTarget, ScalingMode},
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
         view::RenderLayers,
     },
 };
 use common::structs::SceneDrivenAnimationFeedback;
 use image::{imageops::FilterType, Rgba32FImage};
+use platform::default_camera_components;
 
 /// The pictures' flat ambient light, as a camera layer's ambient brightness override. Turned
 /// into a brightness as `texture_camera` does for a scene's layer, it is far above one light
@@ -103,6 +104,47 @@ pub fn target_image(images: &mut Assets<Image>, width: u32, height: u32) -> Hand
     );
     image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
     images.add(image)
+}
+
+/// A shot's camera: it draws `layer` to `target` as a texture camera does, with the engine's
+/// tonemapping, grading and bloom and a flat ambient; no light is spawned. `ambient_brightness` is
+/// the graphics settings' own. With `is_active` false the camera draws nothing until it is turned
+/// on.
+pub fn shot_camera(
+    target: Handle<Image>,
+    projection: Projection,
+    transform: Transform,
+    layer: RenderLayers,
+    ambient_brightness: i32,
+    is_active: bool,
+) -> impl Bundle {
+    (
+        Camera3d::default(),
+        Camera {
+            hdr: true,
+            is_active,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            target: RenderTarget::Image(target.into()),
+            ..default()
+        },
+        projection,
+        default_camera_components(),
+        // the colour is the global ambient colour, which a layer with no colour override takes
+        // and which is white unless a scene tints it. At this brightness the toon and mask
+        // shaders light every channel at one (`toon_light` saturates the ambient times 4 once a
+        // channel is above 0.05), so the colour does not change the picture
+        AmbientLight {
+            color: Color::WHITE,
+            brightness: texture_camera::layer_ambient_brightness(
+                Some(AMBIENT_OVERRIDE),
+                1.0,
+                ambient_brightness,
+            ),
+            affects_lightmapped_meshes: false,
+        },
+        layer,
+        transform,
+    )
 }
 
 /// What the engine left out of an avatar because it failed to load: the failed bodies, wearables
