@@ -2437,7 +2437,7 @@ mod tests {
                     ..
                 } = event
                 {
-                    let ev = position_event(&movement, avatar, timestamp, teleport, receipt);
+                    let ev = position_event(&movement, avatar, timestamp, teleport, Some(receipt));
                     states.push((received, ev));
                 }
             }
