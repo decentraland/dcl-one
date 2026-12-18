@@ -483,6 +483,38 @@ const videoLabels = {
   loading: 'Loading video'
 }
 
+function PickedPhotos() {
+  const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set([1]))
+  const toggle = (n: number, on: boolean): void =>
+    setPicked((cur) => {
+      const next = new Set(cur)
+      if (on) next.add(n)
+      else next.delete(n)
+      return next
+    })
+  return (
+    <div className={layout.row}>
+      {[0, 1].map((n) => (
+        <Photo
+          key={n}
+          appearance="hud"
+          style={{ width: 306, height: 230 }}
+          src={covers.gallery}
+          label="Open gallery photo"
+          onOpen={() => undefined}
+          menu={{ label: 'Photo options', onClick: () => undefined }}
+          pick={{
+            label: `Select photo ${n + 1}`,
+            checked: picked.has(n),
+            shown: picked.size > 0,
+            onChange: (on) => toggle(n, on)
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
 const outfitLabels = (slot: number) => ({
   save: `Save outfit in slot ${slot}`,
   preview: `Outfit ${slot}`,
@@ -880,6 +912,12 @@ export const cardEntries: GalleryEntry[] = [
             <Photo appearance="hud" style={{ width: 306, height: 230 }} label="Loading photo" />
           </div>
         )
+      },
+      {
+        id: 'pick',
+        title: 'Picking photos',
+        note: 'With `pick`, hover or keyboard focus shows a checkbox in the top left corner that picks the photo without opening it; a picked photo keeps a solid Ruby outline over a darker plate, and while picking every checkbox stays shown.',
+        render: () => <PickedPhotos />
       }
     ]
   },

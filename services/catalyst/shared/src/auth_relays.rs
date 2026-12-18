@@ -13,7 +13,7 @@
 //! claimed request's outcome for the app is the node's, stored as it settles.
 //! The auth API stores a page's outcome ([`store_outcome`]), which waits while
 //! the call is relayed, and ends claims whose session stopped
-//! ([`expire_stale`]).
+//! ([`RelayExpiry::sweep`]).
 //!
 //! Every transition runs in a READ COMMITTED transaction ([`begin`]), whatever
 //! the database's default isolation, takes the request row's lock
@@ -828,31 +828,82 @@ pub async fn store_outcome(
     Ok(answer)
 }
 
-/// Ends every claim still in flight past its ceiling as unknown, storing the node's
-/// indeterminate outcome for its pending request (the auth API's sweeper runs it): the app gets
-/// an outcome although the session that took the claim stopped. How many it ended. A claim that
-/// cannot be ended is logged and left to the next sweep; the others are still ended.
-pub async fn expire_stale(pool: &PgPool) -> sqlx::Result<usize> {
-    let stale: Vec<String> = sqlx::query_scalar(
-        "SELECT request_id FROM explore_api.auth_request_relays \
-         WHERE state = 'in_flight' AND in_flight_until < $1",
-    )
-    .bind(naive(Utc::now()))
-    .fetch_all(pool)
-    .await?;
-    let mut ended = 0;
-    for request_id in stale {
-        match expire_one(pool, &request_id).await {
-            Ok(true) => ended += 1,
-            Ok(false) => {}
-            Err(err) => tracing::warn!(
-                request_id = %request_id,
-                error = %err,
-                "auth relay: could not end a stale claim; the next sweep retries"
-            ),
+pub const RELAY_BATCH: i32 = 100;
+
+/// One bounded pass. Continuation depends on selected claims, even when
+/// another writer settled them first or a particular request cannot be ended.
+pub struct RelayBatch {
+    pub ended: usize,
+    pub more: bool,
+}
+
+/// The owner keeps a keyset cursor through one fixed set of stale claims.
+/// A new replica starts at the beginning. A returning owner resumes its
+/// existing cursor and cutoff before starting a fresh round. A failed request
+/// remains in flight for a later round without hiding newer requests.
+#[derive(Default)]
+pub struct RelayExpiry {
+    through: Option<NaiveDateTime>,
+    after: Option<(NaiveDateTime, String)>,
+    failed: bool,
+    retry_at: Option<tokio::time::Instant>,
+}
+
+impl RelayExpiry {
+    pub async fn sweep(&mut self, pool: &PgPool) -> sqlx::Result<RelayBatch> {
+        if self
+            .retry_at
+            .is_some_and(|at| tokio::time::Instant::now() < at)
+        {
+            return Ok(RelayBatch {
+                ended: 0,
+                more: false,
+            });
         }
+        let through = *self.through.get_or_insert_with(|| naive(Utc::now()));
+        let stale: Vec<(NaiveDateTime, String)> = sqlx::query_as(
+            "SELECT in_flight_until,request_id FROM explore_api.auth_request_relays
+             WHERE state='in_flight' AND in_flight_until < $1
+               AND ($2::timestamp IS NULL OR (in_flight_until,request_id)>($2,$3))
+             ORDER BY in_flight_until,request_id LIMIT $4",
+        )
+        .bind(through)
+        .bind(self.after.as_ref().map(|row| row.0))
+        .bind(self.after.as_ref().map(|row| row.1.as_str()))
+        .bind(RELAY_BATCH)
+        .fetch_all(pool)
+        .await?;
+        let more = i32::try_from(stale.len()) == Ok(RELAY_BATCH);
+        let mut ended = 0;
+        for row in stale {
+            // Advance before waiting on this request, including when the
+            // dispatcher deadline interrupts a blocked transaction.
+            self.after = Some(row.clone());
+            match expire_one(pool, &row.1).await {
+                Ok(true) => ended += 1,
+                Ok(false) => {}
+                Err(err) => {
+                    self.failed = true;
+                    tracing::warn!(
+                        request_id = %row.1, error = %err,
+                        "auth relay: could not end a stale claim; the next round retries"
+                    );
+                }
+            }
+        }
+        if !more {
+            // Other auth categories may resume in 10 ms. They must not
+            // repeatedly retry the same failed relay page at that speed.
+            let retry_at = self
+                .failed
+                .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(30));
+            *self = Self {
+                retry_at,
+                ..Self::default()
+            };
+        }
+        Ok(RelayBatch { ended, more })
     }
-    Ok(ended)
 }
 
 /// [`expire_if_stale`] for one request, in its own transaction: whether it ended the claim.

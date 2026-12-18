@@ -4327,7 +4327,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const takePhoto = useCallback(() => {
     driverRef.current?.send({ kind: 'takePhoto' })
   }, [])
+  // A failed read asked again reads as loading until its answer.
   const loadGalleryPhoto = useCallback((id: string) => {
+    setGalleryMetas((prev) => {
+      if (prev[id] !== null) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
     driverRef.current?.send({ kind: 'getGalleryPhoto', id })
   }, [])
   // A reply that never comes (the bridge scene reloaded mid-request) resolves null after

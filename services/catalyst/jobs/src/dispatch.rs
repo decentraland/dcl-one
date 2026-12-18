@@ -559,15 +559,20 @@ impl Route {
             tracing::warn!(route = %self.name, %error, "handler failed");
             self.trace.lock().last_error = Some(error);
         }
-        {
+        let first_pass = {
             let mut trace = self.trace.lock();
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
                 trace.progress = Some(outcome.to_owned());
             }
-        }
+            trace.passes == 1
+        };
         let detail = if self.operations.is_some() {
+            // Preserve the first-pass marker under each file operation's lease name.
+            if first_pass {
+                tracing::info!(job = %self.name, "first pass done");
+            }
             self.refresh_parent_error(&ctx);
             self.trace.lock().progress.clone().unwrap_or_default()
         } else {
@@ -795,6 +800,42 @@ mod tests {
         }
         assert_eq!(jobs.report().len(), 1);
         assert_eq!(jobs.report()[0].name, EXPIRY);
+        assert_eq!(jobs.expiry_reports()[0].passes, 4);
+        assert!(jobs.expiry_reports()[0].last_error.is_none());
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_batches_can_outlast_one_deadline_and_retry_a_stalled_batch() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let mut attempt = 0;
+        jobs.register_expiry_with_delay(
+            "retention",
+            PeriodicCfg::every(Duration::from_secs(5)).with_error_backoff(Duration::from_secs(60)),
+            move |_| {
+                attempt += 1;
+                let pass = attempt;
+                tx.send(Instant::now()).unwrap();
+                async move {
+                    if pass == 3 {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(40)).await;
+                    Ok(crate::expiry_batch_delay(
+                        pass < 4,
+                        Duration::from_secs(3600),
+                    ))
+                }
+            },
+        );
+        jobs.start_expiry_dispatcher();
+        let mut previous = rx.recv().await.unwrap();
+        for delay_ms in [40_010, 40_010, 65_000, 3_640_000] {
+            let now = rx.recv().await.unwrap();
+            assert_eq!(now - previous, Duration::from_millis(delay_ms));
+            previous = now;
+        }
         assert_eq!(jobs.expiry_reports()[0].passes, 4);
         assert!(jobs.expiry_reports()[0].last_error.is_none());
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());

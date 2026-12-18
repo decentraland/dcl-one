@@ -665,6 +665,17 @@ async fn an_expired_upload_is_refused_and_reclaimed_by_the_cleanup() {
     assert!(!f.storage.exist(&u.files[1].0).await.unwrap());
 }
 
+#[test]
+fn check_outcome_accepts_deferred_cleanup() {
+    partial::ExpiredUploadsCleanup {
+        outcome: "deferred",
+        removed: 0,
+        failed: 0,
+    }
+    .check_outcome()
+    .unwrap();
+}
+
 #[tokio::test]
 async fn cleanup_records_failure_without_advancing_the_last_success() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -695,8 +706,36 @@ async fn cleanup_records_failure_without_advancing_the_last_success() {
     .execute(&f.pool)
     .await
     .unwrap();
-    let failed = partial::delete_expired_uploads(&f.state).await;
-    assert_eq!(failed.outcome, "error");
+    // Observe the failure independently of the randomized first-pass delay.
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    f.state.spawn_jobs(&jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let report = jobs
+                .file_maintenance_reports()
+                .into_iter()
+                .find(|r| r.name == "worlds-partial-upload-cleanup")
+                .expect("Worlds cleanup belongs to file maintenance");
+            if report.passes > 0 {
+                break report;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    assert!(failed.fleet_wide);
+    assert_eq!(
+        failed.last_error.as_deref(),
+        Some("worlds partial upload cleanup failed (removed=0, failed=0)")
+    );
+    assert!(failed.progress.unwrap().contains("(error)"));
     let after: (i64, String, chrono::NaiveDateTime, chrono::NaiveDateTime) = sqlx::query_as(
         "SELECT attempt, outcome, finished_at, last_success_at \
          FROM worlds.partial_upload_cleanup WHERE singleton",
