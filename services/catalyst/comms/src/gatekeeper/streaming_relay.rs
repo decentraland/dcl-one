@@ -1,0 +1,645 @@
+//! Supervise one media-only relay per active audience. The subprocess receives
+//! only two scoped tokens and expires after 15 seconds without a fresh check.
+use super::{
+    AccessToken, Address, ApiError, CommsState, Duration, Publisher, ResolvedRoom, RoomBans,
+    SharedState, Uuid, VideoGrants, classify_publisher, is_scene_banned, now_ms,
+    public_audience_scene, scene_ban_key, viewer_admitted, watcher_wallet,
+};
+use crate::gatekeeper::livekit::{LiveKit, ParticipantInfo};
+use crate::jobs::Jobs;
+use crate::metrics::declarations::{CAST_RELAY_EXITS, CAST_RELAY_SPAWNS, CAST_RELAYS_ACTIVE};
+use futures::{StreamExt, stream::FuturesUnordered};
+use std::{
+    collections::{HashMap, HashSet},
+    process::Stdio,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    process::{Child, Command},
+    sync::Semaphore,
+    time::{MissedTickBehavior, interval, timeout},
+};
+use tokio_util::sync::CancellationToken;
+
+pub(super) const PUBLISHER: &str = "stream:cast-relay";
+const PERIOD: Duration = Duration::from_secs(5);
+const STARTUP_CHECKS: usize = 8;
+const BACKOFF: Duration = Duration::from_secs(30);
+
+fn access_id(room: &str) -> Option<Uuid> {
+    let raw = room.strip_prefix("cast-view:")?;
+    let id = Uuid::parse_str(raw).ok()?;
+    (id.to_string() == raw).then_some(id)
+}
+
+#[derive(sqlx::FromRow)]
+struct Broadcast {
+    id: Uuid,
+    place_id: String,
+    room_id: String,
+    ingress_id: Option<String>,
+}
+
+async fn current(
+    state: &CommsState,
+    room: &str,
+) -> Result<Option<(Broadcast, ResolvedRoom)>, ApiError> {
+    let Some(id) = access_id(room) else {
+        return Ok(None);
+    };
+    let row: Option<Broadcast> = sqlx::query_as(
+        "SELECT id, place_id, room_id, ingress_id FROM social.scene_stream_access
+         WHERE id = $1 AND active AND room_id IS NOT NULL
+         AND COALESCE(expiration_time, created_at + interval '4 days') > timezone('UTC', now())",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let Some(scene) = public_audience_scene(state, &row.room_id).await? else {
+        return Ok(None);
+    };
+    if scene.realm.world().is_some()
+        && super::access_by_room(&state.pool, &row.room_id)
+            .await?
+            .is_none_or(|winner| winner.id != id)
+    {
+        return Ok(None);
+    }
+    Ok(Some((row, scene)))
+}
+
+pub(super) async fn audience_scene(
+    state: &CommsState,
+    room: &str,
+) -> Result<Option<ResolvedRoom>, ApiError> {
+    Ok(current(state, room).await?.map(|(_, scene)| scene))
+}
+
+fn grants(room: &str, publishing: bool) -> VideoGrants {
+    VideoGrants {
+        room_join: true,
+        room: room.to_owned(),
+        can_publish: publishing,
+        can_subscribe: !publishing,
+        can_publish_data: false,
+        // Only the output updates its own liveness attribute.
+        can_update_own_metadata: publishing,
+        room_list: Some(false),
+        can_publish_sources: None,
+    }
+}
+
+fn startup_line(
+    lk: &LiveKit,
+    room: &str,
+    row: &Broadcast,
+    ingress: &str,
+) -> std::io::Result<Vec<u8>> {
+    let reader = AccessToken::new(
+        &lk.api_key,
+        &lk.api_secret,
+        format!("cast-reader:{}", Uuid::new_v4()),
+        grants(&row.room_id, false),
+    )
+    .to_hidden_jwt()
+    .map_err(std::io::Error::other)?;
+    let publisher = AccessToken::new(&lk.api_key, &lk.api_secret, PUBLISHER, grants(room, true))
+        .with_metadata(r#"{"role":"streamer","displayName":"Cast"}"#)
+        .to_jwt()
+        .map_err(std::io::Error::other)?;
+    // Follow cast_presenter's server-side endpoint selection.
+    let connect_url = if lk.api_url.is_empty() {
+        lk.client_url.clone()
+    } else {
+        crate::gatekeeper::livekit::client_ws_url(&lk.api_url)
+    };
+    let mut line = serde_json::to_vec(&serde_json::json!({
+        "URL": connect_url,
+        "Reader": reader,
+        "Publisher": publisher,
+        "AccessID": row.id,
+        "Place": row.place_id,
+        "Source": row.room_id,
+        "Ingress": ingress
+    }))?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+fn start(
+    state: &CommsState,
+    room: &str,
+    row: &Broadcast,
+    ingress: &str,
+    binary: &str,
+) -> std::io::Result<(Child, Vec<u8>)> {
+    let line = startup_line(&state.livekit, room, row, ingress)?;
+    let child = Command::new(binary)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    Ok((child, line))
+}
+
+enum Decision {
+    Stop,
+    Retire,
+    Wait,
+    Run(Broadcast, String),
+}
+
+async fn admitted(
+    state: &CommsState,
+    scene: &ResolvedRoom,
+    key: &crate::access::SceneBanKey,
+    wallet: &Address,
+) -> Result<bool, ApiError> {
+    Ok(!is_scene_banned(state, key, wallet).await?
+        && super::super::barred(state, wallet, None).await?.is_none()
+        && viewer_admitted(state, scene, wallet, None).await?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Viewer {
+    Approved,
+    Unverified,
+    Removed,
+    RemovalFailed,
+}
+
+// A failed removal stops even a mixed audience. An unavailable lookup
+// neither revokes a token nor counts toward approving this tick.
+#[derive(Default)]
+struct Audience {
+    approved: bool,
+    unavailable: bool,
+}
+
+impl Audience {
+    fn include(&mut self, batch: &[Viewer]) -> bool {
+        self.approved |= batch.contains(&Viewer::Approved);
+        self.unavailable |= batch.contains(&Viewer::Unverified);
+        !batch.contains(&Viewer::RemovalFailed)
+    }
+
+    fn refused(&self) -> Option<Decision> {
+        if self.approved {
+            None
+        } else if self.unavailable {
+            Some(Decision::Wait)
+        } else {
+            Some(Decision::Stop)
+        }
+    }
+}
+
+async fn verify(
+    state: &CommsState,
+    room: &str,
+    scene: &ResolvedRoom,
+    key: &crate::access::SceneBanKey,
+    p: &ParticipantInfo,
+) -> Viewer {
+    if let Some(wallet) = watcher_wallet(&p.identity, &p.attributes) {
+        match admitted(state, scene, key, &wallet).await {
+            Ok(true) => return Viewer::Approved,
+            Err(_) => return Viewer::Unverified,
+            Ok(false) => {}
+        }
+    }
+    if let Err(error) = state
+        .room_service()
+        .remove_participant_with_cutoff(room, &p.identity, Some(now_ms() / 1000))
+        .await
+    {
+        // A viewer already gone is Ok(Removal::Absent), not an error.
+        tracing::warn!(room, %error, "Cast viewer removal failed");
+        return Viewer::RemovalFailed;
+    }
+    Viewer::Removed
+}
+
+fn fresh(p: &ParticipantInfo, now: i64, observed: &mut Option<(String, i64)>) -> bool {
+    let first = observed.get_or_insert_with(|| (p.sid.clone(), now));
+    if first.0 != p.sid {
+        *first = (p.sid.clone(), now);
+    }
+    let last = p
+        .attributes
+        .get("relayHeartbeat")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| p.joined_at.and_then(|s| s.checked_mul(1000)))
+        .unwrap_or(first.1);
+    now.saturating_sub(last) < 15_000
+}
+
+async fn check(
+    state: &CommsState,
+    room: &str,
+    running: bool,
+    observed: &mut Option<(String, i64)>,
+) -> Result<Decision, ApiError> {
+    let service = state.room_service();
+    let fault = |_| ApiError::internal("Cast relay room unavailable");
+    let participants = service.list_participants(room).await.map_err(fault)?;
+    if !running
+        && let Some(p) = participants.iter().find(|p| p.identity == PUBLISHER)
+        && fresh(p, now_ms(), observed)
+    {
+        return Ok(Decision::Wait);
+    }
+    let Some((row, scene)) = current(state, room).await? else {
+        return Ok(Decision::Retire);
+    };
+    let RoomBans::Key(key) = scene_ban_key(state, &scene).await? else {
+        return Ok(Decision::Retire);
+    };
+    let mut audience = Audience::default();
+    for batch in participants.chunks(8) {
+        let results = futures::future::join_all(
+            batch
+                .iter()
+                .filter(|p| p.identity != PUBLISHER)
+                .map(|p| verify(state, room, &scene, &key, p)),
+        )
+        .await;
+        if !audience.include(&results) {
+            return Ok(Decision::Stop);
+        }
+    }
+    if let Some(refusal) = audience.refused() {
+        return Ok(refusal);
+    }
+    let ingress = match row.ingress_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(id) => state
+            .ingress()
+            .broadcast_identity(id, &row.room_id)
+            .await
+            .map_err(fault)?
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let sources = service
+        .strict_identities(&row.room_id)
+        .await
+        .map_err(fault)?;
+    if !sources.iter().any(|id| {
+        (!ingress.is_empty() && id == &ingress)
+            || classify_publisher(id, &row.room_id) == Publisher::Tagged(row.id)
+    }) {
+        return Ok(Decision::Stop);
+    }
+    Ok(Decision::Run(row, ingress))
+}
+
+async fn send(child: &mut Child, line: &[u8]) -> bool {
+    let Some(stdin) = child.stdin.as_mut() else {
+        return false;
+    };
+    matches!(
+        timeout(Duration::from_secs(1), stdin.write_all(line)).await,
+        Ok(Ok(()))
+    )
+}
+
+struct Worker<'a> {
+    child: Child,
+    _slot: tokio::sync::SemaphorePermit<'a>,
+    source: String,
+    place: String,
+    ingress: String,
+}
+
+impl Drop for Worker<'_> {
+    fn drop(&mut self) {
+        CAST_RELAYS_ACTIVE.handle([]).decrement(1.0);
+        CAST_RELAY_EXITS.handle([]).increment(1);
+    }
+}
+
+async fn stop(child: &mut Child) {
+    drop(child.stdin.take());
+    if timeout(PERIOD, child.wait()).await.is_err() {
+        let _ = child.kill().await;
+    }
+}
+
+/// Each room owns its authorization clock. A slow check never blocks another
+/// room, and no stale decision can extend the media process's watchdog.
+async fn supervise(
+    state: &CommsState,
+    room: &str,
+    binary: &str,
+    slots: &Semaphore,
+    cancel: &CancellationToken,
+    startup: tokio::sync::SemaphorePermit<'_>,
+    observed: &mut Option<(String, i64)>,
+) {
+    let mut worker: Option<Worker<'_>> = None;
+    let mut startup = Some(startup);
+    let mut ticks = interval(PERIOD);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = ticks.tick() => {}
+        }
+        if let Some(active) = &mut worker {
+            match active.child.try_wait() {
+                Ok(None) => {}
+                status => {
+                    tracing::info!(room, ?status, "Cast relay exited");
+                    drop(worker.take());
+                    if !matches!(status,Ok(Some(exit)) if exit.success()) {
+                        tokio::select! { _ = cancel.cancelled()=>{}, _ = tokio::time::sleep(BACKOFF)=>{} }
+                    }
+                    return;
+                }
+            }
+        }
+        let decision = tokio::select! {
+            _ = cancel.cancelled() => break,
+            result = timeout(PERIOD, check(state, room, worker.is_some(), observed)) => result,
+        };
+        match decision {
+            Ok(Ok(Decision::Stop)) => break,
+            Ok(Ok(Decision::Wait)) => {
+                // Discovery retains first sighting without holding a startup permit.
+                if worker.is_none() {
+                    break;
+                }
+            }
+            Ok(Ok(Decision::Retire)) => {
+                if let Err(error) = state.room_service().delete_room(room).await {
+                    tracing::warn!(room, %error, "Cast audience closure failed");
+                }
+                break;
+            }
+            Ok(Ok(Decision::Run(row, ingress))) => {
+                if let Some(active) = &mut worker {
+                    if active.source != row.room_id
+                        || active.place != row.place_id
+                        || active.ingress != ingress
+                        || !send(&mut active.child, b"renew\n").await
+                    {
+                        break;
+                    }
+                } else {
+                    let Ok(permit) = slots.try_acquire() else {
+                        break;
+                    };
+                    drop(startup.take());
+                    CAST_RELAY_SPAWNS.handle([]).increment(1);
+                    let Ok((child, line)) = start(state, room, &row, &ingress, binary) else {
+                        tracing::error!(room, "Cast relay launch failed");
+                        drop(permit);
+                        tokio::select! { _ = cancel.cancelled()=>{}, _ = tokio::time::sleep(BACKOFF)=>{} }
+                        break;
+                    };
+                    tracing::info!(room, "Cast relay started");
+                    CAST_RELAYS_ACTIVE.handle([]).increment(1.0);
+                    let active = worker.insert(Worker {
+                        child,
+                        _slot: permit,
+                        source: row.room_id,
+                        place: row.place_id,
+                        ingress,
+                    });
+                    if !send(&mut active.child, &line).await {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                tracing::warn!(room, "Cast check unavailable, withholding renewal");
+                if worker.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(mut active) = worker {
+        stop(&mut active.child).await;
+    }
+}
+
+// Advance past the last room examined even if every candidate was idle.
+// Separate startup permits keep probes from queuing in front of renewals.
+fn candidates(
+    mut rooms: Vec<String>,
+    active: &HashSet<String>,
+    observations: &mut HashMap<String, (String, i64)>,
+    cursor: &mut String,
+    limit: usize,
+) -> Vec<String> {
+    rooms.retain(|room| access_id(room).is_some());
+    rooms.sort_unstable();
+    rooms.dedup();
+    observations.retain(|room, _| rooms.binary_search(room).is_ok());
+    rooms.retain(|room| !active.contains(room));
+    let offset = rooms.partition_point(|room| room <= cursor);
+    rooms.rotate_left(offset);
+    rooms.truncate(limit);
+    if let Some(last) = rooms.last() {
+        cursor.clone_from(last);
+    }
+    rooms
+}
+
+pub(crate) fn run_cast_relay(state: &SharedState, jobs: &Jobs) {
+    if !state.livekit.configured {
+        return;
+    }
+    let Some(binary) = state.settings.cast_relay_bin.clone() else {
+        tracing::error!("CAST_RELAY_BIN missing, Cast playback unavailable");
+        return;
+    };
+    CAST_RELAYS_ACTIVE.handle([]).set(0.0);
+    CAST_RELAY_SPAWNS.handle([]).increment(0);
+    CAST_RELAY_EXITS.handle([]).increment(0);
+    let state = state.clone();
+    jobs.spawn("comms-cast-relay", move |ctx| async move {
+        let slots = Semaphore::new(state.settings.cast_max_relays);
+        let probes = Semaphore::new(STARTUP_CHECKS);
+        let mut active = HashSet::new();
+        let mut observations = HashMap::new();
+        let mut cursor = String::new();
+        let mut checks = FuturesUnordered::new();
+        let mut ticks = interval(PERIOD);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let service = state.room_service();
+        let cancel = &ctx.cancel;
+        let supervise_room = |room: String, mut observed, startup| {
+            let slots = &slots;
+            let binary = &binary;
+            let state = &state;
+            async move {
+                supervise(state, &room, binary, slots, cancel, startup, &mut observed).await;
+                (room, observed)
+            }
+        };
+        // Poll discovery and child supervisors independently, including during shutdown.
+        let mut listing = FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticks.tick(), if listing.is_empty() => listing.push(service.list_rooms()),
+                Some(result) = listing.next(), if !listing.is_empty() => {
+                    match result {
+                        Ok(rooms) => {
+                            let limit = if slots.available_permits() > 0 { probes.available_permits() } else { 0 };
+                            for room in candidates(rooms, &active, &mut observations, &mut cursor, limit) {
+                                let Ok(startup) = probes.try_acquire() else { break };
+                                active.insert(room.clone());
+                                let observed = observations.remove(&room);
+                                checks.push(supervise_room(room, observed, startup));
+                            }
+                            let running = state.settings.cast_max_relays - slots.available_permits();
+                            ctx.progress(format!("{running} active Cast relays"));
+                        }
+                        Err(_) => ctx.error("Cast audience discovery failed"),
+                    }
+                    ctx.pass_done();
+                }
+                Some((room,observed)) = checks.next(), if !checks.is_empty() => {
+                    active.remove(&room);
+                    if let Some(value) = observed {
+                        observations.insert(room, value);
+                    }
+                }
+            }
+        }
+        while checks.next().await.is_some() {}
+        Ok(())
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_probes_rotate_without_reserving_slots_for_remote_publishers() {
+        let rooms: Vec<_> = (1..=4)
+            .map(|id| format!("cast-view:{}", Uuid::from_u128(id)))
+            .collect();
+        let active = HashSet::from([rooms[0].clone()]);
+        let mut observed = HashMap::from([
+            (rooms[1].clone(), ("remote".into(), 1)),
+            ("gone".into(), ("old".into(), 0)),
+        ]);
+        let mut cursor = String::new();
+        assert_eq!(
+            candidates(rooms.clone(), &active, &mut observed, &mut cursor, 2),
+            rooms[1..3]
+        );
+        assert_eq!(observed.len(), 1);
+        assert!(observed.contains_key(&rooms[1]));
+        assert!(candidates(rooms.clone(), &active, &mut observed, &mut cursor, 0).is_empty());
+        assert_eq!(
+            candidates(rooms.clone(), &active, &mut observed, &mut cursor, 2),
+            [rooms[3].clone(), rooms[1].clone()]
+        );
+    }
+
+    #[test]
+    fn only_verified_viewers_count_toward_renewal_across_batches() {
+        let mut audience = Audience::default();
+        assert!(audience.include(&[Viewer::Removed]));
+        assert!(matches!(audience.refused(), Some(Decision::Stop)));
+        assert!(audience.include(&[Viewer::Unverified]));
+        assert!(matches!(audience.refused(), Some(Decision::Wait)));
+        assert!(audience.include(&[Viewer::Approved, Viewer::Unverified]));
+        assert!(audience.refused().is_none());
+        assert!(!audience.include(&[Viewer::RemovalFailed, Viewer::Approved]));
+    }
+
+    #[test]
+    fn audience_names_require_one_canonical_access_id() {
+        let id = Uuid::new_v4();
+        let room = format!("cast-view:{id}");
+        assert_eq!(access_id(&room), Some(id));
+        for other in [
+            format!("{room}:extra"),
+            format!("cast-view:{}", id.simple()),
+            format!("scene:{id}"),
+        ] {
+            assert!(access_id(&other).is_none());
+        }
+    }
+
+    #[test]
+    fn startup_scopes_each_token_and_does_not_send_service_secrets() {
+        let lk = LiveKit {
+            api_key: "key".into(),
+            api_secret: "private-service-secret".into(),
+            client_url: "wss://livekit.invalid".into(),
+            api_url: "http://admin.invalid".into(),
+            configured: true,
+        };
+        let row = Broadcast {
+            id: Uuid::new_v4(),
+            place_id: "place".into(),
+            room_id: "scene:main:entity".into(),
+            ingress_id: Some("ingress".into()),
+        };
+        let room = format!("cast-view:{}", row.id);
+        let line = String::from_utf8(startup_line(&lk, &room, &row, "obs").unwrap()).unwrap();
+        assert!(line.ends_with('\n'));
+        assert!(!line.contains(&lk.api_secret));
+        assert!(!line.contains(&lk.api_url));
+        let config: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(config["URL"], "ws://admin.invalid");
+        assert_eq!(config["AccessID"], row.id.to_string());
+        assert_eq!(config["Place"], row.place_id);
+        assert_eq!(config["Source"], row.room_id);
+        assert_eq!(config["Ingress"], "obs");
+        let claims = |side: &str| {
+            crate::gatekeeper::livekit::decode_jwt_payload(config[side].as_str().unwrap())
+        };
+        let reader = claims("Reader");
+        assert_eq!(reader["video"]["hidden"], true);
+        assert_eq!(reader["video"]["room"], row.room_id);
+        let publisher = claims("Publisher");
+        assert_eq!(publisher["sub"], PUBLISHER);
+        assert_eq!(publisher["video"]["room"], room);
+        assert!(publisher["video"].get("hidden").is_none());
+    }
+
+    #[test]
+    fn tokens_only_carry_one_direction_of_media() {
+        for output in [false, true] {
+            let grant = grants("room", output);
+            assert_eq!(grant.can_publish, output);
+            assert_eq!(grant.can_subscribe, !output);
+            assert_eq!(grant.can_update_own_metadata, output);
+            assert!(!grant.can_publish_data);
+        }
+    }
+
+    #[test]
+    fn heartbeat_takeover_is_bounded_and_resets_on_new_session() {
+        let mut publisher = ParticipantInfo {
+            identity: PUBLISHER.into(),
+            sid: "one".into(),
+            metadata: None,
+            attributes: Default::default(),
+            joined_at: None,
+            can_update_metadata: Some(true),
+        };
+        let mut first = None;
+        assert!(fresh(&publisher, 1, &mut first));
+        assert!(!fresh(&publisher, 15001, &mut first));
+        publisher.sid = "two".into();
+        assert!(fresh(&publisher, 15001, &mut first));
+        publisher
+            .attributes
+            .insert("relayHeartbeat".into(), "30000".into());
+        assert!(fresh(&publisher, 44000, &mut first));
+        assert!(!fresh(&publisher, 45000, &mut first));
+    }
+}

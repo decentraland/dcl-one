@@ -1,6 +1,25 @@
 //! Gatekeeper, recovery, presence, topology and population metric contracts.
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
+pub(crate) const CAST_RELAYS_ACTIVE: GaugeFamily<0> = GaugeFamily::new(
+    "dcl_cast_relays_active",
+    "Cast media relay processes running on this node.",
+    None,
+    &[],
+);
+pub(crate) const CAST_RELAY_SPAWNS: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_spawns_total",
+    "Attempts to start a Cast media relay.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const CAST_RELAY_EXITS: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_exits_total",
+    "Cast relay exits including failed starts.",
+    Some(Unit::Count),
+    &[],
+);
+
 pub(crate) const WORK_REJECTED: CounterFamily<1> = CounterFamily::new(
     "comms_cluster_work_rejected_total",
     "Cluster work refused on admission, by queue or ownership limit.",
@@ -364,6 +383,9 @@ pub const FAMILIES: &[Descriptor] = &[
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,
     WEBHOOK_COMPACTED_BYTES.descriptor,
+    CAST_RELAYS_ACTIVE.descriptor,
+    CAST_RELAY_SPAWNS.descriptor,
+    CAST_RELAY_EXITS.descriptor,
     WORK_REJECTED.descriptor,
     SELECTED_SLOTS.descriptor,
     SELECTED_REFUSED.descriptor,

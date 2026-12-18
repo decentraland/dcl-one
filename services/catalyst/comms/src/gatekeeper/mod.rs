@@ -159,6 +159,8 @@ pub struct RawSettings {
     /// `CAST2_URL`: the Cast 2.0 web app the stream and watcher links name;
     /// empty uses upstream's default.
     pub cast2_url: String,
+    pub cast_relay_bin: Option<String>,
+    pub cast_max_relays: usize,
     /// `COMMIT_HASH` for `/status`.
     pub commit_hash: Option<String>,
     /// `ALLOW_LOCAL_PREVIEW`: a local preview scene (a `b64-` id or a
@@ -203,6 +205,7 @@ impl RawSettings {
             community_voice_no_moderator_ttl_ms: 300_000,
             voice_expired_batch_size: 50,
             report_evidence_daily_mib: 2048,
+            cast_max_relays: 8,
             ..Default::default()
         }
     }
@@ -235,6 +238,8 @@ pub struct Settings {
     pub report_evidence_daily_bytes: i64,
     /// The Cast 2.0 web app base of the stream links, no trailing slash.
     pub cast2_url: String,
+    pub cast_relay_bin: Option<String>,
+    pub cast_max_relays: usize,
     pub commit_hash: Option<String>,
     /// Local preview scenes skip the Genesis deployment check (`ALLOW_LOCAL_PREVIEW`).
     pub allow_local_preview: bool,
@@ -437,6 +442,8 @@ impl Settings {
                 expired_batch_size: raw.voice_expired_batch_size,
             },
             report_evidence_daily_bytes: i64::from(raw.report_evidence_daily_mib) * 1024 * 1024,
+            cast_relay_bin: raw.cast_relay_bin.filter(|path| !path.trim().is_empty()),
+            cast_max_relays: raw.cast_max_relays,
             cast2_url: match raw.cast2_url.trim().trim_end_matches('/') {
                 "" => streaming::cast::DEFAULT_CAST2_URL.to_string(),
                 url => url.to_string(),
@@ -472,6 +479,8 @@ impl Settings {
                 RawSettings::defaults().report_evidence_daily_mib,
             ) * 1024
                 * 1024,
+            cast_relay_bin: None,
+            cast_max_relays: 8,
             cast2_url: streaming::cast::DEFAULT_CAST2_URL.to_string(),
             commit_hash: None,
             allow_local_preview: false,
@@ -1033,6 +1042,7 @@ impl CommsState {
         // Connector ownership is assigned separately from cleanup leases.
         self.bus.connect();
         streaming::spawn_jobs(self, jobs);
+        streaming::cast::run_cast_relay(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
         jobs.spawn_periodic_leased(

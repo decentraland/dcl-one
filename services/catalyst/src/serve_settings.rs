@@ -182,6 +182,8 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         voice_expired_batch_size: config.social.voice_chat_expired_batch_size,
         report_evidence_daily_mib: config.social.report_evidence_daily_mib,
         cast2_url: config.social.cast2_url.clone(),
+        cast_relay_bin: non_empty(&config.social.cast_relay_bin),
+        cast_max_relays: config.social.cast_max_relays as usize,
         commit_hash: config.node.commit_hash.clone(),
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
