@@ -2257,4 +2257,8 @@ const MAIN_STEP_LOCKS: &str = r#"
 0139 credits.usage_settlements constraint usage_settlements_kind_check
 0139 credits.usage_settlements ACCESS EXCLUSIVE
 0140 builder.items ACCESS EXCLUSIVE
+0141 ops.imposter_bakes ACCESS EXCLUSIVE
+0141 ops.imposter_bakes ACCESS EXCLUSIVE
+0141 ops.imposter_bakes constraint imposter_bakes_realm_check
+0141 ops.imposter_bakes ACCESS EXCLUSIVE
 "#;
