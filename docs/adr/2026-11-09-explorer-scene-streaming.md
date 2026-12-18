@@ -232,7 +232,8 @@ the same kind.
   them together. Its reference point follows the point on the scene's ground parcels closest
   to the primary camera. The far mesh's vertical extent and the parcel count give the switch
   distance at the player's normal field of view. The live ring plus half a parcel and the near
-  start ring bound that distance. Zoom and LOD bias change the projected size. The group
+  start ring bound that distance. A half-parcel reference keeps the threshold within the
+  screen even at the minimum 8 m distance. Zoom and LOD bias change the projected size. The group
   never culls the last level because the streaming bands and imposter tiles own that boundary.
   When the far mesh was clipped to fewer parcels than the near models cover, the near models
   stay visible while both are ready. Otherwise the uncovered parcels would have no imposters.
@@ -243,11 +244,11 @@ the same kind.
   counts include both ready sets. The LOD groups section shows active transitions and controls
   their duration and bias.
 - **A count.** At most the far LOD count of far LODs (the far ring gives it, 200 at the default
-  ring; none while Distant Scene Rendering is off)
-  load or show at once, in view and behind the camera together, by the near LODs' visuals rule:
-  nearest in view first while a place is free, then one behind the camera, then one in view at
-  least two rings farther, making way for each in view; the rest show their imposter tiles.
-  Lowering it stops the farthest over it, those behind the camera first.
+  ring, none while Distant Scene Rendering is off) load or show at once. A scene without
+  near coverage takes priority over a second level for a scene whose near models stay
+  visible or ready to draw. This applies to starts, evictions and cap reductions. Within
+  each class the nearest in view starts first. When full, a set behind the camera makes
+  way first, then one in view at least two rings farther than the newcomer.
 - **Edge on imposter tiles.** Imposters are tiles of 2^level parcels a side, and any tile with a
   stand-in's parcel in it is split down to single parcels. A far LOD is therefore shown only if
   every parcel of its scene within the scan ring lies where the imposters would draw a tile of level

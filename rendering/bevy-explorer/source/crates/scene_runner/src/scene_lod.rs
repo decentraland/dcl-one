@@ -789,28 +789,32 @@ const IN_VIEW_MAKE_WAY_RINGS: u16 = 2;
 /// started behind the camera makes way for each in view, then one in view at least two rings
 /// farther than the newcomer ([`IN_VIEW_MAKE_WAY_RINGS`]), the farthest first. Once the count is
 /// lowered, the farthest over it stop, those behind the camera first.
-/// Visuals with no partition yet are kept. At most `max_starts` start.
+/// A far partner for a scene in `covered` comes after any scene without near coverage.
+/// Apply the distance and facing rules within each class. Visuals with no partition yet
+/// are kept. At most `max_starts` start.
 fn visual_changes(
     lods: &[LodRow<'_>],
     level: LodLevel,
     max: usize,
     needs_far: &HashSet<&str>,
+    covered: &HashSet<&str>,
     rings: &Rings,
     max_starts: usize,
 ) -> (Vec<Entity>, Vec<Entity>) {
-    // started visuals, those behind the camera first, then the farthest first
+    // Evict a redundant far level before sacrificing a scene's only coverage.
     let mut started = lods
         .iter()
         .filter(|(_, lod, _)| lod.level == level && lod.visuals.started())
-        .map(|(entity, _, partition)| {
+        .map(|(entity, lod, partition)| {
             let key = partition.map(|partition| partition.0.load_priority(Tier::Lod));
-            (key, *entity)
+            (covered.contains(lod.hash.as_str()), key, *entity)
         })
         .collect::<Vec<_>>();
     let mut count = started.len();
-    started.retain(|(key, _)| key.is_some());
-    started.sort_by_key(|(key, _)| {
+    started.retain(|(_, key, _)| key.is_some());
+    started.sort_by_key(|(partner, key, _)| {
         (
+            !*partner,
             key.is_some_and(|key| !key.is_behind),
             std::cmp::Reverse(*key),
         )
@@ -834,28 +838,36 @@ fn visual_changes(
                         rings,
                     )
                 })
-                .map(|partition| (partition.0.load_priority(Tier::Lod), *entity))
+                .map(|partition| {
+                    (
+                        covered.contains(lod.hash.as_str()),
+                        partition.0.load_priority(Tier::Lod),
+                        *entity,
+                    )
+                })
         })
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|(key, _)| *key);
+    candidates.sort_by_key(|(partner, key, _)| (*partner, *key));
 
     let mut stop = Vec::new();
     while count > max {
-        let Some((_, entity)) = evictable.next() else {
+        let Some((_, _, entity)) = evictable.next() else {
             break;
         };
         stop.push(entity);
         count -= 1;
     }
     let mut start = Vec::new();
-    for (candidate_key, entity) in candidates.into_iter().take(max_starts) {
+    for (candidate_partner, candidate_key, entity) in candidates.into_iter().take(max_starts) {
         if count < max {
             start.push(entity);
             count += 1;
             continue;
         }
-        // full: one behind the camera makes way, then one in view far enough beyond the newcomer
-        match evictable.next_if(|(key, _)| {
+        match evictable.next_if(|(partner, key, _)| {
+            if *partner != candidate_partner {
+                return *partner;
+            }
             key.is_some_and(|key| {
                 key.is_behind
                     || key.parcel_distance
@@ -864,7 +876,7 @@ fn visual_changes(
                             .saturating_add(IN_VIEW_MAKE_WAY_RINGS)
             })
         }) {
-            Some((_, made_way)) => {
+            Some((_, _, made_way)) => {
                 stop.push(made_way);
                 start.push(entity);
             }
@@ -876,8 +888,8 @@ fn visual_changes(
 
 /// The visuals to start and to stop this frame: near LODs under the near LOD count, then far LODs
 /// under the far LOD count, at most `far_max_starts` of them starting. A far LOD can stand in
-/// for missing near visuals or join a ready set outside the live ring. Once started it keeps
-/// its place under the same cap and eviction rules as any other far LOD.
+/// for missing near visuals or join a ready set outside the live ring. Only a near set
+/// that survives this frame can cover the scene if its far partner yields its place.
 fn lod_visual_changes(
     lods: &[LodRow<'_>],
     rings: &Rings,
@@ -885,8 +897,22 @@ fn lod_visual_changes(
     far_max_starts: usize,
 ) -> (Vec<Entity>, Vec<Entity>) {
     let none = HashSet::new();
-    let (mut start, mut stop) =
-        visual_changes(lods, LodLevel::Near, near_cap, &none, rings, usize::MAX);
+    let (mut start, mut stop) = visual_changes(
+        lods,
+        LodLevel::Near,
+        near_cap,
+        &none,
+        &none,
+        rings,
+        usize::MAX,
+    );
+    let covered: HashSet<_> = lods
+        .iter()
+        .filter(|(entity, lod, _)| {
+            lod.level == LodLevel::Near && lod.shown() && !stop.contains(entity)
+        })
+        .map(|(_, lod, _)| lod.hash.as_str())
+        .collect();
     let needs_far: HashSet<&str> = lods
         .iter()
         .filter(|(entity, lod, partition)| {
@@ -915,6 +941,7 @@ fn lod_visual_changes(
         LodLevel::Far,
         far_cap,
         &needs_far,
+        &covered,
         rings,
         far_max_starts,
     );
@@ -1446,7 +1473,12 @@ fn show_scene_lods(
                 far,
                 height: top - bottom,
             },
-            LodGroup::new(PARCEL_SIZE, [Lod::new(1., fine), Lod::new(0., coarse)]),
+            // The shortest switch distance is half a parcel. At the player's 60°
+            // field of view a reference this tall still fits within the screen there.
+            LodGroup::new(
+                PARCEL_SIZE * 0.5,
+                [Lod::new(1., fine), Lod::new(0., coarse)],
+            ),
             state,
         ));
     }
@@ -1513,9 +1545,7 @@ fn update_scene_lod_groups(
         }
         if group.is_added() || config.is_changed() {
             let distance = switch_distance(pair.height, near.parcels.len(), &config.rings());
-            // A parcel-sized reference keeps the threshold representable even
-            // when the actual building fills more than the whole view.
-            let threshold = PARCEL_SIZE / (2. * (PLAYER_CAMERA_FOV * 0.5).tan() * distance);
+            let threshold = group.size / (2. * (PLAYER_CAMERA_FOV * 0.5).tan() * distance);
             if group.levels[0].screen_relative_transition_height != threshold {
                 group.levels[0].screen_relative_transition_height = threshold;
             }
@@ -1640,6 +1670,7 @@ mod tests {
             &as_rows(rows),
             LodLevel::Near,
             max,
+            &HashSet::new(),
             &HashSet::new(),
             &rings,
             usize::MAX,
@@ -1905,6 +1936,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_far_partner_never_displaces_another_scenes_only_level() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[(2, false, true), (2, false, false), (5, false, true)],
+        );
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.level = LodLevel::Far;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.hash = "other".into();
+        rows[2].1.visuals = Visuals::Shown;
+        let rings = AppConfig::default().rings();
+        let changes = |rows: &[_], cap| lod_visual_changes(&as_rows(rows), &rings, (1, cap), 1);
+        assert_eq!(changes(&rows, 1), (vec![], vec![]));
+
+        // A sole level has first claim on a free slot and can reclaim a partner's slot.
+        rows[2].1.visuals = Visuals::Off;
+        assert_eq!(changes(&rows, 1), (vec![rows[2].0], vec![]));
+        rows[1].1.visuals = Visuals::Shown;
+        assert_eq!(changes(&rows, 1), (vec![rows[2].0], vec![rows[1].0]));
+        rows[2].1.visuals = Visuals::Shown;
+        assert_eq!(changes(&rows, 1), (vec![], vec![rows[1].0]));
+    }
+
+    #[test]
+    fn losing_near_coverage_makes_its_far_level_essential_this_frame() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[(2, false, true), (2, false, true), (5, false, false)],
+        );
+        rows[0].1.visuals = Visuals::Shown;
+        rows[1].1.level = LodLevel::Far;
+        rows[1].1.visuals = Visuals::Shown;
+        rows[2].1.level = LodLevel::Far;
+        rows[2].1.hash = "other".into();
+        let rings = AppConfig::default().rings();
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, (0, 1), usize::MAX),
+            (vec![], vec![rows[0].0])
+        );
+    }
+
     /// Visuals start in view, nearest first, while a place is free; every started one takes a
     /// place, behind the camera or not, and none behind the camera starts. With one place left,
     /// the nearest in view takes it and the started one behind the camera makes way for the next.
@@ -1964,6 +2039,7 @@ mod tests {
             &as_rows(rows),
             LodLevel::Far,
             max,
+            &HashSet::new(),
             &HashSet::new(),
             &rings,
             usize::MAX,
@@ -2214,10 +2290,134 @@ mod tests {
         assert!(switch_distance(f32::INFINITY, 1, &from_settings(4, 1, 5)).is_finite());
     }
 
+    fn group_app() -> App {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            scene_material::lod::LodPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            125,
+        )))
+        .init_resource::<AppConfig>()
+        .init_resource::<LodTint>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<SceneMaterial>>()
+        .add_systems(Update, (show_scene_lods, update_scene_lod_groups).chain());
+        app
+    }
+
+    fn spawn_visual(world: &mut World, level: LodLevel) -> (Entity, Entity, Entity) {
+        use bevy::render::mesh::MeshTag;
+        let mut stand_in = lod(LodState::Ready(vec![]), Visuals::Loading);
+        stand_in.level = level;
+        stand_in.parcels = vec![IVec2::ZERO, IVec2::new(9, 0)];
+        let root = world
+            .spawn((
+                stand_in,
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                SceneResourceLookup::default(),
+            ))
+            .id();
+        let model = container(world, root, None);
+        let draw = world
+            .spawn((
+                ChildOf(model),
+                Mesh3d::default(),
+                MeshTag(7),
+                MeshMaterial3d::<SceneMaterial>::default(),
+                Visibility::Inherited,
+            ))
+            .id();
+        (root, model, draw)
+    }
+
+    fn processed_model() -> GltfProcessed {
+        GltfProcessed {
+            instance_id: Some(SceneSpawner::default().spawn(Handle::default())),
+            ..default()
+        }
+    }
+
+    #[test]
+    fn a_low_scene_fades_to_a_late_far_mesh_at_the_minimum_ring() {
+        let mut app = group_app();
+        let world = app.world_mut();
+        world
+            .resource_mut::<AppConfig>()
+            .set_scene_ring(common::structs::SceneRing::Near, 1);
+        // The nearest parcel ends at x = 160. The switch for this road is 8 m.
+        let view = world
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: PLAYER_CAMERA_FOV,
+                    ..default()
+                }),
+                Transform::from_xyz(169., 0., -8.),
+            ))
+            .id();
+        let (_, near_model, fine) = spawn_visual(world, LodLevel::Near);
+        let (_, far_model, coarse) = spawn_visual(world, LodLevel::Far);
+        world.entity_mut(coarse).insert(Aabb {
+            center: Vec3A::ZERO,
+            half_extents: Vec3A::new(8., 0.5, 8.),
+        });
+        world.entity_mut(near_model).insert(processed_model());
+        app.update();
+        app.world_mut()
+            .entity_mut(far_model)
+            .insert(processed_model());
+        app.update();
+        assert_eq!(
+            group_state(&mut app),
+            GroupState::Fading {
+                fine: 0,
+                fine_weight: 1.
+            }
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(coarse),
+            Some(&Visibility::Inherited)
+        );
+
+        app.world_mut()
+            .entity_mut(view)
+            .insert(Transform::from_xyz(167., 0., -8.));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(coarse),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    fn group_state(app: &mut App) -> GroupState {
+        let world = app.world_mut();
+        *world.query::<&GroupState>().single(world).unwrap()
+    }
+
     #[test]
     fn ready_models_fade_together_until_either_side_leaves() {
-        use bevy::{render::mesh::MeshTag, time::TimeUpdateStrategy};
-        use std::time::Duration;
+        use bevy::render::mesh::MeshTag;
 
         for (first, partial) in [
             (Some(LodLevel::Far), false),
@@ -2225,20 +2425,7 @@ mod tests {
             (None, false),
             (None, true),
         ] {
-            let mut app = App::new();
-            app.add_plugins((
-                MinimalPlugins,
-                TransformPlugin,
-                scene_material::lod::LodPlugin,
-            ))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                125,
-            )))
-            .init_resource::<AppConfig>()
-            .init_resource::<LodTint>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<Assets<SceneMaterial>>()
-            .add_systems(Update, (show_scene_lods, update_scene_lod_groups).chain());
+            let mut app = group_app();
             let world = app.world_mut();
             let camera = world.spawn((
                 Camera3d::default(),
@@ -2246,63 +2433,31 @@ mod tests {
                 Transform::from_xyz(170., 1., -8.),
             ));
             let view = camera.id();
-            let mut spawn = |level| {
-                let mut stand_in = lod(LodState::Ready(vec![]), Visuals::Loading);
-                stand_in.level = level;
-                stand_in.parcels = vec![IVec2::ZERO, IVec2::new(9, 0)];
-                let root = world
-                    .spawn((
-                        stand_in,
-                        Transform::IDENTITY,
-                        Visibility::Hidden,
-                        SceneResourceLookup::default(),
-                    ))
-                    .id();
-                let model = container(world, root, None);
-                let draw = world
-                    .spawn((
-                        ChildOf(model),
-                        Mesh3d::default(),
-                        MeshTag(7),
-                        MeshMaterial3d::<SceneMaterial>::default(),
-                        Visibility::Inherited,
-                    ))
-                    .id();
-                (root, model, draw)
-            };
-            let (near, fine_model, fine) = spawn(LodLevel::Near);
-            let (far, coarse_model, coarse) = spawn(LodLevel::Far);
+            let (near, fine_model, fine) = spawn_visual(world, LodLevel::Near);
+            let (far, coarse_model, coarse) = spawn_visual(world, LodLevel::Far);
             if partial {
                 world.get_mut::<SceneLod>(far).unwrap().parcels.pop();
             }
-            let processed = || GltfProcessed {
-                instance_id: Some(SceneSpawner::default().spawn(Handle::default())),
-                ..default()
-            };
             let late = match first {
                 Some(LodLevel::Near) => coarse_model,
                 _ => fine_model,
             };
             for model in [fine_model, coarse_model] {
                 if first.is_none() || model != late {
-                    world.entity_mut(model).insert(processed());
+                    world.entity_mut(model).insert(processed_model());
                 }
             }
             app.update();
             if first.is_some() {
                 let world = app.world_mut();
                 assert!(world.query::<&LodGroup>().iter(world).next().is_none());
-                world.entity_mut(late).insert(processed());
+                world.entity_mut(late).insert(processed_model());
                 app.update();
             }
 
-            let state = |app: &mut App| {
-                let world = app.world_mut();
-                *world.query::<&GroupState>().single(world).unwrap()
-            };
             if first == Some(LodLevel::Far) {
                 assert_eq!(
-                    state(&mut app),
+                    group_state(&mut app),
                     GroupState::Fading {
                         fine: 0,
                         fine_weight: 0.
@@ -2312,7 +2467,7 @@ mod tests {
                     app.update();
                 }
             }
-            assert_eq!(state(&mut app), GroupState::Showing(0));
+            assert_eq!(group_state(&mut app), GroupState::Showing(0));
             assert_eq!(
                 app.world().get::<Visibility>(coarse),
                 Some(&Visibility::Hidden)
@@ -2328,7 +2483,7 @@ mod tests {
             move_camera(&mut app, 230.);
             app.update();
             if partial {
-                assert_eq!(state(&mut app), GroupState::Showing(0));
+                assert_eq!(group_state(&mut app), GroupState::Showing(0));
                 assert_eq!(
                     app.world().get::<Visibility>(coarse),
                     Some(&Visibility::Hidden)
@@ -2336,7 +2491,7 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                state(&mut app),
+                group_state(&mut app),
                 GroupState::Fading {
                     fine: 0,
                     fine_weight: 0.75
@@ -2350,7 +2505,7 @@ mod tests {
                 );
             }
             move_camera(&mut app, 170.);
-            assert_eq!(state(&mut app), GroupState::Showing(0));
+            assert_eq!(group_state(&mut app), GroupState::Showing(0));
             move_camera(&mut app, 230.);
             app.update();
             let survivor = if first == Some(LodLevel::Near) {
