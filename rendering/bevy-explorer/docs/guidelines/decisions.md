@@ -1570,13 +1570,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     between the blades at the base. The roots take the local terrain normal and the tips
     take the slope over 4 m to each side, so a patch shares the light of its hillside.
     Flowers and reeds stand upright on a single root and use the wider slope throughout.
-    Grass, flowers and reeds use the ground's surface settings with the view along the
-    normal to keep highlights steady as the camera turns. The ground uses the camera's
-    view direction, so its shading can differ at low angles.
+    All three use the ground's surface settings. Grass roots use the camera's view
+    direction as the ground does. The view blends toward the slope normal higher up
+    the blades to keep highlights steady as the camera turns. Flowers and reeds use
+    the slope normal throughout.
+  - Three waves in world space vary tuft height and width together across parcel
+    boundaries. Shorter, narrower patches break up the grid without moving roots
+    or changing the number of tufts. The same shape is used for depth and motion.
   - Each side of a grass card samples the ground and sand textures at the terrain's
     tiling, averaged over 25 cm under the local splat weights. The vertex shader samples
     before wind displacement so the colour stays fixed as the blades sway. The tips
-    brighten by up to 13% in linear colour. Flowers and reeds sample all three textures
+    vary in warmth and brightness by patch, tuft and position across the card.
+    Flowers and reeds sample all three textures
     at the splat's 1024 m tiling and blend toward that colour by 0.241 over their lowest
     0.178.
   - Flowers and reeds use the grass material's wind; the flower material's own wind values act

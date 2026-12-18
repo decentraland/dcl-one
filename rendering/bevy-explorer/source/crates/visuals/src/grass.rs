@@ -215,10 +215,8 @@ impl GrassAssets {
     }
 }
 
-/// The base of the grass material: the ground's surface, so that with the normal of the slope it
-/// stands on (the shader's) a tuft takes the light as the ground of that slope seen from above
-/// does. Both faces drawn, and cut out (the shader discards by the blade mask; the mode has the
-/// prepasses run it).
+/// Use the ground's surface settings so the roots can match its lighting. Draw both
+/// faces and run the blade mask in the prepasses as well as the colour pass.
 pub(crate) fn grass_base() -> StandardMaterial {
     StandardMaterial {
         alpha_mode: AlphaMode::Mask(0.5),

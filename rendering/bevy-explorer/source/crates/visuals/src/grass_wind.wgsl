@@ -7,7 +7,7 @@
 // Mesh: uv is the instance's root (x/z from the parcel's centre), uv_b its height share (0 at the
 // root, 1 at the top) and its part (grass/geometry.rs PART_*), colour (x, y) where it reads the
 // blade mask. To the fragment, uv carries the mask position, uv_b the height share and the part,
-// and colour its patch of ground's colour: the vertex stage reads the ground's textures, which
+// and colour the ground RGB and a tip tint weight. The vertex stage reads the ground textures, which
 // the fragment stage has no binding left for.
 
 #import bevy_pbr::{
@@ -75,7 +75,7 @@ const MASK_CUTOFF: f32 = f32(#{GRASS_MASK_CUT}) / 255.0;
 const NORMAL_REACH: f32 = 4.0;
 // Sink cards this many metres to cover small gaps between the terrain grid and the height field.
 const ROOT_DEPTH: f32 = 0.04;
-// The view the grass is lit from lies along its normal, this much short of it: bevy raises
+// Keep the lighting view vector just short of unit length. Bevy raises
 // 1 - N.V to a power without clamping it, and along the normal itself rounding puts N.V a hair
 // above 1 on some pixels, which that power turns into a NaN, drawn black.
 const VIEW_ALONG_NORMAL: f32 = 0.9999;
@@ -94,6 +94,14 @@ fn hash_u32(value: u32) -> u32 {
 fn instance_random(root: vec2<f32>) -> f32 {
     let bits = bitcast<vec2<u32>>(root);
     return f32(hash_u32(bits.x ^ hash_u32(bits.y)) >> 8u) * (1.0 / 16777216.0);
+}
+
+// Overlap waves of different lengths and directions so neighbouring tufts grow in
+// patches. World coordinates keep the pattern continuous across parcel boundaries.
+fn grass_growth(xz: vec2<f32>) -> f32 {
+    let waves = sin(dot(xz, vec2(0.83, 0.47))) + sin(dot(xz, vec2(-0.62, 1.13)))
+        + 0.6 * sin(dot(xz, vec2(1.74, 1.52)));
+    return smoothstep(-1.6, 1.6, waves);
 }
 
 // Horizontal lean, in metres per metre of height, of an instance rooted at `root` (bevy x/z).
@@ -133,13 +141,20 @@ fn vertex(vertex: Vertex) -> VertexOutput {
         world_from_local,
         vec4(vertex.uv.x, 0.0, vertex.uv.y, 1.0),
     ).xyz;
-    let offset = mesh_functions::mesh_position_local_to_world(
+    var offset = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4(vertex.position, 1.0),
     ).xyz - root;
     let random = instance_random(root.xz);
     let blade = vertex.uv_b.y == 0.0;
     let foot = blade && vertex.uv_b.x == 0.0;
+    var tint = 1.0;
+    if blade {
+        let growth = grass_growth(root.xz);
+        let spread = mix(0.72, 1.16, growth);
+        offset *= vec3(spread, mix(0.56, 1.24, growth), spread);
+        tint = mix(growth, random, 0.55);
+    }
     // Both vertices on a card's side stand on the ground under that side, before wind.
     // Flowers and reeds share a single anchor for all their parts.
     // Estimate the shrinking footprint horizontally, before the height lookup. This
@@ -172,7 +187,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 #endif
 #else
     out.world_normal = terrain_slope_normal(xz, reach);
-    out.color = vec4(scatter_colour(xz, blade), 1.0);
+    out.color = vec4(scatter_colour(xz, blade), tint);
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
@@ -248,8 +263,6 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
 }
 #endif
 
-// Grass takes the local ground colour at its base and catches more light toward its tips.
-const TIP_GAIN: f32 = 0.13;
 // a flower's or reed's colour blends this far toward the ground's at its root, fading out by
 // this share of its height
 const FLOWER_COLOUR_MAP_STRENGTH: f32 = 0.241;
@@ -275,9 +288,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     let height = in.uv_b.x;
     let part = u32(in.uv_b.y);
+    let tip = smoothstep(0.2, 0.92, height);
     var albedo: vec3<f32>;
     if part == 0u {
-        albedo = ground * (1.0 + TIP_GAIN * smoothstep(0.2, 1.0, height));
+        // Vary the light across a card as well as between tufts, leaving the roots untouched.
+        let streak = abs(fract(in.uv.x * 13.0 + in.color.a) * 2.0 - 1.0);
+        let gain = mix(vec3(0.96, 0.94, 0.98), vec3(1.6, 1.95, 1.25), in.color.a)
+            * mix(0.86, 1.14, streak);
+        albedo = ground * mix(vec3(1.0), gain, tip);
     } else {
         let colour_map = FLOWER_COLOUR_MAP_STRENGTH
             * (1.0 - smoothstep(0.0, FLOWER_COLOUR_MAP_HEIGHT, height));
@@ -290,10 +308,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let normal = normalize(in.world_normal);
     pbr_input.N = normal;
     pbr_input.world_normal = normal;
-    // Lit as seen from straight above its slope, wherever the camera is: bevy's diffuse light
-    // and its highlight both change with the view direction, which shows on the flat cards as a
-    // sheen coming and going as the camera turns.
-    pbr_input.V = normal * VIEW_ALONG_NORMAL;
+    // Match the ground's view at the roots. Keep the tips, flowers and reeds lit
+    // along the slope normal so the cards don't flash as the camera turns.
+    let along = select(1.0, tip, part == 0u);
+    let direction = mix(pbr_input.V, normal, along);
+    pbr_input.V = direction * (VIEW_ALONG_NORMAL * inverseSqrt(max(dot(direction, direction), 1e-6)));
 
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr_input, apply_pbr_lighting(pbr_input));
