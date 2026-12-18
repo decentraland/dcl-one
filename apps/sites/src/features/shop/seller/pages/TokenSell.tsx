@@ -233,6 +233,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
         await checkToken();
         old = await readCurrent();
+        // And the Estate, before its current listing is taken down for a replacement that couldn't be signed.
+        if (old) await estate.fingerprint();
       }
       if (old) {
         go("cancel");
