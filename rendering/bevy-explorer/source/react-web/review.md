@@ -1157,9 +1157,10 @@ The full-screen map (`library/ui/apps/hud/features/map`, core in `library/explor
 Expectations:
 
 - **Jump In within the same realm** replaces the menu with the loading screen in one render.
-  The previous world and HUD stay hidden until scene loading takes over. A refusal releases the
-  cover immediately. If loading never starts, the cover expires 600 ms after acceptance or
-  3 seconds after a request with no reply. A realm change or sign-out cancels the wait.
+  Scene updates before acceptance cannot dismiss the cover. After acceptance, scene loading
+  takes over. Without a loading update the HUD waits 600 ms, or up to 1.5 seconds if the
+  renderer stays busy. A missing reply expires after 3 seconds. Refusal, a realm change or
+  sign-out cancels the wait.
 - **Signed reads and writes go through the bridge:** places by parcel, the destinations search, likes,
   favourites and a place's photos in `domains/places.ts`; events at parcels and reminders through the
   events domain's own `getEvents` and `setEventAttending`. Each request kind has its own answer kind

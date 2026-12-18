@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { SceneLoadingOverlay } from '../../features/session/SceneLoadingOverlay'
 import { createLoadingProgress, type LoadingInput } from '@explorer-core/features/session/loadingProgress'
-import { REVEAL_DEBOUNCE_MS, TELEPORT_REPLY_TIMEOUT_MS } from '../../features/session/useEngineSession'
+import { MAX_REVEAL_MS, REVEAL_DEBOUNCE_MS, TELEPORT_REPLY_TIMEOUT_MS } from '../../features/session/useEngineSession'
 import { enterAsGuest, FakeDriver, renderSession } from '../harness'
 
 const scene = (pendingAssets: number | null, visible = true, realmConnected = true) => ({ visible, realmConnected, title: '', pendingAssets })
@@ -41,15 +41,31 @@ describe('teleport loading screen', () => {
     expect(h.session().phase).toBe('world')
   })
 
-  it('lets the scene finish before the result without reopening the loader on a late reply', async () => {
+  it('stays covered when a nearby scene starts and finishes before acceptance', async () => {
     const h = renderSession()
     await enterAsGuest(h)
     act(() => h.session().map.teleport(5, -3))
     const travelId = h.driver.last('teleport')!.travelId!
     h.driver.emit({ kind: 'sceneLoading', state: scene(12) })
     h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
-    expect(h.session().phase).toBe('world')
+    expect(h.session().phase).toBe('entering')
     h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
+    expect(h.session().phase).toBe('entering')
+    h.driver.emit({ kind: 'sceneLoading', state: scene(4) })
+    h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
+    expect(h.session().phase).toBe('world')
+  })
+
+  it('keeps a pending HUD teleport separate from a concurrent /goto reply', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().map.teleport(5, -3))
+    act(() => h.session().chat.send('/goto 10,20'))
+    const [hud, chat] = h.driver.sentOf('teleport')
+    expect(chat.travelId).not.toBe(hud.travelId)
+    h.driver.emit({ kind: 'travelResult', travelId: chat.travelId!, realm: '', ok: false })
+    expect(h.session().phase).toBe('entering')
+    h.driver.emit({ kind: 'travelResult', travelId: hud.travelId!, realm: '', ok: false })
     expect(h.session().phase).toBe('world')
   })
 
@@ -64,23 +80,23 @@ describe('teleport loading screen', () => {
     expect(h.session().phase).toBe('world')
   })
 
-  it('cancels the outstanding teleport timer on logout', async () => {
+  it('does not carry an unanswered teleport into the next session', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    const start = vi.spyOn(globalThis, 'setTimeout')
-    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       act(() => h.session().map.teleport(5, -3))
-      const index = start.mock.calls.findIndex(([, ms]) => ms === TELEPORT_REPLY_TIMEOUT_MS)
-      expect(index).toBeGreaterThanOrEqual(0)
-      const timer = start.mock.results[index].value
-      expect(clear).not.toHaveBeenCalledWith(timer)
+      const travelId = h.driver.last('teleport')!.travelId!
+      expect(h.session().phase).toBe('entering')
       act(() => h.session().logout())
       expect(h.session().phase).toBe('login')
-      expect(clear).toHaveBeenCalledWith(timer)
+      await enterAsGuest(h)
+      h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
+      expect(h.session().phase).toBe('world')
+      act(() => vi.advanceTimersByTime(TELEPORT_REPLY_TIMEOUT_MS))
+      expect(h.session().phase).toBe('world')
     } finally {
-      start.mockRestore()
-      clear.mockRestore()
+      vi.useRealTimers()
     }
   })
 
@@ -92,6 +108,8 @@ describe('teleport loading screen', () => {
     vi.useFakeTimers()
     try {
       act(() => h.session().map.teleport(5, -3))
+      const travelId = h.driver.last('teleport')!.travelId!
+      h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
       h.driver.emit({ kind: 'sceneLoading', state: scene(12) })
       h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
       act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS))
@@ -103,6 +121,33 @@ describe('teleport loading screen', () => {
       act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS - 1))
       expect(h.session().phase).toBe('entering')
       act(() => vi.advanceTimersByTime(1))
+      expect(h.session().phase).toBe('world')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([true, false])('bounds a silent teleport when the renderer stays busy: %s', async (stuck) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    const renderBusy = vi.fn(() => true)
+    Object.assign(h.driver, { renderBusy })
+    vi.useFakeTimers()
+    try {
+      act(() => h.session().map.teleport(5, -3))
+      const travelId = h.driver.last('teleport')!.travelId!
+      h.driver.emit({ kind: 'travelResult', travelId, realm: '', ok: true })
+      act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS))
+      expect(renderBusy).toHaveBeenCalled()
+      expect(h.session().phase).toBe('entering')
+      if (stuck) {
+        act(() => vi.advanceTimersByTime(MAX_REVEAL_MS - REVEAL_DEBOUNCE_MS - 1))
+        expect(h.session().phase).toBe('entering')
+        act(() => vi.advanceTimersByTime(1))
+      } else {
+        renderBusy.mockReturnValue(false)
+        act(() => vi.advanceTimersToNextTimer())
+      }
       expect(h.session().phase).toBe('world')
     } finally {
       vi.useRealTimers()
@@ -138,6 +183,12 @@ describe('teleport loading screen', () => {
       act(() => vi.advanceTimersByTime(REVEAL_DEBOUNCE_MS - 1))
       expect(h.session().phase).toBe('entering')
       act(() => vi.advanceTimersByTime(1))
+      expect(h.session().phase).toBe('world')
+      // After the grace period a late stream still owns the normal loader.
+      act(() => vi.advanceTimersByTime(1))
+      h.driver.emit({ kind: 'sceneLoading', state: scene(4) })
+      expect(h.session().phase).toBe('entering')
+      h.driver.emit({ kind: 'sceneLoading', state: scene(null, false) })
       expect(h.session().phase).toBe('world')
     } finally {
       vi.useRealTimers()
