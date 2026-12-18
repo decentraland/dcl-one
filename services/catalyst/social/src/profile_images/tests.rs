@@ -723,6 +723,7 @@ fn the_bevy_renderer_is_the_default_and_needs_its_binary() {
     assert_eq!(r.work_root, None);
     assert_eq!(r.workdir_root, "/tmp/pi/.render-tmp");
     assert_eq!(r.batch, 8);
+    assert_eq!(r.jobs_per_process, 1);
     let err = RenderSettings::parse(&RawSettings {
         renderer: "unknown".into(),
         ..Default::default()
@@ -852,6 +853,14 @@ async fn a_live_render_produces_both_images_and_caches_them() {
         godot_project: std::env::var("PROFILE_IMAGES_GODOT_PROJECT").unwrap_or_default(),
         godot_display: std::env::var("PROFILE_IMAGES_GODOT_DISPLAY").unwrap_or_default(),
         dclenv: std::env::var("PROFILE_IMAGES_DCLENV").unwrap_or_default(),
+        render_batch: std::env::var("PROFILE_IMAGES_RENDER_BATCH")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
+        render_jobs_per_process: std::env::var("PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
         content_public_url: content_url,
         ..Default::default()
     };

@@ -62,6 +62,21 @@ event bus and no separate service for social events.
   `profile_images_jobs_oldest_due_seconds`). A run takes a reader's job first and alone,
   then a job that retries alone, then a batch of the others: no capacity is held back for
   readers, so a reader waits for the run in progress at most.
+- **Reuse Bevy only while one worker has consecutive single-avatar jobs.** Starting the
+  device and compiling the same pipelines for each job costs time. The worker image sets
+  `PROFILE_IMAGES_RENDER_BATCH=1`. Reuse is opt-in through `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS`
+  (default one, capped at eight). This limits how many jobs can retain engine state. It does not bound
+  the memory a single avatar can use. Each job still gets a separate claim, directory,
+  deadline, render-duration observation and retry decision. Bevy resolves wearable pointers
+  again and drops the previous avatar and cameras. A crash in a reused process costs the
+  current job an attempt, just as a crash in a fresh process does. This bounds retries even
+  when one avatar repeatedly crashes the renderer. The IPFS client can remember a definitive
+  failure such as a 404 for a content hash. A later job may spend an attempt on that cached
+  failure even after the node has synced the file. A retry starts fresh.
+  The worker discards the process on a
+  failed run, a missing or mismatched reply, timeout, shutdown or an empty queue. The first
+  request after idle still pays the startup cost. Existing binaries and larger batches use
+  the one-shot interface with the default setting of one job per process.
 - **Nothing is drawn twice.** The worker closes a job without a render when the profile was
   replaced and nobody waits for it, when its pictures are stored already, when it carries
   its own snapshot files, when it has no avatar, and when another entity was drawn with the
