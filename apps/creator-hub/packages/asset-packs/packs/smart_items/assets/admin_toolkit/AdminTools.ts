@@ -30,6 +30,7 @@ export class AdminTools {
    * @param textAnnouncementControl - Scene-wide text announcements.
    * @param videoControl - Video and stream screens the admin can control.
    * @param smartItemsControl - Other smart items whose actions the admin can trigger.
+   * @param linkButtonsControl - Buttons the admin can show to every player, each opening a link.
    *
    * The `@components`, `@actionsOf` and `@format` tags on the fields below only shape the
    * editor's pickers (which entities a list offers, which actions, an address field).
@@ -87,6 +88,7 @@ export class AdminTools {
         defaultAction: string;
       }>;
     } = { isEnabled: true, linkAllSmartItems: false, smartItems: [] },
+    public linkButtonsControl: { isEnabled: boolean } = { isEnabled: true },
   ) {}
 
   start() {
@@ -160,6 +162,7 @@ export class AdminTools {
       textAnnouncementControl: this.textAnnouncementControl,
       videoControl: this.videoControl,
       smartItemsControl: this.smartItemsControl,
+      linkButtonsControl: this.linkButtonsControl,
     };
   }
 }

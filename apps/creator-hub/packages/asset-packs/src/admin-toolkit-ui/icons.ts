@@ -31,7 +31,9 @@ export type IconName =
   | 'loop'
   | 'arrowL'
   | 'arrowR'
-  | 'stop';
+  | 'stop'
+  | 'link'
+  | 'edit';
 
 export function icon(name: IconName): string {
   return `${getAssetsUrl()}/icons/reskin/${name}.png`;

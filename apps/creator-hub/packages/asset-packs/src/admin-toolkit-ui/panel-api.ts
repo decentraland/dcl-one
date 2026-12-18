@@ -25,6 +25,8 @@ export { ModerationControl } from './ModerationControl';
 export { SmartItemsControl } from './SmartItemsControl';
 export { TextAnnouncementsControl } from './TextAnnouncementsControl';
 export { TextAnnouncements } from './TextAnnouncements';
+export { LinkButtonsControl } from './LinkButtonsControl';
+export { LinkButtons } from './LinkButtons';
 export { SpeakerShowcase } from './VideoControl/DclCast/SpeakerShowcase';
 export { selectedTrack } from './VideoControl/utils';
 export { default as SharePresentationModal } from './VideoControl/DclCast/SharePresentationModal';
