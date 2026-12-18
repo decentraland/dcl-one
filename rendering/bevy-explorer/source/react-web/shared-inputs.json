@@ -15183,7 +15183,7 @@
     },
     {
       "path": "library/explorer-core/lib/cancelLayers.ts",
-      "sha256": "c1dfeb3b708e6714535bbbafa03d71b39d7206fc09ae701c3eeffde777fd728d"
+      "sha256": "061a17e03e031ab522d28b28817fc8035628be4b21493b68bdf0d87ee618584f"
     },
     {
       "path": "library/explorer-core/lib/canvasForward.ts",
@@ -17475,7 +17475,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "062317770270955a8271d1c2d06330c3317efcff662e4f59bda87698f2e4fe2f"
+      "sha256": "f697a152504f7adfc6aee4cc3456224f565112a05f375be907897ff9acf87a1f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -17491,7 +17491,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "ddc9964939779be1b836dd14bc0eca0466b46332c9e910559ab45089b040ec4e"
+      "sha256": "f49195b9fdcc1db31cc75dc69d4737f3506f2e90fbfe74e12c704cef4a022acd"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -18599,7 +18599,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fdc2d6d82ec4f1bc2b4fe2e99a39433a7d239fa4a12f839556d8b03091d2ac90"
+      "sha256": "1a770eb8a8db5e58c3f029281d14ccd9f5a2862eb375d6889081acde2c74a702"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19287,7 +19287,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.render.test.tsx",
-      "sha256": "0612c17c4980cbc7998305addcc116ceda73eefa444a97124df2a33ede0c693a"
+      "sha256": "e8b51645468a7add7c1b90bf17ee6f9471186e4dc678b0829ff41f3e8db8be9e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.test.tsx",
@@ -19667,7 +19667,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemActionShortcuts.test.tsx",
-      "sha256": "ae1f5ee03b3964d7bc0eb911aa8d19fe7f60b74c94ff9f59ba37f317246a0764"
+      "sha256": "2911423fbca2fda7ba50f409638bdacd5518b256e9e684482e02dd99eb29b8d0"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/systemPanel.test.tsx",
