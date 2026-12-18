@@ -123,8 +123,7 @@ export interface InWorldShopProps {
   noEngine?: boolean
   /** Over the lobby: a modal with its own close and no menu bar, as the Backpack opens there. */
   modal?: boolean
-  /** The engine has drawn the avatar in the preview. In the modal the backdrop stays whole until then, as the
-   *  layers under the modal open their holes only once it has. */
+  /** Keep the backdrop whole until the engine has drawn the avatar in the preview. */
   previewReady?: boolean
   /** Emotes tried on on the avatar (TRY ON, playing on select, STOP EMOTE): on wherever an engine draws the
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
@@ -1254,7 +1253,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     )
   return shell(
       <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page} data-theme={holidays ? 'holidays' : undefined}>
-        <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || !previewReady ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         {holidays && (
           <div className={styles.snow}>
             <Snowfall depth="back" area="parent" />

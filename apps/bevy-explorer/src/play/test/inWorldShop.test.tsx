@@ -2294,6 +2294,18 @@ describe('in-world shop', () => {
     expect(toggle).toHaveBeenCalledOnce()
   })
 
+  it('covers the full-page preview until the avatar is ready and keeps the mock covered', () => {
+    serve({})
+    const { rerender } = renderShop({ previewReady: false })
+    const backdrop = screen.getByRole('heading', { name: 'Shop', level: 1 }).closest('header')?.parentElement?.querySelector('[aria-hidden="true"][class*="backdrop"]')
+    expect(backdrop).toBeInTheDocument()
+    expect(backdrop?.className).not.toMatch(/cutout/)
+    rerender({ previewReady: true })
+    expect(backdrop?.className).toMatch(/cutout/)
+    rerender({ previewReady: true, noEngine: true })
+    expect(backdrop?.className).not.toMatch(/cutout/)
+  })
+
   it('keeps its backdrop whole in the modal until the engine has drawn the avatar, then opens the avatar\'s window', () => {
     serve({})
     const props: InWorldShopProps = {
