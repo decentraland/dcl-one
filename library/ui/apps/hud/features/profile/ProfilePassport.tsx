@@ -711,6 +711,7 @@ export function ProfilePassport({
   onDirtyChange,
   photoActions,
   initialTab = 'overview',
+  initialBadge,
   avatar,
   avatarPending = false,
   onPlayEmote,
@@ -759,6 +760,8 @@ export function ProfilePassport({
   photoActions?: PassportPhotoActions
   /** The tab the passport opens on. */
   initialTab?: PassportTab
+  /** The badge the Badges tab opens on (a badge notification's); the first card when it is not listed. */
+  initialBadge?: string
   /** The engine's live avatar for the left column, on every tab but Badges. Without it the column shows the
    *  profile's picture. */
   avatar?: (slot: PassportAvatarSlot) => React.ReactNode
@@ -790,7 +793,7 @@ export function ProfilePassport({
   }
   // The Badges tab's selection: a badge id and, for tiered badges, a tier id. Both fall back —
   // to the first card on screen, and to the badge's latest reached tier — so the panel is never empty.
-  const [picked, setPicked] = useState<{ badge?: string; tier?: string }>({})
+  const [picked, setPicked] = useState<{ badge?: string; tier?: string }>({ badge: initialBadge })
   const badges = profile.badges ?? []
   const badgeGroups = groupBadges(badges)
   // The category shown alone; none is the All filter, every category under its heading.

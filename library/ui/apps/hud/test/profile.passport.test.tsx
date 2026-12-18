@@ -506,6 +506,14 @@ describe('profile passport', () => {
       expect(screen.getByText('Locked')).toBeInTheDocument()
     })
 
+    it('opens on the badge it was asked for (a badge notification), and on the first one when that badge is not listed', () => {
+      const view = render(<ProfilePassport profile={profile} isSelf initialTab="badges" initialBadge="traveler" onClose={vi.fn()} />)
+      expect(screen.getByRole('heading', { name: 'Traveler Starter' })).toBeInTheDocument()
+      view.unmount()
+      render(<ProfilePassport profile={profile} isSelf initialTab="badges" initialBadge="gone" onClose={vi.fn()} />)
+      expect(screen.getByRole('heading', { name: 'Festive Trail' })).toBeInTheDocument()
+    })
+
     it("a tiered badge opens on its latest tier; someone else's passport lists only reached tiers", async () => {
       await open()
       await userEvent.click(screen.getByRole('button', { name: /^Traveler/ }))

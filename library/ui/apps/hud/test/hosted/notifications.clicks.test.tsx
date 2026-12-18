@@ -2,11 +2,14 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 
 let isNative = false
 vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<object>()), isNativeHud: () => isNative }))
+vi.mock('../../features/profile/Passport', () => ({ openPassport: vi.fn() }))
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { pending } from '@explorer-core/lib/analytics'
+import type { AppNotification } from '@explorer-core/engine/protocol'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
 import { NotificationsPanel } from '../../features/notifications/NotificationsPanel'
+import { openPassport } from '../../features/profile/Passport'
 import type { NotificationsState } from '../../features/session/useEngineSession'
 import { fakeSession } from '../harness'
 
@@ -14,9 +17,82 @@ function panel(over: Partial<NotificationsState>): NotificationsState {
   return { ...fakeSession().notifications, open: true, markAllRead: vi.fn(), toggle: vi.fn(), ...over }
 }
 
-afterEach(() => setBackpackOpener(null))
+const RECIPIENT = '0x1111111111111111111111111111111111111111'
+const notice = (id: string, type: string, metadata: Record<string, unknown>): AppNotification => ({ id, type, timestamp: '2026', read: false, metadata })
+
+afterEach(() => {
+  setBackpackOpener(null)
+  vi.mocked(openPassport).mockClear()
+})
 
 describe('notifications panel clicks', () => {
+  it("an event's start travels to the event: a World by its realm, a Genesis City event to its parcel", async () => {
+    const map = { ...fakeSession().map }
+    const jumpIn = 'https://decentraland.org/jump/events'
+    render(
+      <NotificationsPanel
+        notifications={panel({
+          list: [
+            notice('w', 'events_started', { title: 'World party started', link: `${jumpIn}?id=e1&position=3%2C4&realm=party.dcl.eth` }),
+            notice('g', 'events_started', { title: 'Plaza party started', link: `${jumpIn}?id=e2&position=-10%2C20` }),
+            notice('bad', 'events_started', { title: 'Odd party started', link: `${jumpIn}?id=e3&position=1%2C2&realm=https%3A%2F%2Fevil.example` }),
+            notice('none', 'events_started', { title: 'Linkless party started' })
+          ]
+        })}
+        map={map}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: /World party started/ }))
+    expect(map.changeRealm).toHaveBeenCalledWith('party.dcl.eth')
+    expect(map.teleportToPlace).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: /Plaza party started/ }))
+    expect(map.teleportToPlace).toHaveBeenCalledWith(-10, 20)
+    // a realm that is not a World's name is never travelled to: the event's parcel is
+    await userEvent.click(screen.getByRole('button', { name: /Odd party started/ }))
+    expect(map.teleportToPlace).toHaveBeenLastCalledWith(1, 2)
+    // a notice with no link leads nowhere
+    expect(screen.queryByRole('button', { name: /Linkless party started/ })).toBeNull()
+    expect(map.changeRealm).toHaveBeenCalledOnce()
+    expect(map.teleportToPlace).toHaveBeenCalledTimes(2)
+  })
+
+  it("a community's starting event travels to it rather than opening the community", async () => {
+    const map = { ...fakeSession().map }
+    render(
+      <NotificationsPanel
+        notifications={panel({ list: [notice('c', 'events_started', { title: 'Community Event starting', communityId: 'c1', link: 'https://x.example/jump/events?id=e&position=7%2C8' })] })}
+        map={map}
+      />
+    )
+    await userEvent.click(screen.getByRole('button', { name: /Community Event starting/ }))
+    expect(map.teleportToPlace).toHaveBeenCalledWith(7, 8)
+  })
+
+  it('a badge opens the own passport on Badges at that badge', async () => {
+    const view = render(<NotificationsPanel notifications={panel({ list: [notice('b', 'badge_granted', { id: 'traveler', title: 'New Badge Unlocked!' })] })} selfAddress={RECIPIENT} />)
+    await userEvent.click(screen.getByRole('button', { name: /New Badge Unlocked!/ }))
+    expect(openPassport).toHaveBeenCalledWith(RECIPIENT, 'badges', 'traveler')
+    // with nobody signed in there is no passport of one's own to open
+    view.unmount()
+    render(<NotificationsPanel notifications={panel({ list: [notice('b', 'badge_granted', { id: 'traveler', title: 'New Badge Unlocked!' })] })} />)
+    expect(screen.queryByRole('button', { name: /New Badge Unlocked!/ })).toBeNull()
+  })
+
+  it("a scene ban or its lifting reads as unity-explorer's copy with the place's name and opens nothing", () => {
+    render(
+      <NotificationsPanel
+        notifications={panel({
+          list: [notice('ban', 'user_banned_from_scene', { placeTitle: 'Genesis Plaza', userAddress: RECIPIENT }), notice('unban', 'user_unbanned_from_scene', { placeTitle: 'Wonderland' })]
+        })}
+      />
+    )
+    expect(screen.getByText('Genesis Plaza')).toBeInTheDocument()
+    expect(screen.getByText('Your access to this scene has been restricted by scene admins.')).toBeInTheDocument()
+    expect(screen.getByText('Wonderland')).toBeInTheDocument()
+    expect(screen.getByText('Your access to this scene has been restored by scene admins.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Genesis Plaza|Wonderland/ })).toBeNull()
+  })
+
   it('a reward that reached the account opens the Backpack on Wearables, by click or Enter; one still in progress opens nothing', async () => {
     const opener = vi.fn()
     setBackpackOpener(opener)
