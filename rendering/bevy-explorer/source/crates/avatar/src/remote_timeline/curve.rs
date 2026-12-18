@@ -72,10 +72,6 @@ const CLOSING_FLOOR: f64 = 5.0;
 /// (`buffer::start_secs`), and the shortest pair a carry is read over follows from it
 /// ([`CARRY_PAIR_MIN_SECS`]). The `catch-up` setting moves only the drawn speed's cap.
 pub(super) const CATCH_UP: f64 = 1.0 + CLOSING_SHARE;
-/// A correction in a frame shorter than this, seconds, keeps the velocity of the offset before
-/// it ([`PoseSampler::follow`]): across a shorter one, the rounding of the drawn positions is a
-/// large share of how far the avatar moved.
-const FOLLOW_MIN_SECS: f64 = 1e-3;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 /// The longest a frame settles the offsets, seconds: a longer one (a hidden tab, a dragged window)
@@ -1023,10 +1019,12 @@ impl PoseSampler {
         };
         // The pose starts here this frame, its step from the last frame not held to the cap.
         let mut snapped = self.last.is_none();
-        // Whether this frame corrects the path under the avatar, and the velocity of the offset
-        // across the ground before it did.
+        // Whether this frame corrects the path under the avatar, the velocity of the offset
+        // across the ground before it did, and how much faster the old path moved than the new
+        // one at the playhead.
         let mut corrected_now = false;
         let mut across_velocity = DVec3::ZERO;
+        let mut path_change = DVec3::ZERO;
         match self.last {
             None => self.clear(),
             Some((t_last, seen)) => {
@@ -1056,11 +1054,9 @@ impl PoseSampler {
                             old.position = at;
                         }
                         let jump = (old.position - now.position).as_dvec3();
-                        self.correct(
-                            jump,
-                            (old.velocity - now.velocity).as_dvec3(),
-                            old.yaw - now.yaw,
-                        );
+                        let change = (old.velocity - now.velocity).as_dvec3();
+                        self.correct(jump, change, old.yaw - now.yaw);
+                        path_change += change;
                         corrected = corrected.max(jump.length());
                         corrected_now = true;
                     }
@@ -1107,7 +1103,7 @@ impl PoseSampler {
         self.last = Some((step.t_play, revision));
         let drawn = self.drawn.filter(|_| shaping.spring && !snapped);
         if let Some(drawn) = drawn.filter(|_| shaping.follows()) {
-            let before = corrected_now.then_some(across_velocity);
+            let before = corrected_now.then_some((across_velocity, path_change));
             self.follow(drawn, &now, step.rate, &speeds, dt_real, before);
         } else if let Some(drawn) = drawn {
             // The path itself may run faster than the cap: a playhead closing on its goal, a
@@ -1151,9 +1147,16 @@ impl PoseSampler {
     /// at most, and waits for the path to reach it. Inertialization (Bollo, GDC 2018) and the
     /// smoothing of Unreal's character movement close a correction by velocity the same way.
     ///
-    /// In a frame that corrects the path, the avatar moves on with the old path and the offset's
-    /// velocity `before` the correction, and the offset takes the velocity the avatar moved at in
-    /// the frame less the new path's: the drawn velocity does not step.
+    /// The limit holds the offset's velocity alone: the path's own velocity, its stops, starts and
+    /// turns included, passes as it does on the springs. In a frame that corrects the path, given
+    /// as the offset's velocity before it and how much faster the old path moved than the new one
+    /// at the playhead, the avatar moves on with the old path and the offset keeps its velocity.
+    /// Where the old path lagged the new one along its course, as a run-on that faded in a gap
+    /// lags the states coming again, the offset also takes that lag, so the drawn velocity does
+    /// not step and the rejoin ramps up under the limit. Where the old path ran faster, aside, or
+    /// on while the new one stands, the avatar takes the new path's velocity as on the springs,
+    /// which drop a correction's velocity away from the path the same way: a stop the new states
+    /// show stops it, rather than braking it past the stop.
     fn follow(
         &mut self,
         drawn: Vec3,
@@ -1161,7 +1164,7 @@ impl PoseSampler {
         rate: f64,
         speeds: &SenderSpeeds,
         dt: f64,
-        before: Option<DVec3>,
+        before: Option<(DVec3, DVec3)>,
     ) {
         let shaping = self.shaping;
         // The frame's whole length bounds its step, as the path moved over all of it; the
@@ -1180,20 +1183,29 @@ impl PoseSampler {
             }
             velocity.clamp_length_max(cap)
         };
-        // The same for the offset's velocity on top of the path's.
-        let held = |velocity: DVec3| bound(path + velocity) - path;
+        let offset = self.across.offset;
+        let away_from = offset.normalize_or_zero();
+        // The same for the offset's velocity on top of the path's and, while the path stands,
+        // not away from it: a lag taken in a rejoin does not carry the avatar back from a path
+        // that stops ahead of it.
+        let held = |mut velocity: DVec3| {
+            let away = velocity.dot(away_from);
+            if !moving && away > 0.0 {
+                velocity -= away_from * away;
+            }
+            bound(path + velocity) - path
+        };
         let from = horizontal(drawn).as_dvec3();
         let path_at = horizontal(now.position).as_dvec3();
-        let offset = self.across.offset;
         let (offset, velocity) = match before {
-            Some(before) => {
-                let offset = offset + before * dt;
-                let velocity = if span >= FOLLOW_MIN_SECS {
-                    held((path_at + offset - from) / span - path)
+            Some((before, change)) => {
+                let change = DVec3::new(change.x, 0.0, change.z) * rate;
+                let lag = if moving {
+                    course * change.dot(course).min(0.0)
                 } else {
-                    before
+                    DVec3::ZERO
                 };
-                (offset, velocity)
+                (offset + before * dt, held(before + lag))
             }
             None => {
                 let gap = offset.length();
@@ -4119,6 +4131,16 @@ mod tests {
     /// Plays `arrivals` as `shaping` says at 60 fps, 150 ms behind, from 0.4 s, the run under
     /// way, to `until` s.
     fn play_shaped(shaping: Shaping, arrivals: &[Arrival], until: f64) -> Vec<(f64, RenderedPose)> {
+        play_behind(shaping, arrivals, until, 0.15)
+    }
+
+    /// [`play_shaped`] with the playhead `behind` seconds behind.
+    fn play_behind(
+        shaping: Shaping,
+        arrivals: &[Arrival],
+        until: f64,
+        behind: f64,
+    ) -> Vec<(f64, RenderedPose)> {
         let mut buffer = SampleBuffer::new(Tier::Mid);
         let mut sampler = PoseSampler::new(EdgeMode::default());
         sampler.tune(shaping);
@@ -4133,7 +4155,7 @@ mod tests {
             if now < 0.4 {
                 continue;
             }
-            if let Some(pose) = sampler.sample(&buffer, &step(now - 0.15, false), dt, in_view) {
+            if let Some(pose) = sampler.sample(&buffer, &step(now - behind, false), dt, in_view) {
                 frames.push((now, pose));
             }
         }
@@ -4190,6 +4212,21 @@ mod tests {
             step <= limit as f32 / 60.0 + 2e-3,
             "a frame changes the drawn velocity by {step} m/s"
         );
+        // The correction's own velocity, the drawn one less the path's, changes within the limit
+        // too from the frame after the state at 1.6 s arrives on.
+        let correction = limited
+            .windows(2)
+            .filter(|w| w[0].0 >= 1.62 + 1e-9)
+            .map(|w| (w[1].1.offset - w[0].1.offset) * 60.0)
+            .collect::<Vec<_>>();
+        let largest = correction
+            .windows(2)
+            .map(|w| horizontal(w[1] - w[0]).length())
+            .fold(0.0, f32::max);
+        assert!(
+            largest <= limit as f32 / 60.0 + 2e-3,
+            "a frame changes the correction's velocity by {largest} m/s"
+        );
         let (now, last) = limited.last().unwrap();
         assert!(last.offset.length() < 1e-2, "{now}: {} m off", last.offset);
         // The catch-up's cap still holds: never faster than 1.7 times the run.
@@ -4198,6 +4235,102 @@ mod tests {
             .map(|(_, drawn, _)| drawn.length())
             .fold(0.0, f32::max);
         assert!(fastest <= 1.7 * 6.0 + 1e-2, "drawn at {fastest} m/s");
+    }
+
+    #[test]
+    fn an_acceleration_limit_stops_where_the_springs_stop_on_a_stop_the_new_states_show() {
+        // A run at 6 m/s that stops dead between its states at 1.9 and 2.0 s, nothing lost, and
+        // a playhead 80 ms behind: it runs past the newest state before each arrives, so the
+        // state at 2.0 s corrects a run-on at 6 m/s to a path braking to a halt. The limit holds
+        // only the correction: the avatar brakes with the path and passes its stop no further
+        // than on the springs, at 20 m/s² by as much.
+        let arrivals: Vec<Arrival> = (0..=40)
+            .map(|k| 0.1 * f64::from(k))
+            .map(|s| {
+                let (x, v) = if s < 1.9 + 1e-9 {
+                    (6.0 * s as f32, 6.0)
+                } else {
+                    (11.7, 0.0)
+                };
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, moving(Vec3::X * x, Vec3::X * v, true)),
+                }
+            })
+            .collect();
+        let overshoot = |accel_limit: f64| {
+            let shaping = Shaping {
+                accel_limit,
+                ..Shaping::default()
+            };
+            play_behind(shaping, &arrivals, 4.0, 0.08)
+                .iter()
+                .map(|(_, pose)| pose.position.x - 11.7)
+                .fold(0.0, f32::max)
+        };
+        let springs = overshoot(0.0);
+        for limit in [10.0, 20.0, 40.0] {
+            let limited = overshoot(limit);
+            assert!(
+                limited <= springs + 0.01,
+                "{limit} m/s²: {limited} m past the stop, {springs} m on the springs"
+            );
+        }
+        let limited = overshoot(20.0);
+        assert!(
+            (limited - springs).abs() <= 0.01,
+            "20 m/s²: {limited} m past the stop, {springs} m on the springs"
+        );
+    }
+
+    #[test]
+    fn an_acceleration_limit_never_draws_a_rejoin_back_from_a_path_that_stops() {
+        // A run at 6 m/s whose states from 1.1 to 1.5 s are lost, and which stops dead at 10.2 m
+        // by 1.7 s: the rejoin takes the run-on's lag behind the path, and the path stops ahead
+        // of the avatar while that lag still holds. Behind the stop the avatar is never drawn
+        // back, as the path never moves back, and it closes on the stop without passing it.
+        let arrivals: Vec<Arrival> = (0..=40)
+            .map(|k| 0.1 * f64::from(k))
+            .filter(|s| *s <= 1.0 + 1e-9 || *s >= 1.6 - 1e-9)
+            .map(|s| {
+                let (x, v) = if s < 1.7 - 1e-9 {
+                    (6.0 * s as f32, 6.0)
+                } else {
+                    (10.2, 0.0)
+                };
+                Arrival {
+                    r: s + 0.02,
+                    sample: sample(s, SampleKind::Delta, moving(Vec3::X * x, Vec3::X * v, true)),
+                }
+            })
+            .collect();
+        for limit in [10.0, 20.0, 40.0] {
+            let shaping = Shaping {
+                accel_limit: limit,
+                ..Shaping::default()
+            };
+            let frames = play_shaped(shaping, &arrivals, 4.0);
+            let back = frames
+                .windows(2)
+                .filter(|w| w[1].1.position.x < 10.2 - 1e-3)
+                .map(|w| (w[1].1.position.x - w[0].1.position.x) * 60.0)
+                .fold(0.0, f32::min);
+            assert!(back >= -2e-3, "{limit} m/s²: drawn back at {back} m/s");
+            let furthest = frames
+                .iter()
+                .map(|(_, pose)| pose.position.x)
+                .fold(f32::MIN, f32::max);
+            assert!(
+                furthest <= 10.2 + 1e-2,
+                "{limit} m/s²: drawn at {furthest} m"
+            );
+            let (now, last) = frames.last().unwrap();
+            assert!(
+                last.offset.length() < 1e-2,
+                "{limit} m/s², {now}: {} m off",
+                last.offset
+            );
+        }
     }
 
     #[test]
