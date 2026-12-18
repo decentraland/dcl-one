@@ -11,7 +11,8 @@ import { GeneralLogout, GeneralRightArrow } from '../../../foundations/icons'
 import styles from './ProfileFrame.module.css'
 import { revealTab } from './reveal-tab'
 
-export type ProfileShellTab = { id: string; label: string; href: string }
+/** `menuLabel`, when given, names the tab's row in the phone menu in place of `label`. */
+export type ProfileShellTab = { id: string; label: string; href: string; menuLabel?: string }
 
 /**
  * Below 768px the tab bar gives way to the design's menu: the header and one row per section, each

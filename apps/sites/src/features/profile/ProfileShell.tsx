@@ -114,6 +114,7 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
     />
   );
 
+  const activeTab = tabs.find((tab) => tab.id === active);
   const frame = (
     <ProfileFrame
       key={profile.address}
@@ -127,12 +128,13 @@ export function ProfileShell({ profile, own, tabs, active, onTab, aside, childre
       linkComponent={dialog ? DialogTabLink : TabLink}
       mobile={{
         view: mobileView,
-        items: tabs.map((tab) => ({
+        items: tabs.map(({ menuLabel, ...tab }) => ({
           ...tab,
+          label: menuLabel ?? tab.label,
           href: tab.id === "overview" && !dialog ? `${tab.href}${OVERVIEW_SECTION_HASH}` : tab.href,
           icon: MENU_ICONS[tab.id as ProfileTab],
         })),
-        title: tabs.find((tab) => tab.id === active)?.label ?? "",
+        title: activeTab ? (activeTab.menuLabel ?? activeTab.label) : "",
         menuHref,
         onMenu: () => dialog?.showMenu(),
         footer: own ? <ProfileMenuAction label="Logout" onClick={() => void disconnect()} /> : undefined,
