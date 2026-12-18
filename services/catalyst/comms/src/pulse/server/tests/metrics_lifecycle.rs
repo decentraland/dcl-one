@@ -715,13 +715,13 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
 
     for (reason, setup, channel, data) in cases {
         let (handle, _guard) = recorder();
-        let (mut server, transports) = server_with_peer(setup).await;
+        let (mut server, mut transports) = server_with_peer(setup).await;
         assert_eq!(
             server.dispatch(1, channel, data, 1000, 1000),
             Action::Ignore,
             "{reason:?}"
         );
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         for other in IgnoredReason::ALL {
@@ -739,7 +739,7 @@ async fn every_ignored_reason_is_counted_where_the_server_ignores() {
 async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconnect() {
     let (handle, _guard) = recorder();
     let (bytes, _, now_ms) = signed_handshake_request().await;
-    let (mut server, transports) = server_with_peer(|server| {
+    let (mut server, mut transports) = server_with_peer(|server| {
         // The server ended the peer and removed its state; the transport has not released it.
         server.peers.remove(&1);
     })
@@ -750,7 +750,7 @@ async fn a_handshake_from_a_peer_whose_state_was_removed_counts_pending_disconne
             Action::Ignore
         );
     }
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_eq!(
         reading(
@@ -785,7 +785,7 @@ fn an_oversized_webtransport_message_with_a_reserved_field_counts_as_corrupt() {
                 ..
             }
         ));
-        server.flush_metrics(&transports);
+        server.flush_metrics(&mut transports);
 
         let rendered = handle.render();
         assert_eq!(
@@ -826,7 +826,7 @@ async fn a_banned_wallet_counts_one_banned_disconnect() {
         }
     ));
     server.apply(&mut transports, 1, action, 0).await.unwrap();
-    server.flush_metrics(&transports);
+    server.flush_metrics(&mut transports);
 
     assert_only(&handle.render(), DisconnectReason::Banned, 1);
 }
