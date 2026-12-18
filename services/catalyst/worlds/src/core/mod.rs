@@ -582,7 +582,12 @@ impl CoreState {
                 .with_error_backoff(std::time::Duration::from_secs(60)),
             move |_ctx| {
                 let state = state.clone();
-                async move { eviction_pass(&state.pool, state.settings.scene_eviction_ttl).await }
+                async move {
+                    let pace = crate::jobs::RetentionPace::start(&state.pool);
+                    eviction_pass(&state.pool, state.settings.scene_eviction_ttl)
+                        .await
+                        .map(|delay| pace.after(delay))
+                }
             },
         );
         let state = self.clone();

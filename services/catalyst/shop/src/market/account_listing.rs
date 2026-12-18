@@ -1896,7 +1896,12 @@ pub(super) fn spawn_prune(
         .with_error_backoff(Duration::from_secs(60));
     jobs.register_expiry_with_delay("account-listings-missing", schedule.clone(), move |_ctx| {
         let pool = pool.clone();
-        async move { scheduled_missing(&pool).await }
+        async move {
+            let pace = crate::jobs::RetentionPace::start(&pool);
+            scheduled_missing(&pool)
+                .await
+                .map(|delay| pace.after(delay))
+        }
     });
     let pool = state.pool.clone();
     jobs.register_expiry_with_delay(
@@ -1904,7 +1909,10 @@ pub(super) fn spawn_prune(
         schedule.with_jitter(Duration::from_secs(60)),
         move |_ctx| {
             let pool = pool.clone();
-            async move { scheduled_prune(&pool).await }
+            async move {
+                let pace = crate::jobs::RetentionPace::start(&pool);
+                scheduled_prune(&pool).await.map(|delay| pace.after(delay))
+            }
         },
     );
 }

@@ -1989,6 +1989,42 @@ pub fn expiry_batch_delay(more: bool, idle: Duration) -> Duration {
     }
 }
 
+/// Feedback for non-urgent retention only. Sample before starting the batch
+/// so its own checkout cannot make a small pool look busy. Never sleep while
+/// holding a transaction or change the handler's error or idle schedule.
+pub struct RetentionPace {
+    started: Instant,
+    busy: bool,
+}
+
+impl RetentionPace {
+    pub fn start(pool: &PgPool) -> Self {
+        Self {
+            started: Instant::now(),
+            busy: pool.size() >= pool.options().get_max_connections() && pool.num_idle() == 0,
+        }
+    }
+
+    pub fn after(self, delay: Duration) -> Duration {
+        Self::pace(delay, self.started.elapsed(), self.busy)
+    }
+
+    fn pace(delay: Duration, elapsed: Duration, busy: bool) -> Duration {
+        if delay != expiry_batch_delay(true, Duration::ZERO) {
+            return delay;
+        }
+        // Give queued API calls a turn. Even a long batch cannot add more
+        // than a quarter second of delay to the next catch-up attempt.
+        if busy {
+            Duration::from_millis(250)
+        } else if elapsed >= Duration::from_millis(100) {
+            elapsed.min(Duration::from_millis(250))
+        } else {
+            delay
+        }
+    }
+}
+
 /// Timing of one [`Jobs::spawn_periodic`] loop.
 #[derive(Clone, Debug)]
 pub struct PeriodicCfg {
@@ -2158,6 +2194,17 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    #[test]
+    fn retention_pacing_relaxes_only_full_batches_under_pressure() {
+        let ms = Duration::from_millis;
+        let pace = RetentionPace::pace;
+        assert_eq!(pace(ms(10), ms(5), false), ms(10));
+        assert_eq!(pace(ms(10), ms(100), false), ms(100));
+        assert_eq!(pace(ms(10), ms(900), false), ms(250));
+        assert_eq!(pace(ms(10), ms(5), true), ms(250));
+        assert_eq!(pace(ms(5000), ms(900), true), ms(5000));
+    }
 
     #[test]
     fn expiry_batch_delay_drains_full_batches_and_restores_idle_cadence() {
