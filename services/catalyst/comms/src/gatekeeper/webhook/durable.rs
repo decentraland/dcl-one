@@ -1290,6 +1290,216 @@ mod tests {
         (url, entered, resume, server)
     }
 
+    async fn hold_voice_deletes(state: &CommsState) -> Vec<tokio::sync::SemaphorePermit<'_>> {
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(
+                crate::gatekeeper::voice::deletion_slot(state)
+                    .await
+                    .unwrap(),
+            );
+        }
+        held
+    }
+
+    #[tokio::test]
+    async fn saturated_voice_deletes_do_not_block_sql_ends_or_lose_cleanup() {
+        use crate::gatekeeper::voice::{self, db::PendingPrivateCall, rooms::VoiceRooms};
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut listener = state(pool.clone());
+        listener.livekit.configured = true;
+        let _held = hold_voice_deletes(&listener).await;
+        let a = crate::Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let b = crate::Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        let pending = listener
+            .voice_db
+            .seed_pending_private_call(a.as_str(), b.as_str())
+            .await
+            .unwrap();
+        assert!(
+            listener
+                .end_private_voice_chat(Some(pending), a.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            listener
+                .finish_pending_private_call(PendingPrivateCall::Ended {
+                    id: pending,
+                    party: a.as_str().to_owned()
+                })
+                .await
+                .unwrap()
+                .is_some()
+        );
+        voice::destroy_community_voice_chat(&listener, crate::CommunityId::new(), "empty")
+            .await
+            .unwrap();
+        let legacy = community(&pool).await;
+        let legacy_id = crate::rooms::community_id_from_room_name(&legacy).unwrap();
+        let error = voice::destroy_community_voice_chat(&listener, legacy_id, "legacy")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, 503);
+        assert_eq!(
+            listener
+                .voice_db
+                .community_users_in_room(legacy_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let call = Uuid::new_v4();
+        listener
+            .voice_db
+            .create_private_call(call, &a, &b)
+            .await
+            .unwrap();
+        assert!(
+            listener
+                .end_private_voice_chat(Some(call), "0xcccccccccccccccccccccccccccccccccccccccc")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            listener
+                .end_private_voice_chat(Some(call), a.as_str())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let room = community(&pool).await;
+        let id = crate::rooms::community_id_from_room_name(&room).unwrap();
+        sqlx::query("UPDATE social.community_voice_chat_users SET room_generation=gen_random_uuid() WHERE community_id=$1").bind(id).execute(&pool).await.unwrap();
+        voice::destroy_community_voice_chat(&listener, id, "generated")
+            .await
+            .unwrap();
+        assert!(
+            listener
+                .voice_db
+                .community_users_in_room(id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let queued: Vec<(bool, Uuid)> = sqlx::query_as(
+            "SELECT community,logical_scope FROM social.voice_room_cleanup ORDER BY community",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(queued, vec![(false, call), (true, id.as_uuid())]);
+    }
+
+    #[tokio::test]
+    async fn saturated_voice_webhook_returns_busy_then_deletes_on_next_receipt_attempt() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let (url, _, resume, server) = delayed_room_service().await;
+        let mut listener = state(pool.clone());
+        listener.livekit.api_url = url;
+        listener.livekit.configured = true;
+        let room = community(&pool).await;
+        let at = chrono::Utc::now().timestamp_millis();
+        let until = crate::casts::unix_secs() + 300;
+        admit(
+            &listener,
+            &event("joined", &room, "PA_old", true, at, 0),
+            until,
+        )
+        .await
+        .unwrap();
+        let leave = event("busy-end", &room, "PA_old", false, at + 1, 1);
+        admit(&listener, &leave, until).await.unwrap();
+        let held = hold_voice_deletes(&listener).await;
+        let error = super::super::process_event(&listener, &leave.id)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, 503);
+        assert_eq!(error.message, "Voice deletion busy");
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect='voice_delete')").bind(&leave.id).fetch_one(&pool).await.unwrap());
+        drop(held);
+        resume.notify_one();
+        make_due(&pool, &leave.id).await;
+        super::super::process_event(&listener, &leave.id)
+            .await
+            .unwrap();
+        let attempts:(i32,i64)=sqlx::query_as("SELECT e.attempts,d.attempts FROM social.livekit_webhook_events e JOIN social.livekit_webhook_effects d USING(event_id) WHERE event_id=$1 AND effect='voice_delete' AND d.completed AND NOT d.superseded AND e.completed").bind(&leave.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(attempts, (2, 1));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn saturated_voice_stale_grant_stays_due_for_dispatcher() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let (url, _, resume, server) = delayed_room_service().await;
+        let mut listener = state(pool.clone());
+        listener.livekit.api_url = url;
+        listener.livekit.configured = true;
+        let legacy = community(&pool).await;
+        let id = crate::rooms::community_id_from_room_name(&legacy).unwrap();
+        let stale = Uuid::new_v4();
+        let room = crate::rooms::community_room(id, Some(stale));
+        let grant = event(
+            "old-grant",
+            &room,
+            "PA_stale",
+            true,
+            chrono::Utc::now().timestamp_millis(),
+            0,
+        );
+        let held = hold_voice_deletes(&listener).await;
+        admit(&listener, &grant, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        super::super::process_event(&listener, &grant.id)
+            .await
+            .unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT due_at <= timezone('UTC',clock_timestamp()) FROM social.voice_room_cleanup WHERE community AND room_id=$1 AND logical_scope=$2").bind(stale).bind(id).fetch_one(&pool).await.unwrap());
+        drop(held);
+        resume.notify_one();
+        crate::gatekeeper::voice::expire_community_voice_chats(&listener)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            listener
+                .voice_db
+                .community_users_in_room(id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        server.abort();
+    }
+
     #[tokio::test]
     async fn legacy_end_holds_admission_through_delete_and_empty_end_skips_media() {
         use crate::gatekeeper::voice;
@@ -3868,7 +4078,9 @@ mod tests {
         }
         let mut restarted = state(replica(&pool).await);
         restarted.social = social.clone();
-        // Its media endpoint is closed: another DeleteRoom would fail.
+        // Neither a new provider call nor waiting for a delete slot is valid
+        // once the first attempt completed. Keep all slots busy during retry.
+        let _held = hold_voice_deletes(&restarted).await;
         make_due(&pool, &leave.id).await;
         super::super::process_event(&restarted, &leave.id)
             .await

@@ -469,21 +469,22 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
     let mut teardown_superseded = false;
     for deletion in &plan.delete_rooms {
         let effect = "voice_delete";
-        let _permit = super::lifecycle::deletion_slot(state).await?;
-        // Dispatch authorization and membership validation share the room lock.
-        let mut tx = durable::begin(&state.pool).await?;
+        // Read the durable checkpoint before reserving provider capacity.
+        // A ranking or finalization retry has no more media work to do.
         let recorded: Option<(bool,bool,bool)> = sqlx::query_as("SELECT completed,superseded,attempt IS NOT NULL FROM social.livekit_webhook_effects WHERE event_id=$1 AND effect=$2")
-            .bind(&receipt.event.id).bind(effect).fetch_optional(&mut *tx).await?;
+            .bind(&receipt.event.id).bind(effect).fetch_optional(&state.pool).await?;
         if let Some((true, superseded, _)) = recorded {
             // Completion is a retained external fact. A later join can stop
             // another dispatch or SQL cleanup, never erase that fact's handoff.
-            tx.commit().await?;
             if superseded {
                 teardown_superseded = true;
                 break;
             }
             continue;
         }
+        let _permit = super::lifecycle::deletion_slot(state).await?;
+        // Dispatch authorization and membership validation share the room lock.
+        let mut tx = durable::begin(&state.pool).await?;
         // The first authorization retires this exact immutable generation
         // in the transaction that records its attempt. A retry must finish
         // deleting it even if a replacement is already active.
@@ -522,10 +523,11 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
                 durable::ensure_owned_on(&mut tx, receipt).await?;
                 durable::put_effect(&mut tx, &receipt.event.id, effect, &serde_json::json!({}))
                     .await?;
-                sqlx::query("UPDATE social.livekit_webhook_effects SET completed=true,superseded=true WHERE event_id=$1 AND effect=$2")
-                .bind(&receipt.event.id).bind(effect).execute(&mut *tx).await?;
+                // An in-flight attempt can finish while a successor waits
+                // for a slot. Never overwrite that successful handoff.
+                teardown_superseded = sqlx::query("UPDATE social.livekit_webhook_effects SET completed=true,superseded=true WHERE event_id=$1 AND effect=$2 AND NOT completed")
+                    .bind(&receipt.event.id).bind(effect).execute(&mut *tx).await?.rows_affected() == 1;
                 tx.commit().await?;
-                teardown_superseded = true;
                 break;
             }
 

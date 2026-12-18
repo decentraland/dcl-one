@@ -57,10 +57,19 @@ Generated cleanup holds no PostgreSQL connection while awaiting LiveKit.
 A failed or interrupted delete remains due and a successful delete acknowledges
 only its own revision. Each serving process shares four voice
 delete permits among expiry, explicit ends and webhook deletes. These
-are independent of metadata inventory and repair capacity. Acquire a
-permit before claiming work or opening the deletion transaction.
-An explicit end or webhook authorization that waits five seconds for
-a slot returns a retryable error. Interactive grants need no permits.
+are independent of metadata inventory and repair capacity.
+
+The dispatcher reserves capacity before claiming work. Pending webhook
+deletes wait up to five seconds for a permit without a database checkout.
+If all permits remain busy, a 503 leaves the receipt available for retry.
+Once a provider delete succeeds, retries of ranking or membership work
+skip the permit. Interactive grants and empty ends need no permits.
+
+Private and generated community ends try to reserve a slot after commit.
+A full pool leaves cleanup to the dispatcher. A nonempty legacy community
+end needs the admission lock through its first delete. On a configured
+replica with no free slot it rolls back immediately and returns 503,
+preserving the roster for retry. No transaction waits for a permit.
 
 A webhook retires a generated room when it records the first authorized
 delete attempt, before contacting LiveKit. Retries target the same physical

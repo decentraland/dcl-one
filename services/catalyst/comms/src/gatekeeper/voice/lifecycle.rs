@@ -348,7 +348,6 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     community_id: CommunityId,
     what: &'static str,
 ) -> Result<(), ApiError> {
-    let permit = deletion_slot(state).await?;
     let Some(db::RetiredCommunity {
         members: participant_count,
         generation,
@@ -363,6 +362,7 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
         // Immutable names release both the checkout and admission lock now.
         tx.commit().await?;
         if state.livekit.configured
+            && let Ok(_permit) = state.voice_db.deletes.try_acquire()
             && let Err(error) = attempt_cleanup(state, true, id, revision, Some(logical)).await
         {
             tracing::warn!(%what, reason = %error.message, "community room cleanup will retry");
@@ -371,6 +371,13 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
         // Reusable names must not admit a replacement between retiring the
         // roster and the bounded first delete. On failure commit the retry.
         if state.livekit.configured {
+            // Only a populated, reusable room needs its first attempt
+            // under the admission lock. Never wait with a checkout. A busy
+            // response rolls back retirement so a retry still sees the roster.
+            let Ok(_permit) = state.voice_db.deletes.try_acquire() else {
+                tx.rollback().await?;
+                return Err(ApiError::http(503, "Voice deletion busy"));
+            };
             let room = crate::rooms::community_room(community_id, None);
             match delete_webhook_room(state, &room).await {
                 Ok(()) => {
@@ -384,7 +391,6 @@ pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
         }
         tx.commit().await?;
     }
-    drop(permit);
     notify_community_streaming_ended(state, &[(community_id, participant_count)]).await;
     state.social.community_voice_rooms_closed().await;
     Ok(())

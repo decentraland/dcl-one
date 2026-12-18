@@ -5977,8 +5977,13 @@ outside a transaction and successful completion removes only its own revision.
 Legacy entries keep a null scope. A transaction advisory lock excludes legacy
 admissions until each deletion returns. A reoccupied name discards the stale
 obligation. Voice expiry, explicit ends and webhook deletions share four
-slots per serving process. Up to four legacy transactions per process
-may wait for the five-second provider deadline. Unconfigured
+slots per serving process. Only an outstanding webhook deletion waits for
+a slot on the request path. Completed deletes skip that wait on retry.
+When slots are full, private and generated community ends commit their
+queued cleanup. A populated legacy community end on a configured
+replica rolls back and returns 503 without waiting for capacity.
+Up to four legacy transactions per process may wait for the five-second
+provider deadline. Unconfigured
 workers leave queue entries for a configured successor. Failed deletions
 roll back individually without delaying the next database expiry pass.
 After five seconds the current page starts no more provider calls.
