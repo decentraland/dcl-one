@@ -48,11 +48,12 @@ import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
 import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
 import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, keyHintFor, setBindingsSnapshot, useBindingsSnapshot } from '../../lib/bindingLabels'
-import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { dispatchCancelLayer, dispatchOtherAction } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
 import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
+import { receiveItemCreator, setItemCreatorRequester } from '../backpack/itemCreatorStore'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
 import { getCursor } from '@explorer-core/features/pointer/cursorStore'
@@ -2236,6 +2237,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     lastShopRequest.current = null
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
+    setItemCreatorRequester((urn) => driver.send({ kind: 'getItemCreator', urn }))
     setMapTransport((msg) => driver.send(msg))
     nearbyPlayers.setTransport((on) => driver.send({ kind: 'watchMapPlayers', on }))
 
@@ -2680,6 +2682,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'userProfile':
           receiveProfile(msg.address, msg.profile, msg.requestId)
+          break
+        case 'itemCreator':
+          receiveItemCreator(msg.urn, msg.creator)
           break
         case 'profileChanged':
           profileChanged(msg.address, msg.version)
@@ -6418,6 +6423,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       else setLobbyOpen(false)
       return
     }
+    dispatchOtherAction()
     // the startup lobby mounts only what it opens itself; the world's hotkeys wait for the world
     if (phase === 'lobby') return
     if (hasOpenPopup()) return

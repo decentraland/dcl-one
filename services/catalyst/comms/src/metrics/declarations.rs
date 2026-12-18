@@ -157,6 +157,12 @@ pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFa
     Some(Unit::Count),
     &[],
 );
+pub(crate) const STATISTICS_UPDATES_REFUSED: CounterFamily<0> = CounterFamily::new(
+    "comms_statistics_updates_refused_total",
+    "Complete statistics updates refused because they do not decode or are not valid, such as an old producer's heartbeat change in a retired form.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WS_PENDING_EVICTED: CounterFamily<0> = CounterFamily::new(
     "comms_ws_pending_evictions_total",
     "Pending connector handshakes evicted to admit newer sockets.",
@@ -384,6 +390,7 @@ pub const FAMILIES: &[Descriptor] = &[
     FEED_OVERSIZED.descriptor,
     FEED_INVALID_SUBJECT.descriptor,
     STATISTICS_MEMBER_RECORDS_DROPPED.descriptor,
+    STATISTICS_UPDATES_REFUSED.descriptor,
     WS_PENDING_EVICTED.descriptor,
     WS_PENDING_HELD.descriptor,
     WS_UNATTRIBUTED.descriptor,

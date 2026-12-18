@@ -382,7 +382,7 @@ const MOCK_OFF_CATALOG_EQUIPPED: Wearable[] = [
 // collections-v1 item, whose slug urn needs the marketplace lookup to reach item 3. Base/off-chain
 // wearables have no listing and so never get one.
 const MOCK_COLLECTIBLE_EQUIPPED: Wearable[] = [
-  { urn: 'urn:decentraland:matic:collections-v2:0xa42e166edac870aa5351b098ae6458d39ca0fca6:0', name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hat'), equipped: true, shopUrl: 'https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0' },
+  { urn: 'urn:decentraland:matic:collections-v2:0xa42e166edac870aa5351b098ae6458d39ca0fca6:0', name: 'Neon Tiara', rarity: 'legendary', category: 'tiara', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hat'), equipped: true, amount: 3, minted: 35, shopUrl: 'https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0' },
   { urn: 'urn:decentraland:ethereum:collections-v1:mf_sammichgamer:mf_animehair', name: 'Anime warrior hair', rarity: 'legendary', category: 'hair', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:hair_anime_01'), equipped: true, shopUrl: 'https://decentraland.org/shop/item/0x30d3387ff3de2a21bef7032f82d00ff7739e403c/3' }
 ]
 let mockForceRender: string[] = []
@@ -406,7 +406,10 @@ const REFERENCE_BODY: Wearable[] = [
   { urn: 'urn:decentraland:off-chain:base-avatars:eyes_00', name: 'Eyes_00', rarity: 'base', category: 'eyes', thumbnail: thumb('urn:decentraland:off-chain:base-avatars:eyes_00'), equipped: true }
 ]
 /** The catalogue of the account the mock plays. */
-const wardrobe = (): Wearable[] => (mockAccount() === 'empty' ? referenceWardrobe : mockWearables)
+// The default account also owns the Neon Tiara collectible, first in its grid, so the detail panel shows a minted
+// number and a creator.
+const wardrobe = (): Wearable[] =>
+  mockAccount() === 'empty' ? referenceWardrobe : [MOCK_COLLECTIBLE_EQUIPPED[0]!, ...mockWearables]
 const equippedNow = (): Wearable[] =>
   mockAccount() === 'empty'
     ? [...REFERENCE_BODY.filter((w) => w.equipped), ...referenceWardrobe.filter((w) => w.equipped)].sort((a, b) => LOOK_ORDER.indexOf(a.category) - LOOK_ORDER.indexOf(b.category))
@@ -874,7 +877,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   // Declared HUD text focus (the 'uiFocus' message): while a HUD text field is focused the
   // real engine resolves no actions from keys (InputPriority::UiText), so the mock relay
   // goes silent too. `ui` needs no emulation — the stream keeps flowing at that level.
+  const keyboard = window as Window & { __engineTextFocus?: boolean }
+  const previousFocus = keyboard.__engineTextFocus
   let textFocus = false
+  keyboard.__engineTextFocus = false
   const systemActionFor = (code: string): string | null => {
     const hit = mockBindings.find(([action, inputs]) => 'System' in action && inputs.includes(code))
     return hit != null && 'System' in hit[0] ? hit[0].System : null
@@ -1442,6 +1448,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'uiFocus') {
       textFocus = msg.text // see the relay above; `ui` has no observable mock effect
+      keyboard.__engineTextFocus = msg.text
       return
     }
     if (msg.kind === 'getEmotes') {
@@ -2172,6 +2179,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({ kind: 'profileSaved', requestId, ok: true, profile: ownProfile(o) })
       return
     }
+    if (msg.kind === 'getItemCreator') {
+      // Collectibles were published by Mojito; base and off-chain items have no creator.
+      const onChain = msg.urn.includes(':collections-v')
+      setTimeout(() => reply({ kind: 'itemCreator', urn: msg.urn, creator: onChain ? MOCK_NEARBY[0]!.address : null }), 200)
+      return
+    }
     if (msg.kind === 'getUserProfile') {
       if (msg.address.toLowerCase() === o.userId.toLowerCase()) {
         reply({ kind: 'userProfile', address: msg.address, requestId: msg.requestId, profile: ownProfile(o) })
@@ -2310,6 +2323,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
 
   running = () => {
     running = null
+    if (previousFocus === undefined) delete keyboard.__engineTextFocus
+    else keyboard.__engineTextFocus = previousFocus
     window.removeEventListener('keydown', onKeyDown)
     window.removeEventListener('keyup', onKeyUp)
     window.removeEventListener('pointerdown', onPointerDown, true)

@@ -21,10 +21,67 @@ import {
   createGenericNotification,
   sanitizePreviewError,
 } from './utils';
-import type { Notification } from './types';
+import type { Notification, SmartItemsNotice } from './types';
 
 function isSdkSkillsToastFor(notification: Notification, path: string) {
   return notification.type === 'sdk-skills' && notification.project.path === path;
+}
+
+const SMART_ITEMS_NOTICE = 'smartItems:';
+
+function smartItemsNoticeId(path: string) {
+  return `${SMART_ITEMS_NOTICE}${path}`;
+}
+
+/** The one notice about the smart items of a scene, as each step replaces the one before. */
+function createSmartItemsNotification(
+  path: string,
+  { status, count, failed = 0 }: SmartItemsNotice,
+): Notification {
+  const requestId = smartItemsNoticeId(path);
+  switch (status) {
+    case 'outdated':
+      return createCustomNotification(
+        { type: 'outdated-smart-items', count },
+        { duration: 0, requestId },
+      );
+    case 'updating':
+      return createGenericNotification('loading', t('snackbar.generic.updating_smart_items'), {
+        duration: 0,
+        requestId,
+        scene: path,
+      });
+    case 'updated':
+      return failed > 0
+        ? createGenericNotification(
+            'warning',
+            t('snackbar.generic.smart_items_partly_updated', { count, failed }),
+            { duration: SUCCESS_DURATION_IN_MS, requestId, scene: path },
+          )
+        : createGenericNotification(
+            'success',
+            t('snackbar.generic.smart_items_updated', { count }),
+            { duration: SUCCESS_DURATION_IN_MS, requestId, scene: path },
+          );
+    case 'up-to-date':
+      return createGenericNotification('success', t('snackbar.generic.smart_items_up_to_date'), {
+        duration: SUCCESS_DURATION_IN_MS,
+        requestId,
+        scene: path,
+      });
+    case 'failed':
+      return createGenericNotification('error', t('snackbar.generic.smart_items_update_failed'), {
+        duration: SUCCESS_DURATION_IN_MS,
+        requestId,
+        scene: path,
+      });
+    case 'half-updated':
+      return createGenericNotification('error', t('snackbar.generic.smart_items_half_updated'), {
+        duration: 0,
+        requestId,
+        scene: path,
+      });
+  }
 }
 
 /**
@@ -34,6 +91,8 @@ function isSdkSkillsToastFor(notification: Notification, path: string) {
  * here names.
  */
 function closesWithScene(notification: Notification): boolean {
+  // The editor that updates the smart items closes too, so nothing would end a loading notice.
+  if (notification.id.startsWith(SMART_ITEMS_NOTICE)) return true;
   switch (notification.type) {
     case 'new-dependency-version':
     case 'sdk-skills':
@@ -82,6 +141,15 @@ export const slice = createSlice({
     },
     removeSnackbar: (state, { payload: id }: PayloadAction<Notification['id']>) => {
       state.notifications = state.notifications.filter($ => $.id !== id);
+    },
+    setSmartItemsNotice: (
+      state,
+      { payload }: PayloadAction<{ path: string; notice: SmartItemsNotice }>,
+    ) => {
+      const { path, notice } = payload;
+      state.notifications = state.notifications.filter($ => $.id !== smartItemsNoticeId(path));
+      if (notice.status === 'outdated' && notice.count === 0) return;
+      state.notifications.push(createSmartItemsNotification(path, notice));
     },
     /** Keeps a notice until it is closed, e.g. while a dialog opened from it is showing. */
     holdSnackbar: (state, { payload: id }: PayloadAction<Notification['id']>) => {

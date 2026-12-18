@@ -43,6 +43,10 @@ import {
   ShopCardSkeleton,
   ShopDiscountBadge,
   WearableCard,
+  WearableSlot,
+  EmoteSlot,
+  OutfitSlot,
+  GeneralHidePreview,
   type ShopCardRarity,
   type WearableCardRarity,
   VideoCard
@@ -478,6 +482,13 @@ const videoLabels = {
   seek: 'Seek video',
   loading: 'Loading video'
 }
+
+const outfitLabels = (slot: number) => ({
+  save: `Save outfit in slot ${slot}`,
+  preview: `Outfit ${slot}`,
+  delete: `Delete outfit ${slot}`,
+  busy: `Saving outfit ${slot}`
+})
 
 export const cardEntries: GalleryEntry[] = [
   {
@@ -1333,6 +1344,106 @@ export const cardEntries: GalleryEntry[] = [
         title: 'Tiles to pick: a count, the chosen one ringed, and one a note covers',
         note: 'Press a tile to choose it. The covered one takes no press.',
         render: () => <SelectableWearableCards />
+      }
+    ]
+  },
+  {
+    name: 'EmoteSlot',
+    group: 'Cards',
+    summary:
+      "An emote slot of the Explorer HUD backpack: the slot's number, its emote's name and picture, orange while the next equip fills it.",
+    components: ['EmoteSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, holding an emote, and the selected slot',
+        note: 'Point at a slot that holds an emote for its unequip button. A host passes its own deck and rarity tile.',
+        render: () => (
+          <div className={layout.stack}>
+            <EmoteSlot number={1} />
+            <EmoteSlot
+              number={2}
+              name="Wave"
+              thumbnail={covers.emote}
+              rarity="epic"
+              onUnequip={() => undefined}
+            />
+            <EmoteSlot
+              number={3}
+              name="Dance with me"
+              thumbnail={covers.emote}
+              rarity="legendary"
+              selected
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'OutfitSlot',
+    group: 'Cards',
+    summary:
+      'A saved outfit slot of the Explorer HUD backpack: empty, inviting a save, busy, or holding an outfit.',
+    components: ['OutfitSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, inviting a save, busy, and a saved outfit',
+        note: 'Point at the saved outfit for its delete and EQUIP buttons. A host passes its own silhouette and picture.',
+        render: () => (
+          <div className={layout.row}>
+            <OutfitSlot state="empty" labels={outfitLabels(1)} />
+            <OutfitSlot state="empty" invite labels={outfitLabels(2)} />
+            <OutfitSlot state="busy" labels={outfitLabels(3)} />
+            <OutfitSlot state="outfit" equipped labels={outfitLabels(4)} picture={covers.emote} />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'WearableSlot',
+    group: 'Cards',
+    summary:
+      "A category slot of the Explorer HUD backpack: the category's glyph and the equipped item on its rarity, orange while it filters.",
+    components: ['WearableSlot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, holding an item, selected, and hidden by another item',
+        note: 'Point at a slot that holds an item for its unequip button. A host passes its own rarity tile.',
+        render: () => (
+          <div className={layout.tiles}>
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="epic"
+              onUnequip={() => undefined}
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="legendary"
+              selected
+            />
+            <WearableSlot
+              label="Upper body"
+              icon={<BackpackUpperBody size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="rare"
+              hidden
+              onToggleHidden={() => undefined}
+              hiddenIcon={<GeneralHidePreview size={20} aria-hidden="true" />}
+            />
+          </div>
+        )
       }
     ]
   },

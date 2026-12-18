@@ -47,6 +47,7 @@ import {
   openPopup,
   showDialog,
   showToast,
+  Slot,
   Submenu,
   Tabs,
   TextArea,
@@ -59,7 +60,7 @@ import {
 } from '.'
 import { SHOWCASE_INDEX, type ShowcaseName } from './ShowcaseIndex'
 import { releasePointerFocus, useMenuOpener } from '../lib/pressedWith'
-import confirmDeleteImage from '../assets/confirmation/delete.png'
+import confirmDeleteImage from '../assets/modal/illustration-delete.png'
 import confirmWarningImage from '../assets/confirmation/warning.png'
 import confirmBanIcon from '../assets/confirmation/ban-icon.png'
 import confirmTransferIcon from '../assets/confirmation/transfer-icon.png'
@@ -74,6 +75,9 @@ import sampleEmote from '../assets/backpack/silhouette-1.webp'
 import { ChatBubble, DaySeparator, MemberRow } from '../features/chat/Chat'
 import { seedProfiles } from '../features/session/profileStore'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
+import { CategoryIcon } from '../features/backpack/categoryIcons'
+import slotHiddenIcon from '../assets/backpack/icon-hidden.webp'
+import slotShownIcon from '../assets/backpack/icon-visible.webp'
 import streamBadge from '../assets/voice/stream-badge.png'
 
 // A chat bubble resolves its sender through the profile store, so the demo line's author is seeded.
@@ -322,9 +326,9 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
     const nothing = (): void => undefined
     return (
       <div style={{ ...row, alignItems: 'flex-start', gap: 24 }}>
-        <ConfirmationDialog text="Are you sure you want to leave 'All Hail The Cube'?" cancelLabel="NO" confirmLabel="YES" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog text="Are you sure you want to leave All Hail The Cube?" cancelLabel="CANCEL" confirmLabel="LEAVE" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
         <ConfirmationDialog
-          text="Are you sure you want to delete [Genesis Plaza] from [All Hail The Cube]'s Places?"
+          text="Are you sure you want to remove Genesis Plaza from All Hail The Cube’s Places?"
           subText="Photos and events associated with this Place won't appear on the Community's profile anymore."
           cancelLabel="CANCEL"
           confirmLabel="DELETE"
@@ -333,7 +337,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           onConfirm={nothing}
         />
         <ConfirmationDialog
-          text="Are you sure you want to ban [Pablo] from the [All Hail The Cube] Community?"
+          text="Are you sure you want to ban Pablo from All Hail The Cube?"
           cancelLabel="CANCEL"
           confirmLabel="BAN"
           image={confirmBanIcon}
@@ -363,9 +367,9 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
           onCancel={nothing}
           onConfirm={nothing}
         />
-        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." subTextBlock cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
         <ConfirmationDialog
-          text="Are you sure you want to ban [SomePlayerName15] from the [Decentraland Community Thirty] Community?"
+          text="Are you sure you want to ban SomePlayerName15 from Decentraland Community Thirty?"
           subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
           cancelLabel="CANCEL"
           confirmLabel="BAN"
@@ -634,6 +638,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <WearableCard pick rarity="epic" count={3} />
       <WearableCard pick rarity="rare" selected />
       <WearableCard pick rarity="common" coverNote="Equipped" />
+    </div>
+  ),
+
+  Slot: () => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 138px)', gap: 12, padding: 12, background: 'var(--lava-1)', borderRadius: 14 }}>
+      <Slot label="Hat (empty)" icon={<CategoryIcon category="hat" size={39} />} />
+      {(['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic'] as Rarity[]).map((r) => (
+        <Slot key={r} label={`Hat (${r})`} icon={<CategoryIcon category="hat" size={39} />} thumbnail={sampleEmote} rarity={r} onUnequip={() => undefined} />
+      ))}
+      <Slot label="Hat (selected)" icon={<CategoryIcon category="hat" size={39} />} thumbnail={sampleEmote} rarity="epic" selected />
+      <Slot label="Hair (hidden)" icon={<CategoryIcon category="hair" size={39} />} thumbnail={sampleEmote} rarity="rare" hidden onToggleHidden={() => undefined} hiddenIcon={<MaskIcon src={slotHiddenIcon} size={20} />} shownIcon={<MaskIcon src={slotShownIcon} size={20} />} />
+      <Slot label="Hair (shown anyway)" icon={<CategoryIcon category="hair" size={39} />} thumbnail={sampleEmote} rarity="rare" hidden forced onToggleHidden={() => undefined} hiddenIcon={<MaskIcon src={slotHiddenIcon} size={20} />} shownIcon={<MaskIcon src={slotShownIcon} size={20} />} />
     </div>
   ),
 
