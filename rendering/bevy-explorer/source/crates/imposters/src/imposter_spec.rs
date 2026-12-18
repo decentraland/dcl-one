@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
 };
 use common::structs::IVec2Arg;
-pub use dcl_imposter_tiles::parse_key;
+pub use dcl_imposter_tiles::{Archive, BAKE_VERSION};
 use ipfs::{ipfs_path::IpfsPath, IpfsIo};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zip::ZipArchive;
@@ -120,16 +120,16 @@ pub(crate) fn floor_path(
     path
 }
 
-/// The bake version in a store's paths. The key names only a tile's scenes, so a change to what
-/// a bake makes of the same scenes bumps this: every tile then misses once and is baked again.
-pub const STORE_VERSION: &str = "v1";
-
 /// An archive's name in a store, below its root's `imposters/`.
 pub(crate) fn archive_name(level: usize, parcel: IVec2, crc: u128) -> String {
-    format!(
-        "{STORE_VERSION}/{level}/{},{}.{crc:032x}.zip",
-        parcel.x, parcel.y
-    )
+    Archive {
+        version: BAKE_VERSION,
+        level: level as u8,
+        x: parcel.x,
+        y: parcel.y,
+        key: crc,
+    }
+    .path()
 }
 
 /// Where a store keeps a tile's archive. The key names the tile's scenes, so every realm with

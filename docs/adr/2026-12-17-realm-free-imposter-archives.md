@@ -24,7 +24,8 @@ and spellings that said which directory a request read.
   each, at (0, 0), (1, 0), (0, 1) and (1, 1) of x and y) for a larger one, 0
   only when all four are. File names and the database write it as the
   digest's first 32 lowercase hex digits. The Explorer and the node compute it
-  with one crate, `library/dcl-imposter-tiles`.
+  with one crate, `library/dcl-imposter-tiles`, which also writes and reads
+  an archive's path and the value of `impost --expect-key`.
 - **The path** is `v<version>/<level>/<x>,<y>.<key>.zip`, the same in the
   Explorer's requests, `impost`'s output, the node's local store and its
   publications. `<version>` is the engine's bake version: the key names the

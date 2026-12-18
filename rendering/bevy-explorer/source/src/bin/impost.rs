@@ -32,7 +32,7 @@ use common::{
 use dcl_deno_ipc::init_capture_runtime;
 use imposters::{
     bake_scene::{DegradedImposters, ImposterBakeList},
-    imposter_spec::{parse_key, zip_path, STORE_VERSION},
+    imposter_spec::{zip_path, Archive, BAKE_VERSION},
     render::{RetryImposter, SceneImposter},
     DclImposterPlugin,
 };
@@ -108,40 +108,25 @@ const DISABLED_SERVICES: [(Service, &str); 11] = [
 const STALE_KEY_EXIT: u8 = 3;
 
 #[derive(Resource, Clone, Debug, PartialEq)]
-struct ExpectedKey {
-    version: String,
-    level: usize,
-    parcel: IVec2,
-    key: u128,
+struct ExpectedKey(Archive);
+
+impl ExpectedKey {
+    fn level(&self) -> usize {
+        self.0.level.into()
+    }
+
+    fn parcel(&self) -> IVec2 {
+        IVec2::new(self.0.x, self.0.y)
+    }
 }
 
 impl FromStr for ExpectedKey {
     type Err = String;
 
     fn from_str(arg: &str) -> Result<Self, Self::Err> {
-        let malformed = || format!("{arg:?} is not VERSION/LEVEL/X,Y=KEY");
-        let (tile, key) = arg.split_once('=').ok_or_else(malformed)?;
-        let (version, tile) = tile.split_once('/').ok_or_else(malformed)?;
-        let (level, parcel) = tile.split_once('/').ok_or_else(malformed)?;
-        let expected = Self {
-            version: version.to_owned(),
-            level: level.parse().map_err(|_| malformed())?,
-            parcel: parse_parcel(parcel)?,
-            key: parse_key(key).ok_or_else(malformed)?,
-        };
-        // such a tile is never baked, and the run would wait for it
-        let side = u32::try_from(expected.level)
-            .ok()
-            .and_then(|level| 1i32.checked_shl(level))
-            .filter(|side| *side > 0)
-            .ok_or_else(malformed)?;
-        if expected.parcel.rem_euclid(IVec2::splat(side)) != IVec2::ZERO {
-            return Err(format!("{arg:?}: no level {level} tile starts there"));
-        }
-        if expected.key == 0 {
-            return Err(format!("{arg:?}: key 0 is a tile without scenes"));
-        }
-        Ok(expected)
+        Archive::from_expect_arg(arg)
+            .map(Self)
+            .ok_or_else(|| format!("{arg:?} names no tile as VERSION/LEVEL/X,Y=KEY"))
     }
 }
 
@@ -150,23 +135,11 @@ impl FromStr for ExpectedKey {
 fn read_degraded(text: &str) -> Result<HashSet<(usize, IVec2, u128)>, String> {
     let mut archives = HashSet::default();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let malformed = || format!("{line:?} is not VERSION/LEVEL/X,Y.KEY.zip");
-        let mut parts = line.splitn(3, '/');
-        let (Some(version), Some(level), Some(file)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(malformed());
-        };
-        let (parcel, key) = file
-            .strip_suffix(".zip")
-            .and_then(|stem| stem.split_once('.'))
-            .ok_or_else(malformed)?;
-        let archive = (
-            level.parse().map_err(|_| malformed())?,
-            parse_parcel(parcel)?,
-            parse_key(key).ok_or_else(malformed)?,
-        );
-        if version == STORE_VERSION {
-            archives.insert(archive);
+        let archive = Archive::from_path(line)
+            .ok_or_else(|| format!("{line:?} is not VERSION/LEVEL/X,Y.KEY.zip"))?;
+        if archive.version == BAKE_VERSION {
+            let parcel = IVec2::new(archive.x, archive.y);
+            archives.insert((archive.level.into(), parcel, archive.key));
         }
     }
     Ok(archives)
@@ -183,19 +156,19 @@ fn main() -> AppExit {
     let args = Args::parse();
 
     if let Some(expected) = &args.expect_key {
-        if expected.version != imposters::imposter_spec::STORE_VERSION {
+        if expected.0.version != BAKE_VERSION {
             eprintln!(
-                "impost: {} archives were asked for; this build writes {}",
-                expected.version,
-                imposters::imposter_spec::STORE_VERSION
+                "impost: v{} archives were asked for; this build writes v{BAKE_VERSION}",
+                expected.0.version
             );
             return AppExit::from_code(STALE_KEY_EXIT);
         }
     }
-    if let Some(expected) = args.expect_key.as_ref().filter(|e| e.level > args.levels) {
+    if let Some(expected) = args.expect_key.as_ref().filter(|e| e.level() > args.levels) {
         eprintln!(
             "impost: a level {} tile was asked for, above --levels {}",
-            expected.level, args.levels
+            expected.level(),
+            args.levels
         );
         return AppExit::error();
     }
@@ -274,9 +247,9 @@ fn main() -> AppExit {
             .map(|(expected, output)| {
                 zip_path(
                     Some(output.as_path()),
-                    expected.parcel,
-                    expected.level,
-                    Some(expected.key),
+                    expected.parcel(),
+                    expected.level(),
+                    Some(expected.0.key),
                 )
             });
     app.insert_resource(DclImposterPlugin {
@@ -286,10 +259,10 @@ fn main() -> AppExit {
     app.insert_resource(DegradedImposters::new(degraded, args.degraded))
         .insert_resource(ExpectedArchive(expected_archive));
     if let Some(expected) = &args.expect_key {
-        let last = expected.parcel + IVec2::splat((1 << expected.level) - 1);
+        let last = expected.parcel() + IVec2::splat((1 << expected.level()) - 1);
         app.world_mut()
             .resource_mut::<ScenePointers>()
-            .set_bake_clip(expected.parcel, last);
+            .set_bake_clip(expected.parcel(), last);
     } else if let Some(range) = args.range {
         let range = IVec2::splat(range.into());
         app.world_mut()
@@ -331,14 +304,14 @@ fn exit_when_stale(
         return;
     }
     *checked = true;
-    let found = pointers.crc(expected.parcel, expected.level);
-    if found != Some(expected.key) {
+    let found = pointers.crc(expected.parcel(), expected.level());
+    if found != Some(expected.0.key) {
         warn!(
             "tile {}/{} has key {} in the realm, not {:032x}",
-            expected.level,
-            expected.parcel,
+            expected.level(),
+            expected.parcel(),
             found.map_or("none".to_owned(), |key| format!("{key:032x}")),
-            expected.key
+            expected.0.key
         );
         exit.write(AppExit::from_code(STALE_KEY_EXIT));
     }
@@ -400,12 +373,9 @@ mod tests {
     fn expect_key_names_a_tile_and_its_key() {
         assert_eq!(
             "v1/3/-16,104=ffffffffffffffffffffffffffffffff".parse::<ExpectedKey>(),
-            Ok(ExpectedKey {
-                version: "v1".to_owned(),
-                level: 3,
-                parcel: IVec2::new(-16, 104),
-                key: u128::MAX,
-            })
+            Ok(ExpectedKey(
+                Archive::new(1, 3, -16, 104, u128::MAX).unwrap()
+            ))
         );
     }
 

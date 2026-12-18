@@ -404,17 +404,10 @@ fn tile_key(scenes: &HashMap<Parcel, u128>, tile: TileKey) -> u128 {
         return scenes.get(&(tile.x, tile.y)).copied().unwrap_or(0);
     }
     let level = tile.level - 1;
-    let half = 1 << level;
-    parent_key([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| {
-        tile_key(
-            scenes,
-            TileKey {
-                level,
-                x: tile.x + x * half,
-                y: tile.y + y * half,
-            },
-        )
-    }))
+    parent_key(tile.level.into(), tile.x, tile.y, |x, y| {
+        Some(tile_key(scenes, TileKey { level, x, y }))
+    })
+    .unwrap_or(0)
 }
 
 fn parse_parcel(pointer: &str) -> Option<Parcel> {

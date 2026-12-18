@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
-use dcl_imposter_tiles::parse_key;
+use dcl_imposter_tiles::Archive;
 
-pub const MAX_LEVEL: u8 = 5;
+pub use dcl_imposter_tiles::{MAX_LEVEL, parse_version};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
@@ -67,14 +67,19 @@ pub fn within_bake_bounds(tile: &TileKey) -> bool {
 
 impl ImposterKey {
     pub fn new(version: u16, level: u8, x: i32, y: i32, key: u128) -> Option<Self> {
-        if version == 0 || key == 0 {
-            return None;
+        Archive::new(version, level, x, y, key).map(Self::from)
+    }
+
+    /// As the Explorer and the renderer name it.
+    fn archive(&self) -> Archive {
+        let TileKey { level, x, y } = self.tile;
+        Archive {
+            version: self.version,
+            level,
+            x,
+            y,
+            key: self.key,
         }
-        Some(Self {
-            version,
-            tile: TileKey::new(level, x, y)?,
-            key,
-        })
     }
 
     /// The key as file names and ETags write it.
@@ -82,8 +87,10 @@ impl ImposterKey {
         format!("{:032x}", self.key)
     }
 
+    /// The last segment of [`Self::rel`].
     pub fn zip_name(&self) -> String {
-        format!("{},{}.{}.zip", self.tile.x, self.tile.y, self.hex())
+        let rel = self.rel();
+        rel.rsplit('/').next().unwrap_or(&rel).to_string()
     }
 
     pub fn spec_member_name(&self) -> String {
@@ -103,19 +110,29 @@ impl ImposterKey {
     /// Where the zip lives in a store, the local one and the publications
     /// alike: `v{version}/{level}/{x},{y}.{key}.zip`.
     pub fn rel(&self) -> String {
-        format!("v{}/{}/{}", self.version, self.tile.level, self.zip_name())
+        self.archive().path()
     }
 
-    /// What `impost --expect-key` takes: `v{version}/{level}/{x},{y}={key}`.
+    /// What `impost --expect-key` takes.
     pub fn expect_arg(&self) -> String {
-        format!(
-            "v{}/{}/{},{}={}",
-            self.version,
-            self.tile.level,
-            self.tile.x,
-            self.tile.y,
-            self.hex()
-        )
+        self.archive().expect_arg()
+    }
+}
+
+impl From<Archive> for ImposterKey {
+    fn from(archive: Archive) -> Self {
+        let Archive {
+            version,
+            level,
+            x,
+            y,
+            key,
+        } = archive;
+        Self {
+            version,
+            tile: TileKey { level, x, y },
+            key,
+        }
     }
 }
 
@@ -377,34 +394,10 @@ impl Realms {
 /// The longest address a queue row holds (`ops.imposter_bakes.realm`).
 pub const MAX_BAKE_ADDRESS: usize = 255;
 
-/// A version segment: `v` and a number from 1, with no leading zero, so
-/// each version has one spelling.
-pub fn parse_version(segment: &str) -> Option<u16> {
-    let digits = segment.strip_prefix('v')?;
-    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok().filter(|version| *version > 0)
-}
-
 /// The key of a request's or a store's `v{version}`, `{level}` and
 /// `{x},{y}.{key}.zip` segments.
 pub fn parse_zip_request(version_seg: &str, level_seg: &str, file: &str) -> Option<ImposterKey> {
-    let version = parse_version(version_seg)?;
-    if level_seg.len() != 1 {
-        return None;
-    }
-    let level: u8 = level_seg.parse().ok()?;
-    let stem = file.strip_suffix(".zip")?;
-    let (coords, hex) = stem.rsplit_once('.')?;
-    let (x, y) = crate::auth::pointer::parse_pointer(coords)?;
-    ImposterKey::new(
-        version,
-        level,
-        i32::try_from(x).ok()?,
-        i32::try_from(y).ok()?,
-        parse_key(hex)?,
-    )
+    Archive::from_path(&format!("{version_seg}/{level_seg}/{file}")).map(ImposterKey::from)
 }
 
 #[cfg(test)]

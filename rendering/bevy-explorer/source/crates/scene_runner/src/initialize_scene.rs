@@ -1443,19 +1443,11 @@ impl ScenePointers {
             return Some(crc);
         }
 
-        let mut children = [0; 4];
         // println!("checking sub levels");
-        for (child, offset) in
-            children
-                .iter_mut()
-                .zip([IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE])
-        {
-            *child = self.crc(
-                (level_parcel << level as u32) + (offset << (level - 1) as u32),
-                level - 1,
-            )?;
-        }
-        let calc = parent_key(children);
+        let start = level_parcel << level as u32;
+        let calc = parent_key(level as u32, start.x, start.y, |x, y| {
+            self.crc(IVec2::new(x, y), level - 1)
+        })?;
         // println!("success {level}");
         self.crcs[level][index] = Some(calc);
         Some(calc)

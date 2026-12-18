@@ -1209,10 +1209,8 @@ fn read_degraded(staging: &Path) -> Vec<ImposterKey> {
     };
     String::from_utf8_lossy(&bytes)
         .lines()
-        .filter_map(|line| {
-            let mut parts = line.trim().splitn(3, '/');
-            parse_zip_request(parts.next()?, parts.next()?, parts.next()?)
-        })
+        .filter_map(|line| dcl_imposter_tiles::Archive::from_path(line.trim()))
+        .map(ImposterKey::from)
         .collect()
 }
 

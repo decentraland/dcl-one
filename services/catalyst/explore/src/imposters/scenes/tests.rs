@@ -98,6 +98,11 @@ pub(crate) async fn serve(realm: Realm) -> (String, Shared) {
     (address, realm)
 }
 
+fn parent_of(children: [u128; 4]) -> u128 {
+    let mut children = children.into_iter();
+    parent_key(1, 0, 0, |_, _| children.next()).unwrap()
+}
+
 fn archive(level: u8, x: i32, y: i32, key: u128) -> ImposterKey {
     ImposterKey::new(1, level, x, y, key).unwrap()
 }
@@ -115,15 +120,15 @@ fn scenes() -> Vec<(&'static str, Vec<&'static str>)> {
 async fn gives_the_keys_of_its_scenes(address: &str) {
     let realm = RealmScenes::new();
     let (a, b, c) = (scene_key("a"), scene_key("b"), scene_key("c"));
-    let parent = parent_key([a, a, b, 0]);
+    let parent = parent_of([a, a, b, 0]);
     for (tile, gives) in [
         (archive(0, 1, 0, a), true),
         (archive(0, 1, 0, b), false),
         (archive(0, -3, 5, c), true),
         (archive(0, 7, 7, a), false),
         (archive(1, 0, 0, parent), true),
-        (archive(1, 0, 0, parent_key([a, a, 0, b])), false),
-        (archive(2, 0, 0, parent_key([parent, 0, 0, 0])), true),
+        (archive(1, 0, 0, parent_of([a, a, 0, b])), false),
+        (archive(2, 0, 0, parent_of([parent, 0, 0, 0])), true),
         (archive(2, 4, 4, a), false),
     ] {
         assert_eq!(realm.give(address, &tile).await.unwrap(), gives, "{tile:?}");
