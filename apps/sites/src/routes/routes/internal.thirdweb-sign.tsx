@@ -1,6 +1,7 @@
 import { data } from "react-router";
 
 import {
+  getWalletForToken,
   signMessageEnclave,
   signTypedDataEnclave,
   ThirdwebError,
@@ -31,6 +32,11 @@ export async function action({ request }: Route.ActionArgs) {
   if (request.method !== "POST") {
     return data({ error: "method not allowed" }, { status: 405 });
   }
+  // Only this site's pages call the proxy. A browser marks every fetch; a request without the mark is not a browser's.
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null && site !== "same-origin") {
+    return data({ error: "cross-site request" }, { status: 403 });
+  }
   const secretKey = thirdwebSecretKey();
   if (!secretKey) {
     return data(
@@ -50,6 +56,16 @@ export async function action({ request }: Route.ActionArgs) {
   }
   if (!body || typeof body.token !== "string" || typeof body.from !== "string") {
     return data({ error: "missing token/from" }, { status: 400 });
+  }
+
+  // The vendor call carries the server's secret key, so it must not be trusted to tie `from` to the token:
+  // sign only for the wallet the token itself belongs to.
+  const owner = await getWalletForToken(body.token, request.signal);
+  if (!owner) {
+    return data({ error: "invalid session" }, { status: 401 });
+  }
+  if (owner !== body.from.toLowerCase()) {
+    return data({ error: "from does not match the session's wallet" }, { status: 403 });
   }
 
   try {
