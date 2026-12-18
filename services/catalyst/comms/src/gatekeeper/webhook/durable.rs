@@ -1404,11 +1404,18 @@ mod tests {
         voice::destroy_community_voice_chat(&first, id, "test")
             .await
             .unwrap();
-        let ended = voice::end_private_call(&first, Some(call), &caller)
+        let generation: Uuid = sqlx::query_scalar(
+            "SELECT room_generation FROM social.private_voice_chats WHERE id=$1",
+        )
+        .bind(call)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        voice::end_private_call(&first, Some(call), &caller)
             .await
             .unwrap()
             .unwrap();
-        let private = crate::rooms::private_room(call, ended.generation);
+        let private = crate::rooms::private_room(call, Some(generation));
         assert_eq!(*rooms.lock(), [old.clone(), private.clone()]);
         let mut second = state(replica(&pool).await);
         second.livekit.api_url = first.livekit.api_url.clone();

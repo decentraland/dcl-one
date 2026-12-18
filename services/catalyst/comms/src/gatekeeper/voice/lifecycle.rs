@@ -71,7 +71,6 @@ impl DisconnectReason {
 }
 
 async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), ApiError> {
-    use futures::{StreamExt, stream};
     if !state.livekit.configured {
         return Ok(());
     }
@@ -95,14 +94,14 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
         let page = state.voice_db.claim_room_cleanup(community, limit).await?;
         let count = crate::casts::len_i64(page.len());
         remaining -= count;
-        let outcomes = stream::iter(page.into_iter().zip(slots))
-            .map(|((id, revision, scope), slot)| async move {
+        let mut attempts = Vec::with_capacity(page.len());
+        for ((id, revision, scope), slot) in page.into_iter().zip(slots) {
+            attempts.push(async move {
                 let _permit = slot;
                 attempt_cleanup(state, community, id, revision, scope).await
-            })
-            .buffer_unordered(concurrency)
-            .collect::<Vec<_>>()
-            .await;
+            });
+        }
+        let outcomes = futures::future::join_all(attempts).await;
         outcomes.into_iter().collect::<Result<(), ApiError>>()?;
         if count < limit {
             break;
