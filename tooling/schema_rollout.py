@@ -33,8 +33,13 @@ def layout(text):
 
 def schema(binary, command, *flags):
     # The database URL stays in the environment. Never pass --release here.
-    return subprocess.run([binary, 'schema', command, *flags], check=False, text=True,
-                          stdout=subprocess.PIPE if command == 'layout' else None)
+    timeout = {'layout': 60, 'status': 300, 'migrate': 3600}[command]
+    try:
+        return subprocess.run([binary, 'schema', command, *flags], check=False, text=True,
+                              timeout=timeout, stdout=subprocess.PIPE if command == 'layout' else None)
+    except subprocess.TimeoutExpired as error:
+        raise Incompatible(f'{binary} schema {command} exceeded {timeout}s. '
+                           'Inspect committed steps and concurrent indexes before retrying.') from error
 
 
 def check(current, candidate, expand=False):
@@ -49,7 +54,11 @@ def check(current, candidate, expand=False):
         raise Incompatible(f'{old[1]} to {new[1]} requires a separate release')
     if old[3:] != new[3:len(old)]:
         raise Incompatible('candidate changed, removed or reordered existing migration steps')
-    if old != new:
+    if old[2] != new[2] and len(old) == len(new):
+        print('Warning: schema.sql changed without a new migration step. Status may miss '
+              'changes to existing functions and constraints. Review both definitions '
+              'and any new objects before expanding.', file=sys.stderr, flush=True)
+    elif old != new:
         print(f'Layouts differ, {len(new) - len(old)} additional steps. '
               'Check data semantics, triggers and rollback with both applications.', flush=True)
 
@@ -80,6 +89,8 @@ def main():
         parser.error('set DATABASE_URL for both binaries')
     try:
         check(args.current.resolve(strict=True), args.candidate.resolve(strict=True), args.expand)
+    except KeyboardInterrupt:
+        sys.exit('Rollout blocked. Interrupted. Inspect committed steps and concurrent indexes before retrying.')
     except (OSError, Incompatible) as error:
         sys.exit(f'Rollout blocked. {error}')
 

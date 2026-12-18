@@ -17460,6 +17460,12 @@ and `--expand`. Only a candidate status of 3 after a successful current status t
 connections. If either fails, halt traffic changes and inspect the database. Concurrent
 index work can fail after other steps have committed.
 
+A schema digest change without additional steps prints a warning. Review new objects
+and changes to existing functions and constraints explicitly before using `--expand`.
+The wrapper allows 60 seconds per layout, five minutes per status and one hour for
+migration. After a timeout or interruption inspect the ledger, active statements
+and concurrent indexes before retrying. Completed work may already be committed.
+
 A passing check establishes layout compatibility only. Rehearse on a restored copy
 first. Exercise old and new writers, including authorization revocations, worker
 checkpoints and retries. Keep existing fields readable, deploy compatible writers

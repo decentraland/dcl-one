@@ -1,5 +1,6 @@
+import io
 import unittest
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import patch
 
 from tooling import schema_rollout as rollout
@@ -18,6 +19,7 @@ class SchemaRollout(unittest.TestCase):
             binary, group, command, *flags = argv
             expected = ['--for-serve'] if (binary, command) == ('new', 'status') else []
             self.assertEqual(flags, expected)
+            self.assertGreater(kwargs['timeout'], 0)
             self.assertEqual(group, 'schema')
             self.calls.append((binary, command))
             if command == 'layout':
@@ -26,6 +28,23 @@ class SchemaRollout(unittest.TestCase):
 
         with patch.object(rollout.subprocess, 'run', run):
             rollout.check('old', 'new', expand)
+
+    def test_schema_only_changes_warn_before_migration(self):
+        with patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            self.run_pair(BASE.replace('a' * 64, 'f' * 64), (0, 3, 0, 0, 0), expand=True)
+        self.assertIn('schema.sql changed without a new migration step', stderr.getvalue())
+
+    def test_interruption_and_timeout_block_rollout(self):
+        for failure in (KeyboardInterrupt(), TimeoutExpired('migrate', 3600)):
+            with self.subTest(failure=failure), patch.dict('os.environ', DATABASE_URL='test'), \
+                    patch('sys.argv', ['rollout', __file__, __file__, '--expand']), \
+                    patch.object(rollout.subprocess, 'run', side_effect=[
+                        CompletedProcess([], 0, BASE), CompletedProcess([], 0, NEXT),
+                        CompletedProcess([], 0), CompletedProcess([], 3), failure,
+                    ]) as run:
+                with self.assertRaisesRegex(SystemExit, 'Rollout blocked.*Inspect committed steps'):
+                    rollout.main()
+                self.assertEqual(run.call_count, 5)
 
     def test_read_only(self):
         for new in (BASE, NEXT):
