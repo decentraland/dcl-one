@@ -299,26 +299,28 @@ async fn verify(
     Viewer::Removed
 }
 
-// Older tokens can have many distinct identities per wallet. Bound each round
-// independently and let the next inventory pick up any remaining sessions.
-// A confirmed failure still stops playback, even if another removal succeeded.
+// Start one concurrent batch per inventory so legacy sessions cannot extend
+// the renewal deadline. The next inventory picks up unstarted sessions. Every
+// started removal must succeed, including when another finishes immediately.
 async fn remove_sessions<F: Future<Output = bool>>(
     identities: Vec<String>,
     remove: impl Fn(String) -> F,
 ) -> bool {
-    let mut pending = futures::stream::iter(identities)
+    let mut batch: FuturesUnordered<_> = identities
+        .into_iter()
+        .take(VIEWER_BATCH)
         .map(remove)
-        .buffer_unordered(VIEWER_BATCH);
-    let mut progress = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        match tokio::time::timeout_at(deadline, pending.next()).await {
-            Ok(Some(true)) => progress = true,
-            Ok(Some(false)) => return false,
-            Ok(None) => return true,
-            Err(_) => return progress,
+        .collect();
+    timeout(Duration::from_secs(3), async {
+        while let Some(removed) = batch.next().await {
+            if !removed {
+                return false;
+            }
         }
-    }
+        true
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn fresh(p: &ParticipantInfo, now: i64, observed: &mut Option<(String, i64)>) -> bool {
@@ -844,7 +846,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn legacy_sessions_are_removed_concurrently_and_progress_survives_the_deadline() {
+    async fn legacy_sessions_are_removed_one_concurrent_batch_per_inventory() {
         let mut sessions: HashSet<_> = (0..50).map(|i| i.to_string()).collect();
         while !sessions.is_empty() {
             let remaining = std::cell::RefCell::new(&mut sessions);
@@ -860,11 +862,24 @@ mod tests {
             );
             assert_eq!(
                 remaining.borrow().len(),
-                before.saturating_sub(3 * VIEWER_BATCH)
+                before.saturating_sub(VIEWER_BATCH)
             );
         }
-        let ids = vec!["blocked".to_owned()];
-        assert!(!remove_sessions(ids, |_| std::future::pending()).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn successful_removal_cannot_mask_a_hung_or_failed_session() {
+        let ids = || vec!["removed".to_owned(), "blocked".to_owned()];
+        assert!(
+            !remove_sessions(ids(), |id| async move {
+                if id == "blocked" {
+                    return std::future::pending().await;
+                }
+                true
+            })
+            .await
+        );
+        assert!(!remove_sessions(ids(), |id| std::future::ready(id == "removed")).await);
     }
 
     #[test]
