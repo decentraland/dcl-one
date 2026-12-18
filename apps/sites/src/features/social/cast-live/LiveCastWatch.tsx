@@ -238,17 +238,19 @@ export default function LiveCastWatch({
       return onRoomLost(session, (reason) => {
         // Our own leave clears the ref first; anything else is a lost room.
         if (sessionRef.current !== session) return;
-        const lost = () => {
+        const lost = (why: WatchLoss) => {
           aborter.current?.abort();
           sessionRef.current = null;
           setActive(null);
-          onLost(reason);
+          onLost(why);
         };
         if (reason === "duplicate" && replacement.current?.previous === session) {
-          replacement.current.failed = lost;
+          // A failed handoff needs the normal network retry. Only a separate
+          // connection taking over should show the other-tab message.
+          replacement.current.failed = () => lost("network");
           return;
         }
-        lost();
+        lost(reason);
       });
     },
     [session],
@@ -263,8 +265,8 @@ export default function LiveCastWatch({
   const codec = session?.undecodable() ?? null;
   const signal = away ? "reconnecting" : !onAir ? "none" : picture ? "live" : codec ? "undecodable" : "arriving";
 
-  // The video comes only on a connection made after the browser has the codec: the page joins
-  // again then, and the room it leaves plays its sound until the new one is there.
+  // Join again when the browser can decode the video. LiveKit can disconnect
+  // the previous session before the new one is ready.
   useEffect(() => {
     if (!session || !codec || codecJoins.current <= 0) return;
     const timer = setInterval(() => {

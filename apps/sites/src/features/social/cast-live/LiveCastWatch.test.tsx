@@ -264,7 +264,7 @@ describe("the Cast watcher page", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it.each([true, false])("waits for the same-identity codec replacement before acting on duplicate loss (success %s)", async (success) => {
+  it.each(["success", "failure", "timeout"])("handles duplicate loss during same-identity codec replacement (%s)", async (outcome) => {
     facts.identity = { signer: "0x" + "ab".repeat(20) };
     open();
     fireEvent.click(await screen.findByRole("button", { name: "JOIN NOW" }));
@@ -278,17 +278,24 @@ describe("the Cast watcher page", () => {
       facts.lost = true;
       facts.listeners.forEach((l) => l());
       facts.lost = false;
-      if (!success) throw new Error("replacement failed");
+      if (outcome === "failure") throw new Error("replacement failed");
+      if (outcome === "timeout") return new Promise(() => {});
       facts.codec = null;
       return connect(_credentials, opts);
     });
     await act(() => vi.advanceTimersByTimeAsync(15_000));
     expect(facts.join).toHaveBeenCalledTimes(2);
-    if (success) {
+    if (outcome === "success") {
       expect(screen.getByText("LIVE")).toBeTruthy();
       expect(screen.queryByRole("alertdialog")).toBeNull();
     } else {
-      expect(screen.getByRole("alertdialog", { name: "Connected in another tab" })).toBeTruthy();
+      if (outcome === "timeout") await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(screen.getByText("Reconnecting… (1 of 3)")).toBeTruthy();
+      facts.codec = null;
+      await act(() => vi.advanceTimersByTimeAsync(2_000));
+      expect(facts.join).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("LIVE")).toBeTruthy();
     }
   });
 
