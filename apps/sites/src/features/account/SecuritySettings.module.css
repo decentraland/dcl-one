@@ -1,0 +1,41 @@
+/* The security section (Figma Account Settings > Security): two titled paragraphs, the warning and
+ * the reveal action, 32px apart. */
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-32);
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dcl-space-12);
+}
+
+.title {
+  composes: text68656164696e672f34 from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+}
+
+.text {
+  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+}
+
+.unavailable {
+  composes: text626f64792f736d from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+  color: var(--dcl-text-secondary);
+}
+
+/* Full width on a phone; Figma's 381px from 1024px. */
+.reveal {
+  width: 100%;
+}
+
+@media (min-width: 1024px) {
+  .reveal {
+    width: 381px;
+  }
+}

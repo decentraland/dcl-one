@@ -26,14 +26,27 @@ vi.mock("@/data/lib/auth/magic-session", () => ({
 }));
 vi.mock("@/data/lib/auth/session", () => ({ getIdentity: auth.getIdentity }));
 vi.mock("@/data/lib/auth/signer", () => ({ signRequest: auth.signRequest }));
+const chrome = vi.hoisted(() => ({ onSignOut: undefined as (() => void) | undefined }));
+vi.mock("@dcl/one-ui", async (original) => ({
+  ...(await original<typeof import("@dcl/one-ui")>()),
+  useChromeAuth: () => ({ onSignOut: chrome.onSignOut }),
+}));
 
-import { ACCOUNT_COPY } from "./copy";
-import { DeleteMagicAccount } from "./DeleteMagicAccount";
+import { MemoryRouter } from "react-router";
+
+import type { AuthIdentity } from "@/data/lib/auth/types";
+
+import { ACCOUNT_COPY, DELETE_COPY } from "./copy";
+import { DeleteAccount } from "./DeleteAccount";
 
 const ADDRESS = "0x1234567890123456789012345678901234567890";
 const copy = ACCOUNT_COPY.magicDeletion;
+const identity = { signer: ADDRESS } as AuthIdentity;
 
-describe("DeleteMagicAccount", () => {
+const nativeShowModal = HTMLDialogElement.prototype.showModal;
+const nativeClose = HTMLDialogElement.prototype.close;
+
+describe("DeleteAccount", () => {
   let fetchMock: Mock<typeof fetch>;
   let client: QueryClient;
   let user: ReturnType<typeof userEvent.setup>;
@@ -45,11 +58,20 @@ describe("DeleteMagicAccount", () => {
     client = new QueryClient();
     user = userEvent.setup();
     onSignOut = vi.fn<() => void>();
-
+    chrome.onSignOut = onSignOut;
+    // jsdom has no modal dialogs: opening only toggles `open`, so the dialog's role shows.
+    HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
+      this.open = false;
+    };
   });
 
   afterEach(() => {
     cleanup();
+    HTMLDialogElement.prototype.showModal = nativeShowModal;
+    HTMLDialogElement.prototype.close = nativeClose;
     client.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -58,21 +80,61 @@ describe("DeleteMagicAccount", () => {
 
   function show() {
     render(
-      <QueryClientProvider client={client}>
-        <DeleteMagicAccount address={ADDRESS} onSignOut={onSignOut} />
-      </QueryClientProvider>,
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <DeleteAccount identity={identity} />
+        </QueryClientProvider>
+      </MemoryRouter>,
     );
   }
 
+  describe("when this browser holds no Magic session", () => {
+    beforeEach(() => {
+      auth.hasMagicSession.mockReturnValue(false);
+      show();
+    });
+
+    it("should say what is lost and offer no deletion", () => {
+      expect(screen.getByText(DELETE_COPY.lostTitle)).toBeTruthy();
+      expect(screen.getByText(DELETE_COPY.unavailable)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: DELETE_COPY.action })).toBeNull();
+    });
+  });
+
   describe("when a Magic session is active", () => {
     let dialog: HTMLElement;
+    let open: HTMLButtonElement;
 
     beforeEach(async () => {
-      auth.hasMagicSession.mockReturnValueOnce(true);
+      auth.hasMagicSession.mockReturnValue(true);
       show();
-      await user.click(await screen.findByRole("button", { name: copy.action }));
-      dialog = screen.getByRole("dialog", { name: copy.title });
+      open = (await screen.findByRole("button", { name: DELETE_COPY.action })) as HTMLButtonElement;
     });
+
+    it("should keep the deletion locked until the member acknowledges the backup", async () => {
+      expect(open.disabled).toBe(true);
+      await user.click(screen.getByRole("checkbox", { name: DELETE_COPY.acknowledge }));
+      expect(open.disabled).toBe(false);
+    });
+
+    describe("and the member acknowledges and asks to delete", () => {
+      let confirmButton: HTMLButtonElement;
+
+      beforeEach(async () => {
+        await user.click(screen.getByRole("checkbox", { name: DELETE_COPY.acknowledge }));
+        await user.click(open);
+        dialog = screen.getByRole("dialog", { name: DELETE_COPY.confirmTitle });
+        confirmButton = within(dialog).getByRole("button", { name: DELETE_COPY.action }) as HTMLButtonElement;
+      });
+
+      it("should keep the confirmation locked until DELETE is typed", async () => {
+        expect(confirmButton.disabled).toBe(true);
+        await user.type(within(dialog).getByRole("textbox", { name: DELETE_COPY.typeLabel }), "delete");
+        expect(confirmButton.disabled).toBe(true);
+        await user.clear(within(dialog).getByRole("textbox", { name: DELETE_COPY.typeLabel }));
+        await user.type(within(dialog).getByRole("textbox", { name: DELETE_COPY.typeLabel }), "DELETE");
+        expect(confirmButton.disabled).toBe(false);
+      });
 
     it("should let the user cancel before requesting a Magic token", async () => {
       await user.click(within(dialog).getByRole("button", { name: copy.cancel }));
@@ -88,7 +150,8 @@ describe("DeleteMagicAccount", () => {
       });
 
       async function confirm() {
-        await user.click(within(dialog).getByRole("button", { name: copy.action }));
+        await user.type(within(dialog).getByRole("textbox", { name: DELETE_COPY.typeLabel }), "DELETE");
+        await user.click(confirmButton);
       }
 
       describe("and Magic accepts the deletion", () => {
@@ -164,6 +227,7 @@ describe("DeleteMagicAccount", () => {
           });
         });
       }
+      });
     });
   });
 });

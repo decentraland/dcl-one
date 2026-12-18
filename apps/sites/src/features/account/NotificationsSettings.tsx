@@ -95,18 +95,20 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
             </span>
           ) : null}
         </h3>
-        {confirmed && details ? (
+        {details ? (
           <Switch
             label={COPY.email.master}
             labelHidden
-            checked={isAllEmailEnabled(details)}
+            checked={confirmed && isAllEmailEnabled(details)}
+            disabled={!confirmed}
             onCheckedChange={onToggleAll}
           />
         ) : null}
       </div>
       <p className={styles.cardDescription}>{description}</p>
       <form className={styles.emailForm} onSubmit={submit} noValidate>
-        <InputWebCreatorTools
+        <div className={styles.emailField}>
+          <InputWebCreatorTools
           label={COPY.email.label}
           labelHidden
           type="email"
@@ -121,12 +123,11 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, setEma
             setInvalid(false);
             if (setEmail.isError) setEmail.reset();
           }}
-          action={
-            <Button type="submit" size="md" disabled={saveDisabled} loading={setEmail.isPending}>
-              {label}
-            </Button>
-          }
-        />
+          />
+        </div>
+        <Button type="submit" size="md" disabled={saveDisabled} loading={setEmail.isPending}>
+          {label}
+        </Button>
       </form>
     </section>
   );

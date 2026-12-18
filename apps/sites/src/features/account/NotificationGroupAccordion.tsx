@@ -70,7 +70,7 @@ export function NotificationGroupAccordion({
             <Icon className={styles.icon} size={20} aria-hidden="true" />
             {GROUP_LABELS[group]}
           </span>
-          <GeneralDownArrow className={styles.chevron} size={20} aria-hidden="true" />
+          <GeneralDownArrow className={styles.chevron} size={16} aria-hidden="true" />
         </button>
       </h3>
       <div id={contentId} className={styles.content} hidden={!expanded}>

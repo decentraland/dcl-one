@@ -3,9 +3,22 @@ import type { SubscriptionGroupKey } from "@/data/lib/account/notifications";
 /** The account settings' wording, as decentraland.org's account pages have it. */
 export const ACCOUNT_COPY = {
   title: "Account Settings",
-  sections: { wallets: "Wallets", notifications: "Notifications", credits: "Credits Settings" },
+  sections: {
+    wallets: "Wallets",
+    notifications: "Notifications",
+    credits: "Credits Settings",
+    security: "Security",
+    delete: "Delete account",
+  },
   /** Said to screen readers when the MANA notice leaves with no dialog on how the order ended (another window ended it). */
   manaOrderEnded: "Your MANA order is no longer pending.",
+  receive: {
+    action: "Receive",
+    description: {
+      ethereum: "Send only MANA on the Ethereum network to this address.",
+      polygon: "Send only MANA on the Polygon network to this address.",
+    },
+  },
   logout: "Logout",
   back: "back to Account Settings",
   close: "Close",
@@ -13,9 +26,6 @@ export const ACCOUNT_COPY = {
   signedOut: "Sign in to manage your account",
   signIn: "Sign In",
   magicDeletion: {
-    action: "Delete Magic account",
-    title: "Delete your Magic account?",
-    description: "This permanently removes Magic access to your wallet. Export your wallet key before continuing to keep access to your assets.",
     cancel: "Cancel",
     signInAgain: "Sign in again to delete this account.",
     magicSignIn: "Sign in with your Magic account again to continue.",
@@ -32,6 +42,50 @@ export const ACCOUNT_COPY = {
   },
 } as const;
 
+export const SECURITY_COPY = {
+  title: "Private Key",
+  intro:
+    "Your Decentraland account is powered by a self-custodial wallet. Your private key is the master credential that controls this wallet and everything it holds, your MANA, NAMEs, LAND, wearables and emotes.",
+  controlTitle: "You are in full control",
+  control:
+    "Backing up your private key lets you access your wallet from any compatible app, and keeps your assets safe if you ever lose access to your login. With self-custody, this responsibility is yours alone.",
+  warningTitle: "Never share your private key",
+  warning:
+    "Anyone with your private key has full, irreversible control of your account and can move all of your assets. No Decentraland team member will ever ask for it. Store it offline, somewhere only you can reach.",
+  reveal:
+    "You'll be taken to Magic's secure reveal page in a new tab to view and back up your private key. You must complete sign-in on the Magic site using the same method you used to sign in to Decentraland.",
+  revealAction: "Reveal private key",
+  unavailable: "Your wallet holds this account's private key. Only an account created with an email reveals it here.",
+  /** Magic's hosted reveal page for the Decentraland app: it keys off the Magic session, the same in every environment. */
+  revealHref: "https://reveal.magic.link/decentraland",
+} as const;
+
+export const DELETE_COPY = {
+  title: "Delete Account",
+  irreversible:
+    "This action is irreversible. All your data will be permanently deleted. To confirm, please type DELETE in the field below and confirm.",
+  lostTitle: "The following will be lost forever:",
+  lost: {
+    profile: { name: "Profile", detail: "Username, Avatar, Bio and Display Name" },
+    social: { name: "Social Connections", detail: "Friends and Blocked Users" },
+    marketplace: { name: "Marketplace Activity", detail: "Open Listings, Purchase history and offers" },
+    credits: { name: "In-Platform Credits", detail: "Any unspent balances or rewards" },
+    favorites: { name: "Favorites and History", detail: "Saved Places, recent activity and event RSVPs" },
+    notifications: { name: "Notifications & Preferences", detail: "All your settings and notification history" },
+  },
+  assetsTitle: "On-chain assets at risk",
+  assets:
+    "Deleting your account may cause you to permanently lose access to your on-chain assets (Wearables, emotes, LAND, etc.). Make sure to export your private key before proceeding.",
+  backup: "Go to the Security tab to view and back up your private key before you delete your account.",
+  goToSecurity: "Go to security",
+  acknowledge: "I have backed up my private key and understand that deleting my account is irreversible.",
+  action: "Delete account",
+  unavailable: "Only an account created with an email can be deleted here. Sign in with that account to continue.",
+  confirmTitle: "Are you sure you want to delete your account?",
+  typeLabel: "Type DELETE",
+  word: "DELETE",
+} as const;
+
 export const NOTIFICATIONS_COPY = {
   title: "Notifications",
   loading: "Loading your notification settings…",
@@ -43,14 +97,14 @@ export const NOTIFICATIONS_COPY = {
   email: {
     title: "Email Notification",
     label: "Email address",
-    placeholder: "jane.doe@example.com",
+    placeholder: "Enter Your Email",
     invalid: "Invalid email",
     error: "We couldn't save your email. Please try again.",
     master: "All email notifications",
     confirmed: "confirmed",
     pending: "pending approval",
     withoutEmail:
-      "Enter your email, then check your inbox for an email with the confirmation link. After confirming, you will be able to customize the notifications below.",
+      "Don't miss any Decentraland notifications when you're AFK! Sign up to receive email notifications and pick & choose which ones you want to get below.",
     withEmail:
       "If you'd like to update your email address, edit it below. Make sure to check for the confirmation email in your inbox afterwards!",
     pendingApproval: "This email address is awaiting confirmation.",
@@ -58,7 +112,7 @@ export const NOTIFICATIONS_COPY = {
     resending: "Sending confirmation email…",
     confirmationSent: "Confirmation email sent, check your inbox.",
     confirmedDescription: "Your email has been confirmed.",
-    submit: "Submit",
+    submit: "Save",
     resend: "Resend",
     save: "Save",
   },
@@ -123,6 +177,7 @@ export const CREDITS_COPY = {
   learnMoreHref: "/docs/player/decentraland-in-world/earning-rewards/#weekly-marketplace-credits-rewards",
   loadError: "We couldn't load your credits status. Please try again later.",
   retry: "Try again",
+  join: "Join Program",
   leave: "Leave Program",
   confirmTitle: "Leave Marketplace Credits?",
   confirmDescription: "You'll stop earning weekly credits. You can rejoin at any time.",

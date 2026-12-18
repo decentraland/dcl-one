@@ -508,8 +508,10 @@ describe("NotificationsSettings", () => {
       });
     });
 
-    it("should hide the master switch", () => {
-      expect(screen.queryByRole("switch", { name: "All email notifications" })).toBeNull();
+    it("should show the master switch off and locked", () => {
+      const master = screen.getByRole("switch", { name: "All email notifications" }) as HTMLInputElement;
+      expect(master.disabled).toBe(true);
+      expect(master.checked).toBe(false);
     });
 
     describe("and the Marketplace group is opened", () => {
@@ -536,16 +538,18 @@ describe("NotificationsSettings", () => {
       });
 
       it("should ask for one", () => {
-        expect(screen.getByText(/Enter your email, then check your inbox/)).toBeTruthy();
+        expect(screen.getByText(/Don't miss any Decentraland notifications when you're AFK!/)).toBeTruthy();
       });
 
-      it("should show an empty field and keep Submit disabled", () => {
+      it("should show an empty field and keep Save disabled", () => {
         expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("");
-        expect((screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
       });
 
-      it("should show no master switch", () => {
-        expect(screen.queryByRole("switch", { name: "All email notifications" })).toBeNull();
+      it("should show the master switch off and locked", () => {
+        const master = screen.getByRole("switch", { name: "All email notifications" }) as HTMLInputElement;
+        expect(master.disabled).toBe(true);
+        expect(master.checked).toBe(false);
       });
 
       it("should explain that the email needs confirming", () => {
@@ -570,7 +574,7 @@ describe("NotificationsSettings", () => {
         await loaded();
 
         await user.type(screen.getByRole("textbox", { name: "Email address" }), "not-an-email");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       it("should reject it", () => {
@@ -591,7 +595,7 @@ describe("NotificationsSettings", () => {
         await loaded();
 
         await user.type(screen.getByRole("textbox", { name: "Email address" }), "  jane.doe@example.com ");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       it("should send the trimmed address", async () => {
@@ -616,7 +620,7 @@ describe("NotificationsSettings", () => {
         show();
         await loaded();
         await user.type(screen.getByRole("textbox", { name: "Email address" }), "new@example.com");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       describe("and the retry is still reading", () => {
@@ -644,7 +648,7 @@ describe("NotificationsSettings", () => {
         expect((await screen.findByRole("alert")).textContent).toContain("We couldn't load your notification settings");
         expect((await screen.findByRole("status")).textContent).toBe("Confirmation email sent, check your inbox.");
         expect(screen.queryByText("Your email settings were saved.")).toBeNull();
-        expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
         expect(screen.queryByText("We couldn't save your email. Please try again.")).toBeNull();
         api.fetchSubscription.mockResolvedValue({ address: SIGNER, unconfirmedEmail: "new@example.com", details });
         await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -686,7 +690,7 @@ describe("NotificationsSettings", () => {
 
         field = screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement;
         await user.type(field, "jane.doe@example.com");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
       });
 
       it("should lock the field", async () => {
@@ -734,7 +738,7 @@ describe("NotificationsSettings", () => {
 
         field = screen.getByRole("textbox", { name: "Email address" });
         await user.type(field, "jane.doe@example.com");
-        await user.click(screen.getByRole("button", { name: "Submit" }));
+        await user.click(screen.getByRole("button", { name: "Save" }));
         await waitFor(() => expect(describedBy(field)).toBe("We couldn't save your email. Please try again."));
       });
 

@@ -1,18 +1,25 @@
+/* A wallet's transfers (Figma accordion-item over transaction-header and transaction-row): a header
+ * row with its chevron first, then one dark card per transfer. From 1024px the cards share the
+ * columns of the header above them; below it each card stacks. */
 .root {
-  border-top: 1px solid var(--dcl-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-32);
+  width: 100%;
+  min-width: 0;
 }
 
 .toggle {
-  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
+  composes: text626f64792f6d642d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--dcl-space-8);
+  gap: var(--dcl-space-16);
+  box-sizing: border-box;
   width: 100%;
-  min-height: 44px;
-  padding: 0;
+  min-height: 56px;
+  padding: 0 var(--dcl-space-16);
   border: 0;
-  border-radius: var(--dcl-radius-sm);
+  border-bottom: 1px solid var(--dcl-transparencies-white-10);
   background: transparent;
   color: var(--dcl-text-primary);
   text-align: start;
@@ -27,16 +34,17 @@
 
 .toggle:focus-visible {
   outline: 2px solid currentColor;
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .chevron {
+  flex: none;
   color: var(--dcl-text-secondary);
   transition: transform 150ms ease;
 }
 
 .toggle[aria-expanded='true'] .chevron {
-  transform: rotate(180deg);
+  transform: rotate(90deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -48,119 +56,70 @@
 .panel {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-12);
-  padding-top: var(--dcl-space-8);
+  gap: var(--dcl-space-8);
 }
 
 .panel[hidden] {
   display: none;
 }
 
-.listTitle {
-  composes: text6c6162656c2f746167 from '../../../foundations/typography/text-styles.module.css';
-  margin: 0;
+/* The columns' names: desktop only, where the cards below line up under them. */
+.header {
+  composes: text6c6162656c2f78732d63617073 from '../../../foundations/typography/text-styles.module.css';
+  display: none;
   color: var(--dcl-text-secondary);
-  text-transform: uppercase;
 }
 
 .list {
   display: flex;
   flex-direction: column;
+  gap: var(--dcl-space-8);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .row {
+  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
   display: grid;
   grid-template-areas:
+    'time time'
     'kind amount'
-    'time confirmed'
+    'status status'
     'hash hash';
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  min-width: 0;
-  gap: var(--dcl-space-4) var(--dcl-space-12);
-  padding: var(--dcl-space-8) 0;
-  border-bottom: 1px solid var(--dcl-border-subtle);
+  gap: var(--dcl-space-8) var(--dcl-space-16);
+  padding: var(--dcl-space-12) var(--dcl-space-16);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-black-40);
+  transition: background 150ms ease;
 }
 
-.row:last-child {
-  border-bottom: 0;
-}
-
-.kind,
-.amount {
-  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
-  display: flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
+@media (hover: hover) {
+  .row:hover {
+    background: var(--dcl-transparencies-black-60);
+  }
 }
 
 .kind {
   grid-area: kind;
-  min-width: 0;
-}
-
-.party {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-4);
   min-width: 0;
-}
-
-.partyAddress {
-  composes: text626f64792f7873 from '../../../foundations/typography/text-styles.module.css';
-  color: var(--dcl-text-secondary);
-  overflow-wrap: anywhere;
-}
-
-a.partyAddress:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-
-.directionIcon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-bg-hover);
-}
-
-.amount {
-  grid-area: amount;
-  justify-self: end;
-  max-width: 100%;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.srOnly {
-  composes: visuallyHidden from '../shared/a11y.module.css';
-}
-
-.manaAccent {
-  color: var(--dcl-action-primary);
-}
-
-.time,
-.hash {
-  composes: text626f64792f7873 from '../../../foundations/typography/text-styles.module.css';
-  min-width: 0;
-  color: var(--dcl-text-secondary);
 }
 
 .time {
   grid-area: time;
+  min-width: 0;
+  color: var(--dcl-text-secondary);
 }
 
 .hash {
   grid-area: hash;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 a.hash {
@@ -173,14 +132,28 @@ a.hash:focus-visible {
   outline-offset: 2px;
 }
 
-.confirmed {
-  composes: text6c6162656c2f746167 from '../../../foundations/typography/text-styles.module.css';
-  grid-area: confirmed;
+.status {
+  composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
+  grid-area: status;
+  justify-self: start;
+  padding: 2px var(--dcl-space-8);
+  border-radius: var(--dcl-radius-xs);
+  background: var(--dcl-transparencies-white-10);
+  color: var(--dcl-text-secondary);
+}
+
+.amount {
+  grid-area: amount;
   justify-self: end;
-  padding: var(--dcl-space-4) var(--dcl-space-8);
-  border-radius: var(--dcl-radius-sm);
-  background: var(--dcl-bg-hover);
-  color: var(--dcl-feedback-success);
+  font-variant-numeric: tabular-nums;
+}
+
+.manaAccent {
+  color: var(--dcl-action-primary);
+}
+
+.srOnly {
+  composes: visuallyHidden from '../shared/a11y.module.css';
 }
 
 .note,
@@ -212,13 +185,46 @@ a.hash:focus-visible {
 
 .skeleton {
   display: block;
-  height: 20px;
+  height: 45px;
+  border-radius: var(--dcl-radius-md);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row {
+    transition: none;
+  }
 }
 
 @media (min-width: 1024px) {
+  .toggle {
+    gap: calc(var(--dcl-space-16) + var(--dcl-space-4));
+    min-height: 50px;
+    padding: 0 calc(var(--dcl-space-16) + var(--dcl-space-4));
+  }
+
+  .header,
   .row {
-    grid-template-areas: 'kind time hash confirmed amount';
-    grid-template-columns: 9rem minmax(7rem, 11rem) minmax(0, 1fr) auto auto;
+    display: grid;
+    grid-template-areas: 'kind time hash status amount';
+    grid-template-columns: 160px 200px minmax(0, 1fr) 100px 100px;
     column-gap: var(--dcl-space-16);
+  }
+
+  .header {
+    padding: 0 var(--dcl-space-16) var(--dcl-space-8);
+  }
+
+  .headerEnd {
+    text-align: end;
+  }
+
+  .time {
+    color: var(--dcl-text-primary);
+  }
+
+  .hash {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

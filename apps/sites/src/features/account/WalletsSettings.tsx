@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-import { Button, SHOP_MANA_ON_ITS_WAY, ShopManaNotice, WalletBalance, WalletsPanel, shopManaNoticeActionClass, type WalletNetworkDisplay } from "@dcl/one-ui";
-import { GeneralEthereum, GeneralPolygonMatic } from "@dcl/one-ui";
+import { Button, CopyAddress, Modal, SHOP_MANA_ON_ITS_WAY, ShopManaNotice, WalletBalance, WalletsPanel, shopManaNoticeActionClass, type WalletNetworkDisplay } from "@dcl/one-ui";
+import { GeneralEthereum, GeneralPolygonMatic, MenusDownload } from "@dcl/one-ui";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { formatManaAmount, type WalletNetwork } from "@/data/lib/account/wallet";
@@ -12,12 +12,13 @@ import { readPendingManaOrder, usePendingManaOrder, type PendingManaOrder } from
 import { useBuyManaByCard } from "../shop/mana/useBuyManaByCard";
 import { useBuyManaPending, type BuyManaPace } from "../shop/mana/useBuyManaPending";
 import { ACCOUNT_COPY } from "./copy";
+import styles from "./WalletsSettings.module.css";
 import { useManaBalance } from "./useWallet";
 import { WalletTransactions } from "./WalletTransactions";
 
 const NETWORK_DISPLAY = {
-  ethereum: { label: "Ethereum MANA", Icon: GeneralEthereum, network: "ethereum", tone: "blue", accent: true },
-  polygon: { label: "Polygon MANA", Icon: GeneralPolygonMatic, network: "polygon", tone: "purple", accent: false },
+  ethereum: { label: "Ethereum MANA", Icon: GeneralEthereum, network: "ethereum", accent: true },
+  polygon: { label: "Polygon MANA", Icon: GeneralPolygonMatic, network: "polygon", accent: false },
 } as const satisfies Record<WalletNetwork, WalletNetworkDisplay>;
 
 const NETWORKS = Object.keys(NETWORK_DISPLAY) as WalletNetwork[];
@@ -35,6 +36,8 @@ function WalletBalanceCard({
 }) {
   const balance = useManaBalance(identity, network);
   const display = NETWORK_DISPLAY[network];
+  const [receiving, setReceiving] = useState(false);
+  const receive = ACCOUNT_COPY.receive;
 
   return (
     <WalletBalance
@@ -44,16 +47,38 @@ function WalletBalanceCard({
       unavailable={balance.isError}
       fetching={balance.isFetching}
       onRetry={() => void balance.refetch()}
-      action={
-        onBuy ? (
-          // The network is in the visible name, so what a voice-control user reads is what the button is called.
-          <Button ref={buyRef} size="sm" variant="secondary" onClick={onBuy}>
-            Buy {display.label}
+      actions={
+        <>
+          {onBuy ? (
+            <Button ref={buyRef} size="lg" variant="dark" aria-label={`Buy ${display.label}`} onClick={onBuy}>
+              Buy
+            </Button>
+          ) : null}
+          <Button
+            size="lg"
+            variant="dark"
+            startIcon={<MenusDownload aria-hidden="true" />}
+            aria-label={`${receive.action} ${display.label}`}
+            onClick={() => setReceiving(true)}
+          >
+            {receive.action}
           </Button>
-        ) : undefined
+        </>
       }
     >
       <WalletTransactions account={identity.signer} network={network} display={display} />
+      {receiving ? (
+        <Modal
+          title={`${receive.action} ${display.label}`}
+          description={receive.description[network]}
+          onClose={() => setReceiving(false)}
+        >
+          <p className={styles.receiveAddress}>
+            <span>{identity.signer}</span>
+            <CopyAddress address={identity.signer} />
+          </p>
+        </Modal>
+      ) : null}
     </WalletBalance>
   );
 }

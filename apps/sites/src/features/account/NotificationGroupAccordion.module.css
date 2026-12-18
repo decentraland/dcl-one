@@ -1,23 +1,20 @@
-/* A notification category, as decentraland.org's notification accordion: a translucent black panel
- * with a soft white glow on hover, the category icon and name, and the types once opened. The design
- * system has no accordion yet. The source's header hover (white at 4%) has no token; the 10% hover
- * token stands in for it. */
+/* A notification category (Figma Account Settings > Notifications): a plain row with the category
+ * icon and name that takes an outline and a dark fill on hover, and the types once opened. */
 .root {
   overflow: hidden;
   box-sizing: border-box;
   width: 100%;
+  border: 1px solid transparent;
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-20);
-  transition: box-shadow 0.2s ease;
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease;
 }
 
 @media (hover: hover) {
   .root:hover {
-    box-shadow: 0 2px 12px 12px var(--dcl-transparencies-white-20);
-  }
-
-  .header:hover {
-    background: var(--dcl-bg-hover);
+    border-color: var(--dcl-transparencies-white-10);
+    background: var(--dcl-transparencies-black-40);
   }
 }
 
@@ -26,21 +23,19 @@
 }
 
 .header {
-  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
+  composes: text626f64792f736d2d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--dcl-space-8);
   box-sizing: border-box;
   width: 100%;
-  padding: var(--dcl-space-16);
+  padding: var(--dcl-space-16) var(--dcl-space-12);
   border: 0;
   background: transparent;
   color: var(--dcl-text-primary);
-  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background 0.2s ease;
 }
 
 .header:focus-visible {
@@ -51,14 +46,13 @@
 .label {
   display: flex;
   align-items: center;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-8);
   min-width: 0;
 }
 
 .icon,
 .chevron {
   flex-shrink: 0;
-  color: var(--dcl-text-secondary);
 }
 
 .chevron {
@@ -70,7 +64,7 @@
 }
 
 .content {
-  padding: 0 var(--dcl-space-16) var(--dcl-space-8);
+  padding: 0 var(--dcl-space-12) var(--dcl-space-8);
 }
 
 .types {
@@ -87,7 +81,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .root,
-  .header,
   .chevron {
     transition: none;
   }

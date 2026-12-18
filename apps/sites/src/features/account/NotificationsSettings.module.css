@@ -1,18 +1,19 @@
-/* The notifications section, as decentraland.org's notifications page: one translucent black panel
- * holding the email card and the notification categories, in two columns from 1024px that each grow
- * on their own when a category opens. */
+/* The notifications section (Figma Account Settings > Notifications): the outlined email card, then
+ * the notification categories, in two columns from 1024px that each grow on their own when a
+ * category opens. */
 .root {
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-24);
   box-sizing: border-box;
   width: 100%;
-  padding: var(--dcl-space-16);
-  border-radius: var(--dcl-radius-lg);
-  background: var(--dcl-transparencies-black-20);
 }
 
-.cardDescription,
+.cardDescription {
+  composes: text626f64792f6d64 from '@dcl/one-ui/text-styles.module.css';
+  margin: 0;
+}
+
 .hint {
   composes: text626f64792f736d from '@dcl/one-ui/text-styles.module.css';
   margin: 0;
@@ -22,12 +23,12 @@
 .card {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-16);
   box-sizing: border-box;
   width: 100%;
-  padding: var(--dcl-space-24);
-  border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-black-20);
+  padding: var(--dcl-space-16);
+  border: 1px solid var(--dcl-transparencies-white-10);
+  border-radius: var(--dcl-radius-lg);
 }
 
 .cardHeader {
@@ -38,13 +39,12 @@
 }
 
 .cardTitle {
-  composes: text626f64792f6c67 from '@dcl/one-ui/text-styles.module.css';
+  composes: text626f64792f736d2d7374726f6e67 from '@dcl/one-ui/text-styles.module.css';
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--dcl-space-8);
   margin: 0;
-  font-weight: 600;
 }
 
 .badgeConfirmed,
@@ -65,8 +65,18 @@
   color: var(--dcl-feedback-warning);
 }
 
+/* The address field with Save beside it, the two starting on one line. */
 .emailForm {
-  margin-top: var(--dcl-space-8);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--dcl-space-12);
+}
+
+.emailField {
+  flex: 1;
+  min-width: 0;
+  max-width: 220px;
 }
 
 .error {
@@ -85,14 +95,14 @@
 .columns {
   display: flex;
   flex-direction: column;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-8);
 }
 
 .column {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: var(--dcl-space-12);
+  gap: var(--dcl-space-8);
   min-width: 0;
 }
 
@@ -117,12 +127,13 @@
 }
 
 @media (min-width: 1024px) {
-  .root {
+  .card {
     padding: var(--dcl-space-24);
   }
 
   .columns {
     flex-direction: row;
     align-items: flex-start;
+    gap: var(--dcl-space-32);
   }
 }

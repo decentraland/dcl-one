@@ -145,11 +145,37 @@ describe("WalletsSettings", () => {
     await within(card("Polygon MANA")).findByText("1");
 
     expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
+      "Receive Ethereum MANA",
       "Transactions, Ethereum MANA",
+      "Receive Polygon MANA",
       "Transactions, Polygon MANA",
     ]);
     expect(screen.queryAllByRole("link")).toEqual([]);
     expect(api.ownWalletOf).not.toHaveBeenCalled();
+  });
+
+  describe("when the member asks to receive a network's MANA", () => {
+    const nativeShowModal = HTMLDialogElement.prototype.showModal;
+
+    beforeEach(async () => {
+      // jsdom has no modal dialogs: opening only toggles `open`, so the dialog's role shows.
+      HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+        this.open = true;
+      };
+      balances({});
+      show();
+      await userEvent.click(screen.getByRole("button", { name: "Receive Polygon MANA" }));
+    });
+    afterEach(() => {
+      HTMLDialogElement.prototype.showModal = nativeShowModal;
+    });
+
+    it("should show the account's address and name the network to send on", () => {
+      const dialog = screen.getByRole("dialog", { name: "Receive Polygon MANA" });
+      expect(within(dialog).getByText(identity.signer)).toBeTruthy();
+      expect(within(dialog).getByText("Send only MANA on the Polygon network to this address.")).toBeTruthy();
+      expect(within(dialog).getByRole("button", { name: "Copy address" })).toBeTruthy();
+    });
   });
 
   it("reads no history until the member opens a network's transactions", async () => {
@@ -187,9 +213,7 @@ describe("WalletsSettings", () => {
     expect(rows[0]!.textContent).toContain("Sent");
     expect(rows[0]!.textContent).toContain("2.5 MANA");
     expect(within(rows[0]!).getByText("Confirmed")).toBeTruthy();
-    expect(within(rows[0]!).getByRole("link", { name: `To ${OTHER}` }).getAttribute("href")).toBe(
-      `https://etherscan.io/address/${OTHER}`,
-    );
+    expect(rows[0]!.textContent).toContain(`To ${OTHER}`);
     expect(within(rows[0]!).getByRole("link", { name: transfer(1).hash }).getAttribute("href")).toBe(
       `https://etherscan.io/tx/${transfer(1).hash}`,
     );
@@ -197,8 +221,8 @@ describe("WalletsSettings", () => {
     expect(rows[1]!.textContent).toContain("Received");
     expect(rows[1]!.textContent).toContain("< 0.01 MANA");
     expect(within(rows[1]!).getByText("Confirmed")).toBeTruthy();
-    expect(within(rows[1]!).getByRole("link", { name: `From ${OTHER}` })).toBeTruthy();
-    expect(within(card("Ethereum MANA")).getByText("Latest transactions")).toBeTruthy();
+    expect(rows[1]!.textContent).toContain(`From ${OTHER}`);
+    expect(within(rows[0]!).getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
@@ -352,8 +376,8 @@ describe("WalletsSettings", () => {
       await user.click(await screen.findByRole("button", { name: "Buy Polygon MANA" }));
       expect((await screen.findByRole("dialog", { name: "Buy MANA" })).getAttribute("data-network")).toBe("polygon");
       const ethereum = screen.getByRole("button", { name: "Buy Ethereum MANA" });
-      expect(ethereum.textContent).toBe("Buy Ethereum MANA");
-      expect(ethereum.getAttribute("aria-label")).toBeNull();
+      // The visible word opens the accessible name, so what a voice-control user reads still calls the button.
+      expect(ethereum.textContent).toBe("Buy");
     });
 
     it("should close the dialog on View balance, leaving the wallets on screen", async () => {

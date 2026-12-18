@@ -20638,19 +20638,19 @@
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.module.css",
-      "sha256": "1394f7008d9a68c1dab0cb275b902e46175bba0965d1b5e3f2b2f5cdbc41ac19"
+      "sha256": "21d96ef86a2e7e6d445f54b4e16ae5baba6db83c3f621173ecc652c4631dd574"
     },
     {
       "path": "library/ui/apps/sites/account/WalletTransactions.tsx",
-      "sha256": "f845edab0b109e6c8f4aec30ef51d7442e6353a6edfc321b834d5924f137a356"
+      "sha256": "4356594e7c9e57dc2605ee40ddcccbd339a689ce7729083c284741d7fb24cee0"
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.module.css",
-      "sha256": "80e8f97e16bdd0b2d6fc0ab7cf00627290d8be7f32d1a5770ace1f364942b051"
+      "sha256": "adef830c5fb9cb2cf395f9877c94880e92ebdee5578ed606f4ba7814e00431f2"
     },
     {
       "path": "library/ui/apps/sites/account/WalletsPanel.tsx",
-      "sha256": "ab62e696f773198a18c66457e37d65196ead4d135529e875e37f92aa0b718f4d"
+      "sha256": "ebd3cd1609fe22a7b5ba898c65c5256ac081cf261ff12af665acaa53da76068c"
     },
     {
       "path": "library/ui/apps/sites/assets/avatar_face.webp",

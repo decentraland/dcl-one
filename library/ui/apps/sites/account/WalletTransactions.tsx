@@ -2,7 +2,7 @@ import { useId } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { ManaAmount } from '../../../components/ManaAmount/ManaAmount'
 import { Skeleton } from '../../../components/Skeleton/Skeleton'
-import { GeneralDownArrow, GeneralDownload, GeneralUpload } from '../../../foundations/icons'
+import { GeneralDownload, GeneralRightArrow, GeneralUpload } from '../../../foundations/icons'
 import { linkHref, secureRel } from '../../../link.helpers'
 import type { WalletNetworkDisplay } from './WalletsPanel'
 import styles from './WalletTransactions.module.css'
@@ -13,8 +13,6 @@ export type WalletTransferRow = {
   href: string | null
   direction: 'sent' | 'received'
   counterparty: string
-  counterpartyLabel: string
-  counterpartyHref: string | null
   amount: string
   at: number
 }
@@ -42,35 +40,15 @@ function TransferRow({
   const sent = transfer.direction === 'sent'
   const Direction = sent ? GeneralUpload : GeneralDownload
   const href = linkHref(transfer.href)
-  const counterpartyHref = linkHref(transfer.counterpartyHref)
-  const counterpartyPrefix = sent ? 'To' : 'From'
-  const externalRel = secureRel('_blank', undefined)
+  const counterparty = `${sent ? 'To' : 'From'} ${transfer.counterparty}`
 
   return (
     <li className={styles.row}>
-      <div className={styles.kind}>
-        <span className={styles.directionIcon}>
-          <Direction size={16} aria-hidden="true" />
-        </span>
-        <div className={styles.party}>
-          {sent ? 'Sent' : 'Received'}
-          {counterpartyHref ? (
-            <a
-              className={styles.partyAddress}
-              href={counterpartyHref}
-              target="_blank"
-              rel={externalRel}
-              aria-label={`${counterpartyPrefix} ${transfer.counterparty}`}
-            >
-              {counterpartyPrefix} {transfer.counterpartyLabel}
-            </a>
-          ) : (
-            <span className={styles.partyAddress}>
-              {counterpartyPrefix} {transfer.counterpartyLabel}
-            </span>
-          )}
-        </div>
-      </div>
+      <span className={styles.kind} title={counterparty}>
+        <Direction size={20} aria-hidden="true" />
+        {sent ? 'Sent' : 'Received'}
+        <span className={styles.srOnly}>, {counterparty}</span>
+      </span>
       <time className={styles.time} dateTime={new Date(transfer.at).toISOString()}>
         {WHEN.format(transfer.at)}
       </time>
@@ -79,7 +57,7 @@ function TransferRow({
           className={styles.hash}
           href={href}
           target="_blank"
-          rel={externalRel}
+          rel={secureRel('_blank', undefined)}
           title={transfer.hash}
         >
           {transfer.hash}
@@ -89,7 +67,7 @@ function TransferRow({
           {transfer.hash}
         </span>
       )}
-      <span className={styles.confirmed}>Confirmed</span>
+      <span className={styles.status}>Confirmed</span>
       <ManaAmount
         className={styles.amount}
         amount={transfer.amount}
@@ -124,8 +102,8 @@ export function WalletTransactions({
         aria-controls={panelId}
         onClick={onToggle}
       >
+        <GeneralRightArrow className={styles.chevron} size={20} aria-hidden="true" />
         Transactions
-        <GeneralDownArrow className={styles.chevron} size={16} aria-hidden="true" />
       </button>
       <div id={panelId} className={styles.panel} hidden={!open}>
         <div className={error ? styles.unavailable : styles.srOnly}>
@@ -149,7 +127,13 @@ export function WalletTransactions({
             <p className={styles.note}>No transactions yet.</p>
           ) : (
             <>
-              <p className={styles.listTitle}>Latest transactions</p>
+              <div className={styles.header} aria-hidden="true">
+                <span>Type</span>
+                <span>Date</span>
+                <span>Transaction</span>
+                <span>Status</span>
+                <span className={styles.headerEnd}>Amount</span>
+              </div>
               <ul className={styles.list} aria-label={name}>
                 {rows.map((transfer) => (
                   <TransferRow key={transfer.id} transfer={transfer} display={display} />
