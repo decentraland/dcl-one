@@ -208,9 +208,8 @@ export const GeneralPrivateAllowedUnlocked = ({ size, ...props }: IconProps) => 
   </svg>
 )
 
-// The general/stream glyph: two arcs of a signal over a dot, a live voice stream. The generator skips it because two
-// masters share the name (iconMeta.ts, skippedIcons), so there is no generated icon of this name: index.ts exports
-// this one, the 24px master's paths, in currentColor like the other monochrome icons.
+// general/stream, the 24px master: the generator skips the name because two masters share it
+// (iconMeta.ts, skippedIcons).
 export const GeneralStream = ({ size, ...props }: IconProps) => (
   <svg
     width={size ?? 24}

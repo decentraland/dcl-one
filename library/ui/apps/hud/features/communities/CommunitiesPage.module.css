@@ -10,7 +10,6 @@
   font-family: var(--font-family);
   pointer-events: auto;
 }
-/* The shared title bar, on the menu's header band. */
 .head {
   position: relative;
   flex: none;
@@ -25,8 +24,7 @@
   grid-template-columns: 400px 1fr;
 }
 
-/* Left column, under a hairline: Create in a 73px band and Invites & Requests in a 49px one, each over
-   a hairline, then My Communities, whose rows alone scroll. Plates are 12px-round. */
+/* Left column: Create, Invites & Requests, then My Communities, whose rows alone scroll. */
 .side {
   display: flex;
   flex-direction: column;
@@ -51,7 +49,6 @@
   padding: 4px 16px;
   border-bottom: 1px solid var(--wash-3);
 }
-/* The title's 60px row, 20px in from the column's edges. */
 .myHead {
   flex: none;
   display: flex;
@@ -79,8 +76,7 @@
 button.sideHead {
   cursor: pointer;
 }
-/* My Communities' rows, 360px wide and 10px apart, which scroll beside a 12px handle 6px from the
-   column's edge. The 4px over the first row keeps its focus ring inside the scroller. */
+/* The 4px over the first row keeps its focus ring inside the scroller. */
 .sideScroll {
   position: relative;
   flex: 1;
@@ -109,7 +105,6 @@ button.sideHead {
   right: 6px;
   bottom: 6px;
 }
-/* One of My Communities: a 100px row, clear until hovered or pressed. */
 .sideRow {
   flex: none;
   display: flex;
@@ -126,7 +121,6 @@ button.sideHead {
 .sideRow:active {
   background: var(--wash-3);
 }
-/* The name over the role tag and the requests line, 8px apart. */
 .sideTexts {
   display: flex;
   flex-direction: column;
@@ -142,7 +136,6 @@ button.sideHead {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* An owner's or moderator's lines: the role tag, then the requests received. */
 .sideMeta {
   display: flex;
   flex-direction: column;
@@ -169,7 +162,6 @@ button.sideHead {
   border-radius: var(--r-pill);
   background: var(--brand);
 }
-/* The picture, with the stream's tag 4px in from its top left corner. */
 .sideThumbBox {
   position: relative;
   flex: none;
@@ -188,7 +180,6 @@ button.sideHead {
   top: 4px;
   left: 4px;
 }
-/* While My Communities load: rows of a 100px block beside two lines. */
 .sideLoading {
   flex: 1;
   min-height: 0;
@@ -226,8 +217,7 @@ button.sideHead {
   height: 12px;
   border-radius: var(--r-pill);
 }
-/* No communities: the "Discover Communities" panel in place of the section, its title 96px under
-   the Invites & Requests band, then the artwork over a violet glow and three tips, 48px apart. */
+/* No communities: the "Discover Communities" panel in place of the section. */
 .discover {
   position: relative;
   isolation: isolate;
@@ -241,7 +231,6 @@ button.sideHead {
   font-weight: var(--fw-semibold);
   text-align: center;
 }
-/* The glow: a 267 x 281 ellipse of 80% violet, blurred, from 125px under the panel's top. */
 .discover::before {
   content: '';
   position: absolute;
@@ -280,7 +269,6 @@ button.sideHead {
   padding: 0;
   list-style: none;
 }
-/* A 333 x 40 plate, square on the left under a 4px cerise bar, 6px-round on the right. */
 .discoverTip {
   display: flex;
   align-items: center;
@@ -419,8 +407,7 @@ button.sideHead:focus-visible,
   padding: 0 0 24px;
 }
 
-/* The sidebar's Invites & Requests: opens the section, with the count of what waits on the user.
-   A clear 40px plate: the label, then the count and the ruby arrow at its end. */
+/* The sidebar's Invites & Requests: opens the section, with the count of what waits on the user. */
 .invitesBtn {
   display: flex;
   align-items: center;

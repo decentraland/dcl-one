@@ -91,7 +91,6 @@ const RAIL_CHAT: Selector = { name: 'Chat', role: 'button' }
 const CLOSE_CHAT: Selector = { name: 'Close chat', role: 'button' }
 
 const VIEW_ALL: Selector = { name: 'VIEW ALL ›', role: 'button' }
-/** The main area's Back, which My Communities shows too (VIEW ALL stays VIEW ALL). */
 const BACK_TO_BROWSE: Selector = { name: 'Back to Browse Communities', role: 'button' }
 
 async function buttons(explorer: Explorer): Promise<string[]> {

@@ -109,7 +109,6 @@ function MyCommunityRow({
   )
 }
 
-/** My Communities while they load: placeholder rows, a picture beside two lines. */
 const LOADING_ROWS = 9
 function MyCommunitiesLoading(): React.JSX.Element {
   return (
@@ -430,7 +429,6 @@ export function CommunitiesPage({
   const [tab, setTab] = useState<'browse' | 'mine' | 'invites'>('browse')
   // The Voice Streaming switch: only the communities with a live voice stream.
   const [streaming, setStreaming] = useState(false)
-  // My Communities' rows scroll under their own handle, their top fading once they have moved.
   const sideList = useRef<HTMLDivElement>(null)
   const [sideScrolled, setSideScrolled] = useState(false)
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -549,7 +547,6 @@ export function CommunitiesPage({
               Create a community
             </Button>
           </div>
-          {/* not while My Communities loads */}
           {communities.loaded && (
             <div className={styles.invitesSlot}>
               <button
@@ -571,7 +568,6 @@ export function CommunitiesPage({
           ) : (
             <>
               <div className={styles.myHead}>
-                {/* the title opens them all, as VIEW ALL does; while they load it is plain text, with no VIEW ALL */}
                 {mine.length > 0 ? (
                   <>
                     <button type="button" className={styles.sideHead} aria-pressed={showingMine} onClick={() => setTab('mine')}>My Communities</button>
@@ -629,7 +625,6 @@ export function CommunitiesPage({
           ) : (
           <>
           <div className={styles.browseHead}>
-            {/* My Communities has its way back here, since VIEW ALL no longer turns into BACK */}
             {(searching || showingMine) && (
               <button type="button" className={styles.back} aria-label="Back to Browse Communities" onClick={showingMine ? () => setTab('browse') : clearSearch}><MaskIcon src={arrowLeftIcon} size={18} /></button>
             )}

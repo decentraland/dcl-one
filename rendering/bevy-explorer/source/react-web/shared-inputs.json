@@ -17583,11 +17583,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunitiesPage.module.css",
-      "sha256": "361afaeda666df5a2d142e1e8162f5fd091c7ce04948a87053fc2bc666ab99fa"
+      "sha256": "02ce14c26466d741d9e30156acbcbce3d44e060170e3f59f32d57634aa0f065e"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunitiesPage.tsx",
-      "sha256": "9727dbe293ad95cf2aa33cf4f53ce4f7dc3109d5df1cd1e4ef5c80da6c71afcd"
+      "sha256": "96d4d317332cc444788e72c18398bae2e7c3dffd151164183ea056e90c3c4fb7"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
@@ -23219,7 +23219,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "5bf537557f2d172765579e85cc3474bfb204b928b0c2897c753e3513f1cd55e1"
+      "sha256": "989038834fc93b2d663bf78420722500a02d94a141622d4541bfbde4d91b52d4"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
