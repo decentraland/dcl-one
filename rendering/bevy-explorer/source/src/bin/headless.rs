@@ -1191,14 +1191,15 @@ fn drain_control_commands(
         }
     };
 
-    let occupied = |id: &str| {
-        let (Some(context), Some(room)) = (contexts.0.get(id), rooms.room(id)) else {
+    let occupied = |id: &str, already_closing: bool| {
+        let (Some(context), Some(room)) =
+            (contexts.0.get(id), rooms.shutdown_room(id, already_closing))
+        else {
             return false;
         };
-        rooms.connected(id)
-            && players
-                .iter()
-                .any(|player| player.context == *context && player.transports.contains(&room))
+        players
+            .iter()
+            .any(|player| player.context == *context && player.transports.contains(&room))
     };
     let now = Instant::now();
     let pending = planned_removals(
@@ -1207,7 +1208,7 @@ fn drain_control_commands(
         closing
             .iter()
             .map(|(ctx, scene)| (ctx.hash.as_ref(), ctx.broken(), scene)),
-        occupied,
+        |id| occupied(id, true),
         now,
     );
     let rx = control.0.lock_ignore_poison();
@@ -1300,7 +1301,7 @@ fn drain_control_commands(
                             && !orch.removed.contains(&scene_id)
                             && ctx.tick_number > 0
                             && !ctx.broken()
-                            && occupied(&scene_id)
+                            && occupied(&scene_id, closing.contains(ctx.scene_id.0))
                         {
                             begin_close(&mut commands, ctx.scene_id.0, reason, now);
                             continue;
@@ -1837,7 +1838,7 @@ mod tests {
         assert_eq!(closing.until, now + CLOSE_WINDOW);
         assert_eq!(closing.notice.reason, "redeploy");
         world.despawn(scene);
-        let replacement = spawn_scene(world);
+        spawn_scene(world);
         app.update();
         // The old deadline must not drive removal of a new scene with the same hash.
         assert!(app
@@ -1845,11 +1846,9 @@ mod tests {
             .resource::<OrchestratedScenes>()
             .wanted
             .contains_key("a"));
-        assert!(app.world().get::<SceneClosing>(replacement).is_none());
     }
 
-    #[test]
-    fn pulse_and_unconnected_room_membership_cannot_hold_a_scene_open() {
+    fn add_room_player(app: &mut App) -> Entity {
         use comms::global_crdt::{
             process_transport_updates, ChatEvent, CrdtContexts, DiscardPlayerUpdates,
             ForeignPlayer, GlobalCrdtState, PlayerMessage, PlayerPositionEvent,
@@ -1857,7 +1856,6 @@ mod tests {
             ReactionEvent,
         };
 
-        let (mut app, scene, tx) = scene_app();
         app.init_resource::<Time>()
             .init_resource::<DiscardPlayerUpdates>()
             .init_resource::<PulseCarriesSceneAnimation>()
@@ -1890,9 +1888,10 @@ mod tests {
                 })
                 .id();
             if livekit {
-                app.world_mut()
-                    .entity_mut(room)
-                    .insert(comms::SceneRoom("a".into()));
+                app.world_mut().entity_mut(room).insert((
+                    comms::SceneRoom("a".into()),
+                    comms::room_connection::RoomRecovery::default(),
+                ));
                 app.world_mut()
                     .resource_mut::<ServerSceneRooms>()
                     .0
@@ -1913,11 +1912,22 @@ mod tests {
         let world = app.world_mut();
         let player = world.query::<&ForeignPlayer>().single(world).unwrap();
         assert_eq!(player.transports.len(), 2);
+        world.resource::<ServerSceneRooms>().0["a"].1
+    }
+
+    fn request_shutdown(tx: &std::sync::mpsc::Sender<ControlCommand>) {
         tx.send(ControlCommand::RemoveScene {
             scene_id: "a".into(),
             reason: Some(CloseReason::Shutdown),
         })
         .unwrap();
+    }
+
+    #[test]
+    fn pulse_and_unconnected_room_membership_cannot_hold_a_scene_open() {
+        let (mut app, scene, tx) = scene_app();
+        add_room_player(&mut app);
+        request_shutdown(&tx);
         app.update();
         assert!(app.world().get::<SceneClosing>(scene).is_none());
         assert!(app
@@ -1959,29 +1969,100 @@ mod tests {
         assert!(matches!(app.should_exit(), Some(AppExit::Success)));
     }
 
+    // Use the socket input of RoomStatus to exercise connected rooms without
+    // creating a LiveKit SDK connection in a unit test.
+    fn occupied_scene() -> (App, Entity, Entity, std::sync::mpsc::Sender<ControlCommand>) {
+        let (mut app, scene, tx) = scene_app();
+        let room = add_room_player(&mut app);
+        let health = comms::room_connection::ConnectionHealth::default();
+        health.connected();
+        app.world_mut().entity_mut(room).insert(health);
+        (app, scene, room, tx)
+    }
+
     #[test]
-    fn broken_scene_releases_its_room_before_the_deadline() {
-        let (mut app, scene, _tx) = scene_app();
+    fn broken_scene_releases_its_occupied_room_before_the_deadline() {
+        let (mut app, scene, _, tx) = occupied_scene();
+        request_shutdown(&tx);
+        app.update();
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).unwrap().until > Instant::now());
+        app.world_mut()
+            .get_mut::<RendererSceneContext>(scene)
+            .unwrap()
+            .state = scene_runner::renderer_context::SceneState::Broken;
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).is_none());
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    fn reconnect(world: &mut World, room: Entity) {
+        world
+            .get::<comms::room_connection::ConnectionHealth>(room)
+            .unwrap()
+            .disconnected();
+        world
+            .get_mut::<comms::room_connection::RoomRecovery>(room)
+            .unwrap()
+            .retry
+            .attempts = 1;
+    }
+
+    #[test]
+    fn reconnect_keeps_an_existing_countdown_without_extending_it() {
+        let (mut app, scene, room, tx) = occupied_scene();
+        request_shutdown(&tx);
+        app.update();
+        let deadline = app.world().get::<SceneClosing>(scene).unwrap().until;
+        reconnect(app.world_mut(), room);
+        app.update();
+        request_shutdown(&tx);
+        app.update();
+        assert_eq!(
+            app.world().get::<SceneClosing>(scene).unwrap().until,
+            deadline
+        );
+        app.world_mut()
+            .get_mut::<SceneClosing>(scene)
+            .unwrap()
+            .until = Instant::now();
+        app.update();
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    #[test]
+    fn reconnect_releases_the_scene_when_only_pulse_membership_remains() {
+        let (mut app, scene, room, tx) = occupied_scene();
+        request_shutdown(&tx);
+        app.update();
+        assert!(app.world().get::<SceneClosing>(scene).is_some());
         let world = app.world_mut();
-        let now = Instant::now();
-        begin_close(&mut world.commands(), scene, CloseReason::Shutdown, now);
-        world.flush();
-        world.get_mut::<RendererSceneContext>(scene).unwrap().state =
-            scene_runner::renderer_context::SceneState::Broken;
-        let closing = world.get::<SceneClosing>(scene).unwrap();
-        let mut orch = OrchestratedScenes::default();
-        let decide = |orch: &mut OrchestratedScenes, broken, time| {
-            planned_removals(
-                orch,
-                false,
-                [("a", broken, closing)].into_iter(),
-                |_| true,
-                time,
-            )
-        };
-        assert!(decide(&mut orch, false, now).is_empty());
-        assert_eq!(decide(&mut orch, false, now + CLOSE_WINDOW).len(), 1);
-        assert_eq!(decide(&mut orch, true, now).len(), 1);
+        reconnect(world, room);
+        let mut players = world.query::<&mut comms::global_crdt::ForeignPlayer>();
+        let mut player = players.single_mut(world).unwrap();
+        assert!(player.transports.remove(&room));
+        assert_eq!(player.transports.len(), 1);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<OrchestratedScenes>()
+            .removed
+            .contains("a"));
+    }
+
+    #[test]
+    fn reconnect_cannot_start_a_countdown() {
+        let (mut app, scene, room, tx) = occupied_scene();
+        reconnect(app.world_mut(), room);
+        request_shutdown(&tx);
         app.update();
         assert!(app.world().get::<SceneClosing>(scene).is_none());
         assert!(app

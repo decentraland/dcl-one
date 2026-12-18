@@ -5,7 +5,10 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use common::structs::{server_mode, CurrentRealm};
 
-use crate::{SceneRoomConnection, ServerSceneRooms, Transport};
+use crate::{
+    room_connection::{RoomState, RoomStatus},
+    SceneRoomConnection, ServerSceneRooms, Transport,
+};
 
 #[cfg(feature = "livekit")]
 use crate::livekit::room::Connected;
@@ -51,6 +54,7 @@ pub struct SceneRooms<'w, 's> {
     connection: Res<'w, SceneRoomConnection>,
     server_rooms: Res<'w, ServerSceneRooms>,
     realm: Res<'w, CurrentRealm>,
+    status: Query<'w, 's, RoomStatus, With<Transport>>,
     rooms: Query<
         'w,
         's,
@@ -88,6 +92,17 @@ impl SceneRooms<'_, '_> {
         self.room(scene_hash)
             .and_then(|room| self.rooms.get(room).ok())
             .is_some_and(|(_, connected, _)| connected)
+    }
+
+    /// Starting a countdown requires a connected room. During a reconnect,
+    /// membership survives and the server still owes players the original window.
+    pub fn shutdown_room(&self, scene_hash: &str, already_closing: bool) -> Option<Entity> {
+        let room = self.room(scene_hash)?;
+        match self.status.get(room).ok()?.state() {
+            RoomState::Connected => Some(room),
+            RoomState::Reconnecting if already_closing => Some(room),
+            _ => None,
+        }
     }
 
     pub(crate) fn carries(&self, transport: Entity, scene_hash: &str) -> bool {
