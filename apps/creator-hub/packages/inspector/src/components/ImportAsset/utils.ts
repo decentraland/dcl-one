@@ -1,4 +1,5 @@
 import { validateBytes } from '@dcl/gltf-validator-ts';
+import { withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import type { Gltf, BaseAsset, ModelAsset, ValidationError, Asset, AssetType } from './types';
 import { isModelAsset } from './types';
 import { findTextureIssues } from './textures';
@@ -384,6 +385,14 @@ export function buildAssetPath(asset: Asset): string {
   const classification = determineAssetType(asset.extension);
   const assetPath = isModelAsset(asset) ? `${classification}/${asset.name}` : classification;
   return assetPath;
+}
+
+/**
+ * The scene path an import writes `asset` to, for comparing: two assets, or an asset and a file of
+ * the scene, with equal keys are one file. Lower-cased, since macOS and Windows ignore case.
+ */
+export function importPathKey(asset: Asset, fileName = formatFileName(asset)): string {
+  return withAssetDir(`${buildAssetPath(asset)}/${fileName}`).toLowerCase();
 }
 
 const PATH_SEPARATOR = '/';

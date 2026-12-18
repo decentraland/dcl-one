@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
 
-import { removeBasePath } from '../lib/logic/remove-base-path';
 import { transformBase64ResourceToBinary, withAssetDir } from '../lib/data-layer/host/fs-utils';
 import { importAsset, saveThumbnail } from '../redux/data-layer';
 import { useAppDispatch, useAppSelector } from '../redux/hooks';
@@ -13,6 +12,7 @@ import {
   formatFileName,
   convertAssetToBinary,
   buildAssetPath,
+  importPathKey,
 } from '../components/ImportAsset/utils';
 import { isModelAsset } from '../components/ImportAsset/types';
 import type { Asset, ValidationError } from '../components/ImportAsset/types';
@@ -112,7 +112,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
   const dispatch = useAppDispatch();
   const { pushNotification } = useSnackbar();
   const catalog = useAppSelector(selectAssetCatalog) ?? { basePath: '', assets: [] };
-  const { basePath, assets } = catalog;
+  const { assets } = catalog;
 
   const [pendingAssets, setPendingAssets] = useState<Asset[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -124,16 +124,10 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
 
   const isNameAvailable = useCallback(
     (asset: Asset, fileName: string) => {
-      return !assets.find(existingAsset => {
-        const [packageName, ...otherAssetName] = removeBasePath(basePath, existingAsset.path).split(
-          '/',
-        );
-        if (packageName === 'builder') return false;
-        const assetPath = buildAssetPath(asset);
-        return otherAssetName.join('/') === `${assetPath}/${fileName}`;
-      });
+      const key = importPathKey(asset, fileName);
+      return !assets.some(existingAsset => existingAsset.path.toLowerCase() === key);
     },
-    [assets, basePath],
+    [assets],
   );
 
   const startImport = useCallback(
