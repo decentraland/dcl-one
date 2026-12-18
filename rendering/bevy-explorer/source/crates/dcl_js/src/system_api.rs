@@ -20,9 +20,9 @@ use system_bridge::{
     DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
     FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
-    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
-    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
+    MapPinInfo, OutfitsData, PerformanceIssue, PermanentPermissionItem, PermissionRequestEvent,
+    PhotoModeState, PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent,
+    ReactionData, SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
     SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
     ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
     VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
@@ -1523,6 +1523,26 @@ pub async fn op_read_texture_optimization_stream(
     state: Rc<RefCell<impl State>>,
     rid: u32,
 ) -> Result<Option<TextureOptimizationStatus>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_get_performance_issue_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetPerformanceIssueStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_performance_issue_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<PerformanceIssue>, anyhow::Error> {
     Ok(read_stream(state, rid).await)
 }
 

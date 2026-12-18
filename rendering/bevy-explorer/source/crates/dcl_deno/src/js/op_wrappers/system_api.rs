@@ -16,11 +16,11 @@ use system_bridge::{
     DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
     FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
     ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
-    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
-    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
-    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal,
-    ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
-    WelcomeState, WorldAccessEvent, WorldAccessVerdict,
+    MapPinInfo, OutfitsData, PerformanceIssue, PermanentPermissionItem, PermissionRequestEvent,
+    PhotoModeState, PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent,
+    ReactionData, SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
+    ShopRefusal, ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState,
+    VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -135,6 +135,8 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_read_analytics_event_stream(),
             op_get_texture_optimization_stream(),
             op_read_texture_optimization_stream(),
+            op_get_performance_issue_stream(),
+            op_read_performance_issue_stream(),
             op_get_avatar_modifiers(),
             // Social / Friends
             op_get_friendship_event_stream(),
@@ -965,6 +967,21 @@ pub async fn op_read_texture_optimization_stream(
 ) -> Result<JsPlain<Option<TextureOptimizationStatus>>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_read_texture_optimization_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_get_performance_issue_stream(state: Rc<RefCell<OpState>>) -> u32 {
+    dcl_js::system_api::op_get_performance_issue_stream(state).await
+}
+
+#[op2]
+pub async fn op_read_performance_issue_stream(
+    state: Rc<RefCell<OpState>>,
+    rid: u32,
+) -> Result<JsPlain<Option<PerformanceIssue>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_read_performance_issue_stream(state, rid).await?,
     ))
 }
 

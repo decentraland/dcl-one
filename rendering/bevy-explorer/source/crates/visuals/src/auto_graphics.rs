@@ -33,11 +33,16 @@
 //! present wait. Where the display's refresh is not known, a frame pinned at a common refresh
 //! period that a full descent did not shorten sets the effective target, which outlives a
 //! boundary: it is a property of the display.
+//!
+//! It publishes whether it is still working ([`AutoGraphicsWorking`]): a descent is under way, no
+//! reading has completed yet, or the last one kept a rung above the lowest. It is not while it is
+//! off or stopped, on its lowest rung, after a descent in which no rung helped, or when its last
+//! reading started no descent. The low frame rate report offer waits on it.
 
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use common::{
-    perf::{FrameTimeBreakdown, SamplingPause, SamplingPausedReason},
+    perf::{AutoGraphicsWorking, FrameTimeBreakdown, SamplingPause, SamplingPausedReason},
     structs::{
         AppConfig, BloomSetting, ConfigField, ConfigValue, GraphicsSettings, OverrideOwner,
         ShadowSetting, UNCAPPED_FPS,
@@ -146,6 +151,9 @@ struct Controller {
     warm_until: f64,
     /// What the reading this frame closed decided; `None` on a frame that closed none.
     outcome: Option<Outcome>,
+    /// What the last completed reading decided; `None` before the first, when it started or
+    /// continued a descent, and after a pause ended a descent.
+    last_outcome: Option<Outcome>,
     /// A descent in which no rung helped has ended: none is tried again by this controller.
     gave_up: bool,
     /// How far over the target the reading before the last was, as a share of the target; 0 when
@@ -178,6 +186,7 @@ impl Controller {
             settle_until: 0.0,
             warm_until: now + WARMUP_SECONDS,
             outcome: None,
+            last_outcome: None,
             gave_up: false,
             previous_excess: 0.0,
             display_ms,
@@ -197,6 +206,17 @@ impl Controller {
         self.phase
     }
 
+    /// It may still lower graphics: a descent is under way, or, on a rung above the lowest that
+    /// it has not given up on, no reading has completed yet or the last one kept a rung.
+    fn working(&self) -> bool {
+        match self.phase {
+            Phase::TryingLower { .. } => true,
+            Phase::Steady => {
+                !self.gave_up && self.steps > 0 && self.last_outcome != Some(Outcome::Stays)
+            }
+        }
+    }
+
     /// The frames of a pause (an inactive viewport, an unfocused window) are not a measurement:
     /// the reading in progress is dropped and the next one waits for the frames to settle. A
     /// descent in progress ends on the rung it started from: its readings would compare two
@@ -205,6 +225,7 @@ impl Controller {
         self.clear_window();
         if let Phase::TryingLower { from_steps, .. } = self.phase {
             self.steps = from_steps;
+            self.last_outcome = None;
         }
         self.phase = Phase::Steady;
         self.previous_excess = 0.0;
@@ -254,6 +275,7 @@ impl Controller {
         self.last_cpu_ms = cpu;
         self.last_gpu_ms = gpu;
         self.decide(now, frame, cpu, gpu, spread, limits);
+        self.last_outcome = self.outcome;
         self.steps
     }
 
@@ -378,6 +400,7 @@ impl Plugin for AutoGraphicsPlugin {
         // `SamplingPause` is written by the frame inputs; without them nothing pauses
         app.init_resource::<AutoGraphicsState>()
             .init_resource::<SamplingPause>()
+            .init_resource::<AutoGraphicsWorking>()
             .add_plugins(AutoGraphicsStreamPlugin)
             .add_systems(Update, auto_adjust_graphics)
             .add_console_command::<AutoGraphicsStateCommand, _>(auto_graphics_state)
@@ -389,6 +412,7 @@ impl Plugin for AutoGraphicsPlugin {
                     ("Enabled", "enabled"),
                     ("Stopped by", "stopped"),
                     ("Phase", "phase"),
+                    ("Working", "working"),
                     ("Rung", "rung"),
                     ("Rungs", "rungs"),
                     ("Shadows", "shadows"),
@@ -677,8 +701,11 @@ fn auto_adjust_graphics(
     sampling_pause: Res<SamplingPause>,
     mut state: ResMut<AutoGraphicsState>,
     mut notices: EventWriter<AutoGraphicsRaised>,
+    mut working: ResMut<AutoGraphicsWorking>,
 ) {
     let state = &mut *state;
+    // set again below while a controller runs
+    working.set_if_neq(AutoGraphicsWorking(false));
     if !config.graphics.auto_graphics {
         state.running = None;
         state.announced = None;
@@ -761,6 +788,7 @@ fn auto_adjust_graphics(
         // a trial the pause ended leaves its rung
         let rung = running.ladder[running.controller.steps() as usize];
         apply_rung(&mut config, &mut state.applied, rung);
+        working.set_if_neq(AutoGraphicsWorking(running.controller.working()));
         return;
     }
     let refresh_hz = scene_loop.and_then(|timing| timing.refresh_hz);
@@ -780,6 +808,7 @@ fn auto_adjust_graphics(
             .controller
             .frame(now, frame_ms, cpu_ms, breakdown.gpu_frame_time_ms, limits);
     state.display_ms = running.controller.display_ms;
+    working.set_if_neq(AutoGraphicsWorking(running.controller.working()));
     let rung = running.ladder[steps as usize];
     let (_, announced) = state.announced.as_mut().unwrap();
     let message = message_rule(
@@ -798,7 +827,8 @@ fn auto_adjust_graphics(
     apply_rung(&mut config, &mut state.applied, rung);
 }
 
-/// Read Auto Graphics: `enabled`, `phase` (`off`, `steady`, `trying lower`), `rung` and `rungs` (0
+/// Read Auto Graphics: `enabled`, `phase` (`off`, `steady`, `trying lower`), `working` (it may
+/// still lower graphics; `false` while off, stopped or finished), `rung` and `rungs` (0
 /// is the lowest graphics, the last the player's own), what the controller lowered (`shadows`,
 /// `renderScale`, `bloom`: `null` while the player's own setting is in effect), the last reading
 /// (`targetMs`, `frameMs`, `cpuMs` and `gpuMs`, the frame, CPU and GPU medians, the last `null` when
@@ -830,6 +860,7 @@ fn auto_graphics_state(
             "enabled": config.graphics.auto_graphics,
             "stopped": stopped_by(&config).filter(|_| config.graphics.auto_graphics),
             "phase": state.phase().map_or("off", |phase| phase.name()),
+            "working": controller.is_some_and(Controller::working),
             "rung": rung,
             "rungs": rungs,
             "shadows": state.applied.shadows.map(|s| format!("{s:?}")),
@@ -1088,6 +1119,94 @@ mod tests {
     }
 
     #[test]
+    fn works_through_the_warm_up_and_the_first_window() {
+        let mut controller = controller();
+        let mut now = 0.0;
+        while now < WARMUP_SECONDS + WINDOW_SECONDS - 1.0 {
+            now += 0.03;
+            controller.frame(now, 30.0, 10.0, None, LIMITS);
+            assert!(controller.working());
+        }
+    }
+
+    #[test]
+    fn works_while_a_descent_is_under_way() {
+        let mut controller = controller();
+        run(&mut controller, &mut 0.0, 65.0, |_| (30.0, 10.0));
+        assert!(matches!(controller.phase(), Phase::TryingLower { .. }));
+        assert!(controller.working());
+    }
+
+    #[test]
+    fn is_done_once_a_reading_starts_no_descent() {
+        let mut controller = controller();
+        let mut now = 0.0;
+        while controller.last_outcome.is_none() {
+            now += 0.03;
+            controller.frame(now, 30.0, 28.0, None, LIMITS);
+            assert!(now < 100.0, "no reading completed");
+        }
+        // CPU-bound: the reading starts no descent
+        assert_eq!(controller.last_outcome, Some(Outcome::Stays));
+        assert_eq!(controller.steps(), 10);
+        assert!(!controller.working());
+    }
+
+    #[test]
+    fn works_after_keeping_a_rung_above_the_lowest_until_the_next_reading() {
+        let mut controller = controller();
+        let mut now = 0.0;
+        while controller.last_outcome != Some(Outcome::Kept) {
+            let until = now + 0.01;
+            run(&mut controller, &mut now, until, ramp);
+            assert!(now < 200.0, "no rung kept");
+        }
+        assert!(controller.steps() > 0);
+        assert!(controller.working());
+    }
+
+    #[test]
+    fn is_done_on_the_lowest_rung_after_a_descent_in_which_nothing_helped() {
+        let mut controller = controller();
+        let mut now = 0.0;
+        while !controller.gave_up {
+            now += 0.03;
+            controller.frame(now, 30.0, 10.0, None, LIMITS);
+            assert!(now < 400.0, "the descent did not end");
+        }
+        assert_eq!(controller.steps(), 0);
+        assert!(!controller.working());
+    }
+
+    #[test]
+    fn is_done_after_learning_the_display_rate() {
+        let web = Limits {
+            target_ms: 1000.0 / 144.0,
+            refresh_known: false,
+        };
+        let mut controller = controller();
+        let mut now = 0.0;
+        while controller.display_ms == 0.0 {
+            now += f64::from(CAP_MS) / 1000.0;
+            controller.frame(now, CAP_MS, 8.0, None, web);
+            assert!(now < 400.0, "the display rate was not learned");
+        }
+        assert_eq!(controller.steps(), 10);
+        assert!(!controller.working());
+    }
+
+    #[test]
+    fn works_again_after_a_pause_ends_a_descent() {
+        let mut controller = controller();
+        let mut now = 0.0;
+        run(&mut controller, &mut now, 65.0, |_| (30.0, 10.0));
+        assert!(matches!(controller.phase(), Phase::TryingLower { .. }));
+        controller.pause(now);
+        assert_eq!(controller.phase(), Phase::Steady);
+        assert!(controller.working());
+    }
+
+    #[test]
     fn ignores_stalls() {
         let mut controller = controller();
         let lowest = run(&mut controller, &mut 0.0, 200.0, |_| (300.0, 10.0));
@@ -1313,6 +1432,7 @@ mod tests {
             .insert_resource(config)
             .init_resource::<SamplingPause>()
             .init_resource::<AutoGraphicsState>()
+            .init_resource::<AutoGraphicsWorking>()
             .init_resource::<Raised>()
             .insert_resource(FrameTimeBreakdown {
                 whole_frame_wall_ms: 0.0,
@@ -1338,7 +1458,12 @@ mod tests {
             }
         }
         assert!(adjusted(&app));
+        assert!(working(&app), "a descent under way is working");
         app
+    }
+
+    fn working(app: &App) -> bool {
+        app.world().resource::<AutoGraphicsWorking>().0
     }
 
     /// The controller has lowered something: a run override of shadows, render scale or bloom.
@@ -1415,6 +1540,7 @@ mod tests {
         let state = app.world().resource::<AutoGraphicsState>();
         assert!(state.running.is_none());
         assert!(state.announced.is_none());
+        assert!(!working(&app), "off");
     }
 
     #[test]
@@ -1436,6 +1562,7 @@ mod tests {
         let state = app.world().resource::<AutoGraphicsState>();
         assert!(state.running.is_none());
         assert_eq!(state.applied, AutoGraphics::default());
+        assert!(!working(&app), "stopped by the host");
         // it stays off while the host holds the render scale
         for _ in 0..100 {
             app.update();
@@ -1532,6 +1659,7 @@ mod tests {
         assert!(state.running.is_none());
         assert!(state.ended_outside.is_some());
         assert_eq!(state.applied, AutoGraphics::default());
+        assert!(!working(&app), "stopped until a boundary");
         // a loading screen is a boundary: a new controller starts
         app.world_mut().resource_mut::<SamplingPause>().0 =
             Some(SamplingPausedReason::LoadingScreen);
@@ -1541,6 +1669,7 @@ mod tests {
         let state = app.world().resource::<AutoGraphicsState>();
         assert!(state.running.is_some());
         assert!(state.ended_outside.is_none());
+        assert!(working(&app), "a new controller works through its warm-up");
         drive_until(&mut app, 6000, adjusted);
     }
 

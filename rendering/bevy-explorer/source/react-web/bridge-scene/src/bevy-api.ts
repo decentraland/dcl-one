@@ -36,6 +36,7 @@ import type {
   LobbyStage,
   MapPinInfo,
   WorldAccessVerdict,
+  PerformanceIssue,
   FeatureFlag,
   PermanentPermissionItem,
   PermissionRequestEvent,
@@ -229,6 +230,9 @@ export type BevyApiInterface = {
   /** The preview server's texture import status (preview mode only). Optional: absent on runtimes
    *  whose SystemApi predates it. */
   getTextureOptimizationStream?: () => Promise<AsyncIterable<TextureOptimizationStatus>>
+  /** Each freeze or sustained low frame rate the engine detects while the player is in world.
+   *  Optional: absent on runtimes whose SystemApi predates it. */
+  getPerformanceIssueStream?: () => Promise<AsyncIterable<PerformanceIssue>>
   getHoverStream: () => Promise<AsyncIterable<SystemHoverEvent>>
   getProximityStream: () => Promise<AsyncIterable<SystemProximityEvent>>
   getConnectivityStream: () => Promise<AsyncIterable<ConnectivitySnapshot>>

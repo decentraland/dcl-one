@@ -107,8 +107,8 @@ pub(crate) fn collect_frame_inputs_system(
     mut sampling_pause: ResMut<SamplingPause>,
 ) {
     #[cfg(target_arch = "wasm32")]
-    let viewport_paused =
-        (!crate::web::viewport_active()).then_some(SamplingPausedReason::ViewportInactive);
+    let viewport_paused = (!crate::web::viewport_active_since_last_frame())
+        .then_some(SamplingPausedReason::ViewportInactive);
     #[cfg(not(target_arch = "wasm32"))]
     let viewport_paused = None;
     let focus_paused = viewport_paused.or_else(|| {
