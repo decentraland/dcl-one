@@ -21,15 +21,20 @@
 //! handed to the ghost as the transports hand a remote player's (`PreUpdate`); what this client
 //! sends this frame goes into the loopback once the frame's pose has propagated, built by a sender
 //! of the replica's own as `broadcast_position` builds it (`PostUpdateSets::Broadcast`); the
-//! ghost's trajectory is traced and drawn while asked ([`gizmos`], `PostUpdate`); the player and
-//! the ghost are recorded as drawn ([`record`], `Last`).
+//! ghost's trajectory and the trails of the ghost and the player are traced and drawn while asked
+//! ([`gizmos`], [`trails`], `PostUpdate`); with animations off, the bones of the player and the
+//! ghost are held in their idle's first frame before the animation is evaluated ([`held_pose`],
+//! `PostUpdate`); the player and the ghost are recorded as drawn ([`record`], `Last`), their
+//! clips as their players play them, held or not.
 
 pub(crate) mod loopback;
 pub(crate) mod server;
 
 mod gizmos;
+mod held_pose;
 mod impair;
 mod record;
+mod trails;
 mod view;
 
 use std::{collections::VecDeque, time::Duration};
@@ -154,7 +159,34 @@ const INPUTS: &[DebugInput<'static>] = &[
         },
     },
     DebugInput {
-        label: "Draw the ghost's trajectory: trail, states, path, playhead",
+        label: "Draw trails: the ghost's (yellow) and mine (cyan)",
+        field: "view.trails",
+        command: "/self_replica trails {value}",
+        kind: DebugInputKind::Toggle,
+    },
+    DebugInput {
+        label: "Trail width (px)",
+        field: "view.trailWidth",
+        command: "/self_replica trail-width {value}",
+        kind: DebugInputKind::Number {
+            min: *trails::WIDTH_PX.start(),
+            max: *trails::WIDTH_PX.end(),
+            step: 1.0,
+        },
+    },
+    DebugInput {
+        label: "Trail length (s, 0 = the whole run)",
+        field: "view.trailSecs",
+        command: "/self_replica trail-secs {value}",
+        // on tenths of a second, the default among them
+        kind: DebugInputKind::Number {
+            min: *trails::SECS.start(),
+            max: *trails::SECS.end(),
+            step: 0.1,
+        },
+    },
+    DebugInput {
+        label: "Draw the ghost's states, path and playhead",
         field: "view.gizmos",
         command: "/self_replica gizmos {value}",
         kind: DebugInputKind::Toggle,
@@ -163,6 +195,12 @@ const INPUTS: &[DebugInput<'static>] = &[
         label: "Hide my avatar",
         field: "view.hideAvatar",
         command: "/self_replica hide-avatar {value}",
+        kind: DebugInputKind::Toggle,
+    },
+    DebugInput {
+        label: "Animations (off: the player and the ghost stand in the idle's first frame)",
+        field: "view.animations",
+        command: "/self_replica animations {value}",
         kind: DebugInputKind::Toggle,
     },
     DebugInput {
@@ -301,10 +339,19 @@ impl Plugin for SelfReplicaPlugin {
                 .world()
                 .contains_resource::<common::structs::NoRenderApp>()
         {
-            app.add_systems(
+            app.insert_gizmo_config(
+                trails::TrailGizmos,
+                trails::gizmo_config(trails::DEFAULT_WIDTH_PX),
+            )
+            .add_systems(
                 PostUpdate,
-                gizmos::draw_trajectory
-                    .after(gizmos::trace_ghost)
+                (
+                    gizmos::draw_trajectory.after(gizmos::trace_ghost),
+                    (trails::style_trails, trails::draw_trails)
+                        .chain()
+                        .after(trails::sample_trails)
+                        .run_if(trails::trails_on),
+                )
                     .run_if(running),
             );
         }
@@ -340,12 +387,19 @@ fn add_replica_systems(app: &mut App) {
             )
                 .run_if(running),
         )
-        // the ghost's pose as this frame places it
+        // the ghost's and the player's poses as this frame places them
         .add_systems(
             PostUpdate,
-            gizmos::trace_ghost
+            (gizmos::trace_ghost, trails::sample_trails)
                 .after(PostUpdateSets::Broadcast)
                 .run_if(running),
+        )
+        // held poses, with or without a ghost: animations off holds the player's avatar too
+        .add_systems(
+            PostUpdate,
+            held_pose::hold_poses
+                .before(bevy::app::Animation)
+                .run_if(held_pose::holding),
         )
         .add_systems(Last, record_frame.run_if(running));
 }
@@ -452,7 +506,8 @@ impl GhostSettings {
             other => {
                 return Err(format!(
                     "action `{other}`: use start, stop, status, drain, silence-probe, \
-                     shift-loss, shift-loss-mode, offset, gizmos or hide-avatar; \
+                     shift-loss, shift-loss-mode, offset, gizmos, trails, trail-width, \
+                     trail-secs, hide-avatar or animations; \
                      /remote_playback sets how the ghost plays, with every remote avatar"
                 ))
             }
@@ -569,6 +624,8 @@ struct Run {
     awaiting_offset: Option<f32>,
     /// What the trajectory's gizmos keep.
     trace: gizmos::Trace,
+    /// Where the ghost and the player were, while the trails are drawn.
+    trails: trails::Trails,
     /// The remote playback settings the recording holds last: the header's, or a change marked
     /// since.
     playback: RemotePlayback,
@@ -595,6 +652,13 @@ struct SentFrame {
 impl Run {
     fn now_ms(&self, real: &Time<Real>) -> f64 {
         (real.elapsed_secs_f64() - self.start_real) * 1000.0
+    }
+
+    /// Forget where the ghost was drawn, its trajectory's trace and its trail: it is drawn
+    /// elsewhere from now on.
+    fn forget_ghost_path(&mut self) {
+        self.trace.clear();
+        self.trails.ghost.clear();
     }
 
     /// The conditions the loopback runs under now: [`Self::net`], without its losses while they
@@ -691,7 +755,10 @@ struct StartOptions {
     seed: u64,
 }
 
-/// Hide the player's avatar (`hide-avatar`) or draw the ghost's trajectory (`gizmos`), or stop.
+/// Hide the player's avatar (`hide-avatar`), draw the ghost's trajectory (`gizmos`) or the trails
+/// of the ghost and the player (`trails`), or stop; set the trails' width (`trail-width`, px) or
+/// length (`trail-secs`); or turn the animations of the player's avatar and the ghost off or on
+/// (`animations`).
 fn set_view(
     commands: &mut Commands,
     replica: &mut SelfReplica,
@@ -699,19 +766,37 @@ fn set_view(
     action: &str,
     value: Option<&str>,
 ) -> Result<Value, String> {
-    let value =
-        value.ok_or_else(|| format!("{action}: give its value, /self_replica {action} on"))?;
-    let on = switch(action, value)?;
+    let value = value.ok_or_else(|| {
+        let example = match action {
+            "trail-width" => "8",
+            "trail-secs" => "3",
+            _ => "on",
+        };
+        format!("{action}: give its value, /self_replica {action} {example}")
+    })?;
     let SelfReplica { view, run, .. } = replica;
     match action {
         "gizmos" => {
-            view.gizmos = on;
-            // a trace from before is no longer the ghost's last second
+            view.gizmos = switch(action, value)?;
+            // a trace from before is no longer the ghost's last seconds
             if let Some(run) = run {
                 run.trace.clear();
             }
         }
-        _ => view::hide_avatar(commands, view, player, on)?,
+        "trails" => {
+            view.trails = switch(action, value)?;
+            // nor are trails from before
+            if let Some(run) = run {
+                run.trails.clear();
+            }
+        }
+        "trail-width" => view.trail.width_px = trails::width_px(value)?,
+        "trail-secs" => view.trail.secs = trails::secs(value)?,
+        "animations" => {
+            let ghost = run.as_ref().map(|run| run.ghost);
+            view::animate(commands, view, player, ghost, switch(action, value)?)?;
+        }
+        _ => view::hide_avatar(commands, view, player, switch(action, value)?)?,
     }
     Ok(view.json())
 }
@@ -784,6 +869,12 @@ fn start(
             },
         ))
         .id();
+    if replica.view.held {
+        // animations off holds the ghost as it holds the player
+        commands
+            .entity(ghost)
+            .insert(held_pose::HeldPose::default());
+    }
 
     let start_real = real.elapsed_secs_f64();
     let clock = real.first_update().unwrap_or(real.startup())
@@ -826,6 +917,7 @@ fn start(
         pending_offset: None,
         awaiting_offset: None,
         trace: gizmos::Trace::default(),
+        trails: trails::Trails::default(),
         playback: *playback,
         sender: PositionSender::default(),
         scene_content: SceneContentIndices::default(),
@@ -903,22 +995,27 @@ fn stop(
 /// refused while it runs; `drain` replies the oldest of the recording's lines not yet drained
 /// (JSON Lines, the header first), at most `--max-lines` of them: drain until the reply is empty;
 /// `status` replies JSON; `stop` removes the ghost, ends the recording with its footer and turns
-/// `hide-avatar` and `gizmos` off. The ghost plays as every remote avatar does,
-/// by the settings `/remote_playback` sets. The other actions set, with their value, what reaches
-/// the ghost and where it is drawn, the ghost alone, for this run and the next: `silence-probe`
-/// (off: no resync request when silent in motion), `shift-loss` (on: the player's unreliable sends
-/// are lost while Shift is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst
-/// apply only while Shift is held, the default; `full`: every unreliable send is lost while it is
-/// held) and `offset` (metres east of where it plays the ghost is drawn, 0 included; a running
-/// ghost moves there). Each replies the settings. `hide-avatar` stops drawing the player's avatar
-/// and `gizmos` draws the ghost's trajectory (`on` or `off`); neither changes input or movement.
-/// In preview (and the editor) only
+/// `hide-avatar`, `gizmos` and `trails` off and `animations` on. The ghost plays as every remote
+/// avatar does, by the settings `/remote_playback` sets. The other actions set, with their value,
+/// what reaches the ghost and where it is drawn, the ghost alone, for this run and the next:
+/// `silence-probe` (off: no resync request when silent in motion), `shift-loss` (on: the player's
+/// unreliable sends are lost while Shift is held), `shift-loss-mode` (`fields`: the conditions'
+/// Loss % and burst apply only while Shift is held, the default; `full`: every unreliable send is
+/// lost while it is held) and `offset` (metres east of where it plays the ghost is drawn, 0 included; a running
+/// ghost moves there). Each replies the settings. `hide-avatar` stops drawing the player's avatar,
+/// `gizmos` draws the ghost's states, path and playhead, and `trails` draws where the ghost
+/// (yellow) and the player (cyan) were, over everything at body height (`on` or `off`);
+/// each one unbroken line through teleports and snaps; `trail-width` (pixels, 1 to 32, 4 by
+/// default) and `trail-secs` (seconds, 0 to 600, 3 by default; 0 or `all` keeps the whole run)
+/// set the trails' width and length, and `animations off` stands the player's avatar and
+/// the ghost in their idle's first frame while they move (`on`, the default, animates them). None
+/// changes input or movement, and each replies the view. In preview (and the editor) only
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/self_replica")]
 struct SelfReplicaCommand {
     /// `start`, `stop`, `status`, `drain`, or a setting
     action: String,
-    /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds, metres
+    /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds, metres, pixels
     #[arg(allow_negative_numbers = true)]
     value: Option<String>,
     /// start: metres east of where it plays the ghost is drawn (0 by default, where it plays)
@@ -987,7 +1084,8 @@ fn self_replica_command(
             Some(reply) => input.reply_ok(reply.to_string()),
             None => input.reply_ok(json!({"stopped": false}).to_string()),
         },
-        action @ ("hide-avatar" | "gizmos") => {
+        action @ ("hide-avatar" | "gizmos" | "trails" | "trail-width" | "trail-secs"
+        | "animations") => {
             match set_view(
                 &mut commands,
                 &mut replica,
@@ -1364,7 +1462,7 @@ fn deliver_to_ghost(
                 if teleport {
                     if let Some(offset_east) = run.awaiting_offset.take() {
                         run.offset_east = offset_east;
-                        run.trace.clear();
+                        run.forget_ghost_path();
                     }
                 }
                 let movement = offset_movement(&movement, run.offset_east);
@@ -1513,7 +1611,7 @@ fn send_to_loopback(
         } else {
             // off the Pulse grid nothing goes: from the next state on
             run.offset_east = offset_east;
-            run.trace.clear();
+            run.forget_ghost_path();
         }
     }
     if let Some(position) = teleport {
@@ -1752,7 +1850,7 @@ fn record_frame(
 #[cfg(test)]
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy, transform::TransformPlugin};
-    use common::structs::{HidePlayerAvatar, PlayerAddress};
+    use common::structs::{HidePlayerAvatar, OutOfWorld, PlayerAddress};
     use comms::global_crdt::ForeignPlayer;
 
     use bevy::ecs::event::{EventCursor, Events};
@@ -2984,23 +3082,209 @@ mod tests {
             .contains("on or off"));
     }
 
-    /// stopping the run lets the view go: the player's avatar is drawn and the trajectory is not
+    /// stopping the run lets the view go: the player's avatar is drawn and the trajectory and the
+    /// trails are not; the trails' width and length stay for the next run
     #[test]
     fn a_stop_lets_the_view_go() {
         let (mut app, player) = app();
+        assert_eq!(
+            status_now(&mut app)["view"],
+            json!({
+                "hideAvatar": false,
+                "gizmos": false,
+                "trails": false,
+                "trailWidth": 4.0,
+                "trailSecs": 3.0,
+                "animations": true,
+            })
+        );
         start_run(&mut app, Net::N0, 1.0);
-        for action in ["hide-avatar", "gizmos"] {
+        for action in ["hide-avatar", "gizmos", "trails"] {
             view(&mut app, action, "on").unwrap();
         }
+        view(&mut app, "trail-width", "8").unwrap();
+        view(&mut app, "trail-secs", "5").unwrap();
+        view(&mut app, "animations", "off").unwrap();
         app.update();
         assert!(app.world().get::<HidePlayerAvatar>(player).is_some());
+        assert!(app.world().get::<held_pose::HeldPose>(player).is_some());
 
         stop_run(&mut app);
         assert!(app.world().get::<HidePlayerAvatar>(player).is_none());
+        assert!(app.world().get::<held_pose::HeldPose>(player).is_none());
         assert_eq!(
             status_now(&mut app)["view"],
-            json!({"hideAvatar": false, "gizmos": false})
+            json!({
+                "hideAvatar": false,
+                "gizmos": false,
+                "trails": false,
+                "trailWidth": 8.0,
+                "trailSecs": 5.0,
+                "animations": true,
+            })
         );
+    }
+
+    /// animations off holds the player's avatar and the ghost in their idle's first frame, a ghost
+    /// started after it too, and changes nothing of where they go: the ghost plays the walk the
+    /// player sent; on lets both go, and off again holds the running ghost
+    #[test]
+    fn animations_off_holds_the_player_and_the_ghost_as_they_move() {
+        let (mut app, player) = app();
+        let held =
+            |app: &App, avatar: Entity| app.world().get::<held_pose::HeldPose>(avatar).is_some();
+        assert_eq!(
+            view(&mut app, "animations", "off").unwrap()["animations"],
+            false
+        );
+        app.update();
+        assert!(held(&app, player));
+
+        start_run(&mut app, Net::N0, 1.0);
+        walk(&mut app, player, 2.0);
+        let ghost = ghost(&mut app);
+        assert!(held(&app, ghost));
+        let ghost_x = app
+            .world()
+            .get::<GlobalTransform>(ghost)
+            .unwrap()
+            .translation()
+            .x;
+        assert!(ghost_x > 1.0 + SPEED, "{ghost_x}");
+
+        assert_eq!(
+            view(&mut app, "animations", "on").unwrap()["animations"],
+            true
+        );
+        app.update();
+        assert!(!held(&app, player) && !held(&app, ghost));
+        view(&mut app, "animations", "off").unwrap();
+        app.update();
+        assert!(held(&app, player) && held(&app, ghost));
+        assert_eq!(status_now(&mut app)["view"]["animations"], false);
+        assert!(view(&mut app, "animations", "maybe")
+            .unwrap_err()
+            .contains("on or off"));
+    }
+
+    /// with the trails on, where the ghost was drawn and where the player was are sampled each
+    /// frame over the same last seconds, at body height, the ghost's from the first state that
+    /// reached it; a width or a length out of range is refused and changes nothing; off, nothing
+    /// is sampled
+    #[test]
+    fn the_trails_sample_the_ghost_and_the_player_over_the_same_seconds() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        walk(&mut app, player, 1.0);
+        let sampled = |app: &App| {
+            let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+            (
+                run.trails.player.points().collect::<Vec<Vec3>>(),
+                run.trails.ghost.points().collect::<Vec<Vec3>>(),
+            )
+        };
+        assert_eq!(sampled(&app), (vec![], vec![]));
+        let reply = view(&mut app, "trails", "on").unwrap();
+        assert_eq!(reply["trails"], true);
+        assert_eq!(reply["gizmos"], false);
+        assert!(view(&mut app, "trail-width", "40")
+            .unwrap_err()
+            .contains("not between"));
+        // a refused value changes nothing
+        assert_eq!(status_now(&mut app)["view"]["trailWidth"], 4.0);
+        assert!(view(&mut app, "trail-secs", "601").is_err());
+        assert_eq!(status_now(&mut app)["view"]["trailSecs"], 3.0);
+        assert_eq!(
+            view(&mut app, "trail-secs", "all").unwrap()["trailSecs"],
+            0.0
+        );
+        assert_eq!(view(&mut app, "trail-secs", "1").unwrap()["trailSecs"], 1.0);
+        walk_from(&mut app, player, 2.0, 0.0);
+
+        let (own, ghost_trail) = sampled(&app);
+        // a second of frames at 60 a second, each
+        assert!((55..=62).contains(&own.len()), "{} own", own.len());
+        assert!(
+            (55..=62).contains(&ghost_trail.len()),
+            "{} ghost",
+            ghost_trail.len()
+        );
+        let ghost = ghost(&mut app);
+        let world = app.world();
+        let lift = Vec3::Y * trails::BODY_CENTRE_M;
+        let player_at = world.get::<GlobalTransform>(player).unwrap().translation();
+        let ghost_at = world.get::<GlobalTransform>(ghost).unwrap().translation();
+        assert_eq!(own.last(), Some(&(player_at + lift)));
+        assert_eq!(ghost_trail.last(), Some(&(ghost_at + lift)));
+        // the player walked east
+        assert!(own.windows(2).all(|w| w[1].x >= w[0].x), "{own:?}");
+        // the trajectory under `gizmos` stays off
+        let run = world.resource::<SelfReplica>().run.as_ref().unwrap();
+        assert!(run.trace.marks().is_empty());
+
+        assert_eq!(view(&mut app, "trails", "off").unwrap()["trails"], false);
+        walk_from(&mut app, player, 0.5, 0.0);
+        assert_eq!(sampled(&app), (vec![], vec![]));
+    }
+
+    /// a trail is one unbroken line: a teleport draws the player's step across it, and the
+    /// ghost's where its pose snapped to it, `/goto`'s frames out of the world included; kept
+    /// over the whole run, nothing walked before is forgotten
+    #[test]
+    fn a_teleport_stays_on_both_trails() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        view(&mut app, "trails", "on").unwrap();
+        view(&mut app, "trail-secs", "0").unwrap();
+        walk(&mut app, player, 1.0);
+        let longest_step = |app: &App| {
+            let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+            [&run.trails.player, &run.trails.ghost].map(|trail| {
+                let points: Vec<Vec3> = trail.points().collect();
+                points
+                    .windows(2)
+                    .map(|w| w[0].distance(w[1]))
+                    .fold(0.0, f32::max)
+            })
+        };
+        let [player_step, ghost_step] = longest_step(&app);
+        assert!(
+            player_step < 1.0 && ghost_step < 1.0,
+            "{player_step} {ghost_step}"
+        );
+
+        let to = Vec3::new(20.0, 0.0, 0.0);
+        app.world_mut()
+            .entity_mut(player)
+            .get_mut::<Transform>()
+            .unwrap()
+            .translation = to;
+        app.world_mut()
+            .send_event(PlayerTeleported { position: to });
+        stand(&mut app, 1.0);
+        let [player_step, ghost_step] = longest_step(&app);
+        assert!(player_step > 15.0, "player {player_step}");
+        assert!(ghost_step > 15.0, "ghost {ghost_step}");
+
+        // `/goto` moves the player at once and out of the world, and announces the teleport
+        // only once it is placed back, frames later: the line steps there all the same
+        let to = Vec3::new(60.0, 0.0, 0.0);
+        let mut entity = app.world_mut().entity_mut(player);
+        entity.get_mut::<Transform>().unwrap().translation = to;
+        entity.insert(OutOfWorld::default());
+        stand(&mut app, 0.25);
+        app.world_mut().entity_mut(player).remove::<OutOfWorld>();
+        app.world_mut()
+            .send_event(PlayerTeleported { position: to });
+        stand(&mut app, 1.0);
+        let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+        for (name, trail) in [("player", &run.trails.player), ("ghost", &run.trails.ghost)] {
+            let xs: Vec<f32> = trail.points().map(|at| at.x).collect();
+            // from the walk's start to past the last teleport, one line
+            assert!(xs[0] < 10.0, "{name}: {xs:?}");
+            assert!(*xs.last().unwrap() > 55.0, "{name}: {xs:?}");
+            assert!(xs.iter().any(|&x| x > 15.0 && x < 25.0), "{name}: {xs:?}");
+        }
     }
 
     /// Let the frames of `secs` pass, the player as it is.
@@ -3010,31 +3294,29 @@ mod tests {
         }
     }
 
-    /// with the gizmos on, the poses the ghost was drawn at over the last second and the states
-    /// that reached it are traced, where the ghost is drawn; the playback's path at the playhead
-    /// and the correction under the pose put the pose where it is drawn; off, nothing is traced
+    /// with the gizmos on, the states that reached the ghost are traced, where the ghost is
+    /// drawn, and no trail is; the playback's path at the playhead and the correction under the
+    /// pose put the pose where it is drawn; off, nothing is traced
     #[test]
-    fn the_gizmos_trace_the_ghosts_last_second_and_its_states() {
+    fn the_gizmos_trace_the_ghosts_states() {
         let (mut app, player) = app();
         start_run(&mut app, Net::N1, 1.0);
         walk(&mut app, player, 1.0);
         let traced = |app: &App| {
             let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
-            (run.trace.trail().count(), run.trace.marks().len())
+            run.trace.marks().len()
         };
-        assert_eq!(traced(&app), (0, 0));
+        assert_eq!(traced(&app), 0);
         assert_eq!(view(&mut app, "gizmos", "on").unwrap()["gizmos"], true);
         walk_from(&mut app, player, 2.0, 0.0);
 
-        let (trail, marks) = traced(&app);
-        // a second of frames at 60 a second
-        assert!((55..=62).contains(&trail), "{trail} poses");
+        let marks = traced(&app);
         assert!(marks >= 10, "{marks} states");
         let ghost = ghost(&mut app);
         let world = app.world();
         let drawn = world.get::<GlobalTransform>(ghost).unwrap().translation();
         let run = world.resource::<SelfReplica>().run.as_ref().unwrap();
-        assert_eq!(run.trace.trail().last(), Some(drawn));
+        assert!(run.trails.ghost.points().next().is_none());
         // the states where the ghost is drawn, a metre east of the player's path, behind it
         let player_x = world.get::<Transform>(player).unwrap().translation.x;
         let newest = run.trace.marks().back().unwrap().position;
@@ -3053,7 +3335,7 @@ mod tests {
 
         assert_eq!(view(&mut app, "gizmos", "off").unwrap()["gizmos"], false);
         walk_from(&mut app, player, 0.5, 0.0);
-        assert_eq!(traced(&app), (0, 0));
+        assert_eq!(traced(&app), 0);
     }
 
     /// in its default `fields` mode, Shift loses by the conditions' Loss % and burst only while it

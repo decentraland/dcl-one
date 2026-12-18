@@ -155,7 +155,7 @@ use scene_runner::{
 use crate::{
     animate::{
         AvatarAnimPlayer, EmoteProp, FrozenPose, FrozenPoseFailed, StandingClip, StandingIdle,
-        LOWER_BODY_BONES, LOWER_BODY_MASK_GROUP,
+        BUILT_IDLE, LOWER_BODY_BONES, LOWER_BODY_MASK_GROUP,
     },
     material_cache::{bounds_bits, AvatarMaskKey, AvatarMatKey, BoundsBits, PropMatKey},
 };
@@ -2191,13 +2191,13 @@ fn process_avatar(
             // play default idle anim to avoid t-posing
             if let Some(clip) = frozen_clip.or_else(|| {
                 emote_loader
-                    .get_representation(EmoteUrn::new("Idle_Male").unwrap(), &def.body_shape)
+                    .get_representation(EmoteUrn::new(BUILT_IDLE).unwrap(), &def.body_shape)
                     .ok()
                     .and_then(|rep| rep.avatar_animation(&gltfs).ok())
                     .flatten()
             }) {
                 let ix = graph.add_clip(clip, 1.0, graph.root);
-                clips.named.insert("Idle_Male".into(), (ix, 0.0));
+                clips.named.insert(BUILT_IDLE.into(), (ix, 0.0));
                 let playing = transitions.play(&mut player, ix, Duration::from_secs_f32(0.2));
                 if frozen {
                     // held at its first frame: `animate` does not touch a frozen avatar
