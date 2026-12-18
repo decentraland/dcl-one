@@ -90,6 +90,7 @@ export class BevyRenderer implements IRenderer {
   readonly interaction: RendererInteraction;
   readonly audio: RendererAudio;
   readonly activity: RendererActivityTracking;
+  readonly areaSelect = true;
 
   // In-memory camera pose. No wasm camera yet; this exists so the pose getters
   // are coherent (setPose → getPose) as the contract requires.
