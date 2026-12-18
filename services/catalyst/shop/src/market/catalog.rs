@@ -1857,6 +1857,7 @@ enum LegacyRows {
     Book,
     PricePrefix,
     ListingRank(CatalogSortBy),
+    SaleEligibility,
     RankedPage,
 }
 
@@ -1931,6 +1932,43 @@ fn build_legacy_orders_cte(
         }
         if let Some(max) = &max {
             live.push_str(&format!(" AND o.price <= {max}::numeric"));
+        }
+        if rows == LegacyRows::SaleEligibility && net == ChainNet::Matic {
+            // A v2 item already on sale needs no legacy evidence. For the
+            // others, seek the item's token interval and stop at the first
+            // order whose seller still owns that token at the published fold.
+            // Keep expiry above OFFSET 0. Otherwise a bitmap intersection
+            // can scan the entire expiry index again for each candidate.
+            b.push(&format!(
+                "SELECT ranked.network, ranked.contract_address, ranked.item_id,
+                        1::bigint AS listings_count, chosen.price AS min_price,
+                        chosen.price AS max_price, chosen.created_at AS latest
+                 FROM listing_rank_items ranked
+                 JOIN LATERAL (
+                     SELECT o.price, o.created_at
+                     FROM (
+                         SELECT o.network, o.contract_address, o.token_id, o.seller, o.price, o.created_at, o.status, o.expires_at
+                         FROM shop.legacy_order o
+                         WHERE o.contract_address = ranked.contract_address
+                           AND o.token_id >= ranked.item_id * {ITEM_ID_SHIFT}::numeric
+                           AND o.token_id < (ranked.item_id + 1) * {ITEM_ID_SHIFT}::numeric
+                         ORDER BY o.token_id OFFSET 0
+                     ) o
+                     JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address
+                     JOIN LATERAL (
+                         SELECT n.network, n.contract_address, n.token_id, n.item_id, n.transferred_block
+                         FROM shop.nft n
+                         WHERE n.network = 'matic' AND n.contract_address = o.contract_address
+                           AND n.token_id = o.token_id AND n.owner = o.seller
+                         OFFSET 0
+                     ) n ON true
+                     JOIN shop.chain_cursor nft_fold ON nft_fold.indexer = 'nft' AND nft_fold.network = 'matic'
+                     WHERE {live} AND n.item_id = ranked.item_id AND {owner_at_fold}
+                     LIMIT 1
+                 ) chosen ON true
+                 WHERE ranked.network = 'matic' AND NOT ranked.sale_without_legacy"
+            ));
+            continue;
         }
         if let (LegacyRows::ListingRank(sort), ChainNet::Matic) = (rows, net) {
             build_polygon_listing_rank(b, sort, &live, &owner_at_fold);
@@ -2944,13 +2982,7 @@ impl RankedCatalogPage {
 /// V2 needs the off-chain mint timestamp even for a store offer. Share the
 /// off-chain aggregate with the final page. For these two sorts a legacy
 /// resale can only add membership, so one live order per item suffices.
-fn build_v2_sale_candidates(
-    b: &mut Builder,
-    f: &CatalogFilters,
-    scope: &CatalogScope,
-    now: &str,
-    sort: CatalogSortBy,
-) {
+fn build_v2_sale_candidates(b: &mut Builder, f: &CatalogFilters, scope: &CatalogScope, now: &str) {
     b.push(&format!(
         "catalog_candidates AS MATERIALIZED (
          WITH listing_rank_items AS MATERIALIZED (
@@ -2972,7 +3004,7 @@ fn build_v2_sale_candidates(
         Some(scope),
     );
     b.push("), ");
-    build_legacy_orders_cte(b, f, scope, now, false, LegacyRows::ListingRank(sort));
+    build_legacy_orders_cte(b, f, scope, now, false, LegacyRows::SaleEligibility);
     b.push(
         "SELECT items.network, items.chain_id, items.contract_address, items.item_id,
                    COUNT(*) OVER()::int8 AS total
@@ -3004,20 +3036,19 @@ fn build_catalog_page_query(
     ranked: Option<&RankedCatalogPage>,
 ) -> (String, PgArguments) {
     let mut b = Builder::new();
-    let sale_rank = scope
-        .filter(|s| {
-            is_v2
-                && !count
-                && s.reads_book
-                && s.nets.contains(&ChainNet::Matic)
-                && f.is_on_sale == Some(true)
-                && f.can_rank_listings()
-                && f.urns.is_empty()
-        })
-        .and_then(|s| match f.sort_by {
-            Some(sort @ (CatalogSortBy::Newest | CatalogSortBy::RecentlySold)) => Some((s, sort)),
-            _ => None,
-        });
+    let sale_rank = scope.filter(|s| {
+        is_v2
+            && !count
+            && s.reads_book
+            && s.nets.contains(&ChainNet::Matic)
+            && f.is_on_sale == Some(true)
+            && f.can_rank_listings()
+            && f.urns.is_empty()
+            && matches!(
+                f.sort_by,
+                Some(CatalogSortBy::Newest | CatalogSortBy::RecentlySold)
+            )
+    });
     let page_first = ranked.is_some()
         || sale_rank.is_some()
         || !count
@@ -3042,9 +3073,9 @@ fn build_catalog_page_query(
     }
     if let Some(ranked) = ranked {
         ranked.bind_candidates(&mut b);
-    } else if let Some((scope, sort)) = sale_rank {
+    } else if let Some(scope) = sale_rank {
         let now = b.bind_i64(now.and_utc().timestamp_millis());
-        build_v2_sale_candidates(&mut b, f, scope, &now, sort);
+        build_v2_sale_candidates(&mut b, f, scope, &now);
     } else if page_first {
         let listings = ListingValues::new(false, is_v2);
         b.push(
@@ -4303,6 +4334,9 @@ mod tests {
                 .0;
                 assert!(sql.contains("listing_rank_items AS MATERIALIZED"));
                 assert!(sql.contains("o.token_id >= candidate.item_id"));
+                assert!(sql.contains("o.token_id >= ranked.item_id"));
+                assert!(sql.contains("o.token_id < (ranked.item_id + 1)"));
+                assert!(!sql.contains("array_agg(ROW(o.token_id"));
                 let full = CatalogFilters {
                     contract_addresses: vec![contract.to_owned()],
                     ..f.clone()
@@ -4581,6 +4615,46 @@ mod tests {
         assert!(page.is_empty());
         assert_eq!(total, 0);
         drop(read);
+
+        // The transfer above invalidates token 2 even though its order
+        // is still open. Only token 1 can qualify the item, until expiry.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.legacy_order SET expires_at=2000
+             WHERE network='matic' AND token_id={ITEM_ID_SHIFT}::numeric+1"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let filter = parse_catalog_filters(&pairs(&[
+            ("first", "24"),
+            ("sortBy", "newest"),
+            ("isOnSale", "true"),
+        ]))
+        .unwrap();
+        for (now, expected) in [(1999, true), (2000, false)] {
+            let mut read = catalogue::begin_unchecked(&state).await;
+            read.now = chrono::DateTime::from_timestamp_millis(now).unwrap();
+            let result = fetch_page(&state, &mut read, &filter, true, Some(&v2))
+                .await
+                .unwrap();
+            let full = CatalogFilters {
+                contract_addresses: vec![contract.to_owned()],
+                ..filter.clone()
+            };
+            assert_eq!(
+                result,
+                fetch_page(&state, &mut read, &full, true, Some(&v2))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                result
+                    .0
+                    .iter()
+                    .any(|item| item.network == Network::Matic && item.item_id == "1"),
+                expected
+            );
+        }
         db.drop().await;
     }
 
