@@ -6,7 +6,10 @@
 //! and whose scenes the caller checked to give the tile that key (`scenes`).
 //! Realms with other scenes at one tile so ask for rows of their own, and
 //! realms with the same scenes share one. A realm waits for one key of a tile:
-//! a miss of another replaces the row it has queued, in its place.
+//! a miss of another replaces the row it has queued, in its place. Only rows of
+//! the version this build's renderer writes (`BAKE_VERSION`) are claimed, and
+//! those of one version hold back no other: while a new version rolls out,
+//! each build bakes its own.
 //!
 //! Any replica queues a missed archive ([`RowBakes::enqueue`]): detached
 //! from the request, which never waits on the enqueue. Nothing is queued
@@ -51,6 +54,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio_util::sync::CancellationToken;
+
+use dcl_imposter_tiles::BAKE_VERSION;
 
 use crate::imposters::bake::{
     self, BakeConfig, BakeConflict, BakeTarget, Baked, PublishUnavailable, StaleKey, Unfinished,
@@ -220,7 +225,7 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// `realm` already queued or baking; for a tile never baked, `depth` such
     /// rows that are no rebakes. The archive's own row is looked at first. A
     /// row `realm` has queued for another key of the tile is replaced, and
-    /// `archive` takes its place.
+    /// `archive` takes its place. Rows of other versions count for nothing.
     async fn enqueue(
         &self,
         realm: &str,
@@ -231,7 +236,8 @@ pub trait BakeRows: Send + Sync + std::fmt::Debug {
     /// Rests every expired `baking` row of any realm, counting a failed
     /// bake; answers how many.
     async fn reclaim(&self, policy: &Policy) -> Result<u64>;
-    /// Claims a due `queued` row of any realm for `lease`, under a `claims`
+    /// Claims a due `queued` row of any realm, of [`BAKE_VERSION`], for
+    /// `lease`, under a `claims`
     /// no claim had before: the oldest never-baked tile, and the oldest
     /// rebake only when none is due.
     async fn claim(&self, lease: Duration) -> Result<Option<Claim>>;
@@ -306,8 +312,12 @@ fn stored_archive(version: i16, tile: TileKey, key: &str) -> Result<ImposterKey>
         })
 }
 
+fn stored_version(version: u16) -> i16 {
+    i16::try_from(version).unwrap_or(i16::MAX)
+}
+
 fn version_of(archive: &ImposterKey) -> i16 {
-    i16::try_from(archive.version).unwrap_or(i16::MAX)
+    stored_version(archive.version)
 }
 
 /// `error` as a row stores it: at most [`MAX_ERROR_CHARS`], each control
@@ -382,6 +392,7 @@ impl PgBakeRows {
             "WITH replaced AS (\
                DELETE FROM ops.imposter_bakes \
                 WHERE status = 'queued' AND realm = $1 AND level = $2 AND x = $3 AND y = $4 \
+                  AND version = $5 \
                RETURNING queued_at) \
              SELECT min(queued_at) FROM replaced",
         )
@@ -389,6 +400,7 @@ impl PgBakeRows {
         .bind(level_of(&tile))
         .bind(tile.x)
         .bind(tile.y)
+        .bind(version_of(&archive))
         .fetch_one(&mut **tx)
         .await
         .with_context(|| format!("asking for {} instead", archive.rel()))?;
@@ -397,28 +409,29 @@ impl PgBakeRows {
             "SELECT EXISTS (SELECT 1 FROM ops.imposter_bakes \
               WHERE status = 'baking' AND realm = $1 AND level >= $2 \
                 AND $3::bigint >= x AND $3::bigint < x::bigint + (1::bigint << level) \
-                AND $4::bigint >= y AND $4::bigint < y::bigint + (1::bigint << level))",
+                AND $4::bigint >= y AND $4::bigint < y::bigint + (1::bigint << level) \
+                AND version = $5)",
         )
         .bind(realm)
         .bind(level_of(&tile))
         .bind(tile.x)
         .bind(tile.y)
+        .bind(version_of(&archive))
         .fetch_one(&mut **tx)
         .await
         .context("looking for a bake that covers the tile")?;
         if covered {
             return Ok(Enqueued::Present);
         }
-        // A rebake counts every open row; a tile never baked, no rebake. A
-        // row of the earlier keys (version 0) is never claimed, so it counts
-        // for neither.
+        // A rebake counts every open row; a tile never baked, no rebake.
         let open: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM ops.imposter_bakes \
               WHERE status IN ('queued', 'baking') AND realm = $1 \
-                AND ($2 OR NOT rebake) AND version > 0",
+                AND ($2 OR NOT rebake) AND version = $3",
         )
         .bind(realm)
         .bind(rebake)
+        .bind(version_of(&archive))
         .fetch_one(&mut **tx)
         .await
         .context("counting the open bakes")?;
@@ -523,7 +536,7 @@ impl BakeRows for PgBakeRows {
                     not_before = timezone('UTC', now()) + make_interval(secs => $1), \
                     updated_at = timezone('UTC', now()) \
                FROM (SELECT version, level, x, y, key FROM ops.imposter_bakes \
-                      WHERE status = 'queued' AND version > 0 \
+                      WHERE status = 'queued' AND version = $2 \
                         AND not_before <= timezone('UTC', now()) \
                       ORDER BY rebake, queued_at, level, x, y \
                       LIMIT 1 FOR UPDATE SKIP LOCKED) next \
@@ -532,6 +545,7 @@ impl BakeRows for PgBakeRows {
              RETURNING b.realm, b.level, b.x, b.y, b.claims, b.failures, b.version, b.key",
         )
         .bind(lease.as_secs_f64())
+        .bind(stored_version(BAKE_VERSION))
         .fetch_optional(&self.pool)
         .await
         .context("claiming a bake")?;
@@ -1398,21 +1412,28 @@ mod memory {
             let older = rows
                 .iter()
                 .find(|(held, row)| {
-                    row.status == Status::Queued && row.realm == realm && held.tile == archive.tile
+                    row.status == Status::Queued
+                        && row.realm == realm
+                        && held.tile == archive.tile
+                        && held.version == archive.version
                 })
                 .map(|(held, _)| *held);
             let replaced = older.and_then(|held| Some((held, rows.remove(&held)?)));
             if rows.iter().any(|(held, row)| {
                 row.realm == realm
+                    && held.version == archive.version
                     && row.status == Status::Baking
                     && held.tile.covers(&archive.tile)
             }) {
                 return Ok(Enqueued::Present);
             }
             let open = rows
-                .values()
-                .filter(|row| {
-                    row.realm == realm && row.status != Status::Resting && (rebake || !row.rebake)
+                .iter()
+                .filter(|(held, row)| {
+                    row.realm == realm
+                        && held.version == archive.version
+                        && row.status != Status::Resting
+                        && (rebake || !row.rebake)
                 })
                 .count();
             if open >= depth {
@@ -1466,7 +1487,11 @@ mod memory {
             let (rows, _, fence) = &mut *guard;
             let next = rows
                 .iter_mut()
-                .filter(|(_, row)| row.status == Status::Queued && row.not_before <= now)
+                .filter(|(held, row)| {
+                    held.version == BAKE_VERSION
+                        && row.status == Status::Queued
+                        && row.not_before <= now
+                })
                 .min_by_key(|(_, row)| (row.rebake, row.queued_at, row.order));
             Ok(next.map(|(archive, row)| {
                 row.status = Status::Baking;

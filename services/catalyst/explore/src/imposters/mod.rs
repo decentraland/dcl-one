@@ -83,6 +83,7 @@ use serde_json::json;
 use crate::filecache::{FileCache, Served, Source, Supply};
 use crate::jobs::Jobs;
 use crate::publication::{IMPOSTERS, Ledger, Outcome, PublishedStore, Record, overlapping};
+use dcl_imposter_tiles::BAKE_VERSION;
 use key::{ImposterKey, parse_zip_request};
 
 pub const DEFAULT_STORE_ROOT: &str = "/var/lib/catalyst/bvimposters";
@@ -513,14 +514,16 @@ impl State {
     }
 
     /// Queues a bake of an archive missed by a request naming `realm`,
-    /// inside the bake bounds, without waiting; only a miss of a realm in the
+    /// inside the bake bounds, without waiting; only of the version this
+    /// build's renderer writes, only a miss of a realm in the
     /// table asks, and only with the key that realm's scenes give the tile
     /// ([`scenes`]), and the bake loads that realm. With publications the row's class is read from the
     /// ledger first, detached ([`tile_published`]): a tile with an archive
     /// of its version under any key is a rebake, which waits behind every
     /// tile never baked.
     fn maybe_enqueue_bake_for(self: &Arc<Self>, realm: Option<&str>, archive: ImposterKey) {
-        if !key::within_bake_bounds(&archive.tile) {
+        // Another version's bake would end at once, having taken a place.
+        if archive.version != BAKE_VERSION || !key::within_bake_bounds(&archive.tile) {
             return;
         }
         let Some(address) = self.bake_address(realm) else {
@@ -2186,8 +2189,9 @@ mod tests {
         );
     }
 
-    /// A key the realm's scenes don't give its tile queues nothing, and does
-    /// not keep the tile from the key they do give.
+    /// A key the realm's scenes don't give its tile queues nothing, nor does
+    /// the one they give in a version this build's renderer does not write; and
+    /// neither keeps the tile from its archive.
     #[tokio::test]
     async fn a_miss_of_a_key_the_realm_does_not_give_queues_no_bake() {
         for publications in [true, false] {
@@ -2214,15 +2218,19 @@ mod tests {
             let real = ImposterKey::new(1, 0, 2, 4, dcl_imposter_tiles::scene_key("a")).unwrap();
             let forged = ImposterKey { key: k(9), ..real };
             let elsewhere = ImposterKey::new(1, 0, 3, 4, real.key).unwrap();
-            let enc = key::realm_dir_of(&server).unwrap();
+            let newer = ImposterKey {
+                version: BAKE_VERSION + 1,
+                ..real
+            };
             for (asked, queued) in [
                 (forged, vec![]),
                 (elsewhere, vec![]),
+                (newer, vec![]),
                 (real, vec![real.tile]),
+                (newer, vec![real.tile]),
             ] {
-                let (status, _, _) =
-                    body_of(get_in_realm(&pod, &enc, 0, asked.zip_name()).await).await;
-                assert_eq!(status, StatusCode::NOT_FOUND);
+                let response = get_zip_in(&pod, &asked, Some(&server), HeaderMap::new()).await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
                 assert_eq!(pod.bake_queue().await.0, queued, "{}", asked.rel());
             }
         }

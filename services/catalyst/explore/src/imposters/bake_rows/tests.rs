@@ -350,6 +350,29 @@ async fn archive_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
     assert_eq!(snapshot.baking, vec![above.tile]);
 }
 
+/// Rows of another version are another build's: they take no place of this
+/// version's, replace and cover nothing of it, and are never claimed here.
+async fn version_contract(a: &dyn BakeRows, b: &dyn BakeRows) {
+    let lease = Duration::from_secs(600);
+    let newer = |x| ImposterKey {
+        version: BAKE_VERSION + 1,
+        ..archive(x)
+    };
+    for archive in [archive(1), newer(1)] {
+        assert!(
+            a.enqueue(REALM, archive, false, 1).await.unwrap().queued(),
+            "{archive:?}"
+        );
+    }
+    assert_eq!(
+        b.enqueue(REALM, newer(2), false, 1).await.unwrap(),
+        Enqueued::Full,
+        "each version has its own depth"
+    );
+    assert_eq!(b.claim(lease).await.unwrap().unwrap().archive, archive(1));
+    assert!(b.claim(lease).await.unwrap().is_none(), "not ours to bake");
+}
+
 /// An enqueue that waits out [`Enqueued::Busy`]: an enqueue that ends
 /// without a commit releases the realm's lock only when its connection is
 /// next used.
@@ -437,6 +460,8 @@ async fn the_memory_rows_keep_the_queue_contracts() {
     let rows = MemoryBakeRows::shared();
     archive_contract(&*rows, &*rows).await;
     let rows = MemoryBakeRows::shared();
+    version_contract(&*rows, &*rows).await;
+    let rows = MemoryBakeRows::shared();
     degraded_contract(&*rows, &*rows).await;
     let rows = MemoryBakeRows::shared();
     queue_contract(&*rows, &*rows).await;
@@ -496,6 +521,11 @@ async fn the_postgres_rows_keep_the_queue_contracts_across_two_pools() {
     let Some((pool, a, b)) = two_replicas().await else {
         return;
     };
+    version_contract(&a, &b).await;
+    sqlx::query("DELETE FROM ops.imposter_bakes")
+        .execute(&pool)
+        .await
+        .unwrap();
     archive_contract(&a, &b).await;
     degraded_contract(&a, &b).await;
     sqlx::query("DELETE FROM ops.imposter_bakes")

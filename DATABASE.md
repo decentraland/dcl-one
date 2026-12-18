@@ -1632,6 +1632,14 @@ Invariants:
   this, and a second such row would only end as stale. A redeployed scene is
   therefore baked under its new key without waiting out the old key's
   cooldown, at most one bake at a time.
+- **Only this build's version.** A miss queues an archive only in the version
+  the node's own renderer writes (`BAKE_VERSION` of
+  `library/dcl-imposter-tiles`, compiled into both); one of another version is
+  answered from what is stored and queues nothing. The claim takes rows of that
+  version alone, and an enqueue replaces, counts and is covered by rows of its
+  own version alone, so while a new version rolls out the nodes of either build
+  bake their own and hold back no other's. What an earlier version left queued
+  ages out through the sweep; its published archives stay served.
 - **Earlier rows.** A row of the earlier 32-bit keys has version 0 and a
   random key: it names no archive, is never claimed, counts toward no
   depth, and the sweep removes it with its age. The writers build every tile from a checked key
@@ -1651,7 +1659,7 @@ Invariants:
   taken). It looks for a `baking` row of the
   realm whose tile covers the asked one (level at least the asked one's,
   coordinates within `2^level`), and queues nothing when there is one. It
-  counts the realm's `queued` and `baking` rows of a version above 0 (through
+  counts the realm's `queued` and `baking` rows of the version (through
   `imposter_bakes_claim_idx`, whose few rows it filters by realm): all of
   them for a rebake, only those that are not rebakes for a tile never baked
   (`AND ($2 OR NOT rebake)`), and stops at the depth, so queued rebakes
@@ -1667,7 +1675,7 @@ Invariants:
   request, bounded at 10 seconds; with the database down the miss is still a
   404, and nothing is queued.
 - **One claim per archive.** The claim takes the due `queued` row of any
-  realm of a version above 0 first in `ORDER BY rebake, queued_at, level,
+  realm in the renderer's version first in `ORDER BY rebake, queued_at, level,
   x, y` (tiles never baked before rebakes, oldest first within each) with
   `FOR UPDATE SKIP LOCKED`, returning the archive it asks for, so a never-baked tile waits at most for the bake in progress,
   however many rebakes are queued. It sets `baking` and sets `claims`

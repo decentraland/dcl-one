@@ -30,7 +30,10 @@ and spellings that said which directory a request read.
   Explorer's requests, `impost`'s output, the node's local store and its
   publications. `<version>` is the engine's bake version: the key names the
   scenes alone, so a change to what a bake makes of the same scenes takes a
-  new version, and every tile is baked again under it.
+  new version, and every tile is baked again under it. A node queues bakes
+  only in the version its own renderer writes, and serves the archives it
+  holds in any: after a bump an older client keeps those it had and gets no
+  new ones.
 - **What an archive holds.** The tile's spec, which names its key, and its two
   textures. The node serves and publishes none that holds another file: the
   Explorer unpacks an archive among the realm's other tiles of the level.
