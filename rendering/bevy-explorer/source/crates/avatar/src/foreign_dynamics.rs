@@ -1237,6 +1237,10 @@ fn write_remote_poses(
 }
 
 #[cfg(test)]
+#[path = "replication_sim/playback_fixture.rs"]
+pub(crate) mod playback_fixture;
+
+#[cfg(test)]
 mod tests {
     use std::{collections::VecDeque, time::Duration};
 

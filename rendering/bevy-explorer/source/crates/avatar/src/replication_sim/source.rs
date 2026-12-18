@@ -451,6 +451,24 @@ impl Scenario {
         })
     }
 
+    /// S22: turns at takeoff and near landing exercise path sampling at clip changes.
+    pub fn turn_into_jump() -> Self {
+        Self::record("S22 turn into jump", 4.5, |t| Input {
+            want: if (0.5..1.5).contains(&t) {
+                NORTH * JOG
+            } else if (1.5..2.05).contains(&t) {
+                Vec3::X * JOG
+            } else if (2.05..3.5).contains(&t) {
+                -NORTH * JOG
+            } else {
+                Vec3::ZERO
+            },
+            jump: Self::once(t, 1.5),
+            scene: true,
+            ..Default::default()
+        })
+    }
+
     /// S11: a jump and an air jump near its apex, under the movement scene, which has the air jump.
     pub fn double_jump() -> Self {
         Self::record("S11 double jump, movement scene", 4.0, |t| Input {
