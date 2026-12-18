@@ -185,3 +185,33 @@ fn the_scenes_are_told_the_avatar_is_hidden_out_of_the_world_and_under_a_debug_v
     assert!(drawn(&app, player));
     assert!(!told_hidden(&app, scene));
 }
+
+/// Puts the camera where a first-person view takes it, at the avatar's head.
+fn camera_at_the_head(app: &mut App, player: Entity) {
+    let head = app
+        .world()
+        .get::<GlobalTransform>(player)
+        .unwrap()
+        .translation()
+        + Vec3::Y * crate::camera_zoom::FOCUS_HEIGHT;
+    let world = app.world_mut();
+    let mut cameras = world.query_filtered::<&mut GlobalTransform, With<PrimaryCamera>>();
+    *cameras.single_mut(world).unwrap() = GlobalTransform::from_translation(head);
+    app.update();
+}
+
+#[test]
+fn a_first_person_view_does_not_tell_the_scenes_the_avatar_is_hidden() {
+    let (mut app, player, scene) = app_with_a_hiding_area(OUTSIDE_THE_AREA);
+    camera_at_the_head(&mut app, player);
+
+    // the view leaves the avatar's model out of the camera's render layer instead
+    let layers = &app
+        .world()
+        .get::<Propagate<RenderLayers>>(player)
+        .unwrap()
+        .0;
+    assert!(!layers.intersects(&RenderLayers::layer(0)));
+    assert!(drawn(&app, player));
+    assert!(!told_hidden(&app, scene));
+}

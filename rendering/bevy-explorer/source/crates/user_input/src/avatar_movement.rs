@@ -1311,7 +1311,7 @@ fn broadcast_movement_info(
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
-    // as the player's visibility took it on the last frame (`manage_player_visibility`)
+    // as `manage_player_visibility` takes it
     info.0.hidden = avatar
         .single()
         .is_ok_and(|(out_of_world, modifiers, debug_hidden)| {
