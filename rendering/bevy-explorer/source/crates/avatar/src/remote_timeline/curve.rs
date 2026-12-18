@@ -1142,12 +1142,12 @@ impl PoseSampler {
     ///
     /// The offset's velocity heads for a closing velocity toward the path: the spring's rate
     /// times the offset, no faster than [`closing_cap`], than the speed the limit can still brake
-    /// from within the offset (`√(2·a·|o|)`) and than closes it within the frame. Path and offset
-    /// together are drawn no faster than [`drawn_cap`] and, while the path moves, never back along
-    /// its course, in velocity or in the frame's step: an avatar drawn ahead of its path slows,
-    /// down to a halt at most, and waits for the path to reach it. Inertialization (Bollo, GDC
-    /// 2018) and the smoothing of Unreal's character movement close a correction by velocity the
-    /// same way.
+    /// from within the offset with half the limit to spare (`√(a·|o|)`: the spring's rate brakes
+    /// harder near the path) and than closes it within the frame. Path and offset together are
+    /// drawn no faster than [`drawn_cap`] and, while the path moves, never back along its course,
+    /// in velocity or in the frame's step: an avatar drawn ahead of its path slows, down to a halt
+    /// at most, and waits for the path to reach it. Inertialization (Bollo, GDC 2018) and the
+    /// smoothing of Unreal's character movement close a correction by velocity the same way.
     ///
     /// In a frame that corrects the path, the avatar moves on with the old path and the offset's
     /// velocity `before` the correction, and the offset takes the velocity the avatar moved at in
@@ -1203,7 +1203,7 @@ impl PoseSampler {
                 };
                 let mut closing = (spring * gap)
                     .min(closing_cap(speeds, &shaping))
-                    .min((2.0 * shaping.accel_limit * gap).sqrt());
+                    .min((shaping.accel_limit * gap).sqrt());
                 if dt > 0.0 {
                     closing = closing.min(gap / dt);
                 }
@@ -4329,7 +4329,7 @@ mod tests {
                 .map(|(_, drawn, _)| drawn.length())
                 .fold(0.0, f32::max);
             assert!(
-                fastest <= 1.3 * 6.0 + 1e-2 && fastest >= 1.25 * 6.0,
+                (1.25 * 6.0..=1.3 * 6.0 + 1e-2).contains(&fastest),
                 "{accel_limit} m/s²: drawn at {fastest} m/s"
             );
         }
