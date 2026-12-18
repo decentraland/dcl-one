@@ -5980,11 +5980,14 @@ obligation. Voice expiry, explicit ends and webhook deletions share four
 slots per serving process. Only an outstanding webhook deletion waits for
 a slot on the request path. Completed deletes skip that wait on retry.
 When slots are full, private and generated community ends try to advance
-`due_at` to the current time for the committed revision only. Generated
-rooms use the same path on unconfigured replicas. Checkout and the update
-have a combined 250 ms budget. A failed update or provider attempt leaves
-the one-minute fallback in place. A populated legacy community end on
-a configured replica rolls back and returns 503 without waiting for capacity.
+`due_at` to the current time for the committed revision only. An unconfigured
+replica does the same for generated private rooms. Community ends require
+LiveKit configuration. Checkout and the update share a 250 ms client budget.
+A checkout timeout leaves the one-minute fallback intact. After submission,
+PostgreSQL can still advance the deadline even if the client times out.
+A failed provider attempt keeps the one-minute retry delay.
+A populated legacy community end on a configured replica rolls back and
+returns 503 without waiting for capacity.
 Up to four legacy transactions per process may wait for the five-second
 provider deadline. Unconfigured
 workers leave queue entries for a configured successor. Failed deletions

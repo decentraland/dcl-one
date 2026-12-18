@@ -68,9 +68,12 @@ skip the permit. Interactive grants and empty ends need no permits.
 Private and generated community ends try to reserve a slot after commit.
 If all slots are busy, the replica logs a warning and tries to make the
 saved revision due immediately for the next dispatcher pass. Unconfigured
-replicas do the same for generated rooms. A newer claim keeps its own
-deadline. The update has a 250 ms budget including pool checkout. If
-it times out or fails, the one-minute fallback still covers the end.
+replicas can also end generated private calls. Community callers require
+LiveKit configuration. A newer claim keeps its own deadline. The 250 ms
+client budget includes pool checkout. A timeout during checkout leaves
+the original one-minute retry intact. Once sent, the update may still
+advance the deadline after the client stops waiting. Either way, the
+cleanup request is durable.
 
 A nonempty legacy community end needs the admission lock through its
 first delete. On a configured replica with no free slot it rolls back

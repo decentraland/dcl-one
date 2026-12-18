@@ -1436,25 +1436,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generated_unconfigured_end_makes_cleanup_due_for_a_configured_replica() {
-        use crate::gatekeeper::voice;
+    async fn generated_unconfigured_private_end_makes_cleanup_due_for_a_configured_replica() {
+        use crate::gatekeeper::voice::{self, rooms::VoiceRooms};
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
         let mut first = state(pool.clone());
         first.livekit.configured = false;
-        let legacy = community(&pool).await;
-        let id = crate::rooms::community_id_from_room_name(&legacy).unwrap();
-        sqlx::query("UPDATE social.community_voice_chat_users SET room_generation=gen_random_uuid() WHERE community_id=$1").bind(id).execute(&pool).await.unwrap();
-        let room = first.voice_db.community_room(id).await.unwrap();
-        voice::destroy_community_voice_chat(&first, id, "generated")
+        let a = crate::Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let b = crate::Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        sqlx::query("INSERT INTO social.voice_room_generation_mode VALUES(true)")
+            .execute(&pool)
             .await
             .unwrap();
+        let call = Uuid::new_v4();
+        first
+            .voice_db
+            .create_private_call(call, &a, &b)
+            .await
+            .unwrap();
+        let generation: Uuid = sqlx::query_scalar(
+            "SELECT room_generation FROM social.private_voice_chats WHERE id=$1",
+        )
+        .bind(call)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let room = crate::rooms::private_room(call, Some(generation));
+        assert!(
+            first
+                .end_private_voice_chat(Some(call), a.as_str())
+                .await
+                .unwrap()
+                .is_some()
+        );
         let mut successor = state(replica(&pool).await);
         let (rooms, server) = record_room_deletes(&mut successor, 0).await;
-        voice::expire_community_voice_chats(&successor)
-            .await
-            .unwrap();
+        voice::expire_voice_chats(&successor).await.unwrap();
         assert_eq!(*rooms.lock(), [room]);
         server.abort();
     }
