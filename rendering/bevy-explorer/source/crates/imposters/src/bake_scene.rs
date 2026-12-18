@@ -81,6 +81,8 @@ impl Plugin for DclImposterBakeScenePlugin {
 #[derive(Component)]
 pub struct ImposterOven {
     start_tick: u32,
+    /// When the region being baked was started.
+    region_tick: u32,
     hash: String,
     unbaked_parcels: Vec<BoundRegion>,
     /// Parcels we've consumed from `unbaked_parcels` so far. Includes empties
@@ -90,7 +92,8 @@ pub struct ImposterOven {
     /// still empty → re-bake".
     processed_parcels: Vec<IVec2>,
     baked_scene: BakedScene,
-    /// The scene failed (it broke, never loaded or never got ready): what it had is baked.
+    /// The scene failed (it broke, never loaded or never got ready, or a camera was made to bake
+    /// before all it sees could be drawn): what it had is baked.
     degraded: bool,
 }
 
@@ -129,6 +132,13 @@ impl DegradedImposters {
         self.archives.insert((level, parcel, crc));
         Ok(())
     }
+}
+
+/// Makes `cam` bake without what it still waits for. Whether it was waiting: one that has its
+/// picture and is only being read back has missed nothing.
+fn force(cam: &mut ImposterBakeCamera) -> bool {
+    cam.wait_for_render = false;
+    cam.state == BakeState::Rendering
 }
 
 /// Ends a run that cannot list a degraded archive: only `impost` has a list, and what it finished
@@ -185,6 +195,7 @@ fn make_scene_oven(
                 };
                 commands.spawn(ImposterOven {
                     start_tick: tick.0,
+                    region_tick: tick.0,
                     hash: hash.clone(),
                     unbaked_parcels: vec![BoundRegion::new(*parcel, *parcel, 1)],
                     processed_parcels: Vec::new(),
@@ -337,6 +348,7 @@ fn make_scene_oven(
         // spawn oven
         commands.spawn(ImposterOven {
             start_tick: tick.0,
+            region_tick: tick.0,
             hash: hash.clone(),
             unbaked_parcels,
             processed_parcels: Vec::new(),
@@ -430,6 +442,7 @@ fn bake_scene_imposters(
             };
 
             debug!("baking region: {:?}", region);
+            oven.region_tick = tick.0;
             oven.processed_parcels.push(region.parcel_min());
 
             // region bounds
@@ -627,7 +640,9 @@ fn bake_scene_imposters(
                 for (_, mut cam) in all_baking_cams.iter_mut() {
                     if cam.wait_for_render {
                         debug!("forcing failed bake ...");
-                        cam.wait_for_render = false;
+                        // a later region's cameras are forced as they start, and miss nothing
+                        let waited = oven.region_tick + 100 < tick.0;
+                        oven.degraded |= force(&mut cam) && waited;
                     }
                 }
             }
@@ -749,7 +764,7 @@ fn bake_imposter_imposter(
     mut commands: Commands,
     mut current_imposter: ResMut<CurrentImposterImposter>,
     mut all_baking_cams: Query<(Entity, &mut ImposterBakeCamera)>,
-    // (start tick, the tile, whether a child is degraded)
+    // (start tick, the tile, whether a child is degraded or a camera was forced)
     mut baking: Local<Option<(u32, BakedScene, bool)>>,
     ipfas: IpfsAssetServer,
     current_realm: Res<CurrentRealm>,
@@ -807,10 +822,14 @@ fn bake_imposter_imposter(
                 )(());
             }
             current_imposter.0.as_mut().unwrap().complete = true;
-        } else if tick.0 > baking.as_ref().unwrap().0 + 100 {
-            for (_, mut cam) in all_baking_cams.iter_mut() {
-                debug!("forcing failed imposter bake ...");
-                cam.wait_for_render = false;
+        } else if let Some((start_tick, _, from_degraded)) = baking.as_mut() {
+            if tick.0 > *start_tick + 100 {
+                for (_, mut cam) in all_baking_cams.iter_mut() {
+                    if cam.wait_for_render {
+                        debug!("forcing failed imposter bake ...");
+                        *from_degraded |= force(&mut cam);
+                    }
+                }
             }
         }
 
@@ -1337,6 +1356,24 @@ fn output_progress(
 
 #[cfg(test)]
 mod test {
+    /// Forcing a camera that has its picture, and is only being read back, loses nothing.
+    #[test]
+    fn only_a_camera_still_waiting_bakes_incomplete_when_forced() {
+        use super::{force, BakeState, ImposterBakeCamera};
+        for (state, incomplete) in [
+            (BakeState::Rendering, true),
+            (BakeState::RunningCallback, false),
+            (BakeState::Finished, false),
+        ] {
+            let mut cam = ImposterBakeCamera {
+                state,
+                ..Default::default()
+            };
+            assert_eq!(force(&mut cam), incomplete, "{state:?}");
+            assert!(!cam.wait_for_render);
+        }
+    }
+
     /// A text shape's imposter bake (`text_sdf_baker.wgsl`, which draws through
     /// `bound_material_baker.wgsl`) compiles on this machine's adapter: a text quad in front of
     /// a bake camera. Needs a GPU, so `#[ignore]`d and skipped by CI:

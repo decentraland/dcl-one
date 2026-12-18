@@ -72,7 +72,8 @@ and spellings that said which directory a request read.
   host that cannot confine it, it exits with an error, so the bake counts as
   failed and publishes nothing.
 - **A scene that fails is marked, not fatal.** A scene that breaks, never
-  loads or never gets ready is baked with what it had, and the tile is
+  loads or never gets ready, or whose models or shaders are not all ready to
+  draw when its picture is taken, is baked with what it had, and the tile is
   published. The archives holding it, its own tiles and every tile baked from
   one of them, are rows of `ops.imposter_degraded`, not part of the archive.
   A bake is given those inside its tile (`impost --degraded`), so a tile it
