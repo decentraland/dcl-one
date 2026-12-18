@@ -697,7 +697,7 @@ address as well as the archive. It queues the same misses a node with
 | Imposter upstream reads in flight | 8 | `UPSTREAM_CONCURRENCY` |
 | Remembered source miss (404 or 403) | 60 s | `MISS_TTL` |
 | Realms, spellings per realm, name length | 16, 16, 63 | `MAX_REALMS`, `MAX_SPELLINGS`, `MAX_NAME` |
-| Bake queue depth, per realm across the fleet | 1 (1 or 2) | `BVIMPOSTERS_BAKE_QUEUE_DEPTH` |
+| Bake queue depth, per realm address across the fleet | 1 (1 or 2) | `BVIMPOSTERS_BAKE_QUEUE_DEPTH` |
 | Bake timeout | 1,800 s | `BVIMPOSTERS_BAKE_TIMEOUT_SECS` |
 | Claim expiry | bake timeout + 300 s | `HOLD_GRACE` |
 | Cooldown after a bake | 600 s | `BAKE_COOLDOWN` |

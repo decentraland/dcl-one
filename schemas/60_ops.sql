@@ -1567,8 +1567,8 @@ CREATE INDEX imposter_bakes_claim_idx ON ops.imposter_bakes (rebake, queued_at, 
     WHERE status IN ('queued', 'baking');
 -- The keys of `ops.file_publications` in byte order, whatever the database's
 -- collation: the bake queue's probe for any archive of a tile (the first key
--- at or after `realms/<dir>/<level>/<x>,<y>.`), one per missed tile and
--- directory. One entry per published file.
+-- at or after `v<version>/<level>/<x>,<y>.`), one per missed tile. One entry per
+-- published file.
 CREATE INDEX file_publications_key_bytes_idx ON ops.file_publications (namespace, (key COLLATE "C"));
 -- ==== end section: ops ====
 

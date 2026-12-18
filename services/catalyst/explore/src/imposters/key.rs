@@ -171,29 +171,6 @@ fn realm_base(realm: &str) -> String {
     format!("{origin}{path}")
 }
 
-/// Whether the encoded realm `encoded` (a route segment or a renderer's
-/// output directory) and the plain realm `realm` name one realm, up to
-/// [`realm_base`] and the case of percent escapes.
-pub fn same_realm(encoded: &str, realm: &str) -> bool {
-    let Ok(decoded) = urlencoding::decode(encoded) else {
-        return false;
-    };
-    match (
-        realm_dir_of(&realm_base(&decoded)),
-        realm_dir_of(&realm_base(realm)),
-    ) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
-
-/// The renderer's name for the realm it loads from `server`: the URL of its
-/// about document, as the renderer requests and records it.
-pub fn renderer_realm(server: &str) -> String {
-    let about = format!("{server}/about");
-    url::Url::parse(&about).map_or(about, String::from)
-}
-
 /// One configured realm: its canonical name and the spellings requests name it by.
 pub type RealmEntry = (String, Vec<String>);
 
@@ -213,7 +190,7 @@ fn valid_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// What every spelling of one realm shares ([`same_realm`]).
+/// What every spelling of one realm shares: its [`realm_base`], encoded.
 fn spelling_key(spelling: &str) -> Option<String> {
     realm_dir_of(&realm_base(spelling))
 }
@@ -239,7 +216,7 @@ fn checked_spelling(spelling: &str) -> anyhow::Result<String> {
 /// The realm table (`BVIMPOSTERS_REALMS` and the implicit spellings): each
 /// realm has one canonical name and the spellings requests name it by, in
 /// their `?realm=`. A request names a realm by its canonical name or by a
-/// configured spelling, up to [`same_realm`]; any other realm is unknown.
+/// configured spelling, up to [`realm_base`]; any other realm is unknown.
 /// Archives belong to no realm: the table only decides whose misses may
 /// queue a bake, which loads the URL the request named
 /// ([`Realms::bake_address`]).
@@ -377,15 +354,6 @@ impl Realms {
         }
         self.add(MAIN_REALM, key, spelling);
         Ok(())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.spellings.is_empty()
-    }
-
-    /// Whether `name` is a canonical name.
-    pub fn contains(&self, name: &str) -> bool {
-        self.spellings.iter().any(|(n, _)| n == name)
     }
 
     /// The canonical name of the plain realm `realm` (a name or a spelling).
@@ -569,6 +537,10 @@ mod tests {
         assert_eq!(realm_dir_of(&"x".repeat(300)), None);
     }
 
+    fn same_realm(a: &str, b: &str) -> bool {
+        spelling_key(a).is_some_and(|key| spelling_key(b) == Some(key))
+    }
+
     #[test]
     fn a_realm_is_the_same_with_or_without_its_about_path() {
         let server = "https://node.example.test";
@@ -578,24 +550,20 @@ mod tests {
             "https://node.example.test/about",
             "https://node.example.test/about/",
         ] {
-            let encoded = realm_dir_of(request).unwrap();
-            assert!(same_realm(&encoded, server), "{request}");
-            assert!(same_realm(&encoded, "https://node.example.test/about"));
-            assert!(same_realm(&encoded.to_lowercase(), server), "escape case");
+            assert!(same_realm(request, server), "{request}");
+            assert!(same_realm(request, "https://node.example.test/about"));
         }
-        let main = realm_dir_of("https://node.example.test/main/about").unwrap();
-        assert!(same_realm(&main, "https://node.example.test/main"));
-        assert!(!same_realm(&main, server), "a path below is another realm");
+        let main = "https://node.example.test/main/about";
+        assert!(same_realm(main, "https://node.example.test/main"));
+        assert!(!same_realm(main, server), "a path below is another realm");
         for other in [
             "https://other.example.test/about",
             "https://node.example.test/abouts",
             "https://node.example.test/about/about",
             "",
         ] {
-            let encoded = urlencoding::encode(other).into_owned();
-            assert!(!same_realm(&encoded, server), "{other:?}");
+            assert!(!same_realm(other, server), "{other:?}");
         }
-        assert!(!same_realm("%FF", server), "no UTF-8 realm");
     }
 
     #[test]
@@ -607,12 +575,13 @@ mod tests {
             "https://NODE.example.test:443/main/about",
             "https://node.example.test:443",
         ] {
-            let encoded = realm_dir_of(request).unwrap();
             let expected = !request.ends_with(":443");
-            assert_eq!(same_realm(&encoded, main), expected, "{request}");
+            assert_eq!(same_realm(request, main), expected, "{request}");
         }
-        let plain = realm_dir_of("http://node.example.test:80/").unwrap();
-        assert!(same_realm(&plain, "HTTP://node.example.test/about"));
+        assert!(same_realm(
+            "http://node.example.test:80/",
+            "HTTP://node.example.test/about"
+        ));
         for other in [
             "https://node.example.test/Main",
             "https://node.example.test:8443/main",
@@ -625,8 +594,7 @@ mod tests {
             "https://node.example.test/main/abouts",
             "https://node.example.test/main/about/about",
         ] {
-            let encoded = realm_dir_of(other).unwrap();
-            assert!(!same_realm(&encoded, main), "{other}");
+            assert!(!same_realm(other, main), "{other}");
         }
         assert!(same_realm("foo", "foo/about"));
         assert!(!same_realm("foo", "foobar"));
@@ -680,11 +648,7 @@ mod tests {
         ] {
             assert_eq!(realms.resolve(request), name, "{request}");
         }
-        assert!(realms.contains("main") && realms.contains("my-world"));
-        assert!(!realms.contains("https://realm.example.test/main"));
-        let empty = Realms::default();
-        assert!(empty.is_empty());
-        assert_eq!(empty.resolve("main"), None);
+        assert_eq!(Realms::default().resolve("main"), None);
     }
 
     #[test]
@@ -711,7 +675,7 @@ mod tests {
         .unwrap();
         assert_eq!(realms.resolve(upstream), Some("genesis"));
         assert_eq!(realms.resolve("https://node.example.test"), Some("main"));
-        assert!(realms.contains("main"));
+        assert_eq!(realms.resolve("main"), Some("main"));
 
         // The node's own addresses are one realm: an entry naming one takes them all.
         for named in [
@@ -723,7 +687,7 @@ mod tests {
             for own in own_spellings("https://node.example.test") {
                 assert_eq!(realms.resolve(&own), Some("genesis"), "{named}: {own}");
             }
-            assert!(!realms.contains("main"), "{named}");
+            assert_eq!(realms.resolve("main"), None, "{named}");
         }
         // Also when that entry is `main` under another name's spelling list.
         let realms = Realms::build(
@@ -754,16 +718,19 @@ mod tests {
             split.resolve("https://node.example.test/realm-provider-ea/main/about"),
             None
         );
-        assert!(!split.contains("main"));
+        assert_eq!(split.resolve("main"), None);
 
         let none = Realms::build(&[], None, None).unwrap();
-        assert!(none.is_empty());
+        assert!(none.spellings.is_empty());
         assert!(
             Realms::build(&[], None, Some(".hidden")).is_err(),
             "an upstream realm with no directory is refused"
         );
         assert!(
-            Realms::build(&[], Some("."), None).unwrap().is_empty(),
+            Realms::build(&[], Some("."), None)
+                .unwrap()
+                .spellings
+                .is_empty(),
             "a public URL that names no realm is left out"
         );
         let taken = Realms::build(&entries(&[("a", &["main"])]), Some(public), None);

@@ -1641,7 +1641,7 @@ Invariants:
 - **States.** `queued`: claimable once `not_before` has passed. `baking`:
   claimed, and `not_before` is the claim's expiry (the bake timeout plus 300
   seconds). `resting`: not baked again before `not_before`.
-- **The depth is fleet-wide, per realm.** An enqueue is one transaction of
+- **The depth is fleet-wide, per realm address.** An enqueue is one transaction of
   up to six statements. It takes
   `pg_try_advisory_xact_lock(hashtextextended('ops.imposter_bakes:enqueue:' || realm, 0))`.
   It reads the archive's own row: one that is `queued`, `baking` or `resting`

@@ -66,8 +66,8 @@ const IDLE_PAUSE: Duration = Duration::from_secs(5);
 /// Enqueue statements one replica runs at once for each class of row.
 const ENQUEUES_IN_FLIGHT: usize = 2;
 const ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Class reads (one ledger probe per realm directory) one replica runs at
-/// once; a miss past them asks nothing, and its next miss asks again.
+/// Class reads (one ledger probe each) one replica runs at once; a miss past
+/// them asks nothing, and its next miss asks again.
 const CLASS_READS_IN_FLIGHT: usize = 8;
 /// How long a class read may take before the miss asks nothing.
 const CLASS_READ_TIMEOUT: Duration = Duration::from_secs(2);
