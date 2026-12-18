@@ -568,7 +568,7 @@ impl AssetLoader for WearableLoader {
 #[derive(Component)]
 pub struct UsedWearables(pub HashSet<CollectibleUrn<Wearable>>);
 
-fn retain_wearables(
+pub(crate) fn retain_wearables(
     used: Query<&UsedWearables>,
     mut collectibles: ResMut<Collectibles<Wearable>>,
     frame: Res<FrameCount>,

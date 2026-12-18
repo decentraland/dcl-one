@@ -79,6 +79,33 @@ pub enum PointerResult<T: CollectibleType> {
     Missing,
 }
 
+/// A urn's resolution, with the last frame it may go unasked before [`Collectibles::retain`]
+/// drops it.
+struct Pointer<T: CollectibleType> {
+    result: PointerResult<T>,
+    expiry: u32,
+    /// Never dropped: a built-in collectible, or an inline one only its host can register again.
+    pinned: bool,
+}
+
+impl<T: CollectibleType> Pointer<T> {
+    fn pinned(result: PointerResult<T>) -> Self {
+        Self {
+            result,
+            expiry: 0,
+            pinned: true,
+        }
+    }
+
+    fn resolved(result: PointerResult<T>, frame: u32) -> Self {
+        Self {
+            result,
+            expiry: frame + RETAIN_TICKS,
+            pinned: false,
+        }
+    }
+}
+
 #[derive(Asset, TypePath)]
 pub struct Collectible<T: CollectibleType> {
     pub representations: HashMap<String, T>,
@@ -112,7 +139,7 @@ impl<T: CollectibleType> Clone for CollectibleData<T> {
 
 #[derive(Resource)]
 pub struct Collectibles<T: CollectibleType> {
-    pointers: HashMap<CollectibleUrn<T>, PointerResult<T>>,
+    pointers: HashMap<CollectibleUrn<T>, Pointer<T>>,
     pointer_request: HashSet<CollectibleUrn<T>>,
     /// requested urn -> the `source_collections` urn it resolved to
     aliases: HashMap<CollectibleUrn<T>, CollectibleUrn<T>>,
@@ -138,21 +165,52 @@ impl<T: CollectibleType> Collectibles<T> {
         self.data_cache.remove(&urn);
         self.aliases.remove(&urn);
         self.pointer_request.remove(&urn);
-        self.pointers.insert(urn, PointerResult::Hash(hash));
+        self.pointers
+            .insert(urn, Pointer::pinned(PointerResult::Hash(hash)));
     }
 
-    pub fn retain(&mut self, frame: u32, f: impl Fn(&CollectibleUrn<T>) -> bool) {
-        let count = self.cache.len();
+    /// Drops what nothing asked for within [`RETAIN_TICKS`] frames and `keep` does not name: the
+    /// loaded collectibles and their metadata, then the resolutions (pointer, alias) of urns left
+    /// with neither. A built-in or inline resolution stays. Dropping a collectible's handle frees
+    /// it, and with it the models, textures and sounds only it holds.
+    pub fn retain(&mut self, frame: u32, keep: impl Fn(&CollectibleUrn<T>) -> bool) {
+        let counts = (self.cache.len(), self.data_cache.len(), self.pointers.len());
         self.cache
-            .retain(|urn, (expiry, _)| *expiry >= frame || f(urn));
-        if self.cache.len() != count {
+            .retain(|urn, (expiry, _)| *expiry >= frame || keep(urn));
+        self.data_cache
+            .retain(|urn, (expiry, _)| *expiry >= frame || keep(urn));
+        let (cache, data_cache) = (&self.cache, &self.data_cache);
+        self.pointers.retain(|urn, pointer| {
+            pointer.pinned
+                || pointer.expiry >= frame
+                || cache.contains_key(urn)
+                || data_cache.contains_key(urn)
+                || keep(urn)
+        });
+        let pointers = &self.pointers;
+        self.aliases.retain(|urn, _| pointers.contains_key(urn));
+        if counts != (self.cache.len(), self.data_cache.len(), self.pointers.len()) {
             debug!(
-                "{}/{} {} remain",
+                "{}/{} {} remain ({}/{} data, {}/{} pointers)",
                 self.cache.len(),
-                count,
-                std::any::type_name::<T>()
+                counts.0,
+                std::any::type_name::<T>(),
+                self.data_cache.len(),
+                counts.1,
+                self.pointers.len(),
+                counts.2,
             );
         }
+    }
+
+    /// Whether `urn` has a resolution: a pointer, missing or found, or an alias.
+    pub fn is_resolved(&self, urn: &CollectibleUrn<T>) -> bool {
+        self.pointers.contains_key(urn) || self.aliases.contains_key(urn)
+    }
+
+    /// Whether the collectible or the metadata of `urn` is held, loaded or loading.
+    pub fn is_held(&self, urn: &CollectibleUrn<T>) -> bool {
+        self.cache.contains_key(urn) || self.data_cache.contains_key(urn)
     }
 }
 
@@ -189,14 +247,29 @@ pub enum CollectibleError {
     NoRepresentation,
 }
 
-const RETAIN_TICKS: u32 = 3;
+/// Frames a collectible, its metadata or its resolution stays after the last ask, unless a
+/// retain predicate keeps it (see [`Collectibles::retain`]).
+pub const RETAIN_TICKS: u32 = 3;
 
 impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
+    /// Keeps `urn`'s resolution for [`RETAIN_TICKS`] frames more.
+    fn touch(&mut self, urn: &CollectibleUrn<T>) {
+        let expiry = self.frame.0 + RETAIN_TICKS;
+        if let Some(pointer) = self.collectibles.pointers.get_mut(urn) {
+            pointer.expiry = expiry;
+        }
+    }
+
+    fn pointer(&self, urn: &CollectibleUrn<T>) -> Option<&PointerResult<T>> {
+        self.collectibles.pointers.get(urn).map(|p| &p.result)
+    }
+
     pub fn get_hash(
         &mut self,
         urn: impl AsRef<CollectibleUrn<T>>,
     ) -> Result<String, CollectibleError> {
-        match self.collectibles.pointers.get(urn.as_ref()) {
+        self.touch(urn.as_ref());
+        match self.pointer(urn.as_ref()) {
             Some(PointerResult::Missing) => Err(CollectibleError::Missing),
             Some(PointerResult::Hash(hash)) => Ok(hash.to_owned()),
             Some(PointerResult::Builtin(_)) => Err(CollectibleError::NoRepresentation),
@@ -214,7 +287,13 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
         urn: impl AsRef<CollectibleUrn<T>>,
         body_shape: &str,
     ) -> Result<&T, CollectibleError> {
-        match self.collectibles.pointers.get(urn.as_ref()) {
+        self.touch(urn.as_ref());
+        match self
+            .collectibles
+            .pointers
+            .get(urn.as_ref())
+            .map(|p| &p.result)
+        {
             Some(PointerResult::Missing) => Err(CollectibleError::Missing),
             Some(PointerResult::Hash(hash)) => {
                 let hash = hash.clone();
@@ -273,7 +352,13 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
         &mut self,
         urn: impl AsRef<CollectibleUrn<T>>,
     ) -> Result<&CollectibleData<T>, CollectibleError> {
-        match self.collectibles.pointers.get(urn.as_ref()) {
+        self.touch(urn.as_ref());
+        match self
+            .collectibles
+            .pointers
+            .get(urn.as_ref())
+            .map(|p| &p.result)
+        {
             Some(PointerResult::Missing) => Err(CollectibleError::Missing),
             Some(PointerResult::Hash(hash)) => {
                 let hash = hash.clone();
@@ -324,25 +409,43 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
         self.collectibles.source_urn(urn)
     }
 
+    /// Registers a collectible the engine supplies, kept for the session.
     pub fn add_builtin(&mut self, urn: CollectibleUrn<T>, value: Collectible<T>) {
-        if let Some(PointerResult::Builtin(h)) = self.collectibles.pointers.get(&urn) {
+        self.add_supplied(urn, value, true);
+    }
+
+    /// As [`Self::add_builtin`], but [`Collectibles::retain`] releases it like a fetched one
+    /// once nothing asks for it: a scene emote, which its scene can supply again.
+    pub fn add_releasable(&mut self, urn: CollectibleUrn<T>, value: Collectible<T>) {
+        self.add_supplied(urn, value, false);
+    }
+
+    fn add_supplied(&mut self, urn: CollectibleUrn<T>, value: Collectible<T>, pinned: bool) {
+        let frame = self.frame.0;
+        if let Some(Pointer {
+            result: PointerResult::Builtin(h),
+            ..
+        }) = self.collectibles.pointers.get(&urn)
+        {
             let asset = self.assets.get_mut(h).unwrap();
             asset.representations.extend(value.representations);
             asset
                 .data
                 .available_representations
                 .extend(value.data.available_representations);
+            self.touch(&urn);
         } else {
             let handle = self.assets.add(value);
-            self.collectibles
-                .pointers
-                .insert(urn, PointerResult::Builtin(handle));
+            let mut pointer = Pointer::resolved(PointerResult::Builtin(handle), frame);
+            pointer.pinned = pinned;
+            self.collectibles.pointers.insert(urn, pointer);
         }
     }
 }
 
 pub fn request_collectibles<T: CollectibleType>(
     mut collectibles: ResMut<Collectibles<T>>,
+    frame: Res<FrameCount>,
     mut active_task: Local<Option<(ActiveEntityTask, HashSet<CollectibleUrn<T>>, Instant, usize)>>,
     ipfas: IpfsAssetServer,
     mut analytics: EventWriter<RuntimeAnalytics>,
@@ -389,9 +492,10 @@ pub fn request_collectibles<T: CollectibleType>(
 
                         debug!("{} -> {}", pointer, entity.id);
                         requested_entities.remove(&pointer);
-                        collectibles
-                            .pointers
-                            .insert(pointer, PointerResult::Hash(entity.id.clone()));
+                        collectibles.pointers.insert(
+                            pointer,
+                            Pointer::resolved(PointerResult::Hash(entity.id.clone()), frame.0),
+                        );
                     }
                 }
 
@@ -408,25 +512,27 @@ pub fn request_collectibles<T: CollectibleType>(
                 });
                 for urn in &requested_entities {
                     debug!("missing {urn}");
-                    collectibles
-                        .pointers
-                        .insert(urn.clone(), PointerResult::Missing);
+                    collectibles.pointers.insert(
+                        urn.clone(),
+                        Pointer::resolved(PointerResult::Missing, frame.0),
+                    );
                 }
 
                 // an unknown-source urn is never returned, so it always lands here: resolve it to
                 // whichever source collection has the name
                 for urn in requested_entities {
                     let found = source_urns::<T>(&urn).find_map(|source| {
-                        match collectibles.pointers.get(&source) {
+                        match collectibles.pointers.get(&source).map(|p| &p.result) {
                             Some(PointerResult::Hash(hash)) => Some((source, hash.clone())),
                             _ => None,
                         }
                     });
                     if let Some((source, hash)) = found {
                         debug!("{urn} -> {source}");
-                        collectibles
-                            .pointers
-                            .insert(urn.clone(), PointerResult::Hash(hash));
+                        collectibles.pointers.insert(
+                            urn.clone(),
+                            Pointer::resolved(PointerResult::Hash(hash), frame.0),
+                        );
                         collectibles.aliases.insert(urn, source);
                     }
                 }
