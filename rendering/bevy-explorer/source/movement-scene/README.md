@@ -19,12 +19,15 @@ corepack pnpm@12.21.0 run build
 
 `build` bundles `src/index.ts` into `bin/game.js` and type-checks it.
 
-The scene builds with an SDK preview this repository publishes: `sdk.yml` publishes the SDK of
-each pull request from this repository as `@dcl-regenesislabs/*` packages, and `package.json`
+The scene builds with an SDK preview this repository publishes: `sdk.yml` publishes the SDK of a
+pull request from this repository as `@dcl-regenesislabs/*` packages only when the pull request
+changes the SDK, the protocol or another path its `pull_request` trigger lists, and `package.json`
 aliases `@dcl/sdk` and `@dcl/js-runtime` to one such version. The pin is a preview of the draft
-#5057, which adds `AvatarMovementInfo.hidden` on top of the draft #3940; #3940 makes `@dcl/ecs`
-export every protocol component. The SDK in `library/js-sdk-toolchain` leaves out the movement
-components the scene uses, `AvatarMovement` and `AvatarMovementInfo`
+[#5057](https://github.com/decentraland/dcl-one/pull/5057) "chore(sdk): preview of every protocol
+component with the hidden avatar flag (do not merge)", which adds `AvatarMovementInfo.hidden` on
+top of the draft [#3940](https://github.com/decentraland/dcl-one/pull/3940) "feat(sdk): export
+every protocol component (do not merge)". The SDK in `library/js-sdk-toolchain` leaves out the
+movement components the scene uses, `AvatarMovement` and `AvatarMovementInfo`
 ([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)).
 
 ## Tests
