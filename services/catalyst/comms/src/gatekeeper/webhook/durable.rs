@@ -1333,9 +1333,9 @@ mod tests {
                 async move {
                     capture.lock().push((
                         path.path().to_owned(),
-                        body["room"].as_str().unwrap().to_owned(),
+                        body.get("room").and_then(Value::as_str).unwrap().to_owned(),
                     ));
-                    axum::Json(serde_json::json!({"identity":body["identity"],"metadata":"{}"}))
+                    axum::Json(serde_json::json!({"identity":body.get("identity"),"metadata":"{}"}))
                 }
             },
         ));
@@ -1557,7 +1557,7 @@ mod tests {
                 let observed = observed.clone();
                 async move {
                     let mut requests = observed.lock();
-                    requests.push(body["room"].as_str().unwrap().to_owned());
+                    requests.push(body.get("room").and_then(Value::as_str).unwrap().to_owned());
                     let status = if requests.len() <= 2 {
                         axum::http::StatusCode::INTERNAL_SERVER_ERROR
                     } else {
@@ -1636,7 +1636,7 @@ mod tests {
         );
         voice::expire_community_voice_chats(&second).await.unwrap();
         voice::expire_private_voice_chats(&second).await.unwrap();
-        assert_eq!(rooms.lock()[2..], [old, private]);
+        assert_eq!(rooms.lock().get(2..).unwrap(), [old, private]);
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.voice_room_cleanup")
                 .fetch_one(&pool)

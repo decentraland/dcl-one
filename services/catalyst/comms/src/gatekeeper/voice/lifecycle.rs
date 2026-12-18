@@ -211,7 +211,7 @@ async fn finish_webhook_community(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn handle_private_participant_joined(
     state: &CommsState,
     user_address: &str,

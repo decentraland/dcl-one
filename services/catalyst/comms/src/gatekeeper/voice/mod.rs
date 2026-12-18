@@ -39,12 +39,14 @@ use super::errors::{ApiError, forbidden, service_unavailable};
 use super::livekit::{AccessToken, KICK_CONCURRENCY, build_adapter_url, join_grants};
 use super::moderation::store::UpsertPlayerConnection;
 use super::{CommsState, SharedState};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::rooms::private_voice_chat_room_name;
 use crate::shared::signed_fetch::SignedPath;
-use db::{CommunityJoinError, DeleteRoomError, EndedPrivateCall};
+#[cfg(any(test, feature = "test-support"))]
+use db::PrivateJoin;
 #[cfg(test)]
-use db::{PrivateJoin, VoiceChatUserStatus};
+use db::VoiceChatUserStatus;
+use db::{CommunityJoinError, DeleteRoomError, EndedPrivateCall};
 
 const STALE_LEAVE_SKEW_MS: i64 = 1000;
 
@@ -124,13 +126,15 @@ mod lifecycle;
 #[cfg(test)]
 pub(super) use lifecycle::delete_webhook_room;
 pub(super) use lifecycle::destroy_community_voice_chat;
+#[cfg(any(test, feature = "test-support"))]
+pub use lifecycle::handle_private_participant_joined;
 pub use lifecycle::{
     DisconnectReason, expire_community_voice_chats, expire_private_voice_chats, expire_voice_chats,
 };
 #[cfg(test)]
 pub use lifecycle::{
     handle_community_participant_joined, handle_community_participant_left,
-    handle_private_participant_joined, handle_private_participant_left,
+    handle_private_participant_left,
 };
 
 #[cfg(test)]
