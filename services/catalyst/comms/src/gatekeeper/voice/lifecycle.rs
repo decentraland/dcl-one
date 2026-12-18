@@ -75,41 +75,49 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
     if !state.livekit.configured {
         return Ok(());
     }
-    let page = state.voice_db.claim_room_cleanup(community).await?;
-    // Do not start a second wave of slow deletes after the provider budget.
-    // Every unattempted revision becomes eligible on its own due_at.
+    // Claim only the slots available for this wave. Postponing a whole
+    // page before four slow deletes would repeatedly skip its tail.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let outcomes = stream::iter(page)
-        .map(|(id, revision)| async move {
-            if tokio::time::Instant::now() >= deadline {
-                return Ok(());
-            }
-            let Some(tx) = state
-                .voice_db
-                .begin_room_cleanup(community, id, revision)
-                .await?
-            else {
-                return Ok::<_, ApiError>(());
-            };
-            let room = if community {
-                crate::rooms::community_voice_chat_room_name(&CommunityId::from_uuid(id))
-            } else {
-                private_voice_chat_room_name(&id)
-            };
-            if let Err(error) = delete_webhook_room(state, &room).await {
-                // Only the failed room retries. A provider outage must never
-                // back off the database expiry of unrelated calls.
-                tracing::warn!(%id, community, reason = %error.message, "expired room delete will retry");
-                tx.rollback().await?;
-                return Ok(());
-            }
-            tx.commit().await?;
-            Ok(())
-        })
-        .buffer_unordered(KICK_CONCURRENCY.min(4))
-        .collect::<Vec<_>>()
-        .await;
-    outcomes.into_iter().collect()
+    let concurrency = KICK_CONCURRENCY.min(4);
+    let mut remaining = state.voice_db.config().expired_batch_size;
+    while remaining > 0 && tokio::time::Instant::now() < deadline {
+        let limit = remaining.min(crate::casts::len_i64(concurrency));
+        let page = state.voice_db.claim_room_cleanup(community, limit).await?;
+        let count = crate::casts::len_i64(page.len());
+        remaining -= count;
+        let outcomes = stream::iter(page)
+            .map(|(id, revision)| async move {
+                let Some(tx) = state
+                    .voice_db
+                    .begin_room_cleanup(community, id, revision)
+                    .await?
+                else {
+                    return Ok::<_, ApiError>(());
+                };
+                let room = if community {
+                    crate::rooms::community_voice_chat_room_name(&CommunityId::from_uuid(id))
+                } else {
+                    private_voice_chat_room_name(&id)
+                };
+                if let Err(error) = delete_webhook_room(state, &room).await {
+                    // Only the failed room retries. A provider outage must never
+                    // back off the database expiry of unrelated calls.
+                    tracing::warn!(%id, community, reason = %error.message, "expired room delete will retry");
+                    tx.rollback().await?;
+                    return Ok(());
+                }
+                tx.commit().await?;
+                Ok(())
+            })
+            .buffer_unordered(concurrency)
+            .collect::<Vec<_>>()
+            .await;
+        outcomes.into_iter().collect::<Result<(), ApiError>>()?;
+        if count < limit {
+            break;
+        }
+    }
+    Ok(())
 }
 
 // Bound webhook media operations independently of the client's other call
