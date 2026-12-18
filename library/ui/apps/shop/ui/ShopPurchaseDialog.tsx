@@ -86,6 +86,15 @@ export interface ShopCreditsChoice {
   pays: boolean
 }
 
+/**
+ * What one Credit comes to in MANA for this purchase, from the host's own quote (the same items priced in full both
+ * ways): `wei`, rounded down; `exact` false where that division left a remainder.
+ */
+export interface ShopManaRate {
+  wei: bigint
+  exact: boolean
+}
+
 /** The MANA option of Buy Item, in wei: Polygon MANA, or `network: 'ethereum'` (a NAME, at its fixed price). */
 export interface ShopManaChoice {
   price: bigint
@@ -93,6 +102,8 @@ export interface ShopManaChoice {
   /** Whether the buyer's MANA pays it now. */
   pays: boolean
   network?: 'ethereum'
+  /** The rate said under the price; absent where the host has no reliable one (a cart Credits and MANA split). */
+  rate?: ShopManaRate
 }
 
 /**
@@ -130,7 +141,7 @@ export type ShopPurchaseStep =
    * Insufficient Funds. `need`: the Credits short of the price. `mana`: where MANA is offered, the buyer's MANA and what
    * it would pay, neither enough: both options are shown off.
    */
-  | ({ step: 'insufficient'; items: ShopPurchaseItem[]; balance: number; need: number; mana?: { price: bigint; balance: bigint } } & Simulated)
+  | ({ step: 'insufficient'; items: ShopPurchaseItem[]; balance: number; need: number; mana?: { price: bigint; balance: bigint; rate?: ShopManaRate } } & Simulated)
   | ({ step: 'processing'; balance: number | null; count?: number; subject?: 'name'; progress?: ShopPaymentProgress } & Simulated)
   | ({ step: 'success'; items: ShopPurchaseItem[] } & Simulated)
   /**
@@ -411,7 +422,7 @@ export function ShopPurchaseDialog({
           {mana && (
             <PaymentOptions
               credits={{ price: view.balance + view.need, balance: view.balance, pays: false }}
-              mana={{ price: mana.price, balance: mana.balance, pays: false }}
+              mana={{ price: mana.price, balance: mana.balance, pays: false, rate: mana.rate }}
               ticked={NONE}
             />
           )}
@@ -848,6 +859,16 @@ function ItemRow({ item }: { item: ShopPurchaseItem }): React.JSX.Element {
   )
 }
 
+/**
+ * "= 10", "≈ 2.17": a rate to two decimals, rounded down, marked approximate when that dropped anything; "< 0.01"
+ * where it would read zero.
+ */
+function rateText(rate: ShopManaRate): string {
+  const shown = formatMana(rate.wei as ManaWei, { group: true, decimals: 2 })
+  if (shown === '0') return '< 0.01'
+  return `${rate.exact && rate.wei % 10n ** 16n === 0n ? '=' : '≈'} ${shown}`
+}
+
 /** Where the item would be: the spinner, while the price is read or the purchase confirms. `size="small"`: under text. */
 function Working({ label, size }: { label: string; size?: 'small' }): React.JSX.Element {
   return (
@@ -965,9 +986,9 @@ function PaymentOptions({
   const kind = split != null ? 'checkbox' : 'radio'
   const creditsOff = onPick == null || (!credits.pays && split == null)
   const manaOff = onPick == null || (!mana.pays && split == null)
-  // The design's rate under the MANA price: what one Credit comes to in MANA at this price.
-  // Ethereum MANA is a NAME's fixed price, never a conversion: no rate to Credits.
-  const rate = !ethereum && credits.price != null && credits.price > 0 ? formatMana((mana.price / BigInt(credits.price)) as ManaWei, { group: true, decimals: 2 }) : null
+  // The design's rate under the MANA price, as the host quoted it. Ethereum MANA is a NAME's fixed price, never a
+  // conversion: no rate to Credits.
+  const rate = !ethereum && mana.rate != null && mana.rate.wei > 0n ? rateText(mana.rate) : null
   return (
     <div className={styles.options} role={kind === 'radio' ? 'radiogroup' : 'group'} aria-label="Payment method">
       <PaymentOption
@@ -975,7 +996,7 @@ function PaymentOptions({
         kind={kind}
         checked={ticked.credits}
         disabled={creditsOff}
-        short={creditsOff && !credits.pays && credits.price != null ? 'Not enough Credits' : undefined}
+        short={creditsOff && credits.balance != null && credits.price != null && credits.balance < credits.price ? 'Not enough Credits' : undefined}
         onChange={() => onPick?.('credits')}
         mark={<img src={creditsCoin} alt="" aria-hidden="true" width={32} height={32} />}
         balance={
@@ -1001,7 +1022,7 @@ function PaymentOptions({
         kind={kind}
         checked={ticked.mana}
         disabled={manaOff}
-        short={manaOff && !mana.pays ? 'Not enough MANA' : undefined}
+        short={manaOff && mana.balance < mana.price ? 'Not enough MANA' : undefined}
         onChange={() => onPick?.('mana')}
         mark={ethereum ? <GeneralDecentralandColor size={32} aria-hidden="true" /> : <img src={polygonManaColor} alt="" aria-hidden="true" width={32} height={32} />}
         balance={
@@ -1017,7 +1038,7 @@ function PaymentOptions({
               <ShopManaMark size={20} network={network} />
               <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
             </span>
-            {rate != null && <span className={styles.optionRate}>1 Credit = {rate} MANA</span>}
+            {rate != null && <span className={styles.optionRate}>1 Credit {rate} MANA</span>}
           </>
         }
       />

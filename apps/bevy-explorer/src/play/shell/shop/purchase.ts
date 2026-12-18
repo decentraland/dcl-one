@@ -54,7 +54,7 @@ import { readManaBalanceWei } from '@dcl/one-ui/apps/shop/checkout/lib/mana'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { requestChainSwitch } from '@shop/checkout/chain/wallet-network'
 import { itemAsset } from '@shop/model/asset'
-import { creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
+import { CENTS_PER_CREDIT, creditsCeil, creditsFloor, manaForRemainder, subCents, wholeCreditsFloor, type ManaWei, type UsdCents } from '@shop/model/money'
 import type { CartLine, GroupProgress, GroupStatus, PurchaseOffer, PurchaseState } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
 import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/features/auth/sso'
@@ -594,6 +594,17 @@ export function splitQuoteFor(quotedCents: UsdCents, balanceCents: UsdCents, pri
   return { creditsCents: leg, credits: creditsFloor(leg), manaWei }
 }
 
+/**
+ * What one Credit comes to in MANA, as Buy Item says it under the MANA price: the same items' MANA price (`priceWei`)
+ * over their Credits quote in cents (`quotedCents`, before any rounding to whole credits), the rate a split converts at
+ * (manaForRemainder). Null where the Credits quote is nothing.
+ */
+export function manaPerCredit(priceWei: bigint, quotedCents: number): { wei: bigint; exact: boolean } | null {
+  if (!(quotedCents > 0) || priceWei <= 0n) return null
+  const numerator = priceWei * BigInt(CENTS_PER_CREDIT)
+  return { wei: numerator / BigInt(quotedCents), exact: numerator % BigInt(quotedCents) === 0n }
+}
+
 /** A split as it runs: the item's line resolved for settlement, the credit asked for, and the MANA gap the buyer pays. */
 interface SplitRun {
   resolved: Resolved
@@ -623,6 +634,8 @@ export interface Quote {
   items: ShellPurchaseItem[]
   /** Whole credits, all groups together. */
   total: number
+  /** The same in cents as quoted, before rounding to whole credits (the rate Buy Item says); 0 when the Credits can't buy it. */
+  creditsQuoted: number
   balance: number
   /** Paying in MANA, when the dialog offers it (readQuote). */
   mana?: ManaQuote
@@ -2118,6 +2131,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       parts,
       items,
       total: creditsBuys ? creditsCeil(partition.totals.credits.charged) : 0,
+      creditsQuoted: creditsBuys ? partition.totals.credits.quoted : 0,
       balance: balance?.credits ?? 0,
       ...(balance ? {} : { creditsUnread: true as const }),
       ...(manaQuote ? { mana: manaQuote } : {}),
@@ -2208,6 +2222,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // A cart Credits and MANA pay together is offered beside them, as the one item's split is. Until the cart's own step
     // shows the plan, where MANA can't pay the whole cart its row stands for the plan's MANA, off.
     const mixed = quote.cartSplit
+    // Only where the Credits and MANA price the same items in full: never a cart's mixed MANA part alone.
+    const rate = mana && quote.parts.length > 0 ? manaPerCredit(mana.price, quote.creditsQuoted) : null
     if ((mana && (mana.pays || (mana.balance > 0n && creditsPay) || quote.split)) || mixed) {
       show(
         op,
@@ -2215,7 +2231,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           step: 'method',
           items: quote.items,
           credits: { price: quote.parts.length > 0 ? quote.total : null, balance: quote.creditsUnread ? null : quote.balance, pays: creditsPay },
-          mana: mana ? { price: mana.price, balance: mana.balance, pays: mana.pays } : { price: mixed!.manaTotal, balance: mixed!.mana.balance, pays: false },
+          mana: mana ? { price: mana.price, balance: mana.balance, pays: mana.pays, ...(rate ? { rate } : {}) } : { price: mixed!.manaTotal, balance: mixed!.mana.balance, pays: false },
           ...(quote.split ? { split: { credits: quote.split.credits, mana: quote.split.manaWei } } : mixed ? { split: { credits: mixed.creditsTotal, mana: mixed.manaTotal } } : {}),
           ...(initial ? { initial } : {}),
           ...(refused ? { notice: splitRefusedNotice(refused, quote.split) } : {})
@@ -2233,7 +2249,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       analytics.prompt(op)
       // Where the buyer holds MANA that can't pay either, Insufficient Funds shows both ways off.
       const neither = mana != null && mana.balance > 0n && !mana.pays
-      show(op, { step: 'insufficient', items: quote.items, balance: quote.balance, need: short, ...(neither ? { mana: { price: mana.price, balance: mana.balance } } : {}) }, {
+      show(op, { step: 'insufficient', items: quote.items, balance: quote.balance, need: short, ...(neither ? { mana: { price: mana.price, balance: mana.balance, ...(rate ? { rate } : {}) } } : {}) }, {
         onClose: () => close(op, 'cancelled'),
         onBuyCredits: () => {
           analytics.navigate(op, 'get_credits', 'insufficient_funds')

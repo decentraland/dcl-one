@@ -396,9 +396,8 @@ describe('the purchase dialog', () => {
       expect(screen.queryByRole('group')).toBeNull()
       expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
       expect(screen.getByRole('radiogroup', { name: 'Payment method' })).toBeInTheDocument()
-      // Polygon MANA's option says what a Credit is worth at this price.
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:700500')
-      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:7,0005,000')
       // A single item has no total under its options.
       expect(dialog.textContent).not.toContain('Total:')
       expect(box(/^Credits/).checked).toBe(true)
@@ -450,6 +449,35 @@ describe('the purchase dialog', () => {
       expect(h.onPay).toHaveBeenCalledWith('mana')
     })
 
+    it('says the rate the host quoted under the MANA price: exact, approximate, under a hundredth, or none', () => {
+      const rated = (rate: { wei: bigint; exact: boolean }) => {
+        cleanup()
+        show({ step: 'method', items: [item], credits, mana: { ...mana, rate } })
+        return option(/^Polygon MANA/)
+      }
+      expect(rated({ wei: 10n * MANA, exact: true })).toBe('Polygon MANAMANA Balance:7,0005,0001 Credit = 10 MANA')
+      // A remainder in the division, or digits past two decimals, make it approximate; it is never rounded up.
+      expect(rated({ wei: 2n * MANA + 17n * 10n ** 16n, exact: false })).toContain('1 Credit ≈ 2.17 MANA')
+      expect(rated({ wei: 2n * MANA + 179n * 10n ** 15n, exact: true })).toContain('1 Credit ≈ 2.17 MANA')
+      // Under a hundredth of a MANA, never "0".
+      expect(rated({ wei: 10n ** 15n, exact: true })).toContain('1 Credit < 0.01 MANA')
+      // A NAME's Ethereum MANA is a fixed price: no rate, whatever the host sends.
+      cleanup()
+      show({ step: 'method', items: [name], credits, mana: { ...mana, network: 'ethereum', rate: { wei: 10n * MANA, exact: true } } })
+      expect(screen.queryByText(/1 Credit/)).toBeNull()
+    })
+
+    it('says nothing of a Credits balance it couldn’t read: the option off with a dash, MANA still picked', () => {
+      vi.useFakeTimers()
+      const h = show({ step: 'method', items: [item], credits: { price: 500, balance: null, pays: false }, mana })
+      expect(box(/^Credits/).disabled).toBe(true)
+      expect(option(/^Credits/)).toBe('CreditsCredits Balance:—500')
+      expect(box(/^Polygon MANA/).checked).toBe(true)
+      arm()
+      fireEvent.click(buy())
+      expect(h.onPay).toHaveBeenCalledWith('mana')
+    })
+
     it('shows the Credits off with no amount, and MANA with no rate, when the Credits can’t price it', () => {
       show({ step: 'method', items: [item], credits: { price: null, balance: 700, pays: false }, mana })
       expect(box(/^Credits/).disabled).toBe(true)
@@ -474,7 +502,7 @@ describe('the purchase dialog', () => {
         expect(box(/^Credits/).checked).toBe(true)
         expect(box(/^Polygon MANA/).checked).toBe(true)
         expect(option(/^Credits/)).toBe('CreditsCredits Balance:2020')
-        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,4003001 Credit = 10 MANA')
+        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,400300')
         arm()
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('split')
@@ -502,7 +530,7 @@ describe('the purchase dialog', () => {
         fireEvent.click(box(/^Polygon MANA/))
         fireEvent.click(box(/^Credits/))
         expect(box(/^Polygon MANA/).checked).toBe(true)
-        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,4005001 Credit = 10 MANA')
+        expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3,400500')
         fireEvent.click(buy())
         expect(h.onPay).toHaveBeenCalledWith('mana')
       })
@@ -585,7 +613,7 @@ describe('the purchase dialog', () => {
       vi.useFakeTimers()
       const h = show({ step: 'method', items: [item], credits, mana: { ...mana, balance: 3n * MANA, pays: false } })
       expect(box(/^Polygon MANA/).disabled).toBe(true)
-      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3Not enough MANA5,0001 Credit = 10 MANA')
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:3Not enough MANA5,000')
       expect(box(/^Credits/).checked).toBe(true)
       arm()
       fireEvent.click(buy())
@@ -682,7 +710,7 @@ describe('the purchase dialog', () => {
       // The row's price, and the Credits option's.
       expect(screen.getAllByTitle('500 Credits')).toHaveLength(2)
       expect(option(/^Credits/)).toBe('CreditsCredits Balance:4Not enough Credits500')
-      expect(option(/^Polygon MANA/)).toContain('MANA Balance:15Not enough MANA50')
+      expect(option(/^Polygon MANA/)).toBe('Polygon MANAMANA Balance:15Not enough MANA50')
     })
 
     it('keeps a cart, and a NAME, in the list, without the X', () => {
