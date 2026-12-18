@@ -3,9 +3,8 @@
 // position themselves from, so a drag or a zoom step repaints without re-rendering the page.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { growRect, levelFor, rectContains } from '@explorer-core/features/map/atlas'
 import { PARCEL_UNITS, coordsToPosition, parcelWithinBounds, type Vec2 } from '@explorer-core/features/map/mapCoords'
-import type { DetailView } from '@explorer-core/features/map/satelliteTiles'
+import { nextDetailView, type DetailView } from '@explorer-core/features/map/satelliteTiles'
 import {
   BASE_ZOOM,
   DEFAULT_ZOOM_LEVEL,
@@ -124,9 +123,9 @@ export function useMapCamera(onZoom?: (zoomIn: boolean) => void): MapCamera {
     const halfWUnits = v.ortho * (v.width / v.height)
     const exact = { xMin: (v.x - halfWUnits) / PARCEL_UNITS, xMax: (v.x + halfWUnits) / PARCEL_UNITS, yMin: (v.y - v.ortho) / PARCEL_UNITS, yMax: (v.y + v.ortho) / PARCEL_UNITS }
     const pxPerParcel = PARCEL_UNITS * k * pageScale.current * (typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1)
-    const reported = detailView.current
-    if (reported == null || !rectContains(reported.rect, exact) || levelFor(pxPerParcel) !== levelFor(reported.pxPerParcel)) {
-      detailView.current = { rect: growRect(exact, DETAIL_MARGIN), pxPerParcel }
+    const next = nextDetailView(detailView.current, exact, pxPerParcel, DETAIL_MARGIN)
+    if (next != null) {
+      detailView.current = next
       for (const listener of [...detailListeners.current]) listener()
     }
 
