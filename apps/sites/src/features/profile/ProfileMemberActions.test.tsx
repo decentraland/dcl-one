@@ -257,7 +257,7 @@ describe("a member's header actions, block", () => {
 
     expect(net.setBlocked).toHaveBeenCalledWith(identity, OTHER, true);
     expect(await findButton("Blocked Unblock")).toBeTruthy();
-    expect(await openMenu(user)).toEqual(["Unblock user", "Share profile"]);
+    expect(await openMenu(user)).toEqual(["Share profile", "Unblock user"]);
     expect(screen.getByText("Bob has been blocked.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add friend" })).toBeNull();
   });
@@ -288,7 +288,7 @@ describe("a member's header actions, block", () => {
 
     expect(net.setBlocked).toHaveBeenCalledWith(identity, OTHER, false);
     expect(await screen.findByText("Bob has been unblocked.")).toBeTruthy();
-    expect(await openMenu(user)).toEqual(["Block user", "Share profile"]);
+    expect(await openMenu(user)).toEqual(["Share profile", "Block user"]);
   });
 
   it("draws Block user as the destructive row and Unblock user as an ordinary one", async () => {
@@ -316,7 +316,7 @@ describe("a member's header actions, block", () => {
     await user.click(await findBlockItem(user));
 
     expect((await screen.findByRole("alert")).textContent).toBe("Bob could not be blocked. Try again.");
-    expect(await openMenu(user)).toEqual(["Block user", "Share profile"]);
+    expect(await openMenu(user)).toEqual(["Share profile", "Block user"]);
   });
 
   it("says when the block lists cannot be read, with no dead Block item, and reads again on Try again", async () => {

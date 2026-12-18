@@ -168,8 +168,8 @@ export function ProfileMemberActionControls({
           {(copy) => (
             <ProfileMoreActions
               triggerRef={moreActionsRef}
+              // Figma's order: Share profile, then the destructive Block user.
               actions={[
-                ...more,
                 {
                   label: 'Share profile',
                   icon: <GeneralShareOutline {...ICON} />,
@@ -177,7 +177,8 @@ export function ProfileMemberActionControls({
                     onDismissNotice()
                     copy()
                   }
-                }
+                },
+                ...more
               ]}
             />
           )}
