@@ -810,14 +810,7 @@ fn main() -> AppExit {
     log_panics::init();
     app.add_systems(
         Update,
-        (
-            no_scenes,
-            take_job,
-            drive,
-            hide_body_meshes,
-            picture::pace::<Active>,
-        )
-            .chain(),
+        (no_scenes, take_job, drive, hide_body_meshes, pace).chain(),
     );
     app.run()
 }
@@ -919,6 +912,10 @@ fn take_job(
         unit: None,
         files: Vec::new(),
     });
+}
+
+fn pace(active: Option<Res<Active>>, config: ResMut<AppConfig>) {
+    picture::pace(active.is_some(), config);
 }
 
 #[derive(SystemParam)]
@@ -1917,7 +1914,7 @@ mod tests {
         let mut config = AppConfig::default();
         config.graphics.fps_target = common::structs::UNCAPPED_FPS;
         app.insert_resource(config);
-        app.add_systems(Update, picture::pace::<Active>);
+        app.add_systems(Update, pace);
         let fps = |app: &App| app.world().resource::<AppConfig>().graphics.fps_target;
         let changed = |app: &App| app.world().resource_ref::<AppConfig>().last_changed();
         let inserted = changed(&app);

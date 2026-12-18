@@ -122,6 +122,7 @@ def main():
     parser.add_argument('--apis', help='the image that runs `catalyst serve` (default: the worker image, '
                                        'which carries the same catalyst binary)')
     parser.add_argument('--content', default='https://peer.decentraland.org/content')
+    parser.add_argument('--reuse', action='store_true', help='opt in to up to eight jobs per Bevy process')
     parser.add_argument('--cpus', default='2', help="the worker container's CPU limit, and LP_NUM_THREADS")
     parser.add_argument('--timeout', type=int, default=900, help='seconds each picture may take')
     parser.add_argument('--logs', type=Path, default=ROOT / '.cache/profile-images-smoke')
@@ -207,10 +208,10 @@ def main():
 
         wait_until(lambda: status('/about')[0] == 200, 'serve HTTP readiness', timeout=180)
 
-        # Opt into reuse to check that draining the queue releases the renderer and sidecar.
+        reuse = ['-e', 'PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8'] if args.reuse else []
         docker('run', '-d', '--name', worker, *hardened, '--tmpfs', '/tmp:rw,exec,size=2g',
                '--cpus', args.cpus, '-e', f'LP_NUM_THREADS={args.cpus}', '-e', f'CONTENT_URL={content}/',
-               '-e', 'PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=8', args.worker)
+               *reuse, args.worker)
         wait_until(lambda: sql("SELECT count(*) FROM social.profile_image_worker") == '1', 'the worker seen')
         deploy(deployed, deployed_pointer, deployed_metadata)
         queued = sql("SELECT priority FROM social.profile_image_jobs WHERE entity_id = :'v1'", deployed)
@@ -293,7 +294,8 @@ def main():
         seconds = dict(line.split('|') for line in sql(
             "SELECT entity_id, round(EXTRACT(EPOCH FROM updated_at - created_at)) "
             "FROM social.profile_image_jobs").splitlines())
-        lines = ['### Profile pictures end to end (images)', '',
+        mode = 'reuse enabled' if args.reuse else 'image defaults'
+        lines = [f'### Profile pictures end to end ({mode})', '',
                  f'`serve` and `catalyst profile-images` ({args.worker}, --cpus {args.cpus}, '
                  f'LP_NUM_THREADS={args.cpus}) on one PostgreSQL and one blob volume; profiles from {content}.', '',
                  '| Profile | Queued by | Queued to stored (s) | Face bytes | Body bytes |',

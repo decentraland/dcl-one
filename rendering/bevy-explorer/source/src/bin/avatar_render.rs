@@ -67,7 +67,7 @@
 //!
 //! The pictures are taken `--settle-frames` frames after the first frame at which every
 //! avatar is built, a build being done once its models and the textures of their materials
-//! have loaded. `--max-frames` caps the whole wait, and the wait for the pictures after it
+//! have loaded. `--max-frames` caps each job's wait, and the wait for the pictures after it
 //! starts (the later of `--max-frames` and 30 frames after the pictures were requested). Exits
 //! 0 once every file is written, and:
 //! - 3 ([`EXIT_INCOMPLETE_AVATAR`]), writing no file, when an avatar could not be drawn
@@ -478,7 +478,7 @@ fn main() -> AppExit {
                     booths.is_none() && !jobs.jobs.is_empty()
                 }),
                 drive_capture.run_if(resource_exists::<Booths>),
-                picture::pace::<Booths>,
+                pace,
             )
                 .chain(),
         );
@@ -653,6 +653,11 @@ fn setup(
         live: booths,
         started: frame.0,
     });
+}
+
+/// Cleanup is part of the current request. Throttle only after acknowledging it.
+fn pace(session: Res<Session>, config: ResMut<AppConfig>) {
+    picture::pace(session.id.is_some(), config);
 }
 
 /// Wait for the previous booth's cameras to leave before reusing their render layers.
@@ -912,18 +917,44 @@ mod tests {
     }
 
     #[test]
-    fn shot_cameras_leave_with_their_owner() {
+    fn cleanup_stays_uncapped_and_delays_the_reply_and_the_next_request() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.send(Err("bad next request".to_owned())).unwrap();
         let mut app = App::new();
-        app.add_plugins(common::util::UtilsPlugin);
-        let owner = app.world_mut().spawn_empty().id();
-        let camera = app.world_mut().spawn((ShotCamera, DespawnWith(owner))).id();
-        let other = app.world_mut().spawn_empty().id();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<Collectibles<Wearable>>();
+        app.init_resource::<AppConfig>();
+        app.init_resource::<RenderState>();
+        app.insert_resource(Jobs {
+            one_shot: false,
+            jobs: vec![],
+            settle_frames: 0,
+            max_frames: 100,
+        });
+        app.insert_resource(Session {
+            id: Some("first".into()),
+            base_url: String::new(),
+            inbox: Mutex::new(receiver),
+        });
+        app.add_systems(Update, (take_job, pace).chain());
+        let camera = app.world_mut().spawn(ShotCamera).id();
+        let fps = |app: &App| app.world().resource::<AppConfig>().graphics.fps_target;
         app.update();
-        assert!(app.world().get_entity(camera).is_ok());
-        app.world_mut().despawn(owner);
+        assert_eq!(
+            app.world().resource::<Session>().id.as_deref(),
+            Some("first")
+        );
+        assert_eq!(fps(&app), common::structs::UNCAPPED_FPS);
+        assert!(app.should_exit().is_none());
+
+        app.world_mut().despawn(camera);
         app.update();
-        assert!(app.world().get_entity(camera).is_err());
-        assert!(app.world().get_entity(other).is_ok());
+        assert!(app.world().resource::<Session>().id.is_none());
+        assert_eq!(fps(&app), picture::IDLE_FPS);
+        assert_eq!(
+            app.should_exit(),
+            Some(AppExit::from_code(EXIT_BAD_ARGUMENTS))
+        );
     }
 
     /// The node reads these numbers; a failure a retry cannot fix wins over failed downloads,

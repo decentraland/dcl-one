@@ -36,8 +36,8 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Runs frames uncapped only while a job is active; the scene loop's limiter sleeps the rest.
-pub fn pace<T: Resource>(active: Option<Res<T>>, mut config: ResMut<AppConfig>) {
-    let fps = if active.is_some() {
+pub fn pace(active: bool, mut config: ResMut<AppConfig>) {
+    let fps = if active {
         common::structs::UNCAPPED_FPS
     } else {
         IDLE_FPS

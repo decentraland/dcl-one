@@ -106,6 +106,7 @@ async fn only_single_avatar_batches_with_reuse_enabled_start_a_session() {
     assert_eq!(Fixture::new(u64::MAX, 1).renderer.cfg.jobs_per_process, 8);
     for (jobs, batch) in [(0, 1), (1, 1), (8, 2)] {
         let f = Fixture::new(jobs, batch);
+        assert_eq!(f.renderer.cfg.effective_jobs_per_process(), 1);
         assert_eq!(f.draw("ok").await.fault, None);
         assert_eq!(f.runs(), "once\n");
     }

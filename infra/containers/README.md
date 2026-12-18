@@ -114,9 +114,10 @@ are external. Explorer images: pipeline.
   [node volume layout](../../docs/adr/2026-11-24-node-volume-layout.md)), so a worker on any node stores what `serve`
   on another reads. Its entrypoint is `tini`, which runs
   `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
-  otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
-  image's, and Mesa's shader cache defaults to a folder under the home directory, so the worker gives Bevy
-  its engine cache directory as `HOME` and the image sets `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
+  otherwise leave a zombie under `catalyst`. The worker and one-shot children use `HOME=/data` by default.
+  Only a persistent Bevy child uses the engine cache directory as `HOME`.
+  The image sets `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep the shader cache
+  off `serve`'s volume. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,

@@ -83,7 +83,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     };
     tracing::info!(
         batch = worker_settings.batch,
-        jobs_per_process = render.jobs_per_process,
+        jobs_per_process = render.effective_jobs_per_process(),
         renderer = %render.bin,
         "profile-images worker started"
     );

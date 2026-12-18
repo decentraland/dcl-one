@@ -10,6 +10,8 @@
 //! both complete pictures let another job use that process. No work due,
 //! a stop, a timeout, any failure or reaching the job limit ends the process.
 //! Every job has its own work directory, deadline and retry decision.
+//! A broken pipe, a mismatched reply or a crash while reusing the renderer
+//! costs the current job an attempt. Its retry starts with a fresh process.
 //!
 //! Exit contract of `avatar_render`: 0 with every picture written; 3
 //! ([`INCOMPLETE_AVATAR_EXIT`]) with none written means an avatar of the run
@@ -153,6 +155,16 @@ pub struct RenderSettings {
     pub workdir_root: String,
 }
 
+impl RenderSettings {
+    pub fn effective_jobs_per_process(&self) -> u64 {
+        if self.backend == RenderBackend::Bevy && self.batch == 1 {
+            self.jobs_per_process
+        } else {
+            1
+        }
+    }
+}
+
 /// One avatar of a run.
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -294,10 +306,8 @@ impl AvatarRenderer {
         if let Some(display) = &self.cfg.display {
             cmd.env("DISPLAY", display);
         }
-        let reuse = self.cfg.backend == RenderBackend::Bevy
-            && self.cfg.batch == 1
-            && entries.len() == 1
-            && self.cfg.jobs_per_process > 1;
+        let limit_jobs = self.cfg.effective_jobs_per_process();
+        let reuse = entries.len() == 1 && limit_jobs > 1;
         if self.cfg.backend == RenderBackend::Bevy {
             // The engine rejects relative paths. Runs can share one wearable cache
             // because each write uses a unique staging file before the rename.
@@ -325,7 +335,7 @@ impl AvatarRenderer {
             let end = tokio::time::timeout(limit, session.draw(&payload_path))
                 .await
                 .unwrap_or(End::TimedOut);
-            if matches!(end, End::Acknowledged) && session.completed < self.cfg.jobs_per_process {
+            if matches!(end, End::Acknowledged) && session.completed < limit_jobs {
                 reusable = Some(session);
             }
             end
