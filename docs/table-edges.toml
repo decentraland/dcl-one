@@ -147,7 +147,7 @@ explore = [
   "ops.file_publications",
   "ops.imposter_bakes",
   "presence.scene_occupancy",
-  "presence.snapshots",
+  "presence.scene_visitor",
   "shop.items",
   "social.communities",
   "social.community_members",

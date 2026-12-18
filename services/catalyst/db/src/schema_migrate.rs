@@ -3955,6 +3955,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn place_visits_seed_existing_observations_and_accept_new_samples() {
+        let Some(pool) = crate::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            r#"DROP TABLE presence.scene_visitor;
+               DROP INDEX explore.place_visit_base_idx;
+               DROP FUNCTION presence.observe_visitors() CASCADE;
+               DROP FUNCTION presence.expire_visitors() CASCADE;
+               DROP FUNCTION explore.local_visits;
+               INSERT INTO explore.place(id,base_position,raw) VALUES ('test','0,0','{}');
+               WITH sample AS (INSERT INTO presence.snapshots(taken_at)
+                    VALUES (timezone('UTC',now()) - interval '2 days') RETURNING id,taken_at)
+               INSERT INTO presence.scene_occupancy(snapshot_id,taken_at,pointer,addresses,count)
+                   SELECT id,taken_at,'0,0','["a","b"]',2 FROM sample;"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let visits = || {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT explore.local_visits('test', timezone('UTC',now()))",
+            )
+            .fetch_one(&pool)
+        };
+        assert_eq!(visits().await.unwrap(), 2);
+        sqlx::raw_sql(
+            r#"WITH sample AS (INSERT INTO presence.snapshots DEFAULT VALUES RETURNING id,taken_at)
+               INSERT INTO presence.scene_occupancy(snapshot_id,taken_at,pointer,addresses,count)
+                   SELECT id,taken_at,'0,0','["a","c"]',2 FROM sample;
+               DELETE FROM presence.snapshots WHERE taken_at < timezone('UTC',now()) - interval '1 day';"#,
+        ).execute(&pool).await.unwrap();
+        migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert_eq!(visits().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
     async fn schema_migrate_installs_the_pulse_world_avatar_admission_objects() {
         let Some(pool) = crate::scratch::isolated_pool(2).await else {
             return;

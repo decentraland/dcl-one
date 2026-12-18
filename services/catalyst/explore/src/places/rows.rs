@@ -18,14 +18,9 @@ use crate::sanitize::{
     ContentOrigin, sanitize_image_url, sanitize_place_description, strip_all_markup_opt,
 };
 
-/// The 30-day visitors a row answers: the mirrored, network-wide figure when
-/// the row carries one, else this node's count from the presence archive
-/// (`explore.place_visits`, `places::visits`), else 0. A derived row has no
-/// mirrored figure, so the local count fills it, and a mirrored place never
-/// trades the network's count for this node's smaller sample. A PK probe per
-/// row without a mirrored figure; the `user_visits` order sorts on the same
-/// expression.
-pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, (SELECT pv.visits_30d FROM explore.place_visits pv WHERE pv.place_id = place_indexed.id), 0)";
+/// Prefer the mirrored count, then count current visitors only for a local
+/// Genesis place. Sorting and projection use the same statement clock.
+pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, CASE WHEN place_indexed.world OR place_indexed.disabled THEN 0 ELSE explore.local_visits(place_indexed.id, timezone('UTC',statement_timestamp())) END)";
 
 /// The lookup is outside the candidate/page sort and uses the world name primary key.
 pub(super) const WORLD_THUMBNAIL_JOIN: &str = "LEFT JOIN (SELECT name AS thumbnail_world_name, \

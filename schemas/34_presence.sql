@@ -119,3 +119,86 @@ CREATE TABLE presence.daily_stats (
     peak_scene_users integer NOT NULL DEFAULT 0,
     peak_world_users integer NOT NULL DEFAULT 0
 );
+
+-- One visit per pointer and wallet. Retention deletes the latest observation
+-- only once all earlier observations are outside retention too.
+CREATE TABLE presence.scene_visitor (
+    pointer text NOT NULL,
+    wallet text NOT NULL,
+    taken_at timestamp NOT NULL,
+    snapshot_id bigint NOT NULL REFERENCES presence.snapshots(id) ON DELETE CASCADE,
+    PRIMARY KEY (pointer, wallet)
+);
+CREATE INDEX scene_visitor_snapshot ON presence.scene_visitor(snapshot_id);
+CREATE INDEX scene_visitor_expiry ON presence.scene_visitor(taken_at);
+
+CREATE FUNCTION presence.observe_visitors() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO presence.scene_visitor (pointer, wallet, taken_at, snapshot_id)
+    SELECT DISTINCT ON (o.pointer, a.wallet) o.pointer, a.wallet, o.taken_at, o.snapshot_id
+    FROM observations o CROSS JOIN LATERAL jsonb_array_elements_text(o.addresses) a(wallet)
+    WHERE o.pointer <> '' AND a.wallet <> ''
+      AND o.taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'
+    ORDER BY o.pointer, a.wallet, o.taken_at DESC, o.snapshot_id DESC
+    ON CONFLICT (pointer, wallet) DO UPDATE
+       SET taken_at = excluded.taken_at, snapshot_id = excluded.snapshot_id
+       WHERE (scene_visitor.taken_at, scene_visitor.snapshot_id) < (excluded.taken_at, excluded.snapshot_id);
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER observe_visitors AFTER INSERT ON presence.scene_occupancy
+REFERENCING NEW TABLE AS observations FOR EACH STATEMENT EXECUTE FUNCTION presence.observe_visitors();
+
+-- Bound physical cleanup even on a snapshot with no occupied scenes.
+CREATE FUNCTION presence.expire_visitors() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM presence.scene_visitor v USING (
+        SELECT pointer, wallet FROM presence.scene_visitor
+        WHERE taken_at <= timezone('UTC', statement_timestamp()) - interval '30 days'
+        ORDER BY taken_at LIMIT 4096 FOR UPDATE SKIP LOCKED
+    ) old_rows WHERE (v.pointer, v.wallet) = (old_rows.pointer, old_rows.wallet);
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER expire_visitors AFTER INSERT ON presence.snapshots
+FOR EACH STATEMENT EXECUTE FUNCTION presence.expire_visitors();
+
+-- One-time upgrade seed. Install the capture trigger before reading the archive.
+INSERT INTO presence.scene_visitor (pointer, wallet, taken_at, snapshot_id)
+SELECT DISTINCT ON (o.pointer, a.wallet) o.pointer, a.wallet, o.taken_at, o.snapshot_id
+FROM presence.scene_occupancy o CROSS JOIN LATERAL jsonb_array_elements_text(o.addresses) a(wallet)
+WHERE o.pointer <> '' AND a.wallet <> ''
+  AND o.taken_at > timezone('UTC', statement_timestamp()) - interval '30 days'
+  AND o.snapshot_id >= (SELECT min(id) FROM presence.snapshots
+                        WHERE taken_at > timezone('UTC', statement_timestamp()) - interval '30 days')
+ORDER BY o.pointer, a.wallet, o.taken_at DESC, o.snapshot_id DESC
+ON CONFLICT (pointer, wallet) DO UPDATE
+    SET taken_at = excluded.taken_at, snapshot_id = excluded.snapshot_id
+    WHERE (scene_visitor.taken_at, scene_visitor.snapshot_id) < (excluded.taken_at, excluded.snapshot_id);
+
+-- Resolve ownership at read time. A remap or disabled place needs no replay.
+CREATE FUNCTION explore.local_visits(target text, as_of timestamp) RETURNS integer LANGUAGE sql STABLE AS $$
+    WITH pointers AS (
+        SELECT p.base_position AS pointer FROM explore.place p
+        WHERE p.id = target AND p.world IS FALSE AND p.disabled IS FALSE
+        UNION
+        SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.raw->'positions') = 'array'
+                    THEN p.raw->'positions' ELSE '[]'::jsonb END)
+        FROM explore.place p WHERE p.id = target AND p.world IS FALSE AND p.disabled IS FALSE
+    ), owned AS MATERIALIZED (
+        SELECT pointer FROM pointers x WHERE target = (
+            SELECT p.id FROM explore.place p
+            WHERE p.world IS FALSE AND p.disabled IS FALSE
+              AND (p.base_position = x.pointer OR p.raw->'positions' @> jsonb_build_array(x.pointer))
+            ORDER BY (p.base_position = x.pointer) DESC, p.deployed_at DESC NULLS LAST, p.id LIMIT 1
+        )
+    )
+    SELECT count(DISTINCT v.wallet COLLATE "C")::integer FROM owned x JOIN presence.scene_visitor v USING (pointer)
+    WHERE v.taken_at > as_of - interval '30 days'
+      AND (v.taken_at <= as_of OR EXISTS (
+          -- Clock skew can put the latest sample in the future.
+          SELECT 1 FROM presence.scene_occupancy o WHERE o.pointer = v.pointer
+            AND o.taken_at > as_of - interval '30 days' AND o.taken_at <= as_of
+            AND o.addresses ? v.wallet
+      ))
+$$;
