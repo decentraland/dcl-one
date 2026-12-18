@@ -12099,6 +12099,39 @@ mod supervisor {
         assert!(within(20, 25, check).await, "timed out waiting: {what}");
     }
 
+    async fn expect_polygon_observation(pool: &PgPool, url: &str, head: u64) {
+        eventually(
+            "the walk recorded its verified Polygon RPC head",
+            || async {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT height FROM meta.index_head WHERE endpoint=$1 AND chain_id=137",
+                )
+                .bind(crate::chain_index::observation::endpoint(url))
+                .fetch_optional(pool)
+                .await
+                .unwrap()
+                    == Some(i64::try_from(head).unwrap())
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn single_projection_records_its_verified_head() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let url = serve(FakeChain::new(100, vec![], 1000, 1000)).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let net = ChainNet::Matic;
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let job = projection("mana-transfers-index", net, &url, mana(net));
+        chain_jobs::spawn(&jobs, supervisor(&st, net, vec![job]));
+        expect_polygon_observation(&db.pool, &url, 100).await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+    }
+
     async fn cursor(pool: &PgPool, indexer: &str, net: ChainNet) -> Option<chain_walk::Cursor> {
         chain_walk::cursor(pool, indexer, net).await.unwrap()
     }
@@ -13032,6 +13065,7 @@ mod supervisor {
             admission.as_deref(),
         )
         .await;
+        expect_polygon_observation(&together.pool, &url, s + 1_500).await;
         let sent = counted.load(Ordering::SeqCst);
         for (slot, end) in ends {
             let chain_group::MemberEnd::Walked {

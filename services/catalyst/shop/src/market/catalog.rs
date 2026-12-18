@@ -2979,6 +2979,37 @@ impl RankedCatalogPage {
     }
 }
 
+/// Read live mints and resales in separate arms so each can start at its
+/// own open trades. Only mints carry a canonical sent item ID. In particular,
+/// an Ethereum resale needs the wearable lookup in `offchain_orders`.
+fn ranked_sale_trades(b: &mut Builder, f: &CatalogFilters, now: &str, since: &str) -> String {
+    use super::shop::ShopListingType;
+
+    // The listing legs have different aliases and their own read plan.
+    if super::trade_listing::reads_enabled() {
+        return unified_trades_cte(now, since);
+    }
+    let category = f
+        .wearable_category
+        .as_ref()
+        .or(f.emote_category.as_ref())
+        .map(|value| b.bind_string(value.clone()));
+    // Keep a superset across networks. The page still checks the exact
+    // network, type and metadata. OFFSET 0 keeps the category scan separate
+    // from the per-trade creator and minter checks.
+    let reads = |kind| match (kind, &category) {
+        (ShopListingType::Primary, Some(category)) => format!(
+            "(sent.contract_address, sent_item.item_id) IN (
+                SELECT items.contract_address, items.item_id::text
+                FROM shop.items items
+                WHERE items.search_is_collection_approved AND items.category = {category}
+                OFFSET 0)"
+        ),
+        _ => "TRUE".to_owned(),
+    };
+    unified_trades_cte_for_listing(now, since, None, None, Some(&reads))
+}
+
 /// V2 needs the off-chain mint timestamp even for a store offer. Share the
 /// off-chain aggregate with the final page. For these two sorts a legacy
 /// resale can only add membership, so one live order per item suffices.
@@ -3062,12 +3093,13 @@ fn build_catalog_page_query(
     if is_v2 {
         let now_p = b.bind_time(now);
         let since_p = b.bind_opt_time(since);
-        let contracts_p = bind_listing_contracts(&mut b, f);
-        b.push(&unified_trades_cte_of(
-            &now_p,
-            &since_p,
-            contracts_p.as_deref(),
-        ));
+        let trades = if sale_rank.is_some() {
+            ranked_sale_trades(&mut b, f, &now_p, &since_p)
+        } else {
+            let contracts_p = bind_listing_contracts(&mut b, f);
+            unified_trades_cte_of(&now_p, &since_p, contracts_p.as_deref())
+        };
+        b.push(&trades);
         build_offchain_orders_cte(&mut b, f, scope);
         b.push(if books.is_some() { ", " } else { " " });
     }
@@ -5494,6 +5526,30 @@ mod tests {
         assert_eq!(total, 1);
         assert_eq!(page[0].trade_id.as_ref(), Some(&cheap));
         assert_eq!(page[0].price, "5");
+        {
+            let _live = super::super::trade_listing::test_support::reads_on(false);
+            for sort in [CatalogSortBy::Newest, CatalogSortBy::RecentlySold] {
+                for category in [None, Some("hat"), Some("hair")] {
+                    let f = CatalogFilters {
+                        sort_by: Some(sort),
+                        wearable_category: category.map(str::to_owned),
+                        ..filters.clone()
+                    };
+                    let full = CatalogFilters {
+                        contract_addresses: vec![contract.clone()],
+                        ..f.clone()
+                    };
+                    let expected = fetch_page(&state, &mut read, &full, true, Some(&scope))
+                        .await
+                        .unwrap();
+                    let actual = fetch_page(&state, &mut read, &f, true, Some(&scope))
+                        .await
+                        .unwrap();
+                    assert_eq!(actual.1, i64::from(category != Some("hair")));
+                    assert_eq!(actual, expected, "{sort:?} {category:?}");
+                }
+            }
+        }
         drop(read);
 
         // A marketplace the collection does not list as a minter cannot sell its items.
