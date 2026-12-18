@@ -11,7 +11,7 @@
 // world z increase in the same direction, while screen y grows downward — hence the flip in
 // `atlasPx`. "Atlas px" is the untransformed tile-grid space, before any pan/zoom/rotation.
 
-import type { SatelliteView } from '../../engine/generated/index'
+import type { RealmKind, SatelliteView } from '../../engine/generated/index'
 import { serviceUrl } from '@hud-host'
 import { GRID, ORIGIN_X, ORIGIN_Y, PARCELS_PER_TILE } from './satellitePyramid'
 
@@ -24,8 +24,9 @@ export const PARCEL_METERS = 16
 // ---- satellite atlas -------------------------------------------------------
 
 // The satellite map Genesis City realms advertise (`configurations.map.satelliteView` in their
-// `/about`). The tiles above are that map, so a realm is only treated as Genesis City — DOM map
-// styles, place markers — when it advertises this map's url.
+// `/about`). The tiles above are that map. A deployment may leave the advertisement out (it names a
+// url this node never fetches), so a realm is not told to be Genesis City by it: `isGenesisRealm` reads
+// the kind of realm the engine reports. Only an engine that reports none falls back to the url.
 export const GENESIS_SATELLITE_VIEW: SatelliteView = {
   version: 'v1',
   baseUrl: 'https://genesis.city/map/latest',
@@ -35,6 +36,23 @@ export const GENESIS_SATELLITE_VIEW: SatelliteView = {
 
 export function isGenesisSatelliteView(view: SatelliteView | null): boolean {
   return view !== null && view.baseUrl === GENESIS_SATELLITE_VIEW.baseUrl
+}
+
+/** What a realm report says of the realm (`RealmInfoMessage`). */
+export interface RealmReport {
+  /** The kind of realm; null until the engine has set one, undefined from an engine that reports none. */
+  realmKind?: RealmKind | null
+  satelliteView: SatelliteView | null
+}
+
+/**
+ * Whether the realm is Genesis City, as unity-explorer decides it (`RealmData`): a realm that lists no
+ * scenes and is not a project being developed. DOM map styles, the deep-zoom tiles, place markers
+ * and the map's player marker are Genesis City's. A World lists its scenes, a local scene is a
+ * project. An engine that reports no kind leaves it to the advertised map's url.
+ */
+export function isGenesisRealm(realm: RealmReport): boolean {
+  return realm.realmKind === undefined ? isGenesisSatelliteView(realm.satelliteView) : realm.realmKind === 'genesisCity'
 }
 
 export const SIZE = 8 // px per parcel in the base (untransformed) atlas

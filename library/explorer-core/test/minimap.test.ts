@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import type { DiscoverPlace } from '../features/places/placesApi'
-import { GENESIS_SATELLITE_VIEW, isGenesisSatelliteView } from '../features/map/atlas'
+import { GENESIS_SATELLITE_VIEW, isGenesisRealm, isGenesisSatelliteView } from '../features/map/atlas'
 import {
   DEFAULT_VISIBLE_METERS,
   MAX_VISIBLE_METERS,
@@ -76,6 +76,30 @@ describe('genesis satellite view', () => {
     expect(isGenesisSatelliteView({ ...GENESIS_SATELLITE_VIEW, topLeftOffset: { x: 0, y: 0 } })).toBe(true)
     expect(isGenesisSatelliteView(null)).toBe(false)
     expect(isGenesisSatelliteView({ ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://example.com/map' })).toBe(false)
+  })
+})
+
+describe('genesis realm', () => {
+  it('is the realm the engine reports as a city, whether or not it advertises a satellite map', () => {
+    // dcl.dev advertised none after dcl-one-infra#239 and was read as a World
+    expect(isGenesisRealm({ realmKind: 'genesisCity', satelliteView: null })).toBe(true)
+    expect(isGenesisRealm({ realmKind: 'genesisCity', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+  })
+
+  it('is not a world or a project being developed, whatever map they advertise', () => {
+    expect(isGenesisRealm({ realmKind: 'world', satelliteView: null })).toBe(false)
+    expect(isGenesisRealm({ realmKind: 'world', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+    expect(isGenesisRealm({ realmKind: 'local', satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+  })
+
+  it('is not known before the engine has set a realm', () => {
+    expect(isGenesisRealm({ realmKind: null, satelliteView: GENESIS_SATELLITE_VIEW })).toBe(false)
+  })
+
+  it('goes by the advertised map where the engine reports no kind', () => {
+    expect(isGenesisRealm({ satelliteView: GENESIS_SATELLITE_VIEW })).toBe(true)
+    expect(isGenesisRealm({ realmKind: undefined, satelliteView: null })).toBe(false)
+    expect(isGenesisRealm({ satelliteView: { ...GENESIS_SATELLITE_VIEW, baseUrl: 'https://example.com/map' } })).toBe(false)
   })
 })
 

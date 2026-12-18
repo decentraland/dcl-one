@@ -26,8 +26,8 @@ pub use platform::{
     GRADING_MIDTONES_RANGE, GRADING_SHADOWS_WEIGHT,
 };
 use serde::{Deserialize, Serialize};
-use system_api_types::SatelliteView;
 pub use system_api_types::{PermissionLevel, PermissionType, PermissionValue, PointerTargetType};
+use system_api_types::{RealmKind, SatelliteView};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::inputs::{Action, InputIdentifier, InputMapSerialized, SystemAction};
@@ -3832,6 +3832,22 @@ impl CurrentRealm {
             .as_ref()
             .is_some_and(|parcels| !parcels.is_empty())
     }
+
+    /// What kind of realm this is, by the same rule as unity-explorer's `RealmData`: a project
+    /// being developed is local, a realm that lists no scenes is a city, any other is a world.
+    /// `None` until a realm has been set. The HUD reads Genesis City from this, not from the
+    /// satellite map the realm advertises, which a deployment may leave out.
+    pub fn kind(&self) -> Option<RealmKind> {
+        if self.address.is_empty() {
+            None
+        } else if self.is_local() {
+            Some(RealmKind::Local)
+        } else if self.config.lists_scenes() {
+            Some(RealmKind::World)
+        } else {
+            Some(RealmKind::GenesisCity)
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -5505,6 +5521,39 @@ mod tests {
         assert!(config(r#"{"scenesUrn":["urn:decentraland:entity:a"]}"#).lists_scenes());
         assert!(!config(r#"{"scenesUrn":[]}"#).lists_scenes());
         assert!(!config(r#"{"realmName":"main"}"#).lists_scenes());
+    }
+
+    #[test]
+    fn a_realm_is_a_city_a_world_or_local_as_its_about_says() {
+        let realm = |address: &str, config: &str| CurrentRealm {
+            address: address.to_owned(),
+            config: serde_json::from_str(config).unwrap(),
+            ..Default::default()
+        };
+        // no scenes listed: a city, whether or not it advertises a satellite map
+        let city = r#"{"realmName":"dcl-one-poc","scenesUrn":[],"map":{"sizes":[]}}"#;
+        assert_eq!(
+            realm("https://dcl.dev", city).kind(),
+            Some(RealmKind::GenesisCity)
+        );
+        assert_eq!(
+            realm("https://realm.example", r#"{"realmName":"main"}"#).kind(),
+            Some(RealmKind::GenesisCity)
+        );
+        // scenes listed up front: a world
+        let world = r#"{"realmName":"boedo.dcl.eth","scenesUrn":["urn:decentraland:entity:a"]}"#;
+        assert_eq!(
+            realm("https://worlds.example/world/boedo.dcl.eth", world).kind(),
+            Some(RealmKind::World)
+        );
+        // a project being developed lists its parcels, and its scenes too: local first
+        let project = r#"{"scenesUrn":["urn:decentraland:entity:a"],"localSceneParcels":["0,0"]}"#;
+        assert_eq!(
+            realm("http://localhost:8000", project).kind(),
+            Some(RealmKind::Local)
+        );
+        // before any realm is set nothing is known, not a city
+        assert_eq!(realm("", "{}").kind(), None);
     }
 
     #[test]

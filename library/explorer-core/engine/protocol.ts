@@ -20,6 +20,7 @@ import type {
   PlatformBanNotice,
   PortableInfo,
   ReactionData,
+  RealmKind,
   SatelliteView,
   SceneBanNotice,
   SceneLoadingUi,
@@ -1129,15 +1130,21 @@ export interface PlayerPoseMessage {
   camYaw: number
 }
 
-/** Which realm we're in. `satelliteView` is the satellite map the realm advertises in its
- *  `/about` — only Genesis City does, so anywhere else (Worlds, local scenes) it is null and
- *  the minimap forces the engine-rendered Camera style. Pushed on change. */
+/** Which realm we're in. `realmKind` is what its own `/about` makes it, by the rule unity-explorer
+ *  keeps: a realm that lists no scenes is Genesis City, one that lists them a World; anywhere
+ *  else (Worlds, local scenes) the minimap forces the engine-rendered Camera style. Pushed on
+ *  change. */
 export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
   /** The realm's address, which names a world even where its realm goes by another name. */
   baseUrl?: string
+  /** The satellite map the realm advertises in its `/about`, null when it advertises none. A
+   *  deployment may leave it out (the PoC did), so it names no realm kind; `realmKind` does. */
   satelliteView: SatelliteView | null
+  /** The kind of realm; null until the engine has set one. Absent from an engine that does not
+   *  report it, where the HUD reads Genesis City from `satelliteView` instead. */
+  realmKind?: RealmKind | null
   /** A scene preview's realm, which has no place to link to. */
   preview?: boolean
 }
@@ -1184,7 +1191,7 @@ export interface SceneInfoMessage {
   realm?: string
   /** Hash of the scene on that parcel; absent when it has none. */
   scene?: string
-  /** Genesis City (it advertises the satellite map); anything else is a World or a local realm. */
+  /** Genesis City; anything else is a World or a local realm. */
   genesis?: boolean
   preview?: boolean
 }
