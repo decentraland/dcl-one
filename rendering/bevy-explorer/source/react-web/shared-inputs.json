@@ -13895,7 +13895,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "157e8a54e0aeec9155a3b1d839a0cb74e00d7cddaf6c18aef4d6179d1e1f2715"
+      "sha256": "b1aaa69a897cafbceadfb272d444a18d3acee1b2abc1723a7f369fa7bd2c1219"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -14099,7 +14099,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "ad1753cb24c9ce9994b6a144a4580846d999d5d6c592ab24c121e29637903906"
+      "sha256": "30af7a86175c69113891af5da4be8b281af20bae62825e4386eaf7f1b5447135"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -14407,7 +14407,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeScenePoll.test.ts",
-      "sha256": "6160decdfa12b30734462aa63208e687242f58d733ce0ddda9bd52baa7bfb048"
+      "sha256": "9dbddb0a94bf8559d2609eb1cc992c7c20126dc822835e32a31a2ee9a37a18d4"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
@@ -14799,7 +14799,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "f69400bb0823cf84db00c7a62dcce17ab17207f6c3803d30b8a2371ef0e67710"
+      "sha256": "870f81159027f6c528c8fff0659f9aa462dd11acb3ae6717c4bcce734dc3104c"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14839,7 +14839,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "24f520d0916ab519dd37e9b1aa107e4fde74f50326b665df6b08f5c5d1c41cde"
+      "sha256": "10386f31ab1858dfcb4de96d51097c5c8364fadb4d7af58d99153e9f0916e9d5"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -15023,7 +15023,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "0621089ed4596df45354256383d16838fd8a85d7842d944f13b38d5be3ed341d"
+      "sha256": "cba17efe7f692e322f3724268ffc6e7d823a2e304f6830a3f5f0fd6316834c9d"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -15499,7 +15499,7 @@
     },
     {
       "path": "library/explorer-core/test/minimap.test.ts",
-      "sha256": "5cb7f04ca361dc39b8cec794f5b92a5a4937ee84098cb3a486f0b0ff2a0a5f4b"
+      "sha256": "d53d72ed312493d39e6a2f7c04e1b75c3b9db5171173a6d16e8e49175423c4e2"
     },
     {
       "path": "library/explorer-core/test/navmap.test.ts",
@@ -18219,7 +18219,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapPage.tsx",
-      "sha256": "abbb53796c12111ac7dac55ebc1bd0e0737b464e877efe60b4e9d7a8328e2f2b"
+      "sha256": "1f342260d3b4f4b02b5e202553cf02b443a6fca3db987f5f1aca5728ee39d312"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapToolbar.tsx",
@@ -18323,7 +18323,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "2aa2d54788ca8e500d12a10a15817aed78d885b1a6fd15fd27c5e5f7a51399a9"
+      "sha256": "2b07260bd865c7ebed4757435dcba73575e561292230e6c85a850d6fbedecebc"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -18595,7 +18595,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fdc2d6d82ec4f1bc2b4fe2e99a39433a7d239fa4a12f839556d8b03091d2ac90"
+      "sha256": "1dca4bedb3c7654dad72ed9601884ea2db07cc7ff97ea7c8db2de6628c3e03ca"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19479,7 +19479,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "07aee82d3b94016fcef0e6eb2c205ce4d68c0789adbc420eac3f98cdcf67b029"
+      "sha256": "b6db859c3ff1a56e95a32aa41e7e10741c80ada5a7be917d1ff9621428b845c8"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",
@@ -19499,7 +19499,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
-      "sha256": "9180d923d6918d667994a5547be4619ace99c90d23a0212b71cf5eeb46038e13"
+      "sha256": "1ec13b7f787556b698aa05af66cc487123f2bac36292007a9744be1a76a9775c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",

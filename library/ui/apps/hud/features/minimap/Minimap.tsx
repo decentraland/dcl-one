@@ -20,7 +20,7 @@ import tipIcon from '../../assets/donate/tip.png'
 import { useDonate } from '../donate/useDonate'
 import { EngineViewport } from '../engine/EngineViewport'
 import { forgetPlaceVotes } from '../places/PlaceActions'
-import { PARCEL_METERS, atlasPx, chunksInRect, isGenesisSatelliteView, parcelTileFor, type Chunk } from '@explorer-core/features/map/atlas'
+import { PARCEL_METERS, atlasPx, chunksInRect, isGenesisRealm, parcelTileFor, type Chunk } from '@explorer-core/features/map/atlas'
 import { MARKER_ART, PANEL_ART } from '../map/mapArt'
 import { useMapLayerData } from '../map/useMapLayerData'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
@@ -101,9 +101,8 @@ export const Minimap = memo(function Minimap({
   online?: number
   setEngineViewport: (region: EngineViewportRegion, rect: { x: number; y: number; width: number; height: number } | null) => void
 }): React.JSX.Element {
-  // Only Genesis City advertises this satellite map, so it is what tells it from a World or a
-  // local scene.
-  const inGenesis = isGenesisSatelliteView(minimap.satelliteView)
+  // The kind of realm the engine reports tells Genesis City from a World or a local scene.
+  const inGenesis = isGenesisRealm(minimap)
   const [open, setOpen] = useState(() => loadOpen(inGenesis))
   // How the open menu was opened: from the keyboard, its first row takes the focus.
   const settings = useMenuOpener()

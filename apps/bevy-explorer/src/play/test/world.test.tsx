@@ -41,6 +41,19 @@ describe('world domain', () => {
     expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', realm: DEFAULT_REALM, x: 5, y: -3, travelId: 2 })
   })
 
+  it('teleporting to a place stays in a city that advertises no satellite map', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    // a node that leaves the advertised map out (dcl.dev after dcl-one-infra#239) is still a city
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'dcl-one-poc', satelliteView: null, realmKind: 'genesisCity' }))
+    act(() => h.session().map.teleportToPlace(5, -3))
+    expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', x: 5, y: -3 })
+    // and a world that advertises Genesis City's map is not: the realm travels with the place
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'boedo.dcl.eth', satelliteView: GENESIS_SATELLITE_VIEW, realmKind: 'world' }))
+    act(() => h.session().map.teleportToPlace(5, -3))
+    expect(h.driver.last('teleport')).toEqual({ kind: 'teleport', realm: DEFAULT_REALM, x: 5, y: -3, travelId: 2 })
+  })
+
   it('sceneInfo drives the minimap title, and re-pushes as the player crosses scenes', async () => {
     const h = renderSession()
     await enterAsGuest(h)

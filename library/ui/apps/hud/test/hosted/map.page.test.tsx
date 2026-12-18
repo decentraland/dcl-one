@@ -14,7 +14,7 @@ import { eventOf, placeOf } from '@explorer-core/test/mapFixtures'
 import { MapPage } from '../../features/map/MapPage'
 import { MARKER_ART } from '../../features/map/mapArt'
 import chromeStyles from '../../features/map/MapChrome.module.css'
-import type { MapState, TravelOutcome } from '../../features/session/useEngineSession'
+import type { MapState, MinimapState, TravelOutcome } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
 import { fakeProfileState, fakeSession, soundsPlayed } from '../harness'
@@ -100,10 +100,10 @@ function serve(services: Services = {}): MapRequest[] {
   return seen
 }
 
-function renderMap(over: Partial<MapState> = {}, genesis = true, compact?: { onTravel: () => void }): MapState {
+function renderMap(over: Partial<MapState> = {}, genesis = true, compact?: { onTravel: () => void }, minimapOver: Partial<MinimapState> = {}): MapState {
   const session = fakeSession()
   const map: MapState = { ...session.map, open: true, teleportToPlace: vi.fn(() => 'sent' as const), changeRealm: vi.fn(() => 'sent' as const), toggle: vi.fn(), setHome: vi.fn(), clearHome: vi.fn(), ...over }
-  const minimap = genesis ? session.minimap : { ...session.minimap, satelliteView: null }
+  const minimap = { ...(genesis ? session.minimap : { ...session.minimap, satelliteView: null }), ...minimapOver }
   render(<MapPage map={map} minimap={minimap} profile={fakeProfileState()} gallery={session.gallery} compact={compact} onNavigate={vi.fn()} />)
   return map
 }
@@ -180,6 +180,21 @@ describe('map page controls', () => {
     expect(zoomIn).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Zoom out' })).toBeEnabled()
     vi.useRealTimers()
+  })
+
+  // these two come before the test that dismisses the warning, which is shown once per page
+  it('makes a city that advertises no satellite map Genesis City: the player, no warning', async () => {
+    serve()
+    await act(async () => { renderMap({}, false, undefined, { realmKind: 'genesisCity' }) })
+    expect(within(view()).getByRole('img', { name: 'You are here' })).toBeInTheDocument()
+    expect(screen.queryByText(/This is the Genesis City map/)).not.toBeInTheDocument()
+  })
+
+  it('warns in a world that advertises Genesis City\'s map: the kind decides, not the map', async () => {
+    serve()
+    renderMap({}, true, undefined, { realmKind: 'world' })
+    expect(screen.getByText(/This is the Genesis City map/)).toBeInTheDocument()
+    expect(within(view()).queryByRole('img', { name: 'You are here' })).not.toBeInTheDocument()
   })
 
   it('warns that the map is Genesis City while the player is in a world, until dismissed', async () => {

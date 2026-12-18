@@ -25,6 +25,25 @@ describe("the minimap's realm", () => {
     expect(linkRealm(h)).toBe('mana.dcl.eth')
   })
 
+  it('is Genesis City by the kind of realm the engine reports, whether or not it advertises a map', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    // a node that leaves the satellite map out of its /about, as dcl.dev did after dcl-one-infra#239
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'dcl-one-poc', baseUrl: 'https://dcl.dev/content/', satelliteView: null, realmKind: 'genesisCity', preview: false }))
+    expect(linkRealm(h)).toBe(DEFAULT_REALM)
+    expect(h.session().minimap.realmKind).toBe('genesisCity')
+
+    // the kind decides, not the map: a world that advertises Genesis City's is a world
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'boedo.dcl.eth', satelliteView: GENESIS_SATELLITE_VIEW, realmKind: 'world', preview: false }))
+    expect(linkRealm(h)).toBe('boedo.dcl.eth')
+
+    // a project being developed, and a realm the engine has not set yet, are neither
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'http://localhost:8000', satelliteView: null, realmKind: 'local', preview: false }))
+    expect(linkRealm(h)).toBeNull()
+    act(() => h.driver.emit({ kind: 'realmInfo', realm: 'main', satelliteView: GENESIS_SATELLITE_VIEW, realmKind: null }))
+    expect(linkRealm(h)).toBeNull()
+  })
+
   it("is the world of the realm's address where the realm goes by another name", async () => {
     const h = renderSession()
     await enterAsGuest(h)

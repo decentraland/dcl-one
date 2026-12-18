@@ -4,7 +4,7 @@
 import { MaskIcon } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
-import { isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
+import { isGenesisRealm } from '@explorer-core/features/map/atlas'
 import { homeOf, isPlacePanelHome, placeHomeTarget } from '@explorer-core/features/map/home'
 import { isRoad, isWorldPlace, type PlacePhoto } from '@explorer-core/features/map/mapApi'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
@@ -79,7 +79,7 @@ export function MapPage({
   const [warning, setWarning] = useState(false)
   const [photo, setPhoto] = useState<{ photos: PlacePhoto[]; index: number } | null>(null)
 
-  const genesis = isGenesisSatelliteView(minimap.satelliteView)
+  const genesis = isGenesisRealm(minimap)
   const address = profile.data?.address
   const { pose } = minimap
   const data = useMapLayerData(open, layers, address)
