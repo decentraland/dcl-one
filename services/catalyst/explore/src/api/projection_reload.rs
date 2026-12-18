@@ -23,7 +23,7 @@ async fn bounded(
 }
 
 pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Duration) {
-    super::map::observe(state, jobs, every, timeout);
+    super::map::observe(state, jobs, every);
     let satellite = state.clone();
     jobs.watch_cache(
         &state.pool,

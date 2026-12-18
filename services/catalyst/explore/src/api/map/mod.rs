@@ -980,21 +980,18 @@ async fn reload_past(state: &Shared, stored: Option<i64>) -> anyhow::Result<bool
         .is_some_and(|grid| state.map.install_newer(grid)))
 }
 
-type GridHead = (Option<i64>, Option<NaiveDateTime>, Option<String>);
+// The shared probe reads PostgreSQL text records. Keep a non-null final
+// field so an absent error cannot look like an incomplete record.
+type GridHead = (Option<i64>, Option<NaiveDateTime>, String);
 
 /// Compare against the installed grid. A failed or interrupted load leaves
 /// its stamp behind and the same observation will retry the read.
-pub(super) fn observe(
-    state: &Shared,
-    jobs: &crate::jobs::Jobs,
-    every: Duration,
-    timeout: Duration,
-) {
+pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration) {
     let replica = state.clone();
     jobs.watch_cache(
         &state.pool,
         RELOAD_TOPIC,
-        "(SELECT ROW(g.last_updated_at, g.checked_at, p.last_error) FROM (VALUES (1)) v(id)
+        "(SELECT ROW(g.last_updated_at, g.checked_at, COALESCE(p.last_error, '')) FROM (VALUES (1)) v(id)
           LEFT JOIN explore_api.map_grid g ON g.id = v.id
           LEFT JOIN explore_api.mirror_passes p ON p.mirror = 'map-grid')",
         every,
@@ -1009,13 +1006,13 @@ pub(super) fn observe(
                                     at.and_utc().timestamp_millis() <= state.map.checked_at()
                                 }))
                     })
-                    && *state.map.waiting.lock() == error.as_deref().and_then(recorded_wait)
+                    && *state.map.waiting.lock() == recorded_wait(&error)
                 {
                     return Ok(());
                 }
-                tokio::time::timeout(timeout, follow(&state))
-                    .await
-                    .context("map grid reload timed out")?
+                // This observer runs independently. Await the whole decode so
+                // slow blocking work cannot be abandoned and retried in parallel.
+                follow(&state).await
             }
         },
     );
