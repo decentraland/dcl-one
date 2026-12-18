@@ -329,9 +329,9 @@ impl Cluster {
         realm: &str,
         x: i32,
         y: i32,
-        crc: u32,
+        n: u32,
     ) -> (StatusCode, Option<String>, Vec<u8>) {
-        self.get_file(pod, realm, &zip_name(x, y, crc)).await
+        self.get_file(pod, realm, &zip_name(x, y, n)).await
     }
 
     async fn get_file(
@@ -359,8 +359,8 @@ impl Cluster {
     }
 
     /// The published path of a tile: under its key, in no realm.
-    fn rel(x: i32, y: i32, crc: u32) -> String {
-        format!("v1/0/{}", zip_name(x, y, crc))
+    fn rel(x: i32, y: i32, n: u32) -> String {
+        format!("v1/0/{}", zip_name(x, y, n))
     }
 
     /// Every file of the publications but the store's own dot directories.
@@ -382,30 +382,30 @@ impl Cluster {
         out
     }
 
-    fn file(&self, x: i32, y: i32, crc: u32) -> PathBuf {
-        self.shared.join(Self::rel(x, y, crc))
+    fn file(&self, x: i32, y: i32, n: u32) -> PathBuf {
+        self.shared.join(Self::rel(x, y, n))
     }
 
     /// The ledger's rows for a tile of the upstream realm: (sha256, generation).
-    async fn rows(&self, x: i32, y: i32, crc: u32) -> Vec<(Option<Vec<u8>>, i64)> {
+    async fn rows(&self, x: i32, y: i32, n: u32) -> Vec<(Option<Vec<u8>>, i64)> {
         sqlx::query_as(
             "SELECT sha256, generation FROM ops.file_publications \
              WHERE namespace = $1 AND key LIKE '%/' || $2",
         )
         .bind(IMPOSTERS)
-        .bind(format!("0/{}", zip_name(x, y, crc)))
+        .bind(format!("0/{}", zip_name(x, y, n)))
         .fetch_all(&self.db.pool)
         .await
         .unwrap()
     }
 
     /// Waits for the detached landing: the file on the mount and its row.
-    async fn published(&self, x: i32, y: i32, crc: u32) -> Vec<u8> {
-        let path = self.file(x, y, crc);
+    async fn published(&self, x: i32, y: i32, n: u32) -> Vec<u8> {
+        let path = self.file(x, y, n);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let Ok(bytes) = std::fs::read(&path)
-                    && let [(Some(sha), _)] = self.rows(x, y, crc).await.as_slice()
+                    && let [(Some(sha), _)] = self.rows(x, y, n).await.as_slice()
                     && sha2::Sha256::digest(&bytes).as_slice() == sha.as_slice()
                 {
                     return bytes;
@@ -696,9 +696,9 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
     let Some(cluster) = Cluster::new("imposters-two-pods-bake").await else {
         return;
     };
-    let (x, y, crc) = (20, 22, 4242);
-    let zip = tile_zip(x, y, crc, 5);
-    let fixture = cluster.root.join(zip_name(x, y, crc));
+    let (x, y, n) = (20, 22, 4242);
+    let zip = tile_zip(x, y, n, 5);
+    let fixture = cluster.root.join(zip_name(x, y, n));
     std::fs::write(&fixture, &zip).unwrap();
     let ran = cluster.root.join("ran");
     let bin = cluster.root.join("impost.sh");
@@ -718,15 +718,15 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
     let baker = cluster.bake_pod(Some(&bin)).await;
 
     let (status, _, _) = cluster
-        .get(&reader, "https://unknown.example.test", x, y, crc)
+        .get(&reader, "https://unknown.example.test", x, y, n)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _, _) = cluster.get(&reader, &cluster.realm, x, y, crc).await;
+    let (status, _, _) = cluster.get(&reader, &cluster.realm, x, y, n).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the miss asks for the bake");
 
     let served = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let (status, source, body) = cluster.get(&reader, NAME, x, y, crc).await;
+            let (status, source, body) = cluster.get(&reader, NAME, x, y, n).await;
             if status == StatusCode::OK {
                 assert_eq!(source.as_deref(), Some("published"));
                 return body;
@@ -737,14 +737,14 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
     .await
     .expect("the replica without a baker never served the baked tile");
     assert_eq!(served, zip);
-    assert_eq!(cluster.published(x, y, crc).await, zip);
+    assert_eq!(cluster.published(x, y, n).await, zip);
     for pod in [&reader, &baker] {
         for spelling in [
             REALM.to_string(),
             format!("{REALM}/about"),
             NAME.to_string(),
         ] {
-            let (status, source, body) = cluster.get(pod, &spelling, x, y, crc).await;
+            let (status, source, body) = cluster.get(pod, &spelling, x, y, n).await;
             assert_eq!(
                 (status, source.as_deref()),
                 (StatusCode::OK, Some("published")),
@@ -753,7 +753,7 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
             assert_eq!(body, zip);
         }
     }
-    assert_eq!(cluster.files(), [cluster.file(x, y, crc)]);
+    assert_eq!(cluster.files(), [cluster.file(x, y, n)]);
 
     // The outcome is recorded: the tile rests, uncounted, claimed once.
     let recorded = tokio::time::timeout(Duration::from_secs(10), async {
@@ -773,7 +773,7 @@ async fn a_miss_on_a_replica_without_a_baker_is_baked_by_the_other_and_served_by
 
     // Another key of the resting tile, missed on each replica: no second bake.
     for pod in [&baker, &reader] {
-        let (status, _, _) = cluster.get(pod, &cluster.realm, x, y, crc + 1).await;
+        let (status, _, _) = cluster.get(pod, &cluster.realm, x, y, n + 1).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -803,9 +803,9 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
         return;
     };
     let (bad_x, bad_y) = (30, 32);
-    let (x, y, crc) = (40, 42, 77);
-    let zip = tile_zip(x, y, crc, 6);
-    let fixture = cluster.root.join(zip_name(x, y, crc));
+    let (x, y, n) = (40, 42, 77);
+    let zip = tile_zip(x, y, n, 6);
+    let fixture = cluster.root.join(zip_name(x, y, n));
     std::fs::write(&fixture, &zip).unwrap();
     let ran = cluster.root.join("ran");
     let bin = cluster.root.join("impost.sh");
@@ -861,11 +861,11 @@ async fn a_refused_tile_stays_refused_after_a_lease_takeover() {
         .shutdown(Duration::from_secs(10))
         .await;
     assert!(stopped.is_empty(), "{stopped:?}");
-    let (status, _, _) = cluster.get(&reader, &cluster.realm, x, y, crc).await;
+    let (status, _, _) = cluster.get(&reader, &cluster.realm, x, y, n).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the miss asks for the bake");
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let (status, _, body) = cluster.get(&reader, NAME, x, y, crc).await;
+            let (status, _, body) = cluster.get(&reader, NAME, x, y, n).await;
             if status == StatusCode::OK {
                 assert_eq!(body, zip);
                 return;
@@ -943,8 +943,8 @@ async fn a_miss_is_queued_as_a_rebake_only_when_its_tile_is_published() {
         .expect("the misses were queued")
     };
     // The rebake first: an open row of any class fills the rebakes' depth.
-    for crc in [4_000_000, 78] {
-        let (status, _, _) = cluster.get(&asker, &cluster.realm, VALID, 2, crc).await;
+    for n in [4_000_000, 78] {
+        let (status, _, _) = cluster.get(&asker, &cluster.realm, VALID, 2, n).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
     rows(1).await;

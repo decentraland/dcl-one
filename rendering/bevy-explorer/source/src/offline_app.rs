@@ -28,6 +28,7 @@ use nft::asset_source::NftReaderPlugin;
 use restricted_actions::RestrictedActionsPlugin;
 use scene_material::SceneBoundPlugin;
 use scene_runner::SceneRunnerPlugin;
+use strum::IntoEnumIterator;
 use system_bridge::SystemBridgePlugin;
 use ui_core::{scrollable::ScrollTargetEvent, UiCorePlugin};
 use wallet::Wallet;
@@ -159,25 +160,7 @@ pub fn offline_app_with_comms(
 /// app that takes pictures of deployed scenes: its output must depend on the content alone, and
 /// nobody is there to answer a prompt.
 pub fn deny_scene_requests(config: &mut AppConfig) {
-    for ty in [
-        PermissionType::MovePlayer,
-        PermissionType::ForceCamera,
-        PermissionType::SetLocomotion,
-        PermissionType::PlayEmote,
-        PermissionType::HideAvatarsNametags,
-        PermissionType::DisableVoice,
-        PermissionType::Teleport,
-        PermissionType::ChangeRealm,
-        PermissionType::SpawnPortable,
-        PermissionType::KillPortables,
-        PermissionType::Web3,
-        PermissionType::CopyToClipboard,
-        PermissionType::Fetch,
-        PermissionType::Websocket,
-        PermissionType::OpenUrl,
-        PermissionType::OpenExplorerUi,
-        PermissionType::SendLocalFilePaths,
-    ] {
+    for ty in PermissionType::iter() {
         config.default_permissions.insert(ty, PermissionValue::Deny);
     }
 }

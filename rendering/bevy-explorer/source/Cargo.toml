@@ -483,6 +483,7 @@ assets = { workspace = true }
 analytics = { workspace = true }
 common = { workspace = true }
 system_api_types = { workspace = true }
+strum = { workspace = true }
 avatar = { workspace = true }
 comms = { workspace = true }
 input_manager = { workspace = true }

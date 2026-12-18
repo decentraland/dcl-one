@@ -1785,7 +1785,10 @@ table that predates them `version` and `key` with their check, and moves its
 primary key from the realm's tile to the archive
 (`services/catalyst/db/tests/imposter_bakes_upgrade.rs`); no reset. From that
 step until it is replaced, a replica of the earlier binary queues nothing: its
-enqueue fails with a warning, and its misses are answered as before.
+enqueue fails with a warning, and its misses are answered as before. While it
+holds the sweep's lease, its sweep removes a realm's rows of one tile together,
+so a row of another key queued meanwhile can go with a rested one, and the
+tile's next miss queues it again.
 
 ## Degraded imposter archives workload
 

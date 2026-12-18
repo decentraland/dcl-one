@@ -1045,8 +1045,8 @@ pub use common::partition::PARCEL_SIZE;
 pub struct ScenePointers {
     pointers: HashMap<IVec2, PointerResult>,
     realm_bounds: (IVec2, IVec2),
-    // Pre-clip applied to `set_realm`'s argument. Set by the impost binary's
-    // `--range` for fast iteration: parcels outside this box are treated as
+    // Pre-clip applied to `set_realm`'s argument. Set by the impost binary to the tile of
+    // `--expect-key`, or to `--range` for fast iteration: parcels outside this box are treated as
     // empty for reads/crc, while still letting the bake generate mips from
     // the in-range parcels. None = no clipping (normal client behaviour).
     bake_clip: Option<(IVec2, IVec2)>,
