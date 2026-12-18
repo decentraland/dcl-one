@@ -1,7 +1,7 @@
 import type { Transport } from '@dcl/mini-rpc';
 import { RPC } from '@dcl/mini-rpc';
 
-import type { TextureResizeRequest } from '/shared/types/optimizer';
+import type { TextureResizeRequest, TextureTools } from '/shared/types/optimizer';
 import { ai, fs, editor, consoleWindow, misc, optimizer, pkg } from '#preload';
 
 import { type Project } from '/shared/types/projects';
@@ -105,7 +105,7 @@ export type Result = {
   [Method.NOTIFY_READY]: void;
   [Method.NOTIFY_SCENE_EDITED]: void;
   [Method.RECORD_EVENTS]: void;
-  [Method.GET_TEXTURE_TOOLS]: { installed: boolean; downloadSizeMb: number };
+  [Method.GET_TEXTURE_TOOLS]: TextureTools;
   [Method.RESIZE_TEXTURES]: { textures: Uint8Array[] };
   [Method.NOTIFY_SMART_ITEMS]: void;
 };
