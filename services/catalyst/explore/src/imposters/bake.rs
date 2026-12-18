@@ -1884,10 +1884,7 @@ mod tests {
         for (x, y, crc) in [(2, 4, 777), (3, 5, 999)] {
             let key = crate::imposters::key::ImposterKey::new(1, 0, x, y, k(crc)).unwrap();
             let other = zips::stored_zip_bytes(&[
-                (
-                    key.spec_member_name(),
-                    format!(r#"{{"version":1,"crc":{}}}"#, k(crc)).into_bytes(),
-                ),
+                (key.spec_member_name(), zips::test_spec(1, k(crc))),
                 (format!("{x},{y}.boimp"), vec![9; 32]),
             ])
             .unwrap();

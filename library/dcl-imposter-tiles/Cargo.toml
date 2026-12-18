@@ -2,14 +2,18 @@
 name = "dcl-imposter-tiles"
 version = "0.1.0"
 edition = "2021"
-description = "The keys of imposter tiles, shared by the Explorer engine and the catalyst node"
+description = "The keys, names and specs of imposter tiles, shared by the Explorer engine and the catalyst node"
 publish = false
 # A member of the catalyst workspace that inherits nothing from it: the Explorer workspace builds it too, from library/
 # alone. Its dependencies and lints are spelled out here.
 workspace = "../../services/catalyst"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
+
+[dev-dependencies]
+serde_json = "1"
 
 # The catalyst workspace's lints.
 [lints.rust]

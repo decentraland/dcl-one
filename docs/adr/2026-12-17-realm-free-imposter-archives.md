@@ -25,7 +25,7 @@ and spellings that said which directory a request read.
   only when all four are. File names and the database write it as the
   digest's first 32 lowercase hex digits. The Explorer and the node compute it
   with one crate, `library/dcl-imposter-tiles`, which also writes and reads
-  an archive's path and the value of `impost --expect-key`.
+  an archive's path, its spec and the value of `impost --expect-key`.
 - **The path** is `v<version>/<level>/<x>,<y>.<key>.zip`, the same in the
   Explorer's requests, `impost`'s output, the node's local store and its
   publications. `<version>` is the engine's bake version: the key names the
@@ -35,9 +35,10 @@ and spellings that said which directory a request read.
   holds in any: after a bump an older client keeps those it had and gets no
   new ones. The Explorer's unpacked cache keeps one tile of each place, whose
   spec names its version, so one of another version is fetched again.
-- **What an archive holds.** The tile's spec, which names its key, and its two
-  textures. The node serves and publishes none that holds another file: the
-  Explorer unpacks an archive among the realm's other tiles of the level.
+- **What an archive holds.** The tile's spec, which names its key and bake
+  version, and its two textures. The node serves and publishes none that
+  holds another file: the Explorer unpacks an archive among the realm's other
+  tiles of the level.
 - **No realm in the path.** An archive belongs to no realm: every realm with
   the same scenes at a tile is answered from the same archive. A request
   names its realm in `?realm=` only so that the node knows where the scenes

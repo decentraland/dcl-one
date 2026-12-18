@@ -5,15 +5,12 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use bevy::{
-    asset::AsyncReadExt,
-    platform::{collections::HashMap, hash::FixedHasher},
-    prelude::*,
-};
+use bevy::{asset::AsyncReadExt, platform::collections::HashMap, prelude::*};
 use common::structs::IVec2Arg;
 pub use dcl_imposter_tiles::{Archive, BAKE_VERSION};
+use dcl_imposter_tiles::{Spec, SpecImposter};
 use ipfs::{ipfs_path::IpfsPath, IpfsIo};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,7 +18,7 @@ use async_fs as platform_fs;
 #[cfg(target_arch = "wasm32")]
 use web_fs as platform_fs;
 
-#[derive(Debug, Serialize, Deserialize, Component, Clone, Copy, PartialEq)]
+#[derive(Debug, Component, Clone, Copy, PartialEq)]
 pub struct ImposterSpec {
     pub scale: f32,
     pub region_min: Vec3,
@@ -31,48 +28,68 @@ pub struct ImposterSpec {
     /// chain as `max(children)`). Used to size the camera when this imposter
     /// is baked as an ingredient.
     /// Defaults to 0 for specs written before this field existed.
-    #[serde(default)]
     pub overhang: f32,
 }
 
+/// What a tile's [`Spec`] says.
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(try_from = "Spec", into = "Spec")]
 pub struct BakedScene {
     /// The bake version that wrote it: the unpacked cache keeps one spec of a tile, so this tells
     /// one of an earlier version, with the same key, from this build's. 0 before it was written.
-    #[serde(default)]
     pub(crate) version: u16,
-    #[serde(serialize_with = "imposter_serialize")]
-    #[serde(deserialize_with = "imposter_deserialize")]
     pub imposters: HashMap<IVec2, ImposterSpec>,
     /// The tile's key (`ScenePointers::crc`).
     pub crc: u128,
 }
 
-fn imposter_serialize<S>(val: &HashMap<IVec2, ImposterSpec>, s: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    let string_map: HashMap<_, _, FixedHasher> = HashMap::from_iter(
-        val.iter()
-            .map(|(key, val)| (format!("{},{}", key.x, key.y), val)),
-    );
-    s.collect_map(string_map)
+impl From<BakedScene> for Spec {
+    fn from(scene: BakedScene) -> Self {
+        Self {
+            version: scene.version,
+            imposters: scene
+                .imposters
+                .into_iter()
+                .map(|(parcel, spec)| {
+                    let imposter = SpecImposter {
+                        scale: spec.scale,
+                        region_min: spec.region_min.to_array(),
+                        region_max: spec.region_max.to_array(),
+                        overhang: spec.overhang,
+                    };
+                    (format!("{},{}", parcel.x, parcel.y), imposter)
+                })
+                .collect(),
+            crc: scene.crc,
+        }
+    }
 }
 
-fn imposter_deserialize<'de, D>(d: D) -> Result<HashMap<IVec2, ImposterSpec>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let string_map = HashMap::<String, ImposterSpec>::deserialize(d)?;
-    string_map
-        .into_iter()
-        .map(|(key, value)| match IVec2Arg::from_str(&key) {
-            Ok(parcel) => Ok((parcel.0, value)),
-            Err(e) => Err(<D::Error as serde::de::Error>::custom(format!(
-                "parcel key {key:?}: {e}"
-            ))),
+impl TryFrom<Spec> for BakedScene {
+    type Error = String;
+
+    fn try_from(spec: Spec) -> Result<Self, String> {
+        let imposters = spec
+            .imposters
+            .into_iter()
+            .map(|(key, imposter)| {
+                let parcel =
+                    IVec2Arg::from_str(&key).map_err(|e| format!("parcel key {key:?}: {e}"))?;
+                let spec = ImposterSpec {
+                    scale: imposter.scale,
+                    region_min: imposter.region_min.into(),
+                    region_max: imposter.region_max.into(),
+                    overhang: imposter.overhang,
+                };
+                Ok((parcel.0, spec))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            version: spec.version,
+            imposters,
+            crc: spec.crc,
         })
-        .collect()
+    }
 }
 
 impl Default for BakedScene {

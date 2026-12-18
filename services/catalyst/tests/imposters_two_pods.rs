@@ -53,11 +53,15 @@ fn tile_zip(x: i32, y: i32, n: u32, fill: u8) -> Vec<u8> {
 }
 
 fn keyed_zip(x: i32, y: i32, key: u128, fill: u8) -> Vec<u8> {
+    let spec = dcl_imposter_tiles::Spec {
+        version: 1,
+        imposters: Default::default(),
+        crc: key,
+    };
     zips::stored_zip_bytes(&[
         (
             format!("{x},{y}-spec.json"),
-            // as the engine writes it: the key a bare JSON number
-            format!(r#"{{"version":1,"imposters":{{}},"crc":{key}}}"#).into_bytes(),
+            serde_json::to_vec(&spec).unwrap(),
         ),
         (format!("{x},{y}.boimp"), vec![fill; 64]),
         (format!("{x},{y}-floor.boimp"), vec![fill; 32]),

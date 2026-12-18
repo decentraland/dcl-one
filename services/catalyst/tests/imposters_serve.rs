@@ -27,13 +27,18 @@ fn archive(x: i32, y: i32, n: u64) -> ImposterKey {
     ImposterKey::new(1, 0, x, y, k(n)).unwrap()
 }
 
-/// An archive's bytes as the engine writes them: the key a bare JSON number.
+/// An archive's bytes as the engine writes them.
 fn archive_bytes(key: &ImposterKey, fill: u8) -> Vec<u8> {
     let (x, y) = (key.tile.x, key.tile.y);
+    let spec = dcl_imposter_tiles::Spec {
+        version: key.version,
+        imposters: Default::default(),
+        crc: key.key,
+    };
     zips::stored_zip_bytes(&[
         (
             format!("{x},{y}-spec.json"),
-            format!(r#"{{"version":1,"imposters":{{}},"crc":{}}}"#, key.key).into_bytes(),
+            serde_json::to_vec(&spec).unwrap(),
         ),
         (format!("{x},{y}.boimp"), vec![fill; 64]),
         (format!("{x},{y}-floor.boimp"), vec![fill; 32]),

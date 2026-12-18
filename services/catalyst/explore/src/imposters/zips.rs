@@ -10,20 +10,11 @@
 use std::io::{Cursor, Read, Write};
 
 use anyhow::{Context, Result, anyhow};
+use dcl_imposter_tiles::Spec;
 
 use super::key::ImposterKey;
 
-/// The part of a spec the contract reads: typed fields, since a JSON value
-/// keeps only 64 bits of an integer.
-#[derive(serde::Deserialize)]
-struct SpecKey {
-    crc: u128,
-    /// 0, no version, in a spec written before it named one.
-    #[serde(default)]
-    version: u16,
-}
-
-fn spec_key(bytes: &[u8], spec_member: &str) -> Result<SpecKey> {
+fn read_spec(bytes: &[u8], spec_member: &str) -> Result<Spec> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).context("unreadable zip")?;
     let mut member = archive
         .by_name(spec_member)
@@ -32,7 +23,7 @@ fn spec_key(bytes: &[u8], spec_member: &str) -> Result<SpecKey> {
     member
         .read_to_end(&mut buf)
         .context("reading spec member")?;
-    serde_json::from_slice(&buf).context("spec member is no json with a crc of at most 128 bits")
+    serde_json::from_slice(&buf).context("reading the spec")
 }
 
 pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
@@ -44,7 +35,7 @@ pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
             return Err(anyhow!("zip member {name:?} is none of the tile's"));
         }
     }
-    let found = spec_key(bytes, &key.spec_member_name())?;
+    let found = read_spec(bytes, &key.spec_member_name())?;
     if found.crc != key.key {
         return Err(anyhow!(
             "spec key {:032x} does not match key {}",
@@ -81,18 +72,27 @@ pub fn stored_zip_bytes(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 pub fn test_zip_bytes(x: i32, y: i32, key: u128) -> Vec<u8> {
-    test_zip_bytes_of(1, x, y, key)
+    test_zip_bytes_of(dcl_imposter_tiles::BAKE_VERSION, x, y, key)
 }
 
 #[cfg(test)]
 pub fn test_zip_bytes_of(version: u16, x: i32, y: i32, key: u128) -> Vec<u8> {
-    // as the engine writes it: the key a bare JSON number
-    let spec = format!(r#"{{"version":{version},"imposters":{{}},"crc":{key}}}"#);
     stored_zip_bytes(&[
-        (format!("{x},{y}-spec.json"), spec.into_bytes()),
+        (format!("{x},{y}-spec.json"), test_spec(version, key)),
         (format!("{x},{y}.boimp"), vec![1u8; 64]),
         (format!("{x},{y}-floor.boimp"), vec![2u8; 32]),
     ])
+    .unwrap()
+}
+
+/// A spec of a tile with nothing to show.
+#[cfg(test)]
+pub fn test_spec(version: u16, key: u128) -> Vec<u8> {
+    serde_json::to_vec(&Spec {
+        version,
+        imposters: Default::default(),
+        crc: key,
+    })
     .unwrap()
 }
 
@@ -123,14 +123,15 @@ mod tests {
     #[test]
     fn verify_rejects_a_spec_of_another_version_or_none() {
         let key = ImposterKey::new(2, 0, 0, 100, KEY).unwrap();
-        for (version, good) in [
-            (r#""version":2,"#, true),
-            (r#""version":1,"#, false),
-            ("", false),
+        let unnamed = format!(r#"{{"imposters":{{}},"crc":{KEY}}}"#).into_bytes();
+        for (spec, good) in [
+            (test_spec(2, KEY), true),
+            (test_spec(1, KEY), false),
+            (unnamed, false),
         ] {
-            let spec = format!(r#"{{{version}"imposters":{{}},"crc":{KEY}}}"#);
-            let zip = stored_zip_bytes(&[(key.spec_member_name(), spec.into_bytes())]).unwrap();
-            assert_eq!(verify_zip(&zip, &key).is_ok(), good, "{version}");
+            let name = String::from_utf8_lossy(&spec).into_owned();
+            let zip = stored_zip_bytes(&[(key.spec_member_name(), spec)]).unwrap();
+            assert_eq!(verify_zip(&zip, &key).is_ok(), good, "{name}");
         }
     }
 
@@ -139,10 +140,7 @@ mod tests {
     #[test]
     fn verify_rejects_members_of_no_tile_or_another() {
         let key = ImposterKey::new(1, 0, 0, 100, KEY).unwrap();
-        let spec = (
-            key.spec_member_name(),
-            format!(r#"{{"version":1,"crc":{KEY}}}"#).into_bytes(),
-        );
+        let spec = (key.spec_member_name(), test_spec(1, KEY));
         let alone = stored_zip_bytes(std::slice::from_ref(&spec)).unwrap();
         verify_zip(&alone, &key).unwrap();
         for other in [

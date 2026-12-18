@@ -1,11 +1,14 @@
 //! The names of imposter tiles: their keys, where a store keeps their archives, and how the node
-//! names one to its baker. The Explorer asks a store for the tile of the key it derives from a
+//! names one to its baker; and the spec each archive holds. The Explorer asks a store for the tile of the key it derives from a
 //! realm's scenes, and the node derives the same key before it queues a bake; what either writes
 //! the other reads, so both use these.
 //!
 //! A key is the first 16 bytes of a SHA-256 digest, the first byte the most significant, so its 32
 //! hex digits, as file names and the database write it, are the digest's first 32.
 
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// The key of a scene's own (level 0) imposters: the digest of its entity id. Never 0, which means
@@ -128,6 +131,30 @@ impl Archive {
     }
 }
 
+/// The JSON file of an archive that says what its textures show. The baker writes it, the Explorer
+/// draws the tile by it, and the node keeps no archive whose spec is not the one asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spec {
+    /// The bake version that wrote it; 0 in one written before it was named.
+    #[serde(default)]
+    pub version: u16,
+    /// By the parcel each starts at, `<x>,<y>`; none for a tile with nothing to show.
+    pub imposters: BTreeMap<String, SpecImposter>,
+    /// The tile's key, a bare number of up to 128 bits.
+    pub crc: u128,
+}
+
+/// One imposter of a [`Spec`], in world units.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpecImposter {
+    pub scale: f32,
+    pub region_min: [f32; 3],
+    pub region_max: [f32; 3],
+    /// 0 in one written before this field existed.
+    #[serde(default)]
+    pub overhang: f32,
+}
+
 /// A store's version directory, `v<version>`; from 1.
 pub fn parse_version(name: &str) -> Option<u16> {
     plain(name.strip_prefix('v')?).filter(|version| *version > 0)
@@ -212,6 +239,28 @@ mod tests {
         assert_eq!(parent_key(1, 0, 0, |x, _| (x == 0).then_some(1)), None);
     }
 
+    #[test]
+    fn a_spec_reads_back_as_written() {
+        let spec = Spec {
+            version: 1,
+            imposters: BTreeMap::from([(
+                "-8,112".to_owned(),
+                SpecImposter {
+                    scale: 1.5,
+                    region_min: [-128.0, 0.0, -1904.0],
+                    region_max: [0.0, 109.25, -1792.0],
+                    overhang: 2.5,
+                },
+            )]),
+            crc: u128::MAX,
+        };
+        let json = r#"{"version":1,"imposters":{"-8,112":{"scale":1.5,"region_min":[-128.0,0.0,-1904.0],"region_max":[0.0,109.25,-1792.0],"overhang":2.5}},"crc":340282366920938463463374607431768211455}"#;
+        assert_eq!(serde_json::to_string(&spec).ok().as_deref(), Some(json));
+        assert_eq!(serde_json::from_str(json).ok(), Some(spec));
+        let unnamed = serde_json::from_str::<Spec>(r#"{"imposters":{},"crc":7}"#).ok();
+        assert_eq!(unnamed.map(|spec| (spec.version, spec.crc)), Some((0, 7)));
+    }
+
     const KEY: u128 = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
 
     #[test]
@@ -271,6 +320,8 @@ mod tests {
             "v1/+3/0,0",
             "v1/-1/0,0",
             "v1/6/0,0",
+            "v1/32/0,0",
+            "v1/255/0,0",
             "v1/x/0,0",
             "v1/0/+1,0",
             "v1/0/01,0",

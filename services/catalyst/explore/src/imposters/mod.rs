@@ -1766,10 +1766,8 @@ mod tests {
 
     /// An archive of `x`,`y` keyed by [`k`]`(n)`, its bodies filled with `fill`.
     fn realm_zip(x: i32, y: i32, n: u64, fill: u8) -> Vec<u8> {
-        // as the engine writes it: the key a bare JSON number
-        let spec = format!(r#"{{"version":1,"imposters":{{}},"crc":{}}}"#, k(n));
         zips::stored_zip_bytes(&[
-            (format!("{x},{y}-spec.json"), spec.into_bytes()),
+            (format!("{x},{y}-spec.json"), zips::test_spec(1, k(n))),
             (format!("{x},{y}.boimp"), vec![fill; 64]),
             (format!("{x},{y}-floor.boimp"), vec![fill; 32]),
         ])
