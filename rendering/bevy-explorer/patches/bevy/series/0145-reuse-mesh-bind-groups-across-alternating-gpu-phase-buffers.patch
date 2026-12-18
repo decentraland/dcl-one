@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000
+Subject: Reuse mesh bind groups across alternating GPU phase buffers
+Date: 2026-12-18T12:38:55+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/render/mesh.rs b/crates/bevy_pbr/src/render/mesh.rs
+index d2f5f705befd7b2f8ed7e145c1ca76b275ebd8e8..0831eac21bb6102112d15b4e3e4306318575b2f7 100644
+--- a/crates/bevy_pbr/src/render/mesh.rs
++++ b/crates/bevy_pbr/src/render/mesh.rs
+@@ -3072,6 +3072,7 @@ pub struct MeshPhaseBindGroups {
+     lightmaps: HashMap<LightmapSlabIndex, BindGroup>,
+ }
+ 
++#[derive(Clone)]
+ pub struct MeshBindGroupPair {
+     motion_vectors: BindGroup,
+     no_motion_vectors: BindGroup,
+@@ -3130,9 +3131,22 @@ impl MeshBindGroupPair {
+     }
+ }
+ 
++/// GPU preprocessing alternates two sets of phase buffers. Keep only the
++/// common mesh groups for each set, never the per-asset morph or lightmap groups.
++#[derive(Default)]
++pub struct MeshBindGroupCache([TypeIdMap<Option<CachedMeshGroups>>; 2]);
++
++struct CachedMeshGroups {
++    buffers: [BufferId; 3],
++    layouts: [BindGroupLayoutId; 3],
++    model_only: BindGroup,
++    skinned: MeshBindGroupPair,
++}
++
+ /// Creates the per-mesh bind groups for each type of mesh and each phase.
+ pub fn prepare_mesh_bind_groups(
+     mut commands: Commands,
++    mut cache: Local<MeshBindGroupCache>,
+     meshes: Res<RenderAssets<RenderMesh>>,
+     mesh_pipeline: Res<MeshPipeline>,
+     render_device: Res<RenderDevice>,
+@@ -3146,6 +3160,11 @@ pub fn prepare_mesh_bind_groups(
+     weights_uniform: Res<MorphUniforms>,
+     mut render_lightmaps: ResMut<RenderLightmaps>,
+ ) {
++    if cpu_batched_instance_buffer.is_some() || gpu_batched_instance_buffers.is_none() {
++        for slot in &mut cache.0 {
++            slot.clear();
++        }
++    }
+     // CPU mesh preprocessing path.
+     if let Some(cpu_batched_instance_buffer) = cpu_batched_instance_buffer {
+         if let Some(instance_data_binding) = cpu_batched_instance_buffer
+@@ -3155,6 +3174,7 @@ pub fn prepare_mesh_bind_groups(
+             // In this path, we only have a single set of bind groups for all phases.
+             let cpu_preprocessing_mesh_bind_groups = prepare_mesh_bind_groups_for_phase(
+                 instance_data_binding,
++                None,
+                 &meshes,
+                 &mesh_pipeline,
+                 &render_device,
+@@ -3174,18 +3194,26 @@ pub fn prepare_mesh_bind_groups(
+     if let Some(gpu_batched_instance_buffers) = gpu_batched_instance_buffers {
+         let mut gpu_preprocessing_mesh_bind_groups = TypeIdMap::default();
+ 
++        cache.0.rotate_left(1);
++        let slot = &mut cache.0[0];
++        slot.retain(|phase, _| {
++            gpu_batched_instance_buffers
++                .phase_instance_buffers
++                .get(phase)
++                .is_some_and(|buffers| buffers.data_buffer.buffer().is_some())
++        });
++
+         // Loop over each phase.
+         for (phase_type_id, batched_phase_instance_buffers) in
+             &gpu_batched_instance_buffers.phase_instance_buffers
+         {
+-            let Some(instance_data_binding) =
+-                batched_phase_instance_buffers.instance_data_binding()
+-            else {
++            let Some(model) = batched_phase_instance_buffers.data_buffer.buffer() else {
+                 continue;
+             };
+ 
+             let mesh_phase_bind_groups = prepare_mesh_bind_groups_for_phase(
+-                instance_data_binding,
++                model.as_entire_binding(),
++                Some((model.id(), slot.entry(*phase_type_id).or_default())),
+                 &meshes,
+                 &mesh_pipeline,
+                 &render_device,
+@@ -3206,6 +3234,7 @@ pub fn prepare_mesh_bind_groups(
+ /// Creates the per-mesh bind groups for each type of mesh, for a single phase.
+ fn prepare_mesh_bind_groups_for_phase(
+     model: BindingResource,
++    cache: Option<(BufferId, &mut Option<CachedMeshGroups>)>,
+     meshes: &RenderAssets<RenderMesh>,
+     mesh_pipeline: &MeshPipeline,
+     render_device: &RenderDevice,
+@@ -3215,20 +3244,50 @@ fn prepare_mesh_bind_groups_for_phase(
+ ) -> MeshPhaseBindGroups {
+     let layouts = &mesh_pipeline.mesh_layouts;
+ 
+-    // TODO: Reuse allocations.
++    let (skin, prev_skin) = skins_uniform.skinning_buffers();
++    let create = || {
++        (
++            layouts.model_only(render_device, &model),
++            MeshBindGroupPair {
++                motion_vectors: layouts.skinned_motion(render_device, &model, skin, prev_skin),
++                no_motion_vectors: layouts.skinned(render_device, &model, skin),
++            },
++        )
++    };
++
++    let (model_only, skinned) = if let Some((model_id, slot)) = cache {
++        // GPU phases bind the entire model buffer. Skin ranges are fixed by
++        // the device, and joint offsets are supplied at draw time.
++        let buffers = [model_id, skin.id(), prev_skin.id()];
++        let layouts = [
++            layouts.model_only.id(),
++            layouts.skinned.id(),
++            layouts.skinned_motion.id(),
++        ];
++        if let Some(old) = slot
++            .as_ref()
++            .filter(|old| old.buffers == buffers && old.layouts == layouts)
++        {
++            (old.model_only.clone(), old.skinned.clone())
++        } else {
++            let (model_only, skinned) = create();
++            *slot = Some(CachedMeshGroups {
++                buffers,
++                layouts,
++                model_only: model_only.clone(),
++                skinned: skinned.clone(),
++            });
++            (model_only, skinned)
++        }
++    } else {
++        create()
++    };
+     let mut groups = MeshPhaseBindGroups {
+-        model_only: Some(layouts.model_only(render_device, &model)),
++        model_only: Some(model_only),
++        skinned: Some(skinned),
+         ..default()
+     };
+ 
+-    // Create the skinned mesh bind group with the current and previous buffers
+-    // (the latter being for motion vector computation).
+-    let (skin, prev_skin) = skins_uniform.skinning_buffers();
+-    groups.skinned = Some(MeshBindGroupPair {
+-        motion_vectors: layouts.skinned_motion(render_device, &model, skin, prev_skin),
+-        no_motion_vectors: layouts.skinned(render_device, &model, skin),
+-    });
+-
+     // Create the morphed bind groups just like we did for the skinned bind
+     // group.
+     if let Some(weights) = weights_uniform.current_buffer.buffer() {
