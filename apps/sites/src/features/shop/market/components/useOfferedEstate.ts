@@ -1,6 +1,6 @@
-// What an offer on an Estate is for: the parcels its page shows as the dialog opens. The registry takes the offer only with
-// the fingerprint of the Estate's parcels, so it is read together with them and goes with what is signed. Any other asset
-// needs neither.
+// What an offer on an Estate, or its listing, is for: the parcels its page shows as the dialog opens. The registry and the
+// Marketplace take it only with the fingerprint of the Estate's parcels, so it is read together with them and goes with what
+// is signed. Any other asset needs neither.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
@@ -28,6 +28,17 @@ async function readParcels(contractAddress: string, tokenId: string): Promise<Pa
   return land.parcels;
 }
 
+/** Why the Estate can't go with what is signed. `why` says it alone; the message adds that nothing was sent. */
+export class EstateCheckError extends Error {
+  override name = "EstateCheckError";
+  constructor(
+    readonly why: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** Each opening of the dialog keeps the parcels it read to itself. */
 let openings = 0;
 
@@ -44,8 +55,8 @@ export type OfferedEstate = {
   fingerprint(): Promise<`0x${string}` | undefined>;
 };
 
-/** `on`: whether an offer can be made here at all; nothing is read otherwise. */
-export function useOfferedEstate(target: { contractAddress: string; chainId: number; tokenId?: string }, on: boolean): OfferedEstate {
+/** `on`: whether an offer can be made here at all; nothing is read otherwise. `what`: what the dialog does with the land. */
+export function useOfferedEstate(target: { contractAddress: string; chainId: number; tokenId?: string }, on: boolean, what = "make an offer for"): OfferedEstate {
   const { contractAddress, chainId, tokenId } = target;
   const estate = tokenId !== undefined && landCategoryOf(contractAddress)?.category === "estate";
   // The parcels the buyer saw as the dialog opened, and no others: they are never read again while it is open.
@@ -69,7 +80,7 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
     return () => stop.abort();
   }, []);
   const shown = parcels.data;
-  const empty = estate && shown?.length === 0 ? "This Estate has no parcels, so there is no land to make an offer for." : null;
+  const empty = estate && shown?.length === 0 ? `This Estate has no parcels, so there is no land to ${what}.` : null;
   return {
     ready: !estate || (shown !== undefined && empty === null),
     empty,
@@ -77,13 +88,14 @@ export function useOfferedEstate(target: { contractAddress: string; chainId: num
     detail: estate && shown ? `Estate · ${shown.length} ${shown.length === 1 ? "parcel" : "parcels"}` : undefined,
     fingerprint: async () => {
       if (!estate) return undefined;
-      if (empty) throw new Error(`${empty} Nothing was sent.`);
-      if (!shown) throw new Error("This Estate's parcels are still being read. Nothing was sent; try again in a moment.");
+      if (empty) throw new EstateCheckError(empty, `${empty} Nothing was sent.`);
+      if (!shown) throw new EstateCheckError("This Estate's parcels are still being read.", "This Estate's parcels are still being read. Nothing was sent; try again in a moment.");
       const read = async () => readEstateAsShown(rpcReader(chainId), contractAddress, tokenId, shown, closed.current!.signal);
       const held = await read().catch(() => {
-        throw new Error("We couldn't read this Estate's parcels. Nothing was sent; try again in a moment.");
+        throw new EstateCheckError("We couldn't read this Estate's parcels.", "We couldn't read this Estate's parcels. Nothing was sent; try again in a moment.");
       });
-      if (!held.asShown) throw new Error("This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. Nothing was sent.");
+      const changed = "This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now.";
+      if (!held.asShown) throw new EstateCheckError(changed, `${changed} Nothing was sent.`);
       return held.fingerprint;
     },
   };
