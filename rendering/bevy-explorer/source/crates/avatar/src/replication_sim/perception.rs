@@ -271,8 +271,8 @@ impl Perception {
     /// Measures of the values given, the others not a number.
     pub fn from_values(values: &[(&'static str, f64)]) -> Self {
         let mut p = Self::default();
-        for (key, value) in values {
-            p.set(*key, *value);
+        for &(key, value) in values {
+            p.set(key, value);
         }
         p
     }
@@ -1192,7 +1192,7 @@ fn pairs(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
     p.set("m5_smooth_pairs", smooth.len() as f64);
     p.set(
         "m5_rejected_pct",
-        share(smooth.iter().filter(|pair| rejected(*pair)).count()),
+        share(smooth.iter().filter(|pair| rejected(pair)).count()),
     );
     p.set(
         "m5_line_pct",
@@ -1300,7 +1300,8 @@ fn stops(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
         let v_back = idx
             .windows(2)
             .zip(ahead.windows(2))
-            .map(|(i, x)| -(x[1] - x[0]) / (frames[i[1]].t - frames[i[0]].t))
+            .map(|(i, x)| (x[0] - x[1]) / (frames[i[1]].t - frames[i[0]].t))
+            .filter(|back| *back > 0.0)
             .fold(0.0, f64::max);
         let (mut ghost_move, mut rest_drift_cm) = (f64::NAN, f64::NAN);
         if let Some(settled_at) = settled_at {
