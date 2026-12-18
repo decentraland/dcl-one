@@ -10,6 +10,16 @@ export type ItemThumbProps = {
   rarity?: RarityTagRarity
   /** Width and height in px (default 56, Figma's size=small). The radius, the glows and the 1px shine keep their look. */
   size?: number
+  /**
+   * `fill` is Figma's collection-thumbnail: it stretches to its box with no corners and no shine, for a picture in a
+   * card's grid. `size` does not apply.
+   */
+  layout?: 'fill'
+  /**
+   * The host's own `<img>`, in place of `image`, which takes only https and root-relative URLs: a file the host read
+   * itself, such as a private draft's. `null` or `false` leaves the glow bare, while that file loads.
+   */
+  children?: ReactNode
   /** The image's text alternative. Empty by default: the thumbnail sits beside the item's name. */
   alt?: string
   className?: string
@@ -25,14 +35,15 @@ export type ItemThumbProps = {
  * thumbnail (ResultsAssetEntry, 56px) or the product page's collection picture (32px). With `categoryIcon` it also
  * draws the card's category flap.
  */
-export function ItemThumb({ image, rarity, size = 56, alt = '', className, categoryIcon }: ItemThumbProps) {
+export function ItemThumb({ image, rarity, size = 56, layout, children, alt = '', className, categoryIcon }: ItemThumbProps) {
   return (
     <span
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-rarity={rarity}
-      style={size === 56 ? undefined : ({ '--item-thumb-size': `${size}px` } as CSSProperties)}
+      data-layout={layout}
+      style={size === 56 || layout === 'fill' ? undefined : ({ '--item-thumb-size': `${size}px` } as CSSProperties)}
     >
-      <CardImage src={image} alt={alt} fit="contain" className={styles.image} />
+      {children === undefined ? <CardImage src={image} alt={alt} fit="contain" className={styles.image} /> : children}
       {categoryIcon != null ? (
         <span className={styles.flap} aria-hidden="true" data-testid="item-thumb-flap">
           <FlapGlyph />

@@ -10,13 +10,14 @@
   "collections_page": {
     "title": "My collections",
     "search_placeholder": "Search Collection",
+    "clear_search": "Clear search",
     "new_collection": "New collection",
     "filter": {
       "all": "All ({count})",
       "published": "Published ({count})",
       "draft": "Draft ({count})",
       "under_review": "Under review ({count})",
-      "rejected": "Needs fixes ({count})",
+      "rejected": "Needs fixes{count, plural, =0 { (0)} other {}}",
       "disabled": "Paused ({count})",
       "linked": "Linked ({count})",
       "all_uncounted": "All",
@@ -27,7 +28,6 @@
     "view_list": "List view",
     "item_count": "{count, plural, one {# Item} other {# Items}}",
     "updated_ago": "Updated {timeAgo}",
-    "manage": "Manage",
     "list": {
       "collection": "Collection",
       "items": "Items",
@@ -39,7 +39,8 @@
     "row_actions": "Collection actions",
     "showing": "Showing {range} of {total} {total, plural, one {collection} other {collections}}",
     "sign_in": {
-      "title": "Sign in to view your collections",
+      "title": "Sign in to see your collections",
+      "description": "Your collections, items and drafts will show up here.",
       "action": "Sign in"
     },
     "empty": {
@@ -85,6 +86,8 @@
     "linked": "Linked"
   },
   "pagination": {
+    "label": "Pages",
+    "page_of": "Page {page} of {count}",
     "previous": "Previous page",
     "next": "Next page"
   },

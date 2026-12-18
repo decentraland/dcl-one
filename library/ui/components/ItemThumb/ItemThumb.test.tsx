@@ -29,6 +29,32 @@ describe('ItemThumb', () => {
     })
   })
 
+  describe('when it fills its box', () => {
+    it('should take no size of its own', () => {
+      const { container } = render(<ItemThumb layout="fill" size={32} rarity="epic" />)
+      const root = container.firstElementChild as HTMLElement
+      expect(root).toHaveAttribute('data-layout', 'fill')
+      expect(root.style.getPropertyValue('--item-thumb-size')).toBe('')
+    })
+  })
+
+  describe('when the host draws the image', () => {
+    it("should show the host's image in place of its own", () => {
+      render(
+        <ItemThumb image="/hat.png" alt="Hat">
+          <img src="blob:https://example.com/1" alt="Draft hat" />
+        </ItemThumb>
+      )
+      expect(screen.getByRole('img', { name: 'Draft hat' })).toBeInTheDocument()
+      expect(screen.queryByRole('img', { name: 'Hat' })).not.toBeInTheDocument()
+    })
+
+    it.each([null, false])('should leave the glow bare for %s, with no fallback icon', (pending) => {
+      const { container } = render(<ItemThumb rarity="epic">{pending}</ItemThumb>)
+      expect(container.firstElementChild).toBeEmptyDOMElement()
+    })
+  })
+
   describe('when it has a category icon', () => {
     it("should draw Figma item-card's flap with the glyph, hidden from assistive technology", () => {
       render(<ItemThumb image="/hat.png" rarity="epic" alt="Hat" categoryIcon={<svg data-testid="glyph" />} />)

@@ -88,13 +88,14 @@ export function ActionsMenu({ label, variant = 'header', tone = 'default', testI
     <div className={styles.wrap} ref={wrapRef}>
       <Button
         className={styles.trigger}
-        variant={variant === 'row' ? 'secondary' : 'glass'}
+        variant={variant === 'row' && tone === 'dark' ? 'secondary' : 'glass'}
         size="icon"
         type="button"
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         data-compact={variant === 'row' || undefined}
+        data-tone={tone}
         data-testid={testId}
         onClick={() => setOpen(open => !open)}
       >

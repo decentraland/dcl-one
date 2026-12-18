@@ -1,3 +1,5 @@
+import { textClasses } from '@dcl/one-ui'
+import { cx } from '@/data/lib/creators/cx'
 import { useIntl } from '@/data/lib/creators/intl'
 import { Link, useLocation } from 'react-router'
 import { useTranslation } from '@/data/lib/creators/intl'
@@ -15,8 +17,8 @@ type Props = {
 }
 
 /**
- * A collection in the grid: 2x2 item mosaic over a translucent footer with name, status, item count
- * and last update. Below the mobile breakpoint it reshapes into the design's horizontal row card.
+ * A collection in the grid: its first four items over its name, status, item count and last update. On a phone the
+ * items sit at the left of the text.
  */
 export function CollectionCard({ collection }: Props) {
   const { t } = useTranslation()
@@ -38,21 +40,18 @@ export function CollectionCard({ collection }: Props) {
       </div>
       <div className={styles.body}>
         <div className={styles.nameRow}>
-          <h3 className={styles.name} data-testid="collection-card-name" title={collection.name}>
+          <h3 className={cx(textClasses.bodySmStrong, styles.name)} data-testid="collection-card-name" title={collection.name}>
             {collection.name}
           </h3>
           <CollectionStatusPill collection={collection} />
         </div>
-        <span className={styles.meta} data-testid="collection-card-items">
+        <span className={cx(textClasses.bodyXs, styles.meta)} data-testid="collection-card-items">
           {t('collections_page.item_count', { count: collection.itemCount })}
         </span>
-        <span className={styles.meta} data-testid="collection-card-updated">
+        <span className={cx(textClasses.bodyXs, styles.meta)} data-testid="collection-card-updated">
           {t('collections_page.updated_ago', {
             timeAgo: formatTimeAgo(collection.lastActivityAt ?? collection.updatedAt, locale)
           })}
-        </span>
-        <span className={styles.manage} data-testid="collection-card-manage" aria-hidden>
-          {t('collections_page.manage')}
         </span>
       </div>
     </Link>

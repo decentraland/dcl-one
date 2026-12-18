@@ -524,6 +524,24 @@ export const feedbackEntries: GalleryEntry[] = [
         id: 'missing',
         title: 'Without an image',
         render: () => <ItemThumb image={null} rarity="rare" />
+      },
+      {
+        id: 'fill',
+        title: "Filling a card's grid",
+        render: () => (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 2,
+              width: 300,
+              height: 86
+            }}
+          >
+            <ItemThumb layout="fill" image={covers.wearable} rarity="legendary" />
+            <ItemThumb layout="fill" image={covers.wearable} rarity="epic" />
+          </div>
+        )
       }
     ]
   },
@@ -1298,6 +1316,19 @@ export const feedbackEntries: GalleryEntry[] = [
             title="Nothing saved yet"
             subtitle="Tap the heart on any item to save it here and find it later."
             actions={[{ label: 'EXPLORE THE SHOP', onClick: () => {} }]}
+          />
+        )
+      },
+      {
+        id: 'panel',
+        title: "A page's panel",
+        render: () => (
+          <EmptyState
+            variant="panel"
+            titleAs="h2"
+            title="Sign in to see your collections"
+            subtitle="Your collections, items and drafts will show up here."
+            actions={<Button size="md">Sign in</Button>}
           />
         )
       },

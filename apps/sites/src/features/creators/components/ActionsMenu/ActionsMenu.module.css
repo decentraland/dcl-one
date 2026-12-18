@@ -8,6 +8,10 @@
     width: 32px;
     height: 32px;
 
+    &:not([data-tone="dark"]) {
+      border-radius: var(--dcl-radius-sm);
+    }
+
     /* Touch target on small screens. */
     @media (max-width: 900px) {
       width: 40px;

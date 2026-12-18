@@ -1,6 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { AddIcon, FormatListBulletedIcon, GridViewIcon, LinkIcon, PersonOutlineIcon, SearchIcon } from '../Icons'
+import {
+  Button,
+  Chip,
+  CountBadge,
+  EmptyState,
+  GeneralAdd,
+  GeneralEntityList,
+  GeneralGrid,
+  GeneralLink,
+  GeneralSearch,
+  MenusEditProfile,
+  Pager,
+  SearchBar,
+  SegmentedSwitchIcon,
+  Spinner,
+  textClasses,
+  useMediaQuery
+} from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { clearTopUpResume, parseTopUpReturn, readTopUpResume, stripTopUpReturn } from '@/data/lib/creators/creditsTopUp'
 import { openExternal } from '@/data/lib/creators/navigation'
@@ -28,11 +45,10 @@ import {
   type LinkedContract
 } from '@/data/lib/creators/thirdParty'
 import { config } from '@/data/lib/creators/config'
+import { media } from '@/data/lib/creators/theme'
 import { CollectionNameModal } from '../CollectionNameModal'
 import { CreateLinkedCollectionModal } from './CreateLinkedCollectionModal'
-import { Pagination } from '../Pagination'
 import emptyCollectionsArt from '../../assets/empty-collections.png'
-import { Button } from '../Button'
 import { CollectionCard } from './CollectionCard'
 import { CollectionListRow } from './CollectionListRow'
 import { cx } from '@/data/lib/creators/cx'
@@ -71,6 +87,8 @@ const CollectionsPage = () => {
   const search = searchParams.get('q') ?? ''
   const status = parseStatus(searchParams.get('status'))
   const [view, setView] = useState<ViewMode>('grid')
+  const isViewer = useMediaQuery(media.noActions)
+  const isPhone = useMediaQuery(media.maxWidth('mobile'))
   const contractLink = useCollectionByContractLink(address)
 
   // Stripe returns every credits purchase to this route; the hand-off record says which collection's
@@ -197,6 +215,12 @@ const CollectionsPage = () => {
     searchTimer.current = setTimeout(() => latestChangeParams.current({ q: value.trim() || null }), SEARCH_DEBOUNCE_MS)
   }
 
+  function onSearchClear() {
+    clearTimeout(searchTimer.current)
+    setSearchInput('')
+    changeParams({ q: null })
+  }
+
   function goToPage(next: number) {
     changeParams({ page: next > 1 ? String(next) : null })
     window.scrollTo({ top: 0 })
@@ -240,109 +264,108 @@ const CollectionsPage = () => {
       <div className={shared.header}>
         <h1 className={shared.title}>{t('collections_page.title')}</h1>
         <div className={styles.headerActions}>
-          <div className={shared.searchBox}>
-            <SearchIcon fontSize="small" />
-            <input
-              value={searchInput}
-              placeholder={t('collections_page.search_placeholder')}
-              aria-label={t('collections_page.search_placeholder')}
-              data-testid="collections-search"
-              onChange={e => onSearchChange(e.target.value)}
-            />
-            {isSearching && <span className={shared.spinner} data-testid="search-spinner" aria-hidden />}
-          </div>
+          <SearchBar
+            appearance="semiTransparent"
+            fieldSize="md"
+            label={t('collections_page.search_placeholder')}
+            placeholder={t('collections_page.search_placeholder')}
+            value={searchInput}
+            onValueChange={onSearchChange}
+            onClear={onSearchClear}
+            clearLabel={t('collections_page.clear_search')}
+            className={styles.search}
+            data-testid="collections-search"
+            leading={
+              isSearching ? (
+                <Spinner variant="light" size={20} data-testid="search-spinner" />
+              ) : (
+                <GeneralSearch size={20} />
+              )
+            }
+          />
           <Button
-            type="button"
-            variant="primary"
+            size="md"
+            viewport="responsive"
+            leadingIcon={<GeneralAdd />}
             data-testid="new-collection"
             data-linked={isLinkedSection || undefined}
             onClick={onNewCollection}
           >
-            <AddIcon fontSize="small" />
             {t(isLinkedSection ? 'collections_page.new_linked_collection' : 'collections_page.new_collection')}
           </Button>
         </div>
       </div>
 
-      <div className={styles.filterRow}>
-        <div className={shared.chips} data-testid="status-filters">
+      <div className={styles.toolbar}>
+        <div className={styles.filters} data-testid="status-filters">
           {counts &&
-            STATUS_FILTERS.filter(filter => filter === status || isStatusFilterShown(filter, counts)).map(filter => (
-              <button
-                className={shared.chip}
-                key={filter}
-                type="button"
-                data-active={status === filter || undefined}
-                data-testid={`status-filter-${filter}`}
-                onClick={() => changeParams({ status: filter === CollectionStatusFilter.ALL ? null : filter })}
-              >
-                {filter !== CollectionStatusFilter.ALL
-                  ? t(`collections_page.filter.${filter}`, { count: counts[filter] })
-                  : linkedTotal === undefined
-                    ? t('collections_page.filter.all_uncounted')
-                    : t('collections_page.filter.all', { count: allCount })}
-                {filter === CollectionStatusFilter.REJECTED && !!counts.rejected && (
-                  <span className={styles.chipDot} data-testid="rejected-dot" aria-hidden />
-                )}
-              </button>
-            ))}
+            STATUS_FILTERS.filter(filter => filter === status || isStatusFilterShown(filter, counts)).map(filter => {
+              const isRejected = filter === CollectionStatusFilter.REJECTED
+              return (
+                <Chip
+                  key={filter}
+                  variant="pill-text"
+                  selected={status === filter}
+                  data-testid={`status-filter-${filter}`}
+                  label={
+                    filter !== CollectionStatusFilter.ALL
+                      ? t(`collections_page.filter.${filter}`, { count: counts[filter] })
+                      : linkedTotal === undefined
+                        ? t('collections_page.filter.all_uncounted')
+                        : t('collections_page.filter.all', { count: allCount })
+                  }
+                  badge={isRejected ? <CountBadge count={counts.rejected} announce /> : undefined}
+                  onClick={() => changeParams({ status: filter === CollectionStatusFilter.ALL ? null : filter })}
+                />
+              )
+            })}
           {counts && (
-            <>
-              <span className={styles.chipDivider} aria-hidden />
-              <button
-                className={shared.chip}
-                type="button"
-                data-active={status === LINKED_FILTER || undefined}
-                data-testid={`status-filter-${LINKED_FILTER}`}
-                onClick={() => {
-                  if (linkedTotal !== undefined) track('bd_linked_collections_filtered', { count: linkedTotal })
-                  changeParams({ status: LINKED_FILTER })
-                }}
-              >
-                <LinkIcon fontSize="small" />
-                {linkedTotal === undefined
+            <Chip
+              variant="pill-text"
+              selected={status === LINKED_FILTER}
+              data-testid={`status-filter-${LINKED_FILTER}`}
+              icon={<GeneralLink size={16} aria-hidden />}
+              label={
+                linkedTotal === undefined
                   ? t('collections_page.filter.linked_uncounted')
-                  : t('collections_page.filter.linked', { count: linkedTotal })}
-              </button>
-            </>
+                  : t('collections_page.filter.linked', { count: linkedTotal })
+              }
+              onClick={() => {
+                if (linkedTotal !== undefined) track('bd_linked_collections_filtered', { count: linkedTotal })
+                changeParams({ status: LINKED_FILTER })
+              }}
+            />
           )}
         </div>
-        <div className={styles.viewToggle} role="group" aria-label={t('collections_page.view_mode')}>
-          <button
-            className={styles.viewButton}
-            type="button"
-            data-active={view === 'grid' || undefined}
-            aria-pressed={view === 'grid'}
-            aria-label={t('collections_page.view_grid')}
-            data-testid="view-grid"
-            onClick={() => setView('grid')}
-          >
-            <GridViewIcon fontSize="small" />
-          </button>
-          <button
-            className={styles.viewButton}
-            type="button"
-            data-active={view === 'list' || undefined}
-            aria-pressed={view === 'list'}
-            aria-label={t('collections_page.view_list')}
-            data-testid="view-list"
-            onClick={() => setView('list')}
-          >
-            <FormatListBulletedIcon fontSize="small" />
-          </button>
+        <div className={styles.viewSwitch}>
+          <SegmentedSwitchIcon
+            size="sm"
+            device="desktop"
+            aria-label={t('collections_page.view_mode')}
+            value={view}
+            onChange={setView}
+            options={[
+              { value: 'grid', label: t('collections_page.view_grid'), icon: <GeneralGrid /> },
+              { value: 'list', label: t('collections_page.view_list'), icon: <GeneralEntityList /> }
+            ]}
+          />
         </div>
       </div>
 
       {restored && !session ? (
-        <section className={shared.panel} data-testid="sign-in-panel">
-          <div className={shared.signInIcon} aria-hidden>
-            <PersonOutlineIcon />
-          </div>
-          <h2 className={shared.panelTitle}>{t('collections_page.sign_in.title')}</h2>
-          <Button type="button" variant="primary" data-testid="sign-in" onClick={() => signIn()}>
-            {t('collections_page.sign_in.action')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          data-testid="sign-in-panel"
+          icon={<MenusEditProfile size={64} />}
+          titleAs="h2"
+          title={t('collections_page.sign_in.title')}
+          subtitle={t('collections_page.sign_in.description')}
+          actions={
+            <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
+              {t('collections_page.sign_in.action')}
+            </Button>
+          }
+        />
       ) : isLoading ? (
         <div className={styles.grid} data-testid="collections-loading" aria-hidden>
           {Array.from({ length: COLLECTIONS_PAGE_SIZE }, (_, i) => (
@@ -350,90 +373,121 @@ const CollectionsPage = () => {
           ))}
         </div>
       ) : collections.isError ? (
-        <section className={shared.panel} data-testid="collections-error">
-          <h2 className={shared.panelTitle}>{t('collections_page.error.title')}</h2>
-          <p className={shared.panelText}>
-            {refusalText(boundRefusal(collections.error)) ?? t('collections_page.error.description')}
-          </p>
-          <Button type="button" variant="secondary" onClick={() => void collections.refetch()}>
-            {t('collections_page.error.retry')}
-          </Button>
-        </section>
+        <EmptyState
+          variant="panel"
+          data-testid="collections-error"
+          titleAs="h2"
+          title={t('collections_page.error.title')}
+          subtitle={refusalText(boundRefusal(collections.error)) ?? t('collections_page.error.description')}
+          actions={
+            <Button variant="outline" size="md" viewport="responsive" onClick={() => void collections.refetch()}>
+              {t('collections_page.error.retry')}
+            </Button>
+          }
+        />
       ) : isLinkedUnavailable ? (
-        <section className={shared.panel} data-testid="linked-collections-unavailable">
-          <h2 className={shared.panelTitle}>{t('collections_page.linked_unavailable.title')}</h2>
-          <p className={shared.panelText}>{t('collections_page.linked_unavailable.description')}</p>
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={collections.isFetching}
-            onClick={() => {
-              void collections.refetch()
-              void summary.refetch()
-            }}
-          >
-            {t('collections_page.error.retry')}
-          </Button>
-        </section>
-      ) : isEmpty ? (
-        <section className={shared.panel} data-testid="collections-empty">
-          <img className={styles.emptyArt} src={emptyCollectionsArt} alt="" />
-          <h2 className={shared.panelTitle}>{t('collections_page.empty.title')}</h2>
-          <p className={shared.panelText} data-desktop>
-            {t('collections_page.empty.description')}
-          </p>
-          <p className={shared.panelText} data-mobile>
-            {t('collections_page.empty.description_mobile')}
-          </p>
-          <div className={styles.emptyActions}>
-            <Button as="a" variant="secondary" href={LEARN_MORE_URL} target="_blank" rel="noopener noreferrer">
-              {t('collections_page.empty.learn_more')}
-            </Button>
-            <Button type="button" variant="primary" data-testid="create-first-collection" onClick={onNewCollection}>
-              <AddIcon fontSize="small" />
-              {t('collections_page.empty.create_first')}
-            </Button>
-          </div>
-        </section>
-      ) : isLinkedEmpty ? (
-        <section className={shared.panel} data-testid="linked-collections-empty">
-          <img className={styles.emptyArt} src={emptyCollectionsArt} alt="" />
-          <h2 className={shared.panelTitle}>{t('collections_page.linked_empty.title')}</h2>
-          <p className={shared.panelText} data-desktop>
-            {t('collections_page.linked_empty.description')}
-          </p>
-          <p className={shared.panelText} data-mobile>
-            {t('collections_page.empty.description_mobile')}
-          </p>
-          <div className={styles.emptyActions}>
+        <EmptyState
+          variant="panel"
+          data-testid="linked-collections-unavailable"
+          titleAs="h2"
+          title={t('collections_page.linked_unavailable.title')}
+          subtitle={t('collections_page.linked_unavailable.description')}
+          actions={
             <Button
-              as="a"
-              variant="secondary"
-              href={`${config.get('DOCS_URL')}${LINKED_WEARABLES_DOCS_PATH}`}
-              onClick={(event: React.MouseEvent) => {
-                event.preventDefault()
-                openExternal(`${config.get('DOCS_URL')}${LINKED_WEARABLES_DOCS_PATH}`)
+              variant="outline"
+              size="md"
+              viewport="responsive"
+              disabled={collections.isFetching}
+              onClick={() => {
+                void collections.refetch()
+                void summary.refetch()
               }}
             >
-              {t('collections_page.empty.learn_more')}
+              {t('collections_page.error.retry')}
             </Button>
-            <Button
-              type="button"
-              variant="primary"
-              data-testid="create-first-linked-collection"
-              onClick={onNewCollection}
-            >
-              <AddIcon fontSize="small" />
-              {t('collections_page.linked_empty.create_first')}
-            </Button>
-          </div>
-        </section>
+          }
+        />
+      ) : isEmpty ? (
+        <EmptyState
+          variant="panel"
+          data-testid="collections-empty"
+          icon={<img src={emptyCollectionsArt} alt="" />}
+          titleAs="h2"
+          title={t('collections_page.empty.title')}
+          subtitle={t(isViewer ? 'collections_page.empty.description_mobile' : 'collections_page.empty.description')}
+          actions={
+            isViewer ? undefined : (
+              <>
+                <Button
+                  variant="outline"
+                  size="md"
+                  viewport="responsive"
+                  href={LEARN_MORE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t('collections_page.empty.learn_more')}
+                </Button>
+                <Button
+                  size="md"
+                  viewport="responsive"
+                  leadingIcon={<GeneralAdd />}
+                  data-testid="create-first-collection"
+                  onClick={onNewCollection}
+                >
+                  {t('collections_page.empty.create_first')}
+                </Button>
+              </>
+            )
+          }
+        />
+      ) : isLinkedEmpty ? (
+        <EmptyState
+          variant="panel"
+          data-testid="linked-collections-empty"
+          icon={<img src={emptyCollectionsArt} alt="" />}
+          titleAs="h2"
+          title={t('collections_page.linked_empty.title')}
+          subtitle={t(
+            isViewer ? 'collections_page.empty.description_mobile' : 'collections_page.linked_empty.description'
+          )}
+          actions={
+            isViewer ? undefined : (
+              <>
+                <Button
+                  variant="outline"
+                  size="md"
+                  viewport="responsive"
+                  href={`${config.get('DOCS_URL')}${LINKED_WEARABLES_DOCS_PATH}`}
+                  onClick={event => {
+                    event.preventDefault()
+                    openExternal(`${config.get('DOCS_URL')}${LINKED_WEARABLES_DOCS_PATH}`)
+                  }}
+                >
+                  {t('collections_page.empty.learn_more')}
+                </Button>
+                <Button
+                  size="md"
+                  viewport="responsive"
+                  leadingIcon={<GeneralAdd />}
+                  data-testid="create-first-linked-collection"
+                  onClick={onNewCollection}
+                >
+                  {t('collections_page.linked_empty.create_first')}
+                </Button>
+              </>
+            )
+          }
+        />
       ) : noResults ? (
-        <section className={shared.panel} data-testid="collections-no-results">
-          <img className={styles.emptyArt} src={emptyCollectionsArt} alt="" />
-          <h2 className={shared.panelTitle}>{t('collections_page.no_results.title')}</h2>
-          <p className={shared.panelText}>{t('collections_page.no_results.description')}</p>
-        </section>
+        <EmptyState
+          variant="panel"
+          data-testid="collections-no-results"
+          icon={<img src={emptyCollectionsArt} alt="" />}
+          titleAs="h2"
+          title={t('collections_page.no_results.title')}
+          subtitle={t('collections_page.no_results.description')}
+        />
       ) : (
         <>
           {view === 'grid' ? (
@@ -444,24 +498,36 @@ const CollectionsPage = () => {
             </div>
           ) : (
             <div className={styles.list} data-testid="collections-list">
-              <div className={styles.listHeader}>
+              <div className={cx(textClasses.labelXsCaps, styles.listHeader)}>
                 <span>{t('collections_page.list.collection')}</span>
                 <span>{t('collections_page.list.items')}</span>
                 <span>{t('collections_page.list.status')}</span>
                 <span>{t('collections_page.list.last_updated')}</span>
                 <span>{t('collections_page.list.created')}</span>
-                <span className={styles.listHeaderActions}>{t('collections_page.list.actions')}</span>
+                <span>{t('collections_page.list.actions')}</span>
               </div>
               {data?.results.map(collection => (
                 <CollectionListRow key={collection.id} collection={collection} />
               ))}
             </div>
           )}
-          <div className={shared.footerRow}>
-            <span className={shared.showingCount} data-testid="collections-count">
+          <div className={styles.footer}>
+            <span className={cx(textClasses.bodySm, styles.showing)} data-testid="collections-count">
               {t('collections_page.showing', { range: pageRangeLabel(page, COLLECTIONS_PAGE_SIZE, shown), total })}
             </span>
-            {pages > 1 && <Pagination page={page} pages={pages} onPageChange={goToPage} />}
+            <Pager
+              variant="catalogue"
+              placement="footer"
+              layout={isPhone ? 'counter' : undefined}
+              className={styles.pager}
+              page={page - 1}
+              count={pages}
+              onChange={next => goToPage(next + 1)}
+              label={t('pagination.label')}
+              previousLabel={t('pagination.previous')}
+              nextLabel={t('pagination.next')}
+              counterLabel={(current, count) => t('pagination.page_of', { page: current, count })}
+            />
           </div>
         </>
       )}

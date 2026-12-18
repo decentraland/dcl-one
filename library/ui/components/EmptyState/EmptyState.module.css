@@ -1,10 +1,10 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 
-/* Not in Figma, but for `lg`: the Explorer HUD's empty and error state. A caller sets `--es-pad`, `--es-screen-h` or
-   `--es-screen-bg` on an ancestor to change its padding, or the height and fill of the `screen` variant, and on that
-   variant `--es-icon-size`, `--es-icon-gap` (the space under the icon), `--es-sub-size`, `--es-sub-width` and
-   `--es-screen-opacity` (of its icon, title and subtitle). Its translucent whites, its hover ruby and its 10px and
-   14px corners have no token. */
+/* The Explorer HUD's empty and error state, not in Figma; `lg` and `panel` are Figma's, described at their rules. A
+   caller sets `--es-pad`, `--es-screen-h` or `--es-screen-bg` on an ancestor to change its padding, or the height and
+   fill of the `screen` variant, and on that variant `--es-icon-size`, `--es-icon-gap` (the space under the icon),
+   `--es-sub-size`, `--es-sub-width` and `--es-screen-opacity` (of its icon, title and subtitle). Its translucent
+   whites, its hover ruby and its 10px and 14px corners have no token. */
 @layer dcl.components {
   .root {
     display: flex;
@@ -176,6 +176,57 @@
   }
   .ctaGhost:hover {
     background: rgba(255, 255, 255, 0.06); /* = HUD --fill-2 */
+  }
+
+  /* Figma builder-empty-state: 64px above and below and 24px at the sides, 24px all round on a phone, 16px apart. */
+  .panel {
+    box-sizing: border-box;
+    gap: var(--dcl-space-16);
+    padding: var(--es-pad, var(--dcl-space-64) var(--dcl-space-24));
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-transparencies-black-40);
+  }
+  .panel .icon {
+    max-width: min(360px, 100%);
+    margin-bottom: 0;
+    color: var(--dcl-text-primary);
+  }
+  .panel .icon > img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .panel .title {
+    color: var(--dcl-text-primary);
+    font-size: var(--dcl-font-size-heading-4);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .panel .sub {
+    max-width: 640px;
+    color: var(--dcl-text-secondary);
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
+  }
+  .panel .actions {
+    gap: var(--dcl-space-12);
+    margin-top: var(--es-actions-gap, 0);
+  }
+
+  @media (max-width: 767.98px) {
+    .panel {
+      padding: var(--es-pad, var(--dcl-space-24));
+    }
+    .panel .sub {
+      font-size: var(--dcl-font-size-body-sm);
+      line-height: 20px;
+    }
+    .panel .actions {
+      align-self: stretch;
+    }
+    .panel .actions > * {
+      flex: 1 1 100%;
+    }
   }
 
   /* `lg`, Figma empty-state: 16px apart and centred with 96px under them; the icon in a 96px Transparencies/White 10 wash,
