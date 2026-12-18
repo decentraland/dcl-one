@@ -95,6 +95,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
         noun: "assets",
         unavailable: "Assets are unavailable right now.",
         unreadable: "These assets could not be read right now.",
+        rows: names,
       },
       focus,
     ) ??

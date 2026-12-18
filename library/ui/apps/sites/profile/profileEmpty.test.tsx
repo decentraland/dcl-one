@@ -240,3 +240,15 @@ describe('when the Overview, Places and Photos load', () => {
     expect(container.querySelector('ul[aria-hidden="true"]')?.className).toMatch(/photos/)
   })
 })
+
+describe('when a list drawn as rows loads', () => {
+  it('draws row skeletons, not item cards', () => {
+    render(
+      <CollectiblesPanel
+        state={{ kind: 'loading', label: 'Loading assets', cards: 3, layout: 'rows' }}
+      />
+    )
+    expect(screen.getAllByTestId('profile-row-skeleton')).toHaveLength(3)
+    expect(screen.queryByTestId('profile-item-skeleton')).toBeNull()
+  })
+})

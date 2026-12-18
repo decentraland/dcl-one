@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { contrastRatio } from '../../../components/ProfilePic/nameColor'
 import { ProfileHeader } from './ProfileHeader'
+import { PROFILE_GRADIENT } from './profileGradient'
 
 const header = (nameColor: string) => {
   render(
@@ -31,5 +34,18 @@ describe('ProfileHeader name colour', () => {
 
   it('passes on a value that is not a hex colour', () => {
     expect(header('rebeccapurple')).toBe('rebeccapurple')
+  })
+})
+
+describe('the profile gradient the name colour is checked against', () => {
+  it('matches the stops profile-tokens.css declares', () => {
+    const css = readFileSync(join(process.cwd(), 'apps/sites/profile-tokens.css'), 'utf8')
+    const stop = (name: string) =>
+      new RegExp(`--dcl-profile-gradient-${name}:\\s*(#[0-9a-f]{6})`, 'i').exec(css)?.[1]
+    expect(PROFILE_GRADIENT).toEqual({
+      start: stop('start'),
+      middle: stop('middle'),
+      end: stop('end')
+    })
   })
 })

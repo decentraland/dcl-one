@@ -94,12 +94,28 @@ export function ProfileFrame({
   // It goes to the row that leads back, or, back on the menu, to the row of the section just left.
   const frame = useRef<HTMLDivElement>(null)
   const lastView = useRef(mobile.view)
+  // Only a press of a menu row or the back row moves the focus: a view the page settles on by itself (the
+  // fragment read after hydration) leaves it where it is.
+  const pressed = useRef(false)
+  /** A plain click on a tab, menu row or back row: a dialog swaps views in place instead of following the link. */
+  const follow = (event: MouseEvent<HTMLAnchorElement>, run: () => void) => {
+    if (!isPlainClick(event)) return
+    if (inDialog) event.preventDefault()
+    run()
+  }
+  const press = (event: MouseEvent<HTMLAnchorElement>, run: () => void) =>
+    follow(event, () => {
+      pressed.current = true
+      run()
+    })
   // On the page the menu shares Overview's URL, so `active` is Overview again by the time the menu is back.
   const lastSection = useRef(active)
   useEffect(() => {
     if (mobile.view === 'section') lastSection.current = active
     if (lastView.current === mobile.view) return
     lastView.current = mobile.view
+    if (!pressed.current) return
+    pressed.current = false
     const focused = document.activeElement
     if (
       focused instanceof HTMLElement &&
@@ -142,11 +158,7 @@ export function ProfileFrame({
               linkComponent={linkComponent}
               selected={tab.id === active}
               aria-controls={tab.id === active ? panelId : undefined}
-              onClick={(event) => {
-                if (!isPlainClick(event)) return
-                if (inDialog) event.preventDefault()
-                onTab(tab.id)
-              }}
+              onClick={(event) => follow(event, () => onTab(tab.id))}
             />
           ))}
         </TabsBar>
@@ -158,11 +170,7 @@ export function ProfileFrame({
                   href={item.href}
                   data-menu-row={item.id}
                   className={styles.menuRow}
-                  onClick={(event) => {
-                    if (!isPlainClick(event)) return
-                    if (inDialog) event.preventDefault()
-                    onTab(item.id)
-                  }}
+                  onClick={(event) => press(event, () => onTab(item.id))}
                 >
                   <span className={styles.menuIcon} aria-hidden="true">
                     {item.icon}
@@ -180,11 +188,7 @@ export function ProfileFrame({
           data-section-row=""
           className={`${styles.menuRow} ${styles.sectionRow}`}
           aria-label={`${mobile.title}, back to the profile menu`}
-          onClick={(event) => {
-            if (!isPlainClick(event)) return
-            if (inDialog) event.preventDefault()
-            mobile.onMenu()
-          }}
+          onClick={(event) => press(event, mobile.onMenu)}
         >
           <span className={styles.menuLabel}>{mobile.title}</span>
           <GeneralRightArrow size={20} aria-hidden="true" />

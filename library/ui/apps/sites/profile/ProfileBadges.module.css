@@ -93,7 +93,6 @@
 }
 
 /* The design's grey for an empty line (neutrals/gray): the disabled grey reads under 3:1 on the panel. */
-.status,
 .empty {
   margin: 0;
   color: var(--dcl-text-secondary-on-brand);

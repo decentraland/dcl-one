@@ -208,7 +208,7 @@ export type CollectiblesState =
       label: string
       cards?: number
       showCount?: boolean
-      layout?: 'grid' | 'photos'
+      layout?: 'grid' | 'rows' | 'photos'
     }
   /** A read failed: say so, with the way to try again. Never shown as an empty list. */
   | { kind: 'error'; message: string; action?: ReactNode }
@@ -325,6 +325,8 @@ export function CollectiblesPanel({
               <li key={index} className={styles.skeletonCell}>
                 {state.layout === 'photos' ? (
                   <Skeleton className={styles.photoSkeleton} data-testid="profile-photo-skeleton" />
+                ) : state.layout === 'rows' ? (
+                  <Skeleton className={styles.rowSkeleton} data-testid="profile-row-skeleton" />
                 ) : (
                   <ShopCardSkeleton variant="catalogue" data-testid="profile-item-skeleton" />
                 )}

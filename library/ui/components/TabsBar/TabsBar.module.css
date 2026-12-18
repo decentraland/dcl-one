@@ -20,7 +20,8 @@
   }
 
   /* Not in Figma: one bar that moves between the tabs, in place of each tab's own. */
-  .slide {
+  /* Set from the first render, so the first measurement of the selected tab's offset is against the bar. */
+  .slideHost {
     position: relative;
   }
 

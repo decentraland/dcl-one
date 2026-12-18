@@ -8,9 +8,10 @@ import { readableOnDark } from '../../../components/ProfilePic/nameColor'
 import { CopyAddress } from '../CopyAddress'
 
 import styles from './ProfileHeader.module.css'
+import { PROFILE_GRADIENT } from './profileGradient'
 
-// The header sits on the lighter end of the profile gradient (profile-tokens.css: start and middle).
-const NAME_SURFACES = ['#7434b1', '#481c6c']
+// The header sits on the lighter end of the profile gradient.
+const NAME_SURFACES = [PROFILE_GRADIENT.start, PROFILE_GRADIENT.middle]
 
 type ProfileHeaderProps = {
   address: string

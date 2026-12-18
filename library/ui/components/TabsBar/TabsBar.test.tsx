@@ -351,6 +351,11 @@ describe('TabsBar sliding indicator', () => {
     expect(list.querySelectorAll('[role="tab"]')).toHaveLength(2)
   })
 
+  it('positions the bar from the first render, so the first measurement is against it', () => {
+    const list = bar('slide')
+    expect(list.className).toMatch(/slideHost/)
+  })
+
   it('draws none unless asked', () => {
     expect(bar().querySelector('[role="presentation"]')).toBeNull()
   })

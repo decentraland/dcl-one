@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -186,5 +188,18 @@ describe('CommunityMembersList fades', () => {
 
   it('still hands the scroller to the caller, which the next page read watches', () => {
     expect(scrolled(0).getAttribute('role')).toBe('group')
+  })
+})
+
+describe('the members list focus ring', () => {
+  it('is drawn on the section, which the fades do not mask', () => {
+    const css = readFileSync(
+      join(process.cwd(), 'apps/sites/social/CommunityLists.module.css'),
+      'utf8'
+    )
+    expect(css).toMatch(/\.membersScroller:focus-visible \{\s*outline: none;\s*\}/)
+    expect(css).toMatch(
+      /\.section:has\(> \.membersScroller:focus-visible\) \{[^}]*outline: 2px solid/
+    )
   })
 })

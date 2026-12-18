@@ -131,3 +131,44 @@ describe('ProfileMenuAction', () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('ProfileFrame phone focus', () => {
+  const view = (mobileView: ProfileMobileNav['view'], onMenu = () => {}) => (
+    <ProfileFrame
+      header={null}
+      tabs={TABS}
+      active="places"
+      onTab={() => {}}
+      linkComponent={Anchor}
+      inDialog
+      mobile={{
+        view: mobileView,
+        items: TABS.map((tab) => ({ ...tab, icon: null })),
+        title: 'Places',
+        menuHref: '/profile/0xabc',
+        onMenu
+      }}
+    >
+      {null}
+    </ProfileFrame>
+  )
+
+  it('leaves the focus alone when the page settles on a section by itself', () => {
+    const { rerender } = render(view('menu'))
+    rerender(view('section'))
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('moves the focus to the back row after a menu row press', () => {
+    const { rerender } = render(view('menu'))
+    fireEvent.click(
+      within(screen.getByRole('navigation', { name: 'Profile menu' })).getByRole('link', {
+        name: 'Places'
+      })
+    )
+    rerender(view('section'))
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      'Places, back to the profile menu'
+    )
+  })
+})

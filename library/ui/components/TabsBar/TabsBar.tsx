@@ -89,7 +89,6 @@ const HUD_VARIANT = {
   subtab: 'hudSubtab'
 } as const
 
-/** A tab list: arrows, Home and End move focus between its tabs; a button tab is also activated. */
 type Slider = { left: number; width: number }
 
 /** Where the selected tab sits in its bar, read again when the selection, the bar's size or a tab's size changes. */
@@ -105,11 +104,18 @@ function useSlider(enabled: boolean): [RefObject<HTMLDivElement | null>, Slider 
       setSlider((last) => (last?.left === next?.left && last?.width === next?.width ? last : next))
     }
     measure()
-    const mutations = new MutationObserver(measure)
-    mutations.observe(element, { attributes: true, attributeFilter: ['aria-selected'], childList: true, subtree: true })
     const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
     sizes?.observe(element)
-    for (const tab of element.querySelectorAll('[role="tab"]')) sizes?.observe(tab)
+    const observeTabs = () => {
+      for (const tab of element.querySelectorAll('[role="tab"]')) sizes?.observe(tab)
+    }
+    observeTabs()
+    // A tab added after mount (one a flag reveals) is measured and observed like the first ones.
+    const mutations = new MutationObserver(() => {
+      observeTabs()
+      measure()
+    })
+    mutations.observe(element, { attributes: true, attributeFilter: ['aria-selected'], childList: true, subtree: true })
     return () => {
       mutations.disconnect()
       sizes?.disconnect()
@@ -118,6 +124,7 @@ function useSlider(enabled: boolean): [RefObject<HTMLDivElement | null>, Slider 
   return [bar, enabled ? slider : null]
 }
 
+/** A tab list: arrows, Home and End move focus between its tabs; a button tab is also activated. */
 function PanelTabsBar({
   label,
   children,
@@ -185,6 +192,7 @@ function PanelTabsBar({
         vertical && styles.vertical,
         inset === 'content' && styles.insetContent,
         scrollable && styles.scrollable,
+        slides && styles.slideHost,
         slider && styles.slide,
         className
       ]

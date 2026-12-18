@@ -10057,6 +10057,10 @@
           "kind": "regular"
         },
         {
+          "name": "profileGradient.ts",
+          "kind": "regular"
+        },
+        {
           "name": "reveal-tab.test.ts",
           "kind": "regular"
         },
@@ -21882,7 +21886,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileBadges.module.css",
-      "sha256": "0873ffa9b8ebef862fa174694a6478d8d4060e2b66f6f8ac2b9e67fec25893bd"
+      "sha256": "7fe9b0acf39e5cdc74bfab4e9e6fe8915cfe17aa953d365cdb860c115e395104"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileBadges.tsx",
@@ -21902,11 +21906,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileFrame.module.css",
-      "sha256": "977417dc94d7d0ffd542cd0c89f723cb27b40d7393215ae54139d88f1540cbd5"
+      "sha256": "848fff3aeae2c8c4ce03573f2074ab495070c62b927ed67f35e37422e38c69d8"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileFrame.tsx",
-      "sha256": "c713803b61b97f41e995445e5e9872b29553178efdde876e5c2a7e99704540f3"
+      "sha256": "e35f683050ab5dba80f94bdbe0f37da9caad81f3c29a4e572a850a45b42e9f01"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileHeader.module.css",
@@ -21914,7 +21918,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileHeader.tsx",
-      "sha256": "054058bc79d24edf8065c0e4505c0917ce1f9ad1c60bc3cb4c03edeffb91c68a"
+      "sha256": "35d86f8b9ddf3a80260bad7f803d2e4c424e3f18485e8af61a86a514643dd9d0"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileMemberActionControls.module.css",
@@ -21946,7 +21950,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
-      "sha256": "f84aa60fedc37700632adc68a31891f407960519bc519fef9007bb7b721f799e"
+      "sha256": "81c5d1bb0d68ad34a49999231df550803127865f69c37391a3767555f21b3a5d"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
@@ -21962,11 +21966,15 @@
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
-      "sha256": "32b2fb29ffe4c1d2a407bf01889c7dcf7831e77070b25b3d0e7e6ede641f12cc"
+      "sha256": "de1fc140e8074ef5b0593926f23075ae157a8ced13715415f9ea40253ca44a22"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
-      "sha256": "02a0a260ccb390a4d8180f045ed985f56acfeb94b175cde72f09dc355b509d6c"
+      "sha256": "114ed086d51a75e4cba63b7749b2601276e0a434837648f4062a243df9818708"
+    },
+    {
+      "path": "library/ui/apps/sites/profile/profileGradient.ts",
+      "sha256": "5ab260f0469a28b45074f1236ee5375efcfcbc88acaf9e8b470f8078a627bdbb"
     },
     {
       "path": "library/ui/apps/sites/profile/reveal-tab.ts",
@@ -22014,7 +22022,7 @@
     },
     {
       "path": "library/ui/apps/sites/social/CommunityLists.module.css",
-      "sha256": "6e1c9b4cc1c5e22a8fda32a0a5495a7d0137c2b0bea9579585ade9e191e051a3"
+      "sha256": "0f765617dcb08d19245380bcfb62bbf99110d5b3cbedc6ad14930cda02496056"
     },
     {
       "path": "library/ui/apps/sites/social/CommunityLists.tsx",
@@ -23146,7 +23154,7 @@
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.module.css",
-      "sha256": "6baece8b1e5b7036f62a4e50591921dd61c5fed7b4c033a698ed1743319a18a3"
+      "sha256": "1209c87b94e88f937d8918f7408bbd512416e3ca2b18565203dd62f6acc478e5"
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.module.css.d.ts",
@@ -23154,7 +23162,7 @@
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.tsx",
-      "sha256": "774a57051d8a17ce9db15733499398477554ece585bde03709936d09168d04bc"
+      "sha256": "b4e5ab533a63f8db924f68f1231afd563d5b229385b3774508a708f3a2159853"
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
@@ -84935,6 +84943,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/profile/ProfileFrame.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileFrame.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileFrame.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/sites/profile/ProfileFrame.tsx",
       "to": "library/ui/apps/sites/profile/ProfileFrame.module.css",
       "kind": "native:runtime"
@@ -85022,6 +85045,21 @@
     {
       "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
       "to": "library/ui/apps/sites/profile/ProfileHeader.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
+      "to": "library/ui/apps/sites/profile/profileGradient.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
+      "to": "library/ui/apps/sites/profile/profileGradient.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
+      "to": "library/ui/apps/sites/profile/profileGradient.ts",
       "kind": "test:runtime"
     },
     {
@@ -101107,6 +101145,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/profile/collectibles.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/profile/profileGradient.ts",
       "kind": "type"
     },
     {

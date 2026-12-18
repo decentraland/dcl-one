@@ -109,7 +109,14 @@
   --members-fade-below: var(--members-fade);
 }
 
+/* The fades mask everything the scroller paints, its focus ring included, so the ring is drawn on the section
+   that holds it, which no mask covers. */
 .membersScroller:focus-visible {
+  outline: none;
+}
+
+.section:has(> .membersScroller:focus-visible) {
+  border-radius: var(--dcl-radius-sm);
   outline: 2px solid var(--dcl-neutrals-snow);
   outline-offset: 2px;
 }

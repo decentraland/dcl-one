@@ -58,6 +58,7 @@
 
 /* The design system's bold/menu-item at its phone size: a 44px row, a 20px icon, the label, a chevron. */
 .menuRow {
+  composes: text626f64792f736d2d7374726f6e67 from '../../../foundations/typography/text-styles.module.css';
   display: flex;
   align-items: center;
   gap: var(--dcl-space-8);
@@ -66,10 +67,6 @@
   padding: 0 var(--dcl-space-12);
   border-radius: var(--dcl-radius-sm);
   color: var(--dcl-text-primary);
-  font-family: 'Inter', sans-serif;
-  font-size: var(--dcl-font-size-body-sm);
-  font-weight: 600;
-  line-height: 1.5;
   text-decoration: none;
   transition: background-color 120ms ease;
 }
