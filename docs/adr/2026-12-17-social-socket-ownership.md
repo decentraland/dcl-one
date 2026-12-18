@@ -23,7 +23,12 @@ and cannot extend that local deadline. The two-minute database deadline
 allows ten seconds for timer delay and clock skew. A lost or expired row
 cannot be renewed. Recovery requires a new random generation. Admission and
 release use shared owner locks to serialize against renewal and cleanup.
-The release transaction uses the database clock.
+The release transaction uses the database clock. A release has two seconds
+including pool acquisition and commit. PostgreSQL limits each lock wait to
+500 milliseconds, each statement to 1.5 seconds and transaction idle time
+to two seconds. Stricter settings still apply. A blocked call must release the shared generation lock
+promptly so other wallets can renew. A failed or ambiguous release leaves
+the token queued for cleanup and never triggers a second cancellation attempt.
 
 A failed admission before commit simply rolls back. After commit begins,
 an abandoned token stays queued until the heartbeat confirms removal or

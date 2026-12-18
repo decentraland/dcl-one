@@ -16,6 +16,7 @@ use uuid::Uuid;
 const STOP_AFTER: Duration = Duration::from_secs(110);
 const PERIOD: Duration = Duration::from_secs(30);
 const CLEANUP_BATCH: usize = 1024;
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 const DB_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -153,11 +154,39 @@ impl Drop for Membership {
     }
 }
 
-async fn serialized<'a>(pool: &'a PgPool, wallet: &str) -> sqlx::Result<Transaction<'a, Postgres>> {
+enum Operation {
+    Admission,
+    Release,
+}
+
+// A client deadline cannot release server locks on a stalled connection.
+// Only tighten disabled or looser limits, and only for this transaction.
+async fn cap_release_waits(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT set_config(setting, cap_ms::text || 'ms', true)
+         FROM (VALUES ('lock_timeout', 500),
+                      ('statement_timeout', 1500),
+                      ('idle_in_transaction_session_timeout', 2000)) AS limits(setting, cap_ms)
+         WHERE current_setting(setting)::interval = interval '0'
+            OR current_setting(setting)::interval > cap_ms * interval '1 ms'",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn serialized<'a>(
+    pool: &'a PgPool,
+    wallet: &str,
+    operation: Operation,
+) -> sqlx::Result<Transaction<'a, Postgres>> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
+    if matches!(operation, Operation::Release) {
+        cap_release_waits(&mut tx).await?;
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('private-voice:' || $1))")
         .bind(wallet)
         .execute(&mut *tx)
@@ -229,7 +258,8 @@ impl Context {
             ctx: self.clone(),
         };
         presence.wake.notify_one();
-        let mut tx = serialized(self.db().pool(), &membership.address).await?;
+        let mut tx =
+            serialized(self.db().pool(), &membership.address, Operation::Admission).await?;
         // Legacy owners still read valid_until, so they see every new token
         // as a peer until it is removed. New readers check the owner row.
         if sqlx::query(
@@ -350,7 +380,15 @@ impl Membership {
     }
 
     async fn release(&self) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
-        let mut tx = serialized(self.ctx.db().pool(), &self.address).await?;
+        // Include pool acquisition, all lock waits and commit. An ambiguous
+        // outcome leaves the membership registered for cleanup on drop.
+        tokio::time::timeout(RELEASE_TIMEOUT, self.release_transaction())
+            .await
+            .map_err(|_| sqlx::Error::Protocol("Social voice release timed out".into()))?
+    }
+
+    async fn release_transaction(&self) -> sqlx::Result<Option<PrivateVoiceChatRow>> {
+        let mut tx = serialized(self.ctx.db().pool(), &self.address, Operation::Release).await?;
         // Wait out in-flight legacy renewals and generation renewals before
         // taking the snapshot that decides whether this wallet has peers.
         sqlx::query("SELECT token FROM social.voice_socket WHERE address=$1 AND valid_until <> 'infinity' FOR SHARE")
@@ -423,6 +461,15 @@ mod tests {
     use super::*;
     use crate::rpc::{db::Db, profiles::Profiles, voice::fake::FakeVoiceRooms};
 
+    fn voice_context(pool: &PgPool) -> Context {
+        Context::new(
+            Default::default(),
+            Db::new(pool.clone()),
+            Profiles::new(None),
+            Arc::new(FakeVoiceRooms::new(pool.clone())),
+        )
+    }
+
     #[test]
     fn failed_renewal_fences_the_whole_generation_at_the_local_deadline() {
         let close = Arc::new(SocketClose::default());
@@ -443,18 +490,160 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn release_preserves_stricter_operator_timeouts() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT set_config('lock_timeout','200ms',true),
+            set_config('statement_timeout','800ms',true),
+            set_config('idle_in_transaction_session_timeout','900ms',true)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        cap_release_waits(&mut tx).await.unwrap();
+        let preserved: bool = sqlx::query_scalar(
+            "SELECT current_setting('lock_timeout')::interval=interval '200ms'
+            AND current_setting('statement_timeout')::interval=interval '800ms'
+            AND current_setting('idle_in_transaction_session_timeout')::interval=interval '900ms'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(preserved);
+    }
+
+    #[tokio::test]
+    async fn release_deadline_includes_waiting_for_a_pool_connection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let ctx = voice_context(&pool);
+        let close = Arc::new(SocketClose::default());
+        let departing = ctx
+            .enter_voice_presence("alice", &close)
+            .await
+            .unwrap()
+            .unwrap();
+        let token = departing.token;
+        let held = pool.acquire().await.unwrap();
+        let result = tokio::time::timeout(DB_TIMEOUT, departing.release())
+            .await
+            .expect("pool starvation must not bypass the release deadline");
+        assert!(
+            matches!(result, Err(sqlx::Error::Protocol(message)) if message == "Social voice release timed out")
+        );
+        drop(departing);
+        drop(held);
+        let state = ctx.0.voice_presence.state.lock();
+        let g = state.current.as_ref().unwrap();
+        assert!(g.sockets.is_empty());
+        assert_eq!(g.abandoned, [token]);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_call_release_cannot_hold_an_unrelated_wallet_heartbeat() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let ctx = voice_context(&pool);
+        let close = Arc::new(SocketClose::default());
+        let peer_close = Arc::new(SocketClose::default());
+        let departing = ctx
+            .enter_voice_presence("alice", &close)
+            .await
+            .unwrap()
+            .unwrap();
+        let peer = ctx
+            .enter_voice_presence("carol", &peer_close)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer.generation, departing.generation);
+        let token = departing.token;
+        let call: Uuid = sqlx::query_scalar(
+            "INSERT INTO social.private_voice_chats(id,caller_address,callee_address)
+            VALUES(gen_random_uuid(),'alice','bob') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid() FROM social.private_voice_chats WHERE id=$1 FOR UPDATE",
+        )
+        .bind(call)
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+
+        // Start renewal while release holds the shared generation lock and
+        // waits for the call. Keep the call locked through both operations.
+        let heartbeat = async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            renew(&pool, peer.generation, &[]).await.unwrap()
+        };
+        let (release, renewed) = tokio::time::timeout(DB_TIMEOUT, async {
+            tokio::join!(departing.release(), heartbeat)
+        })
+        .await
+        .expect("the heartbeat must complete while the call stays locked");
+        let Err(sqlx::Error::Database(error)) = release else {
+            panic!("expected a server lock timeout")
+        };
+        assert_eq!(error.code().as_deref(), Some("55P03"));
+        assert!(renewed);
+        drop(departing);
+        let pending: Vec<_> = ctx
+            .0
+            .voice_presence
+            .state
+            .lock()
+            .current
+            .as_ref()
+            .unwrap()
+            .abandoned
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(pending, [token]);
+        assert!(renew(&pool, peer.generation, &pending).await.unwrap());
+        assert!(!peer_close.is_ended());
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT token FROM social.voice_socket")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            peer.token
+        );
+        blocker.rollback().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM social.private_voice_chats")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            call
+        );
+    }
+
+    #[tokio::test]
     async fn only_the_last_registered_socket_can_end_a_pending_call() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
-        let context = || {
-            Context::new(
-                Default::default(),
-                Db::new(pool.clone()),
-                Profiles::new(None),
-                Arc::new(FakeVoiceRooms::new(pool.clone())),
-            )
-        };
+        let context = || voice_context(&pool);
         let (a, b) = (context(), context());
         let close = Arc::new(SocketClose::default());
         let open = |who: Context| {
