@@ -730,6 +730,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   or 403 as forbidden access. The player is not moved out of a scene that refused them, as
   there. Other players' scene bans and
   the admins come from the room's metadata and count only while the room is connected, as there.
+- **A scene's stand-ins switch as a whole.** The far mesh combines the scene's models and
+  has no per-object correspondence. Both levels use the far mesh's height, so load order
+  cannot move the switch. The nearest occupied parcel keeps either end of a long scene
+  detailed on approach. The camera's field of view affects the selection, so zooming in
+  can reveal finer detail within the [streaming bands](../../../../docs/adr/2026-11-09-explorer-scene-streaming.md).
 - **Scene message trust is enforced in the engine.** Room metadata rejects banned senders
   across the string bus, binary bus and topics. New rooms without metadata grant ordinary peer
   permissions. Preview and local scene development trust peers, as Unity Explorer does for

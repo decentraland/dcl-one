@@ -142,7 +142,7 @@ the GPU.
   `Tier::Lod`: after every live scene's and before requests that are no scene's. Once the
   scene spawns, its own registration takes the hash to the scene tier.
 - **Hand-off.** The root stays hidden until each of its visuals containers is processed; then
-  the visuals show in one frame. If no model loaded, nothing shows and its parcels stay the
+  the visuals show in one frame. If no mesh is drawable, nothing shows and its parcels stay the
   imposters'; the colliders stay. The stand-in goes, both parts with it, in the frame the live
   scene's content is first on screen (`RendererSceneContext::content_shown`), and a scene whose
   content has been on screen never gets a stand-in again, even while its content is briefly
@@ -224,17 +224,24 @@ the same kind.
   the server has none for, waits to start again where it is (`FarLodStatus::recoveries`): the
   far LODs that started before the breaker tripped all fail during an outage, which after a
   teleport can be most of those in view, not five.
-- **Range in parcel rings.** It draws where the near LOD's keep band ends: its scene's nearest
-  parcel past the near keep ring (4 by default, about 64 m) and within the far ring ("Far LOD
-  Ring", default 20, about 320 m), the scene not wholly behind the camera. Nearer, it draws only
-  to stand in for near visuals that find no place under the near LOD count, were stopped, or have
-  nothing to show; past the near start ring, where near visuals cannot start, that is whenever
-  they are not already shown, so a scene there (after a teleport, or once the count stopped its
-  far LOD) is never left to its imposters. A far LOD stays, its visuals stopped, while its
-  scene's near LOD shows, so when the near visuals stop (the setting lowered, or the player walks
-  out) its mesh starts loading again at once, with no new far LOD to spawn and name; the scene
-  shows its imposters only while that mesh loads. Beyond the far ring only the imposters remain.
-  It has visuals only: no colliders part.
+- **Range in parcel rings.** A far mesh can start in view beyond the near keep ring, through
+  the far ring. Closer in, it can fill a missing near slot or join ready near models outside
+  the live ring. A scene in the near keep ring can start its far mesh before its near models
+  leave. Each set occupies its own slot until eviction or removal, including while hidden.
+- **Selection.** When both sets have drawable meshes, a `LodGroup` under the near root selects
+  them together. Its reference point follows the point on the scene's ground parcels closest
+  to the primary camera. The far mesh's vertical extent and the parcel count give the switch
+  distance at the player's normal field of view. The live ring plus half a parcel and the near
+  start ring bound that distance. Zoom and LOD bias change the projected size. The group
+  never culls the last level because the streaming bands and imposter tiles own that boundary.
+  When the far mesh was clipped to fewer parcels than the near models cover, the near models
+  stay visible while both are ready. Otherwise the uncovered parcels would have no imposters.
+- **Handoff.** The first ready set draws alone. A second set joins with the first at full
+  coverage and the shared renderer transition can then run in either direction. If both
+  arrive together the camera picks the first draw. Losing either set restores the survivor
+  in the same frame. The near colliders remain independent of the draw. The Scene stand-ins
+  counts include both ready sets. The LOD groups section shows active transitions and controls
+  their duration and bias.
 - **A count.** At most the far LOD count of far LODs (the far ring gives it, 200 at the default
   ring; none while Distant Scene Rendering is off)
   load or show at once, in view and behind the camera together, by the near LODs' visuals rule:
@@ -363,11 +370,11 @@ turns off. The HUD's Graphics Preset sets all four rings with it, so a preset is
 
 Settings, presets and the generation 7 migration keep the rings ordered; a hand-edited config
 may not be. A config value outside a range is clamped to it.
-Far LODs start one ring past the near keep ring, or past the live keep ring when the live ring
-reaches further. A near ring at or inside the live ring leaves near LODs only to live scenes
-still loading. A far ring inside the near keep ring leaves no normal far-start band; far LODs
-may still stand in for near LODs that wait over the near LOD count or have nothing to
-show. The Scene stand-ins debug section and `/scene_lod_state` report the active rings.
+The ordinary far band starts one ring past the near keep ring, or past the live keep ring when
+the live ring reaches further. A near ring at or inside the live ring leaves near LODs only to
+live scenes still loading. Even if the far ring ends inside the near keep ring, a far mesh can
+still fill a missing near slot or join a ready near set within that range. The Scene stand-ins
+debug section and `/scene_lod_state` report the active rings.
 
 ## Rejected
 
