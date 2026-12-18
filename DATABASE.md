@@ -12025,8 +12025,12 @@ When reading trades directly, these pages read open item orders and NFT
 orders separately. A wearable or emote subcategory restricts item orders
 to the contract and canonical item ID pairs of approved items in that
 subcategory. The pair can match several networks. The page checks the
-network and remaining filters when ranking. NFT orders keep their token
-and ownership checks, including Ethereum's wearable lookup.
+network and remaining filters when ranking. Without a subcategory the
+mint arm still requires the sent item row used by the creator check.
+For a subcategory, Polygon resales also check the approved item's category
+by contract and item ID before the NFT ownership check. Ethereum token IDs
+are sequential, so those resales keep the wearable lookup. Every resale
+still requires the same ownership and publication proofs.
 
 **V1 legacy listings from the Account listing rows.** On mainnet, while the
 Account listing rows serve and have this binary's shape (`rows_version`; see
