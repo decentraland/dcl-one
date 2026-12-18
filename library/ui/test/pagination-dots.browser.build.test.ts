@@ -64,6 +64,50 @@ describe('when the default dots render', () => {
 })
 
 describe('when Weekly Rituals clips its slides', () => {
+  it('should leave no pagination space below a single slide', async () => {
+    await dots('default')
+    const gap = await browser.evaluate<number>(`(() => {
+      const rail = document.querySelector('#single-ritual [aria-roledescription="carousel"]')
+      const slide = rail.querySelector('[aria-roledescription="slide"]')
+      return rail.getBoundingClientRect().bottom - slide.getBoundingClientRect().bottom
+    })()`)
+    expect(Math.abs(gap)).toBeLessThan(1)
+  })
+
+  it.each([767, 768, 1440])(
+    'should put arrows beside the slides only from tablet width at %ipx',
+    async (width) => {
+      await browser.session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      const controls = await browser.evaluate<{
+        arrows: number
+        dots: number
+        beside: boolean
+      }>(`(async () => {
+      for (let n = 0; n < 100 && !document.querySelector('#weekly-rituals [data-spacing]'); n++)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      const root = document.querySelector('#weekly-rituals')
+      root.scrollIntoView({ block: 'center' })
+      const slide = root.querySelector('[aria-roledescription="slide"]').getBoundingClientRect()
+      const arrows = [...root.querySelectorAll('button[data-appearance]')].filter(a => a.offsetWidth)
+      return {
+        arrows: arrows.length,
+        dots: root.querySelectorAll('[data-spacing] > button').length,
+        beside: arrows.every((a, index) => {
+          const box = a.getBoundingClientRect()
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          return a.contains(hit) && box.top > slide.top && box.bottom < slide.bottom && (index ? box.left >= slide.right : box.right <= slide.left)
+        })
+      }
+    })()`)
+      expect(controls).toEqual({ arrows: width < 768 ? 0 : 2, dots: 3, beside: true })
+    }
+  )
+
   it('should keep adjacent idle dot targets reachable at their edges', async () => {
     await browser.evaluate(`(async () => {
       for (let n = 0; n < 100 && !document.querySelector('#weekly-rituals [data-spacing]'); n++)
