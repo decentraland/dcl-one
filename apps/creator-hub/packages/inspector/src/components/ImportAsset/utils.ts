@@ -1,6 +1,9 @@
 import { validateBytes } from '@dcl/gltf-validator-ts';
 import type { Gltf, BaseAsset, ModelAsset, ValidationError, Asset, AssetType } from './types';
 import { isModelAsset } from './types';
+import { findTextureIssues } from './textures';
+import type { ModelHeader } from './compression';
+import { externalUris, readModelHeader, unsupportedCompressionMessage } from './compression';
 
 const sampleIndex = (list: any[]) => Math.floor(Math.random() * list.length);
 
@@ -207,14 +210,42 @@ async function processFile(file: File): Promise<BaseAsset> {
 
 async function validateModelWithDependencies(model: ModelAsset): Promise<ValidationError> {
   try {
-    await validateGltf(model.gltf);
+    if (model.gltf) await validateGltf(model.gltf);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error during GLTF validation';
     return { type: 'model', message };
   }
 }
 
+/**
+ * A model the explorers cannot decode, refused before it is validated: the validator does not
+ * know the compression either. Its files are taken from the list as a validated model's are, so
+ * they are not offered as assets of their own.
+ */
+function refuseCompressedModel(
+  asset: BaseAsset,
+  header: ModelHeader,
+  message: string,
+  fileMap: Map<string, BaseAsset>,
+): ModelAsset {
+  const claim = (kind: 'buffers' | 'images') =>
+    externalUris(header, kind).flatMap(uri => {
+      const name = normalizeFileName(uri);
+      const file = fileMap.get(name);
+      fileMap.delete(name);
+      return file ? [file] : [];
+    });
+  const buffers = claim('buffers');
+  const images = claim('images');
+  fileMap.delete(formatFileName(asset));
+  return { ...asset, buffers, images, error: { type: 'compression', message } };
+}
+
 async function getModel(asset: BaseAsset, fileMap: Map<string, BaseAsset>): Promise<ModelAsset> {
+  const header = await readModelHeader(asset.blob);
+  const compression = unsupportedCompressionMessage(header);
+  if (header && compression) return refuseCompressedModel(asset, header, compression, fileMap);
+
   const gltf = await getGltf(asset.blob, async (uri: string) => {
     const resource = fileMap.get(normalizeFileName(uri));
 
@@ -245,8 +276,15 @@ async function getModel(asset: BaseAsset, fileMap: Map<string, BaseAsset>): Prom
 
   const model = { ...asset, gltf, buffers, images };
   const error = await validateModelWithDependencies(model);
+  // A model whose textures cannot be read imports as it is: the check only announces a resize.
+  const textureIssues = error
+    ? []
+    : await findTextureIssues(model).catch(reason => {
+        console.error(`Could not read the textures of ${asset.blob.name}:`, reason);
+        return [];
+      });
 
-  return { ...model, error };
+  return { ...model, error, textureIssues };
 }
 
 async function processModels(files: BaseAsset[]): Promise<Asset[]> {
