@@ -656,7 +656,7 @@ impl Controller {
                                 uid,
                                 reason,
                                 grace_seconds = SHORT_GRACE_SECONDS,
-                                "shortened a revoked scene drain"
+                                "shortened a scene drain"
                             ),
                             Ok(false) => {}
                             Err(kube::Error::Api(e)) if e.code == 409 => {
@@ -668,7 +668,7 @@ impl Controller {
                                 );
                             }
                             Err(error) => {
-                                tracing::warn!(%error, pod = name, uid, reason, "shortening a revoked scene drain")
+                                tracing::warn!(%error, pod = name, uid, reason, "shortening a scene drain")
                             }
                         }
                     }
