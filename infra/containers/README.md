@@ -356,6 +356,20 @@ A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Switching wallet flags to the admin API
 
+Before switching, inspect the multi-accounting detector as well as manual
+scripts. Its PostgreSQL transport sends both flags and unflags in the
+detector transaction. For the API transport, persist each outgoing decision
+and its key atomically with that transaction, then send after commit. Give
+each batch of up to 100 addresses a separate key. Retain pending decisions
+across restarts until acknowledged and preserve order for overlapping wallets.
+
+Monitor `credits_wallet_flags_received_total` on all writers before cutover.
+An increase on any replica means the channel was still in use. The leased
+listener counts each received message before validation, once across internal
+retries. This measures traffic, including malformed messages. Use the audit
+history to verify applied decisions. A quiet period alone cannot establish
+that producers have switched, particularly during listener downtime.
+
 1. Inventory all producers, including manual scripts. Keep detection policy,
    exemptions and enrollment checks upstream. A raw `addressesLinked`
    report may require no action. Send only a final decision through an
@@ -885,7 +899,9 @@ and lowercases the rest, then adds and validates a check that keeps place ids lo
 holds an exclusive lock on the table for its first run and is safe to run again.
 Keep the pre-run database backup: rollback must restore it.
 
-Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the `rental-listing-status` job and the listing refresh route read and write; existing cancellations keep no reason.
+Run `catalyst schema migrate` before deploying the [rental offer changes](../../docs/adr/2026-12-18-rental-offer-lifecycle.md). Deploy index workers first. Verify the LAND owner can drain `signatures.rental_recheck` before replacing the old API workers.
+
+Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the ownership checks and the listing refresh route read and write; existing cancellations keep no reason.
 
 World-admission upgrade: the release script
 `schemas/releases/world-scene-ban-keys.sql` requires a maintenance window. Stop old API and

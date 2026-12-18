@@ -56,6 +56,7 @@ use crate::checkout::claims::{
 
 use crate::http::Outbound;
 
+mod approval_recovery;
 mod multi_instance;
 
 /// The old crate's whole `api_router`: the relay plus the Shop's checkout
@@ -134,12 +135,27 @@ async fn spawn_fake_chain() -> (String, RawTxs) {
 /// [`spawn_fake_chain`], whose `getNonce` answers `nonce` as it stands: a test advances it as
 /// the chain would once a meta-transaction is mined.
 async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -> (String, RawTxs) {
+    spawn_fake_chain_with_gate(nonce, None).await
+}
+
+#[derive(Default)]
+struct BroadcastGate {
+    sent: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    lookup: Mutex<Value>,
+}
+
+async fn spawn_fake_chain_with_gate(
+    nonce: Arc<std::sync::atomic::AtomicU64>,
+    gate: Option<Arc<BroadcastGate>>,
+) -> (String, RawTxs) {
     let raws: RawTxs = Arc::new(Mutex::new(Vec::new()));
     let seen = raws.clone();
     async fn handle(
-        axum::extract::State((seen, nonce)): axum::extract::State<(
+        axum::extract::State((seen, nonce, gate)): axum::extract::State<(
             RawTxs,
             Arc<std::sync::atomic::AtomicU64>,
+            Option<Arc<BroadcastGate>>,
         )>,
         Json(req): Json<Value>,
     ) -> Json<Value> {
@@ -174,7 +190,14 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
                 let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_default();
                 let hash = alloy_primitives::keccak256(&bytes);
                 seen.lock().unwrap().push(bytes);
+                if let Some(gate) = gate {
+                    gate.sent.notify_one();
+                    gate.release.notified().await;
+                }
                 Json(ok(json!(format!("{hash:#x}"))))
+            }
+            "eth_getTransactionByHash" if gate.is_some() => {
+                Json(ok(gate.unwrap().lookup.lock().unwrap().clone()))
             }
             "eth_getTransactionReceipt" => {
                 let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
@@ -300,7 +323,7 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
     }
     let app = axum::Router::new()
         .route("/", post(handle))
-        .with_state((seen, nonce));
+        .with_state((seen, nonce, gate));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake chain");
@@ -6518,7 +6541,7 @@ async fn relayer_authorization_captures_one_provider_across_operator_edit() {
     let user = unique_address();
     let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
     let tx = super::transaction::parse_send_transaction_request(request.as_bytes()).unwrap();
-    let hash = authorized.send(&tx).await.unwrap();
+    let hash = authorized.send(&tx, None).await.unwrap();
     assert_eq!(hash.len(), 66);
     replica_pool.close().await;
     db.drop().await;

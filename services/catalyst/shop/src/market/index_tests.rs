@@ -6098,6 +6098,90 @@ impl LateAdmission {
     }
 }
 
+#[tokio::test]
+async fn a_held_fold_keeps_the_backpack_profile_and_order_book_available() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    let (urn, _) = t.urns();
+    seed_item(
+        &t.db.pool,
+        "matic",
+        LateAdmission::C1,
+        0,
+        &urn,
+        "Hat",
+        "wearable_v2",
+        "hat",
+    )
+    .await;
+    super::owned_items::test_support::publish(
+        &t.db.pool,
+        &[ChainNet::Ethereum],
+        true,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    trade_events::tests::publish_cursors(&t.db.pool).await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT 'collections', network, source_url, last_complete_pass_at
+         FROM shop.mirror_state WHERE mirror = 'items'",
+    )
+    .execute(&t.db.pool)
+    .await
+    .unwrap();
+    super::lambdas_tests::deploy(
+        &t.db.pool,
+        "bafyprofile",
+        "profile",
+        ALICE,
+        json!({"avatars": [{"name": "Alice", "avatar": {
+            "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseFemale",
+            "wearables": [urn],
+            "emotes": []
+        }}]}),
+        &[],
+    )
+    .await;
+
+    let held = pass(&t.st, &t.url, &t.ix).await;
+    assert!(!held.published);
+    assert_eq!(t.owed().await, 1);
+
+    // Cold requests must see the standing publication, including only the first token.
+    let lambdas = super::router(t.st.clone());
+    // A node accepting local trades has a ready source for the orders route.
+    let market = super::market_router(state_over(
+        t.db.pool.clone(),
+        &t.url,
+        index_settings(64, 1_000),
+        true,
+    ));
+    let (code, body) = get_json(&lambdas, &format!("/lambdas/users/{ALICE}/wearables")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["elements"][0]["urn"], urn, "{body}");
+    let (code, body) = get_json(&lambdas, &format!("/lambdas/profiles/{ALICE}")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["avatars"][0]["avatar"]["wearables"],
+        json!([format!("{urn}:{}", t.t1)]),
+        "{body}"
+    );
+    let (code, body) = get_json(
+        &market,
+        &format!("/v1/owners?contractAddress={}&itemId=0", LateAdmission::C1),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["data"][0]["tokenId"], t.t1.to_string(), "{body}");
+    let (code, body) = get_json(&market, "/v1/orders?network=MATIC").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], "0", "{body}");
+    t.db.drop().await;
+}
+
 /// The source and message of the matic nft index's refusal of a profile read.
 async fn nft_refusal(pool: &PgPool) -> (super::Source, String) {
     let mut conn = pool.acquire().await.unwrap();
@@ -10291,6 +10375,22 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
     }
     let worker = crate::jobs::Jobs::new().with_fleet_jobs(false);
     state.spawn_index_jobs(&worker, None);
+    let expiry = worker.expiry_names();
+    assert_eq!(
+        expiry,
+        ["account-listings-missing", "account-listings-prune"]
+    );
+    assert!(
+        api.expiry_names()
+            .iter()
+            .all(|name| !name.starts_with("account-listings-"))
+    );
+    assert!(
+        worker
+            .report()
+            .iter()
+            .all(|job| !expiry.contains(&job.name))
+    );
     let names: Vec<_> = worker.report().into_iter().map(|j| j.name).collect();
     for required in [
         "chain-walk-ethereum",
