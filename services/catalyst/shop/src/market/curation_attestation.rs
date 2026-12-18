@@ -2898,6 +2898,10 @@ pub async fn status(pool: &PgPool) -> Value {
         .entry(status_key(&pool.connect_options()))
         .or_default()
         .clone();
+    status_at(pool, deadline, &slot).await
+}
+
+async fn status_at(pool: &PgPool, deadline: Instant, slot: &StatusSlot) -> Value {
     // A hit takes one cursor query without holding a cache lock over I/O.
     // Misses recheck under the writer lock against the recount snapshot.
     let warm = match tokio::time::timeout_at(deadline, slot.read()).await {
@@ -2930,6 +2934,40 @@ pub async fn status(pool: &PgPool) -> Value {
         return unknown_status();
     }
     read_status_or_unknown(pool, deadline, &mut cache).await
+}
+
+#[cfg(test)]
+pub(super) async fn benchmark_two_replicas(pool: &PgPool) {
+    let second = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let (a, b) = (StatusSlot::default(), StatusSlot::default());
+    for cold in [true, false] {
+        let mut samples = vec![];
+        for _ in 0..20 {
+            if cold {
+                *a.write().await = StatusCache::default();
+                *b.write().await = StatusCache::default();
+            }
+            let start = Instant::now();
+            let deadline = start + STATUS_WITHIN;
+            let (left, right) = tokio::join!(
+                status_at(pool, deadline, &a),
+                status_at(&second, deadline, &b)
+            );
+            samples.push(start.elapsed());
+            for value in [left, right] {
+                assert_eq!(value["rowless"], 50000, "{value}");
+            }
+        }
+        samples.sort();
+        eprintln!(
+            "curation pair cold={cold} p50 {:?} p95 {:?}",
+            samples[9], samples[18]
+        );
+    }
 }
 
 /// The database a pool's connections reach, as a status slot's key: the

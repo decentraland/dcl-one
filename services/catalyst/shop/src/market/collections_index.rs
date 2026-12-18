@@ -10993,6 +10993,7 @@ mod tests {
             samples.sort();
             eprintln!("curation {mode} p50 {:?} p95 {:?}", samples[9], samples[18]);
         }
+        super::super::curation_attestation::benchmark_two_replicas(&pool).await;
     }
 
     #[tokio::test]
