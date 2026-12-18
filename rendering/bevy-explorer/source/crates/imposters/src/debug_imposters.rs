@@ -227,7 +227,9 @@ mod tests {
                 ChildOf(parent),
                 Mesh3d(mesh),
                 MeshMaterial3d(material.clone()),
-                DrawnImposter(imposter.clone()),
+                DrawnImposter {
+                    _imposter: imposter.clone(),
+                },
                 NotShadowCaster,
                 transform,
             ));

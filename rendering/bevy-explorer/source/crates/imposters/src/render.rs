@@ -118,9 +118,9 @@ fn forget_lit_imposters(
 /// a copy of it, not the asset, which would otherwise be loaded again from disk each time the
 /// tile is asked for.
 #[derive(Component)]
-pub(crate) struct DrawnImposter(
-    #[allow(dead_code, reason = "held, never read")] pub(crate) Handle<Imposter>,
-);
+pub(crate) struct DrawnImposter {
+    pub(crate) _imposter: Handle<Imposter>,
+}
 
 #[derive(Resource)]
 struct ImposterMeshes {
@@ -1239,7 +1239,9 @@ fn load_imposters(
                     c.spawn((
                         Mesh3d(mesh),
                         MeshMaterial3d(material),
-                        DrawnImposter(imposter),
+                        DrawnImposter {
+                            _imposter: imposter,
+                        },
                         transform,
                         // ShowAabbGizmo { color },
                         aabb,
