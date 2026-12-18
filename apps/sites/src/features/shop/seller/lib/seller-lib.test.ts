@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthIdentity } from "@web-core/auth/identity";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
-import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace } from "@shop/market/lib/contracts";
+import { COUPON_MANAGER_ABI, COUPON_MANAGERS, MARKETPLACE_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
 import type { MyAsset } from "@shop/market/lib/api";
 import { cancelTrade, createPrimaryUsdPeggedListing, GaslessCancelFailedError, TRADE_ASSET, type Trade } from "../../market/lib/trades";
 import { MetaTransactionError } from "../../market/lib/metaTx";
@@ -38,7 +38,7 @@ import {
 } from "./coupons";
 import { buildEntity, hashV1, signEntityId } from "./entity";
 import { DEFAULT_CAPABILITIES, myStoreAccess, myStoreAccessWith, parseAddressList, setShopCapabilities, shopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
-import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, postListingWithRetry, RelistFailedError, type ImportItem } from "./import";
+import { countConfirmations, fetchImportable, ImportRestrictedError, importListing, OldListingChangedError, postListingWithRetry, RelistFailedError, type ImportItem } from "./import";
 import { patchManageCaches } from "./manage-cache";
 import { stubClient } from "../../land/testkit";
 import type { ShopSigner } from "@shop/api/signer";
@@ -188,6 +188,13 @@ function importItem(listingType: "primary" | "secondary", over: Partial<ImportIt
   };
 }
 
+/** A creator's classic MANA order of `itemId`, as the importable list shows item 7 at 3 MANA: the old listing an import takes down. */
+async function classicOrder(wallet: ReturnType<typeof fakeWallet>, itemId = "7"): Promise<Trade> {
+  const signed = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId, chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+  const mana = { ...signed.received[0]!, assetType: TRADE_ASSET.ERC20, contractAddress: manaToken(CHAIN.POLYGON).address, amount: "3000000000000000000" } as Trade["received"][number];
+  return { ...signed, id: "old-1", contract: latestOffChainMarketplace(CHAIN.POLYGON).address, received: [mana] };
+}
+
 describe("listing import is restricted to eligible primary inventory", () => {
   it("splits creations from owned tokens and prices only creations, from the server's credit quote", async () => {
     const shop = fakeShop([
@@ -233,7 +240,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
         },
         reverted: new Set(reverts ? [HASH] : []),
       });
-      const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+      const old = await classicOrder(wallet);
       const shop = fakeShop([
         { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) },
         { method: "POST", path: /^\/v1\/trades$/, reply: () => ({ status: 500, body: { ok: false, message: "down" } }) },
@@ -255,7 +262,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       const wallet = fakeWallet();
       const market = latestOffChainMarketplace(CHAIN.POLYGON);
       restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
-      const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+      const old = await classicOrder(wallet);
       const { setShopClient } = await import("@shop/api/document-client");
       const trade = { ...old, id: "old-1", contract: market.address };
       setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: trade } }) }]).client);
@@ -292,14 +299,14 @@ describe("listing import is restricted to eligible primary inventory", () => {
       const wallet = fakeWallet({ chainId: 1 });
       const market = latestOffChainMarketplace(CHAIN.ETHEREUM);
       restore = fakeChain({ contracts: { [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
-      const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
-      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address } } }) }]);
+      const old = await classicOrder(wallet);
+      const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", chainId: CHAIN.ETHEREUM, contract: market.address, received: [{ ...old.received[0]!, contractAddress: manaToken(CHAIN.ETHEREUM).address }] } } }) }]);
       const { setShopClient } = await import("@shop/api/document-client");
       setShopClient(shop.client);
       wallet.failNext("eth_sendTransaction", no);
       const steps: string[] = [];
       try {
-        await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(no);
+        await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, wait: noWait, onCancellation: (s) => steps.push(s) })).rejects.toBe(no);
       } finally {
         setShopClient(null);
       }
@@ -331,7 +338,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
         [BOOK.collection]: { abi: (await import("@shop/market/lib/contracts")).COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
       },
     });
-    const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+    const old = await classicOrder(wallet);
     let posts = 0;
     const shop = fakeShop([
       { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) },
@@ -363,7 +370,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
     const wallet = fakeWallet();
     const market = latestOffChainMarketplace(CHAIN.POLYGON);
     restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
-    const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+    const old = await classicOrder(wallet);
     const shop = fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) }]);
     globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` }))) as typeof fetch;
     const { setShopClient } = await import("@shop/api/document-client");
@@ -721,11 +728,110 @@ describe("an email account's in-app signer in the creator's store, which pays no
     expect(wallet.sent).toHaveLength(1);
   });
 
+  /** The relay's requests, answered with `answer`. */
+  const relayCounting = (answer: () => Promise<Response>) => {
+    const posts: string[] = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => (posts.push(String(init?.body)), answer())) as typeof fetch;
+    return posts;
+  };
+
+  it.each<[string, (old: Trade) => Trade]>([
+    ["another item of the collection", (old) => ({ ...old, sent: [{ ...old.sent[0]!, itemId: "8" } as Trade["sent"][number]] })],
+    ["another collection", (old) => ({ ...old, sent: [{ ...old.sent[0]!, contractAddress: "0x00000000000000000000000000000000000000c2" } as Trade["sent"][number]] })],
+    ["another MANA price", (old) => ({ ...old, received: [{ ...old.received[0]!, amount: "4000000000000000000" } as Trade["received"][number]] })],
+    ["a USD-pegged price", (old) => ({ ...old, received: [{ ...old.received[0]!, assetType: TRADE_ASSET.USD_PEGGED_MANA } as Trade["received"][number]] })],
+    ["another trade's id", (old) => ({ ...old, id: "old-2" })],
+    ["a marketplace this build doesn't know", (old) => ({ ...old, contract: "0x00000000000000000000000000000000000000d3" })],
+  ])("refuses an old listing that is %s than the row picked: no signature, no relay post, no send", async (_, change) => {
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: { [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
+    const old = change(await classicOrder(wallet));
+    const signedBefore = wallet.signed.length;
+    const { setShopClient } = await import("@shop/api/document-client");
+    setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: old } }) }]).client);
+    const posts = relayCounting(relayDown);
+    try {
+      await expect(importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toBeInstanceOf(OldListingChangedError);
+    } finally {
+      setShopClient(null);
+    }
+    expect(wallet.signed).toHaveLength(signedBefore);
+    expect(posts).toHaveLength(0);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("refuses a relay-only import off Polygon before reading or signing anything", async () => {
+    const wallet = fakeWallet({ chainId: 1 });
+    const shop = fakeShop([]);
+    const { setShopClient } = await import("@shop/api/document-client");
+    setShopClient(shop.client);
+    const posts = relayCounting(relayDown);
+    try {
+      await expect(importListing(importItem("primary", { chainId: CHAIN.ETHEREUM, network: "ETHEREUM" }), 15, { review: reviewAttempt(), provider: wallet, relayOnly: true, wait: noWait })).rejects.toThrow("only on Polygon");
+    } finally {
+      setShopClient(null);
+    }
+    expect(shop.requests).toHaveLength(0);
+    expect(wallet.signed).toHaveLength(0);
+    expect(posts).toHaveLength(0);
+    expect(wallet.sent).toHaveLength(0);
+  });
+
+  it("imports a creation with an email account's in-app signer: the relayed cancellation, then the listing as confirmed", async () => {
+    const { managedShopProvider } = await import("@/data/lib/auth/shop-wallet");
+    const { confirmIntent, intentProvider } = await import("@shop/market/lib/intentProvider");
+    const { primaryListingUses, usdCentsToUsdWei } = await import("../../market/lib/trades");
+    const wallet = fakeWallet();
+    const market = latestOffChainMarketplace(CHAIN.POLYGON);
+    const { COLLECTION_V2_ABI } = await import("@shop/market/lib/contracts");
+    restore = fakeChain({
+      contracts: {
+        [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
+      },
+    });
+    const old = await classicOrder(wallet);
+    const signed: string[] = [];
+    const inApp = managedShopProvider(wallet.address, async (typed) => (signed.push(String((typed as { primaryType?: unknown }).primaryType)), `0x${"1".repeat(130)}`), async () => undefined);
+    const asked: string[] = [];
+    const request = inApp.request.bind(inApp);
+    inApp.request = ((args: { method: string; params?: unknown }) => (asked.push(args.method), request(args as never))) as typeof inApp.request;
+    const expiresAtMs = Date.now() + 30 * DAY;
+    const confirmed = confirmIntent({
+      kind: "listing",
+      account: wallet.address,
+      chainId: CHAIN.POLYGON,
+      asset: { kind: "item", contract: BOOK.collection, itemId: 7n },
+      price: { kind: "usdPegged", wei: BigInt(usdCentsToUsdWei(150)) },
+      beneficiary: wallet.address,
+      uses: primaryListingUses(25),
+      expiresAtMs,
+    });
+    const { setShopClient } = await import("@shop/api/document-client");
+    setShopClient(
+      fakeShop([
+        { method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: old } }) },
+        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "new-1", contract: market.address } } }) },
+      ]).client,
+    );
+    const posts = relayCounting(async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"a".repeat(64)}` })));
+    let created: Trade;
+    try {
+      created = await importListing(importItem("primary"), 15, { review: reviewAttempt(), provider: intentProvider(inApp, confirmed, () => true), relayOnly: true, expiresAtMs, wait: noWait, sleep: async () => {} });
+    } finally {
+      setShopClient(null);
+    }
+    expect(created!.id).toBe("new-1");
+    expect(signed).toEqual(["MetaTransaction", "Trade"]);
+    expect(posts).toHaveLength(1);
+    expect(asked).not.toContain("eth_sendTransaction");
+  });
+
   it("takes an imported item's old listing down through the relay only: when the relay sends nothing, nothing else is sent", async () => {
     const wallet = fakeWallet();
     const market = latestOffChainMarketplace(CHAIN.POLYGON);
     restore = fakeChain({ contracts: { [market.address]: { abi: MARKETPLACE_ABI, answer: () => 0n } } });
-    const old = await createPrimaryUsdPeggedListing({ review: reviewAttempt(), provider: wallet, item: { contractAddress: BOOK.collection, itemId: "7", chainId: CHAIN.POLYGON }, usdCents: 50, expiresAtMs: Date.now() + DAY });
+    const old = await classicOrder(wallet);
     const { setShopClient } = await import("@shop/api/document-client");
     setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/old-1$/, reply: () => ({ body: { ok: true, data: { ...old, id: "old-1", contract: market.address } } }) }]).client);
     globalThis.fetch = relayDown as typeof fetch;
