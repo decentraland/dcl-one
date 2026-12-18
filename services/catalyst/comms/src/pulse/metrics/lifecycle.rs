@@ -215,8 +215,8 @@ impl WtDrop {
 /// Events too frequent to record one by one: added per message, recorded once per base tick.
 #[derive(Debug, Default)]
 pub struct HardeningTallies {
-    ignored: Tally<{ 2 * IgnoredReason::ALL.len() }>,
-    corrupted: Tally<2>,
+    ignored: Tally<{ Transport::ALL.len() * IgnoredReason::ALL.len() }>,
+    corrupted: Tally<{ Transport::ALL.len() }>,
     wt_seen: [u64; WtDrop::ALL.len()],
 }
 
@@ -401,15 +401,15 @@ mod tests {
     }
 
     #[test]
-    fn every_grant_error_maps_to_the_outcome_of_its_label() {
-        for error in [
-            GrantError::Malformed,
-            GrantError::Signature,
-            GrantError::Signer,
-            GrantError::Expired,
-            GrantError::Session,
+    fn every_grant_error_maps_to_its_outcome() {
+        for (error, label) in [
+            (GrantError::Malformed, "grant_malformed"),
+            (GrantError::Signature, "grant_signature"),
+            (GrantError::Signer, "grant_signer"),
+            (GrantError::Expired, "grant_expired"),
+            (GrantError::Session, "grant_session"),
         ] {
-            assert_eq!(HandshakeOutcome::from(error).label(), error.label());
+            assert_eq!(HandshakeOutcome::from(error).label(), label);
         }
     }
 
