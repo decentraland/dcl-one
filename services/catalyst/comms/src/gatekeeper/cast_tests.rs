@@ -6746,10 +6746,7 @@ async fn inventory_and_repairs_share_six_slots_before_sql_and_provider_work() {
 #[tokio::test]
 async fn held_inventory_projections_leave_all_four_due_repair_slots_available() {
     use crate::gatekeeper::{moderation::maintenance, room_metadata as metadata};
-    use tokio::{
-        sync::Semaphore,
-        time::{Duration, timeout},
-    };
+    use tokio::sync::Semaphore;
     let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
         return;
     };
@@ -6780,55 +6777,64 @@ async fn held_inventory_projections_leave_all_four_due_repair_slots_available() 
     .execute(&pool)
     .await
     .unwrap();
-    let wait_for_held = || async {
-        timeout(Duration::from_secs(8), async {
-            while h.livekit.held_updates.lock().len() != 1 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("all but one inventory write reached the provider");
+    // Keep the runtime runnable while waiting on real HTTP and SQL. With
+    // time paused the five-second provider timeout cannot release a write
+    // before the test permits it. Bound the whole phase by real elapsed time.
+    tokio::time::pause();
+    let watchdog = async {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(30) {
+            tokio::task::yield_now().await;
+        }
     };
-    let state = h.state.clone();
-    let inventory = tokio::spawn(async move { maintenance::refresh(&state).await });
-    wait_for_held().await;
-    assert_eq!(h.state.background_rooms.available_permits(), 4);
-    for _ in 0..4 {
-        let room = format!("scene:preview:{}", tag());
-        h.livekit
-            .set_metadata(&room, json!({"presenters":["removed"]}));
-        metadata::observe(&h.state, &room, None, true)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE social.room_presenters SET enabled=false WHERE room_name=$1")
-            .bind(&room)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE social.room_metadata_projection SET revision=revision+1,next_attempt_at=now() WHERE room_name=$1").bind(&room).execute(&pool).await.unwrap();
-        h.livekit
-            .held_updates
-            .lock()
-            .insert(room.clone(), repair_gate.clone());
-        repairs.push(room);
+    let wait_for_held = || async {
+        while h.livekit.held_updates.lock().len() != 1 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let exercise = async {
+        let state = h.state.clone();
+        let inventory = tokio::spawn(async move { maintenance::refresh(&state).await });
+        wait_for_held().await;
+        assert_eq!(h.state.background_rooms.available_permits(), 4);
+        for _ in 0..4 {
+            let room = format!("scene:preview:{}", tag());
+            h.livekit
+                .set_metadata(&room, json!({"presenters":["removed"]}));
+            metadata::observe(&h.state, &room, None, true)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE social.room_presenters SET enabled=false WHERE room_name=$1")
+                .bind(&room)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE social.room_metadata_projection SET revision=revision+1,next_attempt_at=now() WHERE room_name=$1").bind(&room).execute(&pool).await.unwrap();
+            h.livekit
+                .held_updates
+                .lock()
+                .insert(room.clone(), repair_gate.clone());
+            repairs.push(room);
+        }
+        let state = h.state.clone();
+        let repair = tokio::spawn(async move { metadata::recover(&state).await });
+        wait_for_held().await;
+        assert_eq!(h.state.background_rooms.available_permits(), 0);
+        repair_gate.add_permits(4);
+        repair.await.unwrap().unwrap();
+        assert!(!inventory.is_finished());
+        for room in repairs {
+            assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
+        }
+        inventory_gate.add_permits(3);
+        inventory.await.unwrap().unwrap();
+        assert_eq!(h.state.background_rooms.available_permits(), 6);
+    };
+    tokio::select! {
+        () = exercise => {}
+        () = watchdog => panic!("inventory and repair writes did not settle"),
     }
-    let state = h.state.clone();
-    let repair = tokio::spawn(async move { metadata::recover(&state).await });
-    wait_for_held().await;
-    assert_eq!(h.state.background_rooms.available_permits(), 0);
-    repair_gate.add_permits(4);
-    timeout(Duration::from_secs(5), repair)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(!inventory.is_finished());
-    for room in repairs {
-        assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
-    }
-    inventory_gate.add_permits(3);
-    inventory.await.unwrap().unwrap();
-    assert_eq!(h.state.background_rooms.available_permits(), 6);
+    tokio::time::resume();
 }
 
 #[tokio::test]

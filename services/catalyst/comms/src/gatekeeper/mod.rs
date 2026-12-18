@@ -480,9 +480,10 @@ impl Settings {
     }
 }
 
-// Allow four concurrent repairs and two additional background room operations.
 const ROOM_PASS_CONCURRENCY: usize = 4;
-const BACKGROUND_ROOM_SLOTS: usize = ROOM_PASS_CONCURRENCY + 2;
+const INVENTORY_CONCURRENCY: usize = 2;
+const BACKGROUND_ROOM_SLOTS: usize = 6;
+const _: () = assert!(INVENTORY_CONCURRENCY + ROOM_PASS_CONCURRENCY <= BACKGROUND_ROOM_SLOTS);
 
 /// The dapps flag whose variant payload lists the moderator wallets.
 pub const PLATFORM_USER_MODERATORS_FLAG: &str = "platform_user_moderators";
@@ -499,7 +500,8 @@ crate::shared::send_sync_once! {
         pub moderation: Moderation,
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
-        // Shared across background room operations, never interactive requests.
+        // Only metadata inventory (listing or projections) and due repairs.
+        // Voice teardown has its own budget and cannot delay repair permits.
         background_rooms: tokio::sync::Semaphore,
         metadata_cursor: Mutex<Option<String>>,
         authority_hints: streaming::AuthorityHints,
