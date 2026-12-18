@@ -527,11 +527,22 @@ pub(crate) fn handle_out_of_world(
         return;
     };
 
-    let (maybe_context, maybe_loadstate, maybe_collider_data) = scenes.get_mut(*scene).unwrap();
+    // The lifecycle gives every scene it lists a context or a load state. One with neither, or
+    // whose entity is gone, never becomes ready.
+    let state = scenes
+        .get_mut(*scene)
+        .ok()
+        .filter(|(context, loadstate, _)| context.is_some() || loadstate.is_some());
+    if state.is_none() {
+        warn!("scene {hash} has no load state, returning to world as a failed load");
+    }
 
     // A failed load is terminal, with or without a context: a scene whose main js could not be
-    // fetched has one and never ticks past its spawn tick.
-    if matches!(maybe_loadstate, Some(SceneLoading::Failed)) {
+    // fetched has one and never ticks past its spawn tick. A scene without state is as
+    // terminal, so it lets the player in the same way.
+    let Some((maybe_context, maybe_loadstate, maybe_collider_data)) =
+        state.filter(|(_, loadstate, _)| !matches!(loadstate, Some(SceneLoading::Failed)))
+    else {
         debug!("failed, returning to world");
         end_landing(
             &mut commands,
@@ -547,7 +558,7 @@ pub(crate) fn handle_out_of_world(
             false,
         ));
         return;
-    }
+    };
 
     if let Some(context) = maybe_context {
         // A frozen scene (inspector /freeze_scene, or the editor-mode auto-freeze at tick 3) is as
@@ -630,14 +641,7 @@ pub(crate) fn handle_out_of_world(
         return;
     }
 
-    match maybe_loadstate {
-        Some(_) => {
-            debug!("scene not loaded");
-        }
-        None => {
-            panic!("no context or loadstate?!");
-        }
-    }
+    debug!("scene not loaded: {maybe_loadstate:?}");
 }
 
 #[cfg(test)]
@@ -1527,6 +1531,39 @@ mod tests {
             Vec3::new(8.0, 0.0, -8.0)
         );
         assert_eq!(last_named(&world, player), Some(("roof", false)));
+    }
+
+    // A listed scene with no context and no load state, or whose entity is gone, never becomes
+    // ready: the player goes in where they are, as for a failed load.
+    #[test]
+    fn a_scene_without_state_lets_the_player_in_as_a_failed_load() {
+        for case in ["no context or load state", "entity gone"] {
+            let (mut world, player) = landing(Some("roof"), Some((None, two_spawn_points())));
+            let scene = world.resource::<LiveScenes>().scenes["scene"];
+            match case {
+                "entity gone" => {
+                    world.despawn(scene);
+                }
+                _ => {
+                    world.entity_mut(scene).remove::<RendererSceneContext>();
+                }
+            }
+
+            world.run_system_once(handle_out_of_world).unwrap();
+
+            assert!(!world.entity(player).contains::<OutOfWorld>(), "{case}");
+            assert_eq!(
+                returned(&world),
+                vec![ReturnedToWorld::SceneLoadFailed],
+                "{case}"
+            );
+            assert_eq!(
+                world.entity(player).get::<Transform>().unwrap().translation,
+                Vec3::new(8.0, 0.0, -8.0),
+                "{case}"
+            );
+            assert_eq!(last_named(&world, player), Some(("roof", false)), "{case}");
+        }
     }
 
     /// An app running `teleport_player`, with a player in the world.
