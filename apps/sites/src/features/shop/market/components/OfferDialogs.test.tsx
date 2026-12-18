@@ -103,7 +103,11 @@ function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, w
     </QueryClientProvider>
   );
   const { rerender } = render(page(wallet.address));
-  return { signInAs: (signer: string) => rerender(page(signer)) };
+  return {
+    signInAs: (signer: string) => rerender(page(signer)),
+    /** The same dialog, drawn again with other props, as its page does when it reads the offer again. */
+    show: (next: React.ReactNode) => rerender(<QueryClientProvider client={client}><MemoryRouter><ShopWalletProvider host={host(wallet.address)}>{next}</ShopWalletProvider></MemoryRouter></QueryClientProvider>),
+  };
 }
 const buttons = () => within(screen.getByRole("dialog")).getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"));
 
@@ -183,6 +187,20 @@ describe("AcceptOfferDialog", () => {
     await accept();
     expect(await screen.findByRole("alert")).toHaveTextContent("Check that Neon Jacket is still in your items before you try again.");
     expect(onSent).not.toHaveBeenCalled();
+  });
+
+  it("should draw nothing while the same offer's price can't be read, and the review again once it can, asking the wallet nothing", async () => {
+    const wallet = fakeWallet();
+    const bid = await signedOffer(bidderWallet(), {});
+    const token = { ...toMyAsset(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address })), owner: wallet.address };
+    const dialog = (shown: Bid) => <AcceptOfferDialog key="one" token={token} bid={shown} onSent={vi.fn()} onClose={vi.fn()} wait={noWait} />;
+    const { show } = mount(wallet, dialog(bid));
+    expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("8 MANA");
+    show(dialog({ ...bid, price: "0" }));
+    expect(screen.queryByTestId("shop-accept")).toBeNull();
+    show(dialog(bid));
+    expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("8 MANA");
+    expect([wallet.sent, wallet.signed]).toEqual([[], []]);
   });
 
   it("should show the transaction of one that is still confirming, and not send it again", async () => {

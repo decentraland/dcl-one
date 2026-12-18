@@ -153,8 +153,11 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
   const network = chainLabel(bid.chainId);
   const busy = phase.kind === "working";
   useLeaveHold(busy);
+  // Read before the dialog may draw nothing, so that every render asks for it; nothing is read while it draws nothing.
+  const shown = price !== null && typeof document !== "undefined";
+  const collectionName = useCollectionName(shown ? bid.contractAddress : null);
   // Its row says why. Without a price there is nothing to confirm.
-  if (price === null || typeof document === "undefined") return null;
+  if (!shown) return null;
 
   // The amount is typed again, and only that exact amount accepts it.
   const confirmed = parseTypedMana(typed) === price;
@@ -212,7 +215,6 @@ export function AcceptOfferDialog({ token, bid, onSent, onClose, wait }: { token
 
   const amount = formatMana(price, { group: true });
   const contract = offerContract(bid);
-  const collectionName = useCollectionName(bid.contractAddress);
   const txUrl = phase.kind === "done" || phase.kind === "pending" ? explorerTxUrl(bid.chainId, phase.txHash) : null;
   const viewTransaction = txUrl ? (
     <DialogLinkButton variant="secondary" href={txUrl} target="_blank" rel="noreferrer">
