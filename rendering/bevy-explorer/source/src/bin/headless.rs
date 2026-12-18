@@ -26,6 +26,7 @@ use comms::{
         room::{Connecting, Disconnected, LivekitRoom, ServerRoomTerminal},
         LivekitTransport,
     },
+    room_connection::{RoomState, RoomStatus},
     AdapterManager, ServerSceneRooms,
 };
 use dcl_component::proto_components::kernel::apis::ServerClosing;
@@ -1139,7 +1140,8 @@ fn drain_control_commands(
     closing: Query<(&RendererSceneContext, &SceneClosing)>,
     contexts: Res<comms::global_crdt::CrdtContexts>,
     players: Query<&comms::global_crdt::ForeignPlayer>,
-    rooms: comms::scene_rooms::SceneRooms,
+    rooms: Res<ServerSceneRooms>,
+    status: Query<RoomStatus, With<comms::Transport>>,
     mut orch: ResMut<OrchestratedScenes>,
     mut portables: ResMut<PortableScenes>,
     mut scene_realms: ResMut<comms::global_crdt::SceneRealms>,
@@ -1192,14 +1194,21 @@ fn drain_control_commands(
     };
 
     let occupied = |id: &str, already_closing: bool| {
-        let (Some(context), Some(room)) =
-            (contexts.0.get(id), rooms.shutdown_room(id, already_closing))
-        else {
+        let (Some(context), Some((_, room))) = (contexts.0.get(id), rooms.0.get(id)) else {
             return false;
         };
+        let Ok(status) = status.get(*room) else {
+            return false;
+        };
+        // A reconnect can preserve an existing warning until its original deadline.
+        match status.state() {
+            RoomState::Connected => {}
+            RoomState::Reconnecting if already_closing => {}
+            _ => return false,
+        }
         players
             .iter()
-            .any(|player| player.context == *context && player.transports.contains(&room))
+            .any(|player| player.context == *context && player.transports.contains(room))
     };
     let now = Instant::now();
     let pending = planned_removals(

@@ -261,10 +261,17 @@ so an engine event alone cannot authorize a stop. The lookup has a one-second ti
 A terminating renewal also checks the deletion budget. Without confirmation it requests
 immediate removal, as does a signal sent directly to the supervisor.
 
-If a subsequent reconciliation observes a realm revocation or valid failure stamp
-during a longer drain, the controller requests a 15 s limit with UID and resource
-version preconditions. It skips pods already within that limit. A revocation
-between reconciliations therefore takes effect on the next successful pass.
+If the realm is revoked during a drain, the next successful reconciliation
+requests a 15 s grace period when more than 15 s remain. The request checks
+the pod UID and resource version. The controller also checks for a valid
+`failed-at` stamp from before deletion, which already rules out a long warning.
+It skips failure detection for deleting pods. Changes in placement or room
+freshness alone do not shorten an ongoing drain.
+
+Shortening the grace period does not update the countdown players received.
+Kubernetes can kill the engine with SIGKILL within 2–15 s of the change.
+An engine still waiting for the original deadline can therefore exit without
+emitting `scene-removed` or flushing telemetry.
 
 The engine waits up to two seconds after observing SIGTERM for the supervisor's
 response. If none arrives, it removes the scene immediately, releasing delegations,
