@@ -78,7 +78,7 @@ export function CatalogPreview({
       {back}
       {title && (
         <div className={styles.filters}>
-          <h1>{title}</h1>
+          <h1 className={styles.title}>{title}</h1>
           {filters}
         </div>
       )}
@@ -121,7 +121,7 @@ export function CatalogPreviewDetail({
       <div className={styles.media}>{media}</div>
       <div>
         <span className={styles.subtitle}>{subtitle}</span>
-        <h1>{name}</h1>
+        <h1 className={styles.title}>{name}</h1>
         <div className={styles.price}>{price}</div>
         {description && <p className={styles.description}>{description}</p>}
         <dl className={styles.facts}>

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { ReactElement } from 'react'
 import { join } from 'node:path'
-import { fireEvent, render, screen, within, type RenderResult } from '@testing-library/react'
+import { act, fireEvent, render, screen, within, type RenderResult } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import {
   ShopCard,
@@ -168,6 +168,38 @@ describe('ShopCard', () => {
   })
 
   describe('when the image is missing or fails', () => {
+    describe('when a catalogue thumbnail fails', () => {
+      afterEach(() => {
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+      })
+
+      it.each([
+        { status: 429, enabled: true, retries: 1 },
+        { status: 429, enabled: false, retries: 0 },
+        { status: 403, enabled: true, retries: 0 },
+        { status: 404, enabled: true, retries: 0 },
+        { status: undefined, enabled: true, retries: 1 }
+      ])('should retry $retries times for status $status with retry enabled $enabled', ({ status, enabled, retries }) => {
+        vi.useFakeTimers()
+        vi.stubGlobal('performance', {
+          now: () => Date.now(),
+          getEntriesByName: () => [{ responseStatus: status }]
+        })
+        const { container } = setup({
+          image: '/thumbnail',
+          placeholder: 'Image unavailable',
+          retryThrottledImage: enabled
+        })
+        for (let attempt = 0; attempt <= retries; attempt++) {
+          fireEvent.error(container.querySelector('img') as HTMLImageElement)
+          expect(screen.getByText('Image unavailable')).toBeInTheDocument()
+          act(() => { vi.advanceTimersByTime(3000) })
+        }
+        expect(container.querySelector('img')).toBeNull()
+      })
+    })
+
     describe('and there is no image', () => {
       beforeEach(() => {
         ;({ container } = setup({

@@ -19922,11 +19922,11 @@
     },
     {
       "path": "library/ui/apps/shop/CatalogPreview.module.css",
-      "sha256": "fbcb0e326302bdf508a7d6079d3d89f6f55ebd89c15abe5a577d6bbb1da81eb8"
+      "sha256": "52ea6ecfa803485221b7afeb4adb3d72d64d386695f7ad48f8c505793606bfd7"
     },
     {
       "path": "library/ui/apps/shop/CatalogPreview.tsx",
-      "sha256": "fa82df42379f95907a29135354da144fae6b1215100ef5b5880985346204c025"
+      "sha256": "371fcf892ccd351a9224bcf239fdf79d34f22705eca6fb709f6735a88523e4b0"
     },
     {
       "path": "library/ui/apps/shop/ShopApproveOffers.tsx",
@@ -68548,6 +68548,21 @@
       "from": "library/ui/apps/hud/test/zipStore.test.ts",
       "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/CatalogPreview.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/CatalogPreview.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/CatalogPreview.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/apps/shop/CatalogPreview.tsx",
