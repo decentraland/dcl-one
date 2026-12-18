@@ -325,10 +325,11 @@ impl SceneAnimationState {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PeerSnapshot {
     pub seq: u32,
+    /// When the server took the state in: its own logic (emote timers, ordering) runs on this.
     pub server_tick: u32,
     /// When the subject sampled this state, on the server's clock: the input's `sample_ms` as the
     /// sender's [`SenderClock`] places it, else `server_tick`. Set by [`SnapshotBoard::publish`];
-    /// sent in place of `server_tick` to an observer with the sender-time bit.
+    /// what every observer is sent as the state's `server_tick`.
     pub sample_tick: u32,
 
     pub parcel: i32,

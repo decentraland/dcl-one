@@ -348,7 +348,7 @@ async fn committed_listener_handshake_is_idempotent_without_changing_aoi() {
     };
     assert_eq!(
         server.dispatch(1, channel::RELIABLE, &bytes, now_ms + 7_000, 7_000),
-        Action::Reply(handshake_response(SERVER_FEATURES, true, None))
+        Action::Reply(handshake_response(true, None))
     );
     assert!(Arc::ptr_eq(
         server.peers[&1].scene_listener.as_ref().unwrap(),

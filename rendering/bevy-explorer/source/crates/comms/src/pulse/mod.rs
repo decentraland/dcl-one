@@ -316,18 +316,13 @@ pub struct PulseCtx<'a> {
     pub(crate) scene_content: &'a mut SceneContentIndices,
     pub now: f64,
     /// When this frame sampled the player's state, for `PlayerStateInput.sample_ms`: the real
-    /// clock in milliseconds modulo 2^16, while the server states [`FEATURE_SENDER_TIME`].
-    pub sample_ms: Option<u32>,
+    /// clock in milliseconds modulo 2^16. Sent to every server: one that does not read it skips it.
+    pub sample_ms: u32,
 }
 
 /// The handshake's `protocol_features` bit that asks the server for the scene-driven animation of
 /// the subjects this client observes (dcl-one `FEATURE_SCENE_ANIMATION`).
 pub(crate) const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
-
-/// The handshake's `protocol_features` bit that says this client sends when it sampled each state
-/// (`PlayerStateInput.sample_ms`), and asks for the subjects' states at their own time (dcl-one
-/// `FEATURE_SENDER_TIME`). The receive path reads `server_tick` as it always has.
-pub(crate) const FEATURE_SENDER_TIME: u32 = 1 << 6;
 
 /// The scene files, clips and sounds, this connection has registered with the server
 /// (`SceneContentRegistration`), so that an input names each by an index in place of its hashes.

@@ -898,8 +898,7 @@ async fn handshake_negotiates_features_masking_unknown_bits() {
         FEATURE_DELTA_BATCH,
         "unknown bits are masked off, the peer still authenticates"
     );
-    let Some(server_message::Message::Handshake(resp)) =
-        handshake_response(SERVER_FEATURES, true, None).message
+    let Some(server_message::Message::Handshake(resp)) = handshake_response(true, None).message
     else {
         panic!("handshake_response must wrap a HandshakeResponse");
     };
@@ -1081,7 +1080,7 @@ async fn duplicate_committed_handshake_replies_without_reapplying_admission() {
     for delta in [7_000, 31_000, 120_001] {
         assert_eq!(
             server.dispatch(1, channel::RELIABLE, &bytes, now_ms + delta, delta as u32),
-            Action::Reply(handshake_response(SERVER_FEATURES, true, None))
+            Action::Reply(handshake_response(true, None))
         );
     }
     assert_eq!(server.peers[&1].handshake_attempts, 1);

@@ -6,7 +6,10 @@
 //! server place the state at that moment on its own clock instead: the input that came fastest
 //! fixes the offset between the two clocks, and a slower one is placed earlier than its arrival
 //! by how much slower it came, at most [`SAMPLE_WINDOW_MS`]. The time is the subject's alone and
-//! only moves its own states: never later than their arrival, never before the previous one.
+//! only moves its own states: never later than their arrival, and after the previous one (at the
+//! same time only when both arrived in the same millisecond, as with arrival time). Every
+//! observer reads it as the state's `server_tick`; a sender that sends no `sample_ms` keeps its
+//! arrival time.
 
 /// The most a state is placed before its arrival: uplink jitter past it keeps the excess.
 pub const SAMPLE_WINDOW_MS: u32 = 250;
@@ -69,11 +72,20 @@ impl SenderClock {
     }
 
     /// Where a state the server takes in at `server_tick` lies on the sender's time: earlier by
-    /// the latest input's excess, and never before `previous`, the subject's last state.
+    /// the latest input's excess, and after `previous`, the subject's last state. A state the
+    /// window would put at or before `previous` goes 1 ms after it, or at it when that is past
+    /// `server_tick`: an observer drops a state no newer than the one it holds.
     pub fn place(&self, server_tick: u32, previous: Option<u32>) -> u32 {
         let placed = server_tick.wrapping_sub(self.excess_ms);
         match previous {
-            Some(previous) if (placed.wrapping_sub(previous) as i32) < 0 => previous,
+            Some(previous) if (placed.wrapping_sub(previous) as i32) <= 0 => {
+                let next = previous.wrapping_add(1);
+                if (server_tick.wrapping_sub(next) as i32) >= 0 {
+                    next
+                } else {
+                    previous
+                }
+            }
             _ => placed,
         }
     }
@@ -135,9 +147,14 @@ mod tests {
         // 10 ms after it, came at the fastest and is placed at its arrival.
         let placed = placements(&[(1_000, 0), (1_300, 100), (1_310, 310)]);
         assert_eq!(placed, [1_000, 1_100, 1_310]);
-        // Sampled at the same moment as the first, the second would go before it: it is held.
+        // Sampled at the same moment as the first, the second would go at it: it goes 1 ms
+        // after, and so does the third.
         let placed = placements(&[(1_000, 0), (1_100, 0), (1_101, 1)]);
-        assert_eq!(placed, [1_000, 1_000, 1_001]);
+        assert_eq!(placed, [1_000, 1_001, 1_002]);
+        // Two states taken in within one millisecond share it, as they do on arrival time.
+        let mut clock = SenderClock::default();
+        clock.observe(1_000, Some(0));
+        assert_eq!(clock.place(1_000, Some(1_000)), 1_000);
     }
 
     #[test]

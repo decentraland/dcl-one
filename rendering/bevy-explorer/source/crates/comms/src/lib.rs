@@ -328,7 +328,7 @@ impl Broadcast for rfc4::Movement {
                 message: Some(pulse_proto::client_message::Message::Input(
                     pulse_proto::PlayerStateInput {
                         state: Some(state),
-                        sample_ms: ctx.sample_ms,
+                        sample_ms: Some(ctx.sample_ms),
                     },
                 )),
             }

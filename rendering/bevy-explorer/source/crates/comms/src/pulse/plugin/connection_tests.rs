@@ -2716,21 +2716,21 @@ fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
     }
 }
 
-/// The handshake says the client sends when it sampled each state, beside the scene animation.
+/// The sender's time needs no protocol feature: the handshake asks only for the scene animation.
 #[test]
-fn the_handshake_offers_the_senders_time() {
+fn the_handshake_asks_for_the_scene_animation_alone() {
     let mut harness = Harness::idle();
     let handshake = harness.signed_handshake(4.5);
     assert_eq!(
         handshake.protocol_features,
-        crate::pulse::FEATURE_SCENE_ANIMATION | crate::pulse::FEATURE_SENDER_TIME
+        crate::pulse::FEATURE_SCENE_ANIMATION
     );
 }
 
-/// An input says when its state was sampled, on the real clock modulo 2^16, only to a server that
-/// states it reads that: to any other the input is what it was.
+/// Every input says when its state was sampled, on the real clock modulo 2^16, whatever the
+/// server stated in its handshake: a server that does not read it skips the field.
 #[test]
-fn an_input_carries_its_sample_time_only_to_a_server_that_reads_it() {
+fn every_input_carries_its_sample_time() {
     let mut harness = Harness::established(10.0);
     harness.sent();
     let sample = |sent: &[Sent]| match sent {
@@ -2738,11 +2738,12 @@ fn an_input_carries_its_sample_time_only_to_a_server_that_reads_it() {
         other => panic!("{other:?}"),
     };
 
+    harness.session_mut().server_features = 0;
     harness.broadcast(movement());
-    harness.drain_at(70.0);
-    assert_eq!(sample(&harness.sent()), None);
+    harness.drain_at(30.0);
+    assert_eq!(sample(&harness.sent()), Some(30_000));
 
-    harness.session_mut().server_features = crate::pulse::FEATURE_SENDER_TIME;
+    // The clock wraps at 2^16 ms.
     harness.broadcast(movement());
     harness.drain_at(70.25);
     assert_eq!(sample(&harness.sent()), Some(70_250 - 65_536));
