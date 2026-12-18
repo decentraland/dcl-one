@@ -5,6 +5,8 @@ import { isMobile } from '@dcl/sdk/platform';
 import type { IEngine, PointerEventsSystem } from '@dcl/sdk/ecs';
 import type { ISDKHelpers, IPlayersHelper } from '@dcl/asset-packs/dist/definitions';
 import * as panelApi from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
+import { getLinkSync } from './links';
+import { LinkButtons, LinkButtonsControl, LinkButtonsTab } from './LinkButtons';
 
 const {
   state,
@@ -40,6 +42,8 @@ type PanelApiExtensions = {
   selectedTrack?: (engine: IEngine) => string | undefined;
 };
 const panelApiExtensions = panelApi as PanelApiExtensions;
+// The link buttons' tab: this item's own, so the package's list of tabs does not name it.
+const LINK_BUTTONS_TAB = 'LinkButtonsControl' as panelApi.TabType;
 const getActiveTrackSid = (engine: IEngine) =>
   panelApiExtensions.selectedTrack
     ? panelApiExtensions.selectedTrack(engine)
@@ -73,6 +77,7 @@ export function renderAdminPanel(
   playersHelper?: IPlayersHelper,
 ) {
   const config = getAdminConfig(engine);
+  const links = getLinkSync();
   const player = playersHelper?.getPlayer();
   const isPlayerAdmin = isAllowedAdmin(engine, config, player);
 
@@ -150,6 +155,12 @@ export function renderAdminPanel(
                   enabled={config.textAnnouncementControl.isEnabled}
                   onClick={() => setActiveTab(TabType.TEXT_ANNOUNCEMENT_CONTROL)}
                 />
+                {links ? (
+                  <LinkButtonsTab
+                    active={state.activeTab === LINK_BUTTONS_TAB}
+                    onClick={() => setActiveTab(LINK_BUTTONS_TAB)}
+                  />
+                ) : null}
               </UiEntity>
             </UiEntity>
             <Divider />
@@ -167,6 +178,9 @@ export function renderAdminPanel(
                   state={state}
                   player={player}
                 />
+              ) : null}
+              {links && state.activeTab === LINK_BUTTONS_TAB ? (
+                <LinkButtonsControl sync={links} />
               ) : null}
               {state.activeTab === TabType.VIDEO_CONTROL ? (
                 <VideoControl
@@ -229,6 +243,12 @@ export function renderAdminPanel(
         engine={engine}
         state={state}
       />
+      {links ? (
+        <LinkButtons
+          sync={links}
+          isAdmin={Boolean(isPlayerAdmin)}
+        />
+      ) : null}
     </UiEntity>,
     state.moderationControl.showModalAdminList && (
       <ModalUserList

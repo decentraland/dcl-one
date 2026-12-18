@@ -9,8 +9,10 @@ import {
   createAdminToolkitUI,
   setAdminConfig,
 } from '@dcl/asset-packs/dist/admin-toolkit-ui';
+import { getSceneAdminsCache, isPreview } from '@dcl/asset-packs/dist/admin-toolkit-ui/panel-api';
 import { isServer } from '~system/EngineApi';
 import { renderAdminPanel } from './AdminPanel';
+import { setLinkSync, startLinkSync } from './links';
 
 export class AdminTools {
   private uiRoot: Entity | null = null;
@@ -22,7 +24,8 @@ export class AdminTools {
    * more after publishing.
    *
    * Every field below configures one section of the panel. The whole UI is plain
-   * `@dcl/react-ecs`, imported from `@dcl/asset-packs`, so you can read and extend it.
+   * `@dcl/react-ecs`, imported from `@dcl/asset-packs`, so you can read and extend it. The link
+   * buttons are this item's own code: `links.ts` and `LinkButtons.tsx`.
    *
    * @param adminPermissions - Who is allowed to open the admin panel.
    * @param authorizedAdminUsers - Which groups (you, scene owners, an allow-list) count as admins.
@@ -30,6 +33,7 @@ export class AdminTools {
    * @param textAnnouncementControl - Scene-wide text announcements.
    * @param videoControl - Video and stream screens the admin can control.
    * @param smartItemsControl - Other smart items whose actions the admin can trigger.
+   * @param linkButtonsControl - Buttons the admin can show to every player, each opening a link.
    *
    * The `@components`, `@actionsOf` and `@format` tags on the fields below only shape the
    * editor's pickers (which entities a list offers, which actions, an address field).
@@ -87,6 +91,7 @@ export class AdminTools {
         defaultAction: string;
       }>;
     } = { isEnabled: true, linkAllSmartItems: false, smartItems: [] },
+    public linkButtonsControl: { isEnabled: boolean } = { isEnabled: true },
   ) {}
 
   start() {
@@ -120,12 +125,16 @@ export class AdminTools {
         players,
         renderAdminPanel,
       );
+      if (this.linkButtonsControl.isEnabled) {
+        setLinkSync(startLinkSync(engine, players, isSceneAdmin, adminListLoaded));
+      }
     };
+    // Only a failed query falls back to mounting: an error in `mount` must not mount it twice.
     isServer({})
       .then(({ isServer: runsOnServer }) => {
         if (!runsOnServer) mount();
-      })
-      .catch(mount);
+      }, mount)
+      .catch(error => console.error('Admin Tools could not start', error));
 
     engine.addSystem(this.teardownWhenRemoved);
   }
@@ -137,6 +146,7 @@ export class AdminTools {
     if (!this.isRemoved()) return;
     engine.removeSystem(this.teardownWhenRemoved);
     clearAdminConfig(this.entity);
+    setLinkSync(null);
     if (this.uiRoot !== null) {
       ReactEcsRenderer.removeUiRenderer(this.uiRoot);
       engine.removeEntity(this.uiRoot);
@@ -162,4 +172,17 @@ export class AdminTools {
       smartItemsControl: this.smartItemsControl,
     };
   }
+}
+
+// The admin list that the Admin Tools fetch when the panel mounts. In a preview everyone is an
+// admin.
+function isSceneAdmin(wallet: string): boolean {
+  const address = wallet.toLowerCase();
+  return (
+    isPreview() || getSceneAdminsCache().some(admin => admin.address.toLowerCase() === address)
+  );
+}
+
+function adminListLoaded(): boolean {
+  return isPreview() || getSceneAdminsCache().length > 0;
 }
