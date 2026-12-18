@@ -1646,7 +1646,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'teleport') {
       reply({ kind: 'mapState', x: msg.x, y: msg.y })
-      // a teleport inside the realm answers too when it carries an id (chat's /goto)
+      // Menu and /goto teleports use ids to match replies even within the same realm.
       travelResult(msg.realm ?? '', msg.travelId)
       return
     }
