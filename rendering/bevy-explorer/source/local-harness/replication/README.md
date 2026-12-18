@@ -8,7 +8,7 @@ web client) and two live sessions through a deployed Pulse server.
 | --- | --- |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
-| `self-replica-table.py` | Turns those recordings into the self-replica table |
+| `self-replica-table.py` | Turns those recordings, or a live pair's, into the self-replica table and its events |
 
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
@@ -114,6 +114,20 @@ The table gives, per condition, the median over the scenarios of:
 `self-replica-table.py --help` gives the exact definitions and the frames left out around
 teleports; `--cells` adds one row per recording.
 
+`--events` adds the movement's events, found on the player's path and measured on the ghost at its
+playhead, each defined exactly in `--help`:
+
+- **Stops**: the player from at least 1 m/s to standing. Overrun (how far, cm, and how long more
+  than 5 cm, ms, the ghost runs past the stop point), return (how far it comes back) and settle
+  (from the playhead reaching the stop to the ghost staying within 5 cm of it).
+- **Turns**: the player's facing turning faster than 90°/s. Yaw overshoot past the final facing,
+  yaw lag (when the ghost's facing crosses the turn's middle, less when the player's does, on the
+  playhead) and the largest position error during the turn.
+- **Jumps**: the player off the ground for at least 0.2 s. Apex error (the ghost's highest point
+  less the player's, cm, below zero when lower) and apex time error (ms).
+
+It prints a summary row per recording (with `--before`, `before → after`) and one row per event.
+
 To judge a change, record the same matrix on the build before it and print both with
 `--before`. The profiles with loss vary from run to run, so compare their rows over several runs.
 
@@ -142,6 +156,27 @@ Two players through the deployed Pulse server, one watching the other. This is d
 Live latency includes the uplink, the server and the downlink, and varies by session more than by
 run.
 
+When each client records its own player and the other player as it draws it, in the self replica's
+format with the wall clock on every frame (`self-replica-table.py --help` lists the fields the merge
+reads), the table measures A as B draws it. The client does not write such recordings yet: the
+recorder that adds the wall clock (`wz`, `wallAtZero`) and the wallets (`wallet`, `peer`) comes with
+a separate change, so this input is tested on recordings split from a self replica's.
+
+```sh
+uv run local-harness/replication/self-replica-table.py --live a.jsonl b.jsonl --events --merged-out live-after.jsonl
+```
+
+It merges the two on the wall clock (A's `player`, B's `ghost` of A's wallet, on A's clock; A's
+recording must name its wallet) and prints the self replica's four numbers with B's receiver delay
+(P50 of the delay it holds for A). The observer does not know when A sent each state, so the
+playhead's offset from A's clock is fitted within 0..400 ms and printed (`Live offset`); the script
+warns when the fit sits at a bound of that range or, with too few moving frames, falls back to
+200 ms. The merged file reads as one recording later: compare two runs with
+`--before live-before.jsonl`, or read B as A draws it with `--live b.jsonl a.jsonl`.
+
+Run both clients on one machine, so both recordings read one wall clock. Between machines, any skew
+of their clocks adds to L, and to E P95 once the offset's fit reaches a bound.
+
 ## Checks
 
 ```sh
@@ -150,4 +185,8 @@ node local-harness/replication/self-replica.mjs --dry-run
 ```
 
 The self-test checks the four metrics on synthetic recordings (a ghost that plays the player
-exactly reads L at its delay and no error); the dry run checks the options and the timelines.
+exactly reads L at its delay and no error), the events on a recording with a known overrun, yaw
+overshoot and low apex, and a live pair split from one recording and merged back; the dry run
+checks the options and the timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the
+self-test and holds the table of a fixed self-replica matrix to the same bytes, so a change to the
+live input or the events cannot move the self replica's numbers.

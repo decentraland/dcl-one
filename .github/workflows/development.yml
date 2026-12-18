@@ -19,6 +19,8 @@ on:
       - 'tooling/docker-hub-pull.sh'
       - 'tooling/tests/**'
       - 'tooling/migration/**'
+      # the self-replica table, which tooling/tests/test_bevy_self_replica_table.py runs
+      - 'rendering/bevy-explorer/source/local-harness/replication/self-replica-table.py'
       - 'services/catalyst/**'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
