@@ -24,6 +24,7 @@ on:
       - rendering/bevy-explorer/source/crates/dcl_wasmtime/**
       - rendering/bevy-explorer/source/crates/scene_host_sandbox/**
       - rendering/bevy-explorer/source/local-harness/satellite-capture/**
+      - tooling/docker-hub-pull.sh
       - tooling/satellite-map-publisher.py
       - tooling/tests/test_satellite_map_publisher.py
       - .github/workflows/satellite-map-publisher.yml
@@ -51,6 +52,7 @@ on:
       - rendering/bevy-explorer/source/crates/dcl_wasmtime/**
       - rendering/bevy-explorer/source/crates/scene_host_sandbox/**
       - rendering/bevy-explorer/source/local-harness/satellite-capture/**
+      - tooling/docker-hub-pull.sh
       - tooling/satellite-map-publisher.py
       - tooling/tests/test_satellite_map_publisher.py
       - .github/workflows/satellite-map-publisher.yml
@@ -101,18 +103,21 @@ jobs:
         run: |
           python apps/bevy-explorer/build-satellite-capture.py --scene-runtime-cache .cache/scene-runtime
           strip apps/bevy-explorer/dist/satellite/{satellite_capture,dcl_deno_ipc}
-          docker build --iidfile "$RUNNER_TEMP/capture.id" -f apps/bevy-explorer/Dockerfile.satellite apps/bevy-explorer
+          registry=$(tooling/docker-hub-pull.sh apps/bevy-explorer/Dockerfile.satellite)
+          docker build --build-arg "REGISTRY=$registry" --iidfile "$RUNNER_TEMP/capture.id" \
+            -f apps/bevy-explorer/Dockerfile.satellite apps/bevy-explorer
       - name: Render the deployment fixture through the production container launcher
         run: |
           export CAPTURE_IMAGE="$(cat "$RUNNER_TEMP/capture.id")"
           export CAPTURE_NETWORK="$(docker network create --internal \
             --opt com.docker.network.bridge.gateway_mode_ipv4=isolated satellite-smoke)"
           trap 'docker rm -f satellite-fixture || true; docker network rm "$CAPTURE_NETWORK"' EXIT
+          fixture=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+          fixture=$(tooling/docker-hub-pull.sh "$fixture")/$fixture
           docker run -d --name satellite-fixture --network "$CAPTURE_NETWORK" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/rendering/bevy-explorer/source/local-harness/satellite-capture/satellite_fixture.py,dst=/fixture.py,readonly" \
             --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-            python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 \
-            python -B /fixture.py
+            "$fixture" python -B /fixture.py
           for attempt in {1..15}; do
             if docker exec satellite-fixture python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/about", timeout=3).read()'; then
               break

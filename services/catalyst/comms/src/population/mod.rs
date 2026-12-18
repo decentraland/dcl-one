@@ -34,9 +34,10 @@
 use crate::protocol::bus::statistics::{Member, Snapshot};
 use crate::world_identity::{WorldName, bare_world, is_world_realm_name};
 use parking_lot::{Mutex, RwLock};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 mod metrics;
 #[cfg(test)]
@@ -50,6 +51,14 @@ pub const FRESH_WITHIN: Duration = Duration::from_secs(10);
 /// old (or while a gap is open and it is not older). Past it the view is
 /// [`State::Unavailable`].
 pub const STALE_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long a consumer that must not flip anyone offline holds the last state while the
+/// view is `Unavailable`; after it the state is too old to call anyone online.
+pub const UNAVAILABLE_HOLD: Duration = Duration::from_secs(5 * 60);
+
+/// After a producer replacement, how long the wallets that were members before it may be
+/// held beside the new producer's members.
+pub const PRODUCER_GRACE: Duration = Duration::from_secs(30);
 
 /// How current the view is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,12 +248,35 @@ pub struct Population {
     /// Local receipt time of the last applied update.
     received: Option<Instant>,
     gap: bool,
+    /// Wallets that were members just before a producer replacement (a Pulse restart),
+    /// each with the instant its hold ends; see [`Self::grace_holds`].
+    held: Arc<BTreeMap<String, Instant>>,
     clock: Arc<dyn Clock>,
 }
 impl Population {
+    /// The wallets a consumer that must not flip anyone offline may still hold after a
+    /// Pulse restart, each with the time left on its hold, by this process's clock. The new
+    /// producer's first snapshot is near-empty but fresh while clients reconnect. A wallet
+    /// is held for [`PRODUCER_GRACE`] from the restart that first held it, and never past
+    /// the point where its old state was too old to serve ([`STALE_WITHIN`] plus
+    /// [`UNAVAILABLE_HOLD`] after its last update), however many restarts follow.
+    pub fn grace_holds(&self) -> impl Iterator<Item = (&str, Duration)> {
+        let now = self.clock.now();
+        self.held
+            .iter()
+            .filter(move |(_, ends)| **ends >= now)
+            .map(move |(wallet, ends)| (wallet.as_str(), ends.saturating_duration_since(now)))
+    }
     /// Distinct wallets with a live native Pulse session, in any realm.
     pub fn total(&self) -> usize {
         self.index.by_wallet.len()
+    }
+    /// Whether both states place the same wallets in the same realms and parcels, under the same
+    /// classification: an island, discovery or gap change, a repeated checkpoint and a change that
+    /// moves nobody leave this true; a placement change or a new Genesis realm makes it false. A
+    /// reader that derives something from the placements can keep it while this holds.
+    pub fn same_members(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.index.realms, &other.index.realms)
     }
     pub fn members(&self) -> impl Iterator<Item = &Member> {
         self.index.by_wallet.values()
@@ -282,6 +314,29 @@ impl Population {
     pub fn member(&self, wallet: &str) -> Option<&Member> {
         self.index.by_wallet.get(wallet)
     }
+    /// Members per World, by World key, each with at least one member; sorted by key.
+    pub fn world_counts(&self) -> Vec<(String, usize)> {
+        let mut worlds: Vec<_> = self
+            .index
+            .realms
+            .iter()
+            .filter_map(|(realm, entry)| match realm {
+                Realm::World(key) => Some((key.clone(), entry.count)),
+                Realm::Genesis => None,
+            })
+            .collect();
+        worlds.sort_unstable();
+        worlds
+    }
+    /// The World a wallet is in, by World key: `None` when it is not a member or is in
+    /// the Genesis realm or an "other" one.
+    pub fn world_of(&self, wallet: &str) -> Option<String> {
+        let realm = self.index.by_wallet.get(wallet)?.realm.as_deref()?;
+        match classify(realm, &self.genesis)? {
+            Realm::World(key) => Some(key),
+            Realm::Genesis => None,
+        }
+    }
     /// Pulse's wall clock, in milliseconds, when the members were taken.
     pub fn as_of(&self) -> i64 {
         self.taken_at_ms
@@ -294,6 +349,12 @@ impl Population {
     /// Whether changes were missed and the next snapshot has not repaired them yet.
     pub fn gap(&self) -> bool {
         self.gap
+    }
+    /// Whether the view says who is online: not `Unavailable`, and at least one member pass
+    /// was taken (`as_of() > 0`). Pulse publishes a snapshot before its first pass, with no
+    /// members and no member time; that says nothing about who is online.
+    pub fn is_known(&self) -> bool {
+        self.state() != State::Unavailable && self.taken_at_ms > 0
     }
     pub fn state(&self) -> State {
         let Some(age) = self.received_age() else {
@@ -320,6 +381,11 @@ pub struct View {
     current: RwLock<Arc<Population>>,
     /// Serialises writers (the reader's handler and `set_genesis_realm`).
     writer: Mutex<()>,
+    /// Counts the updates that replaced or changed the member set. Bumped after the new
+    /// state is in place, so a reader that sees a count also sees a state at least that new.
+    revision: watch::Sender<u64>,
+    /// What `is_known` said at the last `publish_metrics`, to log a change once.
+    known: std::sync::atomic::AtomicBool,
 }
 impl Default for View {
     fn default() -> Self {
@@ -337,12 +403,27 @@ impl View {
             taken_at_ms: 0,
             received: None,
             gap: false,
+            held: Arc::default(),
             clock,
         };
         Self {
             current: RwLock::new(Arc::new(current)),
             writer: Mutex::new(()),
+            revision: watch::channel(0).0,
+            known: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+    /// Wakes when the member set was replaced or changed, or when the view recovers from
+    /// `Unavailable` on a bare receipt (a consumer that went quiet with the view must be
+    /// told it is serving again); the value is a revision that only grows. Receipts that
+    /// leave the members as they were and follow a live stream do not wake it.
+    pub fn members_changed(&self) -> watch::Receiver<u64> {
+        self.revision.subscribe()
+    }
+    /// The revision [`Self::members_changed`] carries now. Read it before [`Self::read`]
+    /// to know the state is at least that new.
+    pub fn members_revision(&self) -> u64 {
+        *self.revision.borrow()
     }
     /// The current state. Cheap: one `Arc` clone. Take it once and ask it everything the
     /// answer needs: it is the only way to get facts that agree with each other.
@@ -456,9 +537,60 @@ impl View {
             taken_at_ms: snapshot.taken_at_ms,
             received: Some(now),
             gap: false,
+            held: previous.held.clone(),
             clock: previous.clock.clone(),
         };
         *self.current.write() = Arc::new(next);
+        self.revision.send_modify(|revision| *revision += 1);
+    }
+
+    /// The reader is about to replace the state with a snapshot from a different producer
+    /// (a Pulse restart). Records who is a member now and when, so that a consumer can
+    /// hold them through the reconnect. Call it before [`Self::replace`]. It only records:
+    /// it changes no member, receipt time or gap, and the reader's handling of the old
+    /// producer's later changes is untouched.
+    pub(crate) fn producer_replaced(&self) {
+        let _writer = self.writer.lock();
+        let previous = self.read();
+        let Some(age) = previous.received_age() else {
+            return;
+        };
+        let mut next = (*previous).clone();
+        let now = previous.clock.now();
+        // Wallets held by an earlier restart keep their own deadline: a chain of restarts
+        // never extends a hold. Expired ones are dropped here.
+        let mut held: BTreeMap<String, Instant> = previous
+            .held
+            .iter()
+            .filter(|(_, ends)| **ends >= now)
+            .map(|(wallet, ends)| (wallet.clone(), *ends))
+            .collect();
+        // A state already past the hold is served to nobody, so none of it may come back.
+        if age <= STALE_WITHIN + UNAVAILABLE_HOLD {
+            let last_served = now + (STALE_WITHIN + UNAVAILABLE_HOLD - age);
+            let ends = (now + PRODUCER_GRACE).min(last_served);
+            for wallet in next.index.by_wallet.keys() {
+                // A wallet held before and still a member now is held until the later end.
+                let entry = held.entry(wallet.to_string()).or_insert(ends);
+                *entry = (*entry).max(ends);
+            }
+        }
+        next.held = Arc::new(held);
+        *self.current.write() = Arc::new(next);
+    }
+
+    /// Replaces the members as one complete snapshot would; for other crates' tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replace_members_for_test(&self, members: Vec<Member>, taken_at_ms: i64) {
+        let now = self.read().clock.now();
+        self.replace(
+            &Snapshot {
+                members,
+                taken_at_ms,
+                ..Snapshot::default()
+            },
+            now,
+        );
     }
 
     /// A member change received at `now`: removals first, then upserts, as the reader applies
@@ -489,15 +621,26 @@ impl View {
         next.taken_at_ms = taken_at_ms;
         next.received = Some(now);
         *self.current.write() = Arc::new(next);
+        self.revision.send_modify(|revision| *revision += 1);
     }
 
     /// Another applied change (islands, discovery) received at `now`: the stream is alive.
     pub(crate) fn touch(&self, now: Instant) {
         let _writer = self.writer.lock();
         let previous = self.read();
+        let recovered = previous.state() == State::Unavailable;
         let mut next = (*previous).clone();
         next.received = Some(now);
         *self.current.write() = Arc::new(next);
+        if recovered {
+            self.revision.send_modify(|revision| *revision += 1);
+        }
+    }
+
+    /// The time on the clock this view ages by.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn now(&self) -> Instant {
+        self.read().clock.now()
     }
 
     /// Changes were missed. Counts once per gap, not per ignored change.
@@ -515,6 +658,17 @@ impl View {
 
     /// Publishes the gauges for the current state; the reader calls it every second.
     pub(crate) fn publish_metrics(&self) {
-        metrics::publish(&self.read());
+        let population = self.read();
+        metrics::publish(&population);
+        let known = population.is_known();
+        if self.known.swap(known, std::sync::atomic::Ordering::Relaxed) != known {
+            // Tells the `/about` 0 of an unknown count from an empty realm in the logs.
+            tracing::info!(
+                known,
+                state = population.state().as_str(),
+                as_of_ms = population.as_of(),
+                "population count known changed"
+            );
+        }
     }
 }

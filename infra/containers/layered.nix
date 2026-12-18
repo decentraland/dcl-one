@@ -1,5 +1,6 @@
 # What every production image shares: the accounts, the OCI labels and the layered build. The images
-# of `packages` (images.nix) and the profile-images image (profile-images.nix) build with it.
+# of `packages` (images.nix), the profile-images image (profile-images.nix) and the wearable validator image
+# (wearable-validator.nix) build with it.
 { pkgs, revision }:
 let
   inherit (pkgs) lib;

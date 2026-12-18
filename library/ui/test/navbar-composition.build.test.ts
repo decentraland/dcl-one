@@ -153,6 +153,30 @@ afterAll(async () => {
 }, 30_000)
 
 describe('when a public NavBar composes app-owned controls in Chromium', () => {
+  it('should give light bar slot links dark text and keyboard focus rings', async () => {
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await session.navigate(origin + '?light')
+    await evaluate(`(async () => {
+      for (let n = 0; n < 100 && !document.querySelector('#account-control'); n++) await new Promise(resolve => setTimeout(resolve, 50))
+    })()`)
+    await key('Tab')
+    const ink = await resolveWash('--dcl-neutrals-shadow')
+    for (const id of ['balance-action', 'account-control']) {
+      expect(
+        await evaluate(`(() => {
+        const link = document.getElementById('${id}')
+        link.focus()
+        const style = getComputedStyle(link)
+        return [link.matches(':focus-visible'), style.color, style.outlineColor, style.outlineStyle]
+      })()`)
+      ).toEqual([true, ink, ink, 'solid'])
+    }
+  }, 30_000)
   for (const width of [390, 768, 1440]) {
     it(`should show one control instance and usable drawer focus at ${width}px`, async () => {
       await session.send('Emulation.setDeviceMetricsOverride', {
@@ -173,11 +197,11 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
         count: number
         overflow: boolean
       }>(`(() => {
-        const visible = selector => !!document.querySelector(selector).getClientRects().length;
+        const visible = selector => document.querySelector(selector).checkVisibility({ visibilityProperty: true });
         return { balanceVisible: visible('#balance-action'), accountVisible: visible('#account-control'), secondary: !!document.querySelector('#secondary-link'), count: document.querySelectorAll('#balance-action').length, overflow: document.documentElement.scrollWidth > innerWidth };
       })()`)
       expect(resting).toEqual({
-        balanceVisible: width >= 768,
+        balanceVisible: true,
         accountVisible: width >= 1024,
         secondary: false,
         count: 1,
@@ -810,7 +834,7 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
           expect(measured).toMatchObject({
             x: 0,
             y: 0,
-            height: width >= 1024 ? 80 : 64,
+            height: width >= 1024 ? 92 : 64,
             width: availableWidth,
             background: 'rgba(0, 0, 0, 0)',
             image: 'none',
@@ -884,10 +908,28 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
           const trigger = 'button[aria-controls]:not([aria-label])'
           await click(trigger)
           const popup = await evaluate(
-            `(()=>{const t=document.querySelector(${JSON.stringify(trigger)}),p=document.getElementById(t.getAttribute('aria-controls')),r=p.getBoundingClientRect(),a=p.querySelector('a'),b=a.getBoundingClientRect();return{width:r.width,height:r.height,background:getComputedStyle(p).backgroundColor,hit:a.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))}})()`
+            `(() => {
+              const button = document.querySelector(${JSON.stringify(trigger)})
+              const list = document.getElementById(button.getAttribute('aria-controls'))
+              const bounds = list.getBoundingClientRect()
+              const links = Array.from(list.querySelectorAll('a'))
+              return {
+                fits: bounds.width >= button.getBoundingClientRect().width && bounds.right <= innerWidth,
+                background: getComputedStyle(list).backgroundColor,
+                reachable: links.length > 0 && links.every(link => {
+                  const r = link.getBoundingClientRect()
+                  return r.top >= bounds.top && r.bottom <= bounds.bottom &&
+                    link.scrollWidth <= link.clientWidth &&
+                    link.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+                })
+              }
+            })()`
           )
-          expect(popup).toMatchObject({ width: 200, height: 92, hit: true })
-          expect((popup as { background: string }).background).toMatch(/^rgb\(/)
+          expect(popup).toEqual({
+            fits: true,
+            background: await resolveWash('--dcl-bg-surface-overlay'),
+            reachable: true
+          })
           await key('Escape')
           expect(
             await evaluate(
@@ -977,7 +1019,7 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
               return {height:n.height,width:n.width,account:trigger.parentElement.getBoundingClientRect().height,trigger:t.height,chip:r?.height ?? null,hit:r ? chip.contains(document.elementFromPoint(r.right-1,r.bottom-1)) : null,count:document.querySelectorAll('#balance-action').length,inside:(!t.height || t.top>=n.top+2 && t.bottom<=n.bottom-2) && (!r || r.top>=n.top+2 && r.bottom<=n.bottom-2)};
             })()`)
             const context = account + '/' + mode
-            expect(bounds.height, context).toBe(width >= 1024 ? 80 : 64)
+            expect(bounds.height, context).toBe(width >= 1024 ? 92 : 64)
             expect(bounds.width, context).toBe(width)
             const accountSize = width >= 1024 ? 48 : account === 'default' ? 40 : 0
             expect(bounds.account, context).toBe(accountSize)
@@ -995,7 +1037,7 @@ describe('when a public NavBar composes app-owned controls in Chromium', () => {
                   `document.querySelector('nav[aria-label="Main"]').getBoundingClientRect().height`
                 ),
                 context
-              ).toBe(width >= 1024 ? 80 : 64)
+              ).toBe(width >= 1024 ? 92 : 64)
             }
           }
         }
@@ -1193,7 +1235,7 @@ describe('when the mobile menu exits upward in Chromium', () => {
         await evaluate(
           `({modal:!!document.querySelector('[role=dialog]'),locked:document.body.style.overflow==='hidden',focus:document.activeElement.getAttribute('aria-label'),height:document.querySelector('nav').getBoundingClientRect().height})`
         )
-      ).toEqual({ modal: false, locked: false, focus: 'Decentraland home', height: 80 })
+      ).toEqual({ modal: false, locked: false, focus: 'Decentraland home', height: 92 })
     }, 30000)
   })
 

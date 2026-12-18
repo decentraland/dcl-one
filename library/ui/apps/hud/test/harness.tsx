@@ -247,7 +247,7 @@ export function fakeSession(): EngineSession {
       capture: vi.fn(() => ({ input: new Promise<string>(() => {}), cancel: vi.fn() }))
     },
     profile: fakeProfileState(),
-    notifications: { list: [], unread: 0, open: false, toggle: vi.fn(), markAllRead: vi.fn() },
+    notifications: { list: [], unread: 0, open: false, toggle: vi.fn(), close: vi.fn(), markAllRead: vi.fn() },
     runDebugCommand: vi.fn(),
     skybox: { open: false, toggle: vi.fn(), watch: vi.fn(() => () => {}), hours: 10, progressing: true, sceneLocked: false, setHours: vi.fn(), setProgressing: vi.fn() },
     emotes: { list: [], open: false, toggle: vi.fn(), play: vi.fn(), equip: vi.fn() },

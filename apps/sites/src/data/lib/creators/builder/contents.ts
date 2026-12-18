@@ -6,8 +6,12 @@ export const getContentsStorageUrl = (hash = '') => `${baseUrl()}/storage/conten
 
 const CONTENT_HASH = /^(?:Qm|ba)[A-Za-z0-9]{1,126}$/
 
-const readStored = (hash: string, signal?: AbortSignal) => {
+const assertContentHash = (hash: string) => {
   if (!CONTENT_HASH.test(hash)) throw new BuilderServerError(`Not a content hash: ${hash}`, 0)
+}
+
+const readStored = (hash: string, signal?: AbortSignal) => {
+  assertContentHash(hash)
   const init: RequestInit = { signal, cache: 'no-store' }
   return signedFetch(currentSession()?.address, baseUrl(), `/storage/contents/${hash}`, init)
 }
@@ -34,14 +38,23 @@ export async function fetchContentSize(hash: string, signal?: AbortSignal): Prom
   }
 }
 
-/** One stored file by hash, read signed by the session so a draft's private file reads too; never HTTP-cached. */
-export async function fetchContent(hash: string, signal?: AbortSignal): Promise<Blob> {
-  const response = await readStored(hash, signal)
+async function downloaded(hash: string, response: Response): Promise<Blob> {
   if (!response.ok) {
     await response.body?.cancel()
     throw new BuilderServerError(`Could not download ${hash} (${response.status})`, response.status)
   }
   return response.blob()
+}
+
+/** One stored file by hash, read signed by the session so a draft's private file reads too; never HTTP-cached. */
+export async function fetchContent(hash: string, signal?: AbortSignal): Promise<Blob> {
+  return downloaded(hash, await readStored(hash, signal))
+}
+
+/** One stored file by hash, read as anyone can: what an approval deploys must be what its review shows everyone. */
+export async function fetchPublicContent(hash: string): Promise<Blob> {
+  assertContentHash(hash)
+  return downloaded(hash, await fetch(getContentsStorageUrl(hash), { cache: 'no-store' }))
 }
 
 /** Downloads every file of a saved item from storage, keyed by path, for the local preview/editor. */

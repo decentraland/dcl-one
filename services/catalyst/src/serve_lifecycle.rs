@@ -37,11 +37,22 @@ fn warn_retired_metrics_settings() {
     }
 }
 
-pub(super) fn install_metrics(raw: &str) -> anyhow::Result<()> {
+pub(super) fn install_metrics(
+    raw: &str,
+    sync: Arc<crate::content::SyncStatus>,
+) -> anyhow::Result<()> {
     warn_retired_metrics_settings();
     let bind = comms::metrics::serve_metrics_bind(raw)?;
     let registry = registry()?;
-    registry.listen(dcl_metrics::PrometheusBuilder::new(), bind)?;
+    registry.listen_with_scrape_hook(
+        dcl_metrics::PrometheusBuilder::new(),
+        bind,
+        axum::Router::new().route("/health", axum::routing::any(|| async { "OK" })),
+        move || {
+            let sync = sync.clone();
+            async move { sync.refresh().await }
+        },
+    )?;
     register_metrics();
     tracing::info!(%bind, "serve /metrics listening");
     Ok(())
@@ -51,6 +62,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
     dcl_metrics::Registry::new(&[
         jobs::FAMILIES,
         crate::abgen::FAMILIES,
+        crate::presence::collector::FAMILIES,
         crate::shared::fleet_limit::FAMILIES,
         crate::storage::FAMILIES,
         crate::worlds::core::metrics::FAMILIES,
@@ -156,7 +168,13 @@ pub(super) async fn run_http(
     .with_graceful_shutdown(async move {
         wait_for_shutdown(shutdown, catalog.badges.warn_ahead_of_code()).await;
         comms::archipelago::shutdown(&connector_lifecycle).await;
-        let aborted = shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT).await;
+        let (aborted, credits) = tokio::join!(
+            shutdown_jobs.shutdown(JOBS_SHUTDOWN_TIMEOUT),
+            tokio::time::timeout(JOBS_SHUTDOWN_TIMEOUT, connector_lifecycle.logins.shutdown()),
+        );
+        if credits.is_err() {
+            tracing::warn!("login credits exceeded the shutdown budget");
+        }
         if !aborted.is_empty() {
             tracing::warn!(?aborted, "jobs aborted at shutdown");
         }
@@ -268,6 +286,26 @@ mod tests {
             expected.push("+Inf".to_string());
             assert_eq!(le, expected, "{name}");
         }
+    }
+
+    /// The skipped-pass counter of the presence collector is declared on the serve registry.
+    #[test]
+    fn serve_declares_the_presence_skipped_pass_counter() {
+        let recorder = super::registry()
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        crate::presence::collector::SKIPPED_PASSES
+            .handle(["view_unavailable"])
+            .increment(1);
+        let rendered = recorder.handle().render();
+        assert!(
+            rendered.contains(
+                "# HELP presence_passes_skipped_total Presence collector passes that recorded nothing, by reason."
+            ) && rendered.contains("presence_passes_skipped_total{reason=\"view_unavailable\"} 1"),
+            "{rendered}"
+        );
     }
 
     /// The serve registry exports every sync histogram with its declared buckets, and each sync

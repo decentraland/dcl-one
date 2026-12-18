@@ -103,10 +103,10 @@ describe('the browser’s Invites & Requests', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Accept invite' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'accepted')
     await userEvent.click(screen.getByRole('button', { name: 'Reject invite' }))
-    expect(screen.getByText('Are you sure you want to delete your invitation to the [Invited] Community?')).toBeInTheDocument()
-    expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to the [Invited] Community?' }).querySelector('[data-rim] img')).not.toBeNull()
+    expect(screen.getByText('Are you sure you want to delete your invitation to Invited?')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Are you sure you want to delete your invitation to Invited?' }).querySelector('img[data-rim]')).not.toBeNull()
     expect(vi.mocked(c.manageRequest)).not.toHaveBeenCalledWith('c3', 'i3', 'rejected')
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(vi.mocked(c.manageRequest)).toHaveBeenCalledWith('c3', 'i3', 'rejected')
   })
 
@@ -190,7 +190,7 @@ describe("the community card's invite and Members sections", () => {
     await userEvent.click(screen.getByRole('button', { name: 'ACCEPT INVITE' }))
     expect(p.onAcceptInvite).toHaveBeenCalledWith('c3', 'i3')
     await userEvent.click(screen.getByRole('button', { name: 'REJECT INVITE' }))
-    await userEvent.click(screen.getByRole('button', { name: 'YES' }))
+    await userEvent.click(screen.getByRole('button', { name: 'DELETE INVITE' }))
     expect(p.onRejectInvite).toHaveBeenCalledWith('c3', 'i3')
   })
 

@@ -6,7 +6,7 @@ On the apex, a top-level browser navigation to an unclaimed page receives the Si
 
 The exact `/places/place?position=...` and `/places/world?name=...` endpoints, including their trailing-slash forms, stay backend social cards; `/places/place/<position>`, `/places/world/<name>` and their `.data` requests go to Sites, and the JSON catalogue stays under `/places/api`.
 
-The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. The bundled image uses the `/events` mount. `EVENTS_BASE_URL` supplies the legacy website origin for sitemaps, world-event posters and Slack links.
+The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. `EVENTS_BASE_URL` selects the website base for sitemaps and Slack links. Both legacy bases use the bundled World-event default, and a custom base supplies its own at `/images/event-default.jpg`.
 
 On `island` and `journey`, set `PUBLIC_URL` to the gateway that serves Sites. Event notification page links then use `PUBLIC_URL` and travel links use `PUBLIC_URL/jump`. See the [event deployment settings](../../services/catalyst/docs/events.md#public-urls-and-image-paths) for overrides and the published link policy.
 
@@ -68,7 +68,7 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
-Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, the node uses its bind address (for example `http://0.0.0.0:<port>`), which is only a local fallback and cannot provide public image or notification links. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
+Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
 nix build .#image-gateway --out-link .cache/gateway-image

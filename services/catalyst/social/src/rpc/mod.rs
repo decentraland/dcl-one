@@ -299,7 +299,7 @@ impl State {
             });
         }
         let limiter_ctx = self.ctx.clone();
-        jobs.spawn_periodic_leased_with_delay(
+        jobs.register_expiry_with_delay(
             "friendship-mutation-limit-expiry",
             PeriodicCfg::every(Duration::from_secs(1)),
             move |_job| {

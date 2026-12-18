@@ -13,44 +13,82 @@ import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from
 
 import { sameAddress } from "@shop/model/address";
 import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
-import { isPolygon } from "@shop/model/chain";
+import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
+import { marketplaceVersion } from "@shop/market/lib/contracts";
+import { chainLabel, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
+import { AccountCell, AccountName } from "../../components/AccountName";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
-import { acceptBid, bidPrice, cancelBid, isBidExpired } from "../purchase/bids";
-import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
+import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired, isBidTrade, OfferClosedError, OfferMismatchError } from "../purchase/bids";
+import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { ConfirmValueModal, distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
 import emptyBids from "./empty-bids.png";
 import "./acceptbid.css";
+
+/**
+ * What a signed offer may ask its owner first: to let the marketplace it was signed for take the token. That covers the whole
+ * collection and outlives the sale, so it is said before the wallet asks. A legacy offer takes the token straight away.
+ */
+function ApprovalNotice({ bid }: { bid: Bid }) {
+  const contract = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
+  const version = contract && marketplaceVersion({ contract, chainId: bid.chainId });
+  if (!contract || !version) return null;
+  const name = `Decentraland Marketplace ${version}`;
+  const explorer = explorerAddressUrl(bid.chainId, contract);
+  return (
+    <p className="shop-ta-confirm__hint" data-testid="shop-accept-approval">
+      This offer uses{" "}
+      {explorer ? (
+        <a href={explorer} target="_blank" rel="noopener noreferrer" aria-label={`${name} (opens in a new tab)`}>
+          {name}
+        </a>
+      ) : (
+        name
+      )}{" "}
+      on {chainLabel(bid.chainId)}. If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.
+    </p>
+  );
+}
 
 function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid: Bid; onDone: () => void; onBack: () => void }) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
   const provider = useShopProvider();
   const write = useWrite();
-  const price = bidPrice(bid);
+  const price = acceptablePrice(bid);
   const network = manaNetworkOf(bid.chainId);
+  // Its row says why. Without a price to type again there is nothing to confirm.
+  if (price === null) return null;
   return (
     <WalletGate what="Accepting a bid">
       <ConfirmValueModal
         testId="shop-accept-confirm"
-        value={price !== null ? formatEther(price) : null}
+        value={formatEther(price)}
         mana={network}
         busy={write.busy}
         content={
           <>
             <p>
-              You are about to accept a bid on <b>{token.name}</b> for {price !== null ? <ManaAmount wei={price} network={network} /> : "the bid's MANA"}.
+              You are about to accept a bid on <b>{token.name}</b> for <ManaAmount wei={price} network={network} />.
             </p>
             <p className="shop-ta-confirm__hint">
-              {token.name} goes to {shortAddr(bid.bidder)} and you receive the MANA. This cannot be undone.
+              {token.name} goes to <AccountName address={bid.bidder} /> and you receive the MANA. This cannot be undone.
+            </p>
+            {/* Anyone can pick a name, so who gets the token is also said by their whole address, on a line no name can change. */}
+            <p className="shop-ta-confirm__hint">
+              Buyer&apos;s address:{" "}
+              <span className="shop-ta-confirm__address" dir="ltr" data-testid="shop-accept-bidder">
+                {bid.bidder}
+              </span>
             </p>
             {token.isOnSale ? <p className="shop-ta-confirm__hint">Your open listing for this item stops working once it is sold.</p> : null}
             {token.openRentalId ? <p className="shop-ta-confirm__hint">This LAND has an open rental listing; accepting ends it.</p> : null}
-            {price !== null ? <p>Please re-enter the price to confirm:</p> : null}
+            <ApprovalNotice bid={bid} />
+            <p>Please re-enter the price to confirm:</p>
           </>
         }
         footer={
@@ -62,7 +100,11 @@ function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid
         onCancel={onBack}
         onConfirm={() =>
           void write.run("Confirm in your wallet…", "Bid accepted. The MANA is on its way to your wallet.", async (progress, review) => {
-            const hash = await acceptBid({ provider: provider!, review, bid, onSubmitted: () => progress("Waiting for the network to confirm…") });
+            const hash = await acceptBid({ provider: provider!, review, bid, token, onSubmitted: () => progress("Waiting for the network to confirm…") }).catch((e: unknown) => {
+              // The list is read again, so going back shows the offer as it is now.
+              if (e instanceof OfferMismatchError || e instanceof OfferClosedError) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+              throw e;
+            });
             patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
             await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
             await qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -101,6 +143,9 @@ function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: b
   const provider = useShopProvider();
   const write = useWrite();
   const price = bidPrice(bid);
+  const offered = canAccept && !isBidExpired(bid);
+  const unreadable = offered && acceptablePrice(bid) === null;
+  const reasonId = useId();
   return (
     <>
       <div className="shop-bids__offer">
@@ -122,13 +167,18 @@ function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: b
               Cancel
             </Button>
           ) : null}
-          {canAccept && !isBidExpired(bid) ? (
-            <Button size="sm" onClick={onAccept}>
+          {offered ? (
+            <Button size="sm" onClick={onAccept} aria-disabled={unreadable || undefined} aria-describedby={unreadable ? reasonId : undefined}>
               Accept
             </Button>
           ) : null}
         </span>
       </div>
+      {unreadable ? (
+        <p id={reasonId} className="shop-bids__reason">
+          {price === null ? "We can't read this offer's price, so it can't be accepted." : "This offer is for 0 MANA, so it can't be accepted."}
+        </p>
+      ) : null}
       <WriteStatus state={write.state} />
     </>
   );
@@ -165,7 +215,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       return;
     }
     opened.current = true;
-    if (bid && !isBidExpired(bid)) setReviewing(bid);
+    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
   }, [owner, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
@@ -184,9 +234,9 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       id: "from",
       header: "From",
       cell: (bid) => (
-        <Link className="shop-bids__from" to={shopPath("account", { address: bid.bidder })} title={bid.bidder} data-testid="shop-token-bid">
-          {isMine(bid) ? "You" : shortAddr(bid.bidder)}
-        </Link>
+        <span className="shop-bids__from">
+          <AccountCell address={bid.bidder} you={isMine(bid)} testId="shop-token-bid" />
+        </span>
       ),
       rowHeader: true,
     },

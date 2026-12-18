@@ -19,7 +19,7 @@ use std::{
     rc::Rc,
 };
 
-use prost_reflect::{DescriptorPool, MessageDescriptor};
+use prost_reflect::MessageDescriptor;
 use rquickjs::{
     convert::Coerced, function::Opt, qjs, Array, Atom, Ctx, Exception, Function, Object, Result,
     TypedArray, Value,
@@ -28,10 +28,9 @@ use rquickjs::{
 use crate::{
     component_bytes,
     decode::Decoder,
+    grammar, shape,
     store::{self, Key, Mix, Odd, Ordered, Raw},
 };
-
-const COMPONENTS: &str = "decentraland.sdk.components";
 
 const PUT_COMPONENT: u32 = 1;
 const DELETE_COMPONENT: u32 = 2;
@@ -85,19 +84,19 @@ pub(crate) struct Sent {
 }
 
 impl Sent {
-    /// For a component of that kind, `'transform'` or the name of a protobuf message, if the
-    /// core can write it.
+    /// For a component of that kind, `'transform'` or the name of its protobuf message and the
+    /// shape the bundle's own SDK has it in (`name:shape`, `shape.rs`), if the core can write
+    /// it. A name alone is not enough: the core would have to take the bundle's fields to be
+    /// the engine's, and the bundle's own encoder writes such a component instead.
     pub(crate) fn of(kind: &str) -> Option<Self> {
-        let writer =
-            match kind {
-                "transform" => Writer::Transform,
-                name => Writer::Message(MESSAGES.with(|messages| {
-                    messages.get_message_by_name(&format!("{COMPONENTS}.{name}"))
-                })?),
-            };
+        let (name, writer) = match grammar::of_named(kind) {
+            _ if kind == "transform" => (kind, Writer::Transform),
+            Some((name, shape)) => (name, Writer::Message(shape::descriptor(shape)?)),
+            None => return None,
+        };
         let make = match &writer {
-            Writer::Transform => Decoder::of(kind, None),
-            Writer::Message(descriptor) => Decoder::of(kind, Some(descriptor)),
+            Writer::Transform => Decoder::of(name, None),
+            Writer::Message(descriptor) => Decoder::of(name, Some(descriptor)),
         };
         Some(Self {
             writer,
@@ -216,10 +215,6 @@ thread_local! {
     static HELD: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     // the component a `hold` that was asked to go on starts from
     static HOLD_FROM: Cell<usize> = const { Cell::new(0) };
-    static MESSAGES: DescriptorPool = DescriptorPool::decode(
-        include_bytes!(concat!(env!("OUT_DIR"), "/sdk_components.bin")).as_slice(),
-    )
-    .expect("the SDK component descriptors");
 }
 
 fn throw(ctx: &Ctx<'_>, message: &str) -> rquickjs::Error {

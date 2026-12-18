@@ -29,17 +29,24 @@ describe('events store', () => {
     let store = loaded(loaded(emptyEventsStore(), 'range', [event]), 'day', [event])
     store = eventsReducer(store, { type: 'attendingSent', eventId: 'a' })
     expect(store.pending).toEqual(['a'])
-    store = eventsReducer(store, { type: 'attendingDone', eventId: 'a', attending: true, failed: false })
-    expect(store.pending).toEqual([])
+    store = eventsReducer(store, { type: 'attendingShown', eventId: 'a', attending: true })
     expect(store.byId.a).toMatchObject({ attending: true, total_attendees: 3 })
     expect(calendarColumns(store, today, 2, now)[1][0].attending).toBe(true)
+    store = eventsReducer(store, { type: 'attendingDone', eventId: 'a' })
+    expect(store.pending).toEqual([])
+    expect(store.byId.a).toMatchObject({ attending: true, total_attendees: 3 })
   })
 
-  it('leaves the reminder as it was when the service refuses', () => {
-    let store = loaded(emptyEventsStore(), 'range', [eventAt('a', at(1, 10))])
-    store = eventsReducer(eventsReducer(store, { type: 'attendingSent', eventId: 'a' }), { type: 'attendingDone', eventId: 'a', attending: true, failed: true })
+  it('puts the reminder back when it is shown as it was, and keeps it while a list read arrives meanwhile', () => {
+    let store = loaded(emptyEventsStore(), 'range', [eventAt('a', at(1, 10), { total_attendees: 2 })])
+    store = eventsReducer(store, { type: 'attendingSent', eventId: 'a' })
+    store = eventsReducer(store, { type: 'attendingShown', eventId: 'a', attending: true })
+    store = loaded(store, 'day', [eventAt('a', at(1, 10), { total_attendees: 2 })])
+    expect(store.byId.a.attending).toBe(true)
+    store = eventsReducer(store, { type: 'attendingShown', eventId: 'a', attending: false })
+    store = eventsReducer(store, { type: 'attendingDone', eventId: 'a' })
     expect(store.pending).toEqual([])
-    expect(store.byId.a.attending).toBe(false)
+    expect(store.byId.a).toMatchObject({ attending: false, total_attendees: 2 })
   })
 
   it('lists each place once', () => {
@@ -98,7 +105,7 @@ describe('events store', () => {
 
     it('show a reminder set on one', () => {
       let store = page(emptyEventsStore(), [eventAt('c1', at(1, 12))])
-      store = eventsReducer(store, { type: 'attendingDone', eventId: 'c1', attending: true, failed: false })
+      store = eventsReducer(store, { type: 'attendingShown', eventId: 'c1', attending: true })
       expect(communityEvents(store)[0].attending).toBe(true)
     })
 

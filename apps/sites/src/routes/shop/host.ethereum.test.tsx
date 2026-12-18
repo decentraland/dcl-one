@@ -62,6 +62,7 @@ describe("the web Shop's wallet host for an email account", () => {
       venue: { kind: "name", controller, name: "juanito" },
       approve: { token: mana, spender: controller, amount: NAME_PRICE_WEI, reset: false },
       fee: { maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, gas: { approve: 60_000n, buy: 300_000n } },
+      clock: null,
     };
     const params = [sendRequestParams({ chainId: 1, from: ACCOUNT, to: mana, data: approveCallData(intent)!, value: 0n, gas: 60_000n, maxFeePerGas: 40_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n })];
     const live = () => true;

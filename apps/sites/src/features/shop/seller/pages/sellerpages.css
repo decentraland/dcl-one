@@ -79,12 +79,6 @@
   color: #fff;
   font-weight: 700;
 }
-.shop-chrome .seller-cancel {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 @media (max-width: 768px) {
   .shop-chrome .seller-token .mk-action-layout__media {
     width: 100%;

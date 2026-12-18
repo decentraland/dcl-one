@@ -57,13 +57,15 @@
   padding: 32px 20px;
 }
 
-.shop-ta .shop-bids__from {
-  color: inherit;
-}
 .shop-ta .shop-bids__offer {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+.shop-ta .shop-bids__reason {
+  margin: var(--dcl-space-4) 0 0;
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
 }
 /* What can be done with a bid, lined up at the rows' end. */
 .shop-ta .shop-bids__actions {
@@ -89,5 +91,11 @@
   }
   .shop-ta .shop-bids__offer {
     flex-wrap: wrap;
+  }
+  /* A long name is cut to what the paddings and an offer's two buttons leave it, so they stay on screen. */
+  .shop-ta .shop-bids__from {
+    display: block;
+    max-width: max(96px, calc(100vw - 262px));
+    margin-inline-end: calc(var(--dcl-space-8) * -1);
   }
 }

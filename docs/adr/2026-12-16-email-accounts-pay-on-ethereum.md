@@ -64,7 +64,9 @@ of an account goes out at a time.
 - A purchase through the same marketplace uses that authorization. Its review
   says so, and My items offers to authorize the open offers again.
 - An Estate's offer is for the parcels its page showed when the dialog opened.
-  They are compared with the chain before anything is sent or signed.
+  They are compared with the chain before anything is sent or signed. A wallet's
+  offer does the same: the registry takes one only with the Estate's
+  fingerprint.
 - A cancelled offer is known from the chain at once, and the node's list learns
   it a little later. The page treats it as cancelled meanwhile.
 - When the node's answer to a signed offer is lost, the offer may be out. The

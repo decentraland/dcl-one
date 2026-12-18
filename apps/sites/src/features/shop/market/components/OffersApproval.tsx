@@ -18,19 +18,23 @@ import { useEthereumPurchase, type EthereumPurchaseEnv } from "../ethereum/useEt
 import type { EthereumPurchase } from "../ethereum/venue";
 import { readOpenOffers } from "../purchase/offerAllowance";
 
+/** Only for the account's own offers, where it can pay on Ethereum: nothing is read for anyone else. */
 export function OffersApproval({ address, env }: { address: string; env?: EthereumPurchaseEnv }) {
   const { account } = useShopWallet();
-  const mine = useEthereumByEmail() && account !== null && sameAddress(account, address);
+  const pays = useEthereumByEmail();
+  return pays && account !== null && sameAddress(account, address) ? <OwnOffers key={account} account={account} env={env} /> : null;
+}
+
+function OwnOffers({ account, env }: { account: string; env?: EthereumPurchaseEnv }) {
   const chainId = landChainId() as EthereumChainId;
   const market = latestOffChainMarketplace(chainId);
   const open = useQuery({
     queryKey: ["open-offers", chainId, account],
-    queryFn: () => readOpenOffers({ account: account!.toLowerCase(), chainId, spender: market.address }),
-    enabled: mine,
+    queryFn: () => readOpenOffers({ account: account.toLowerCase(), chainId, spender: market.address }),
     staleTime: 30_000,
     retry: false,
   });
-  const total = mine && open.data ? open.data : null;
+  const total = open.data ? open.data : null;
   const purchase = useMemo<EthereumPurchase | null>(
     () => (total === null ? null : { kind: "offer", chainId, open: total, price: 0n, item: { name: "Your open offers", kind: "Offers" } }),
     [chainId, total],
@@ -90,7 +94,7 @@ export function OffersApproval({ address, env }: { address: string; env?: Ethere
           total={figure}
           contract={{ name: market.name, href: explorerAddressUrl(chainId, market.address) ?? undefined }}
           funds={view.funds}
-          address={account ?? undefined}
+          address={account}
           onBuyEth={funding.onBuyEth}
           onItsWay={funding.onItsWay}
           onRetry={() => void refresh()}
