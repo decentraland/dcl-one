@@ -81,6 +81,35 @@ const ITEM_ROUTES: Route[] = [
   { path: "/shop-api/v3/catalog/unified", body: { data: [], total: 0 } },
 ];
 
+describe("read-only Decentraland.org catalogue", () => {
+  it.each([
+    ["overview", "/shop/overview"],
+    ["items", "/shop/items"],
+    ["itemDetail", `/shop/item/${C}/0`],
+    ["lands", "/shop/lands"],
+    ["tokenDetail", `/shop/token/${LAND_NETWORKS[1]!.estate}/6539`],
+  ] as const)("renders %s without priming or reading local offers and campaigns", async (page, path) => {
+    const { asked, client } = node(ITEM_ROUTES);
+    const flags = { "dapps-shop-creator-sales": true };
+    const { data, status } = await loadShopPage(page, { request: request(`${path}?catalog=org`), params: {}, flags, client });
+    expect(status).toBe(200);
+    expect(asked).toEqual([]);
+    expect(data).toMatchObject({ featureFlags: flags, queries: [], seo: { noindex: true, title: "Decentraland.org catalog" } });
+    expect(data.seo.canonical).toBeUndefined();
+    expect(data.seo.image).toBeUndefined();
+  });
+
+  it("keeps the normal price and metadata on a simultaneous local item read", async () => {
+    const { client } = node(ITEM_ROUTES);
+    const params = { contractAddress: C, itemId: "7" };
+    const [local, preview] = await Promise.all(["", "?catalog=org"].map((suffix) =>
+      loadShopPage("itemDetail", { request: request(`/shop/item/${C}/7${suffix}`), params, client }),
+    ));
+    expect(local!.data.seo.title).toBe("Pirate Hat");
+    expect(preview!.data.queries).toEqual([]);
+  });
+});
+
 describe("the item page's SSR data", () => {
   it("reads the public item facts over the canonical /shop-api and primes them under the page's keys", async () => {
     const { asked, client } = node(ITEM_ROUTES);

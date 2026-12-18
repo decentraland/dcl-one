@@ -33,6 +33,13 @@ describe("shopLoader", () => {
   });
 
   describe("when a visitor opens a first-wear notification", () => {
+    it("excludes preview visits from the local purchase funnel", async () => {
+      const url = "https://sites.test/shop/item/0xabc0000000000000000000000000000000000001/0?catalog=org&src=ffw";
+      const request = new Request(url, { headers: { "User-Agent": BROWSER_UA } });
+      await shopLoader("itemDetail", request, PARAMS, new RouterContextProvider());
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("should report the legacy landing to the Sites source", async () => {
       await load("?src=ffw&nid=notification", BROWSER_UA);
       expect(fetchMock).toHaveBeenCalledTimes(1);

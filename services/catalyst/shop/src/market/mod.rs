@@ -72,6 +72,7 @@ pub mod bids;
 mod cancelled_trades;
 pub(crate) mod casts;
 pub mod catalog;
+mod catalog_preview;
 pub mod catalogue;
 mod category_jobs;
 pub mod chain_group;
@@ -1276,6 +1277,10 @@ async fn lambdas_status(
 pub fn router(state: SharedState) -> Router {
     let request_timeout = state.settings.request_timeout;
     let mut app = Router::new()
+        .route(
+            catalog_preview::PATH,
+            post(catalog_preview::policy).layer(DefaultBodyLimit::max(384 * 1024)),
+        )
         .route(
             "/lambdas/profiles",
             post(profiles::profiles).layer(DefaultBodyLimit::max(256 * 1024)),

@@ -6,6 +6,7 @@
   internal = [
     "/internal/message-router"
     "/internal/pulse"
+    "/internal/shop"
     "/metrics"
   ];
   node = [

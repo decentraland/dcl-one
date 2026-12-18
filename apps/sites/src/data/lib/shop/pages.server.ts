@@ -29,7 +29,8 @@ import { fetchProfile } from "../catalyst/social/profile";
 import { isUuid } from "../creators/ids";
 import { dappsFlagsAnswer, hasCachedDappsFlags, type DappsFlags, type DappsFlagsAnswer, type DappsFlagVariants } from "../feature-flags.server";
 import { serverShopApiMode } from "./mode";
-import { defaultShopSeo, type PrimedQuery, type ShopPageData, type ShopSeo } from "./pages";
+import { parseOrgRequest } from "./org-catalog";
+import { defaultShopSeo, orgCatalogSeo, type PrimedQuery, type ShopPageData, type ShopSeo } from "./pages";
 
 /** How long one server read may hold the document before the page falls back to its own fetch. */
 export const SHOP_SSR_READ_MS = 1_500;
@@ -499,7 +500,8 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
   const env = input.env ?? processEnv();
   const { request, params } = input;
   const now = input.now ?? Date.now;
-  const pathname = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const { pathname } = url;
   const detail = page === "itemDetail" || page === "tokenDetail" || page === "collection";
   // A cold detail read can start before its flags, but cannot use a shared cache key until the flag is known.
   const coldDetail = detail && !input.flags && !input.client && !hasCachedDappsFlags();
@@ -508,6 +510,14 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     : input.client
       ? Promise.resolve({ flags: {}, variants: {} })
       : dappsFlagsAnswer();
+  // Never prime local offers in an external preview. Its public reads start in the visible page only.
+  if (parseOrgRequest(url)) {
+    const { flags, variants } = await flagsRead;
+    return {
+      status: 200,
+      data: { page, seo: orgCatalogSeo, queries: [], featureFlags: flags, featureFlagVariants: variants },
+    };
+  }
   let creatorSales = false;
   const ready = flagsRead.then((answer) => {
     creatorSales = remoteFlagOn(answer, REMOTE_FLAG.creatorSales);

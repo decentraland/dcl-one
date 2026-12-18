@@ -672,6 +672,14 @@ class ConfigurationTest(unittest.TestCase):
         self.assertTrue(all(row.get("to") or row.get("rewrite") for row in table["aliases"]))
         return table
 
+    def test_catalogue_preview_policy_is_private(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
+        config = gateway.render(self.production_table(), cfg, "/mime.types")
+        blocked = re.search(r'map \$uri \$internal_path \{.*?"~\*(.*?)" 1;', config, re.S)[1]
+        self.assertRegex("/internal/shop/catalog-preview-policy", blocked)
+        self.assertNotRegex("/api/shop-catalog", blocked)
+        self.assertIn("if ($internal_path) { return 404; }", config)
+
     def test_the_production_table_names_each_location_once(self):
         # nginx refuses to start on `duplicate location`; `^~` does not change a prefix name.
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})

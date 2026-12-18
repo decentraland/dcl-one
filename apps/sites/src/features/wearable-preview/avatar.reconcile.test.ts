@@ -622,6 +622,21 @@ test("with requireWearables, a body alone is empty: wearables this network canno
   plainScene.dispose();
 });
 
+test("a loaded stock outfit cannot stand in for a missing preview item", async () => {
+  const missing = "urn:decentraland:matic:collections-v2:0xmissingproduct:0";
+  globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { pointers?: string[] };
+    return { ok: true, json: async () => (body.pointers ?? []).filter((p) => p !== missing).map(entityFor) } as Response;
+  }) as unknown as typeof fetch;
+  const status = vi.fn();
+  const scene = createAvatarScene(document.createElement("div"), {
+    body: BODY, urns: [missing, HAT1], requiredItem: missing, onStatus: status,
+  });
+  await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith("empty"), { timeout: 10_000 });
+  expect(status).not.toHaveBeenCalledWith("ready");
+  scene.dispose();
+});
+
 test("with requireWearables, a resolved wearable is ready", async () => {
   const { container } = mount([]);
   container.remove();

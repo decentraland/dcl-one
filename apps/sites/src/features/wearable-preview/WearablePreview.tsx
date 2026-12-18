@@ -40,6 +40,7 @@ export default function WearablePreview({
   spinSpeed,
   background,
   requireWearables = false,
+  requiredItem,
   className,
   style,
   pauseOffscreen = false,
@@ -63,7 +64,7 @@ export default function WearablePreview({
   onStatusRef.current = onStatus;
 
   const key = JSON.stringify([
-    model, base, controls, pan, platform, spin, spinSpeed, background, emotes ?? null, requireWearables,
+    model, base, controls, pan, platform, spin, spinSpeed, background, emotes ?? null, requireWearables, requiredItem,
   ]);
   const outfitKey = JSON.stringify([
     profile, Array.isArray(urns) ? urns : urns ?? null, body, outfit ?? null, outfitPending,
@@ -110,7 +111,8 @@ export default function WearablePreview({
     setStatus("loading");
     onStatusRef.current?.("loading");
 
-    previewHost(pending.signal)
+    // The embedded host cannot enforce a scoped content base or report a missing product.
+    (requiredItem ? Promise.resolve(null) : previewHost(pending.signal))
       .then((host) => host && !model ? import("./bevy") : import("./avatar"))
       .then(({ createAvatarScene }) => {
         const node = ref.current;
@@ -129,6 +131,7 @@ export default function WearablePreview({
           spinSpeed,
           background,
           requireWearables,
+          requiredItem,
           onStatus: (s) => {
             if (cancelled) return;
             if (s === "loading") watchLoading();

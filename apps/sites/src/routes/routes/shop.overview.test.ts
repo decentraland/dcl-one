@@ -17,12 +17,20 @@ import { primeDappsFlags } from "@/data/lib/feature-flags.browser";
 import { clientLoader } from "./shop.overview";
 
 describe("the overview's client loader", () => {
+  it("skips the local rails in the Decentraland.org catalog", async () => {
+    vi.clearAllMocks();
+    await clientLoader({ request: new Request("https://sites.test/shop/overview?catalog=org") });
+    expect(primeDappsFlags).toHaveBeenCalledOnce();
+    expect(prefetchOverviewRails).not.toHaveBeenCalled();
+  });
+
   it("sends the rails with the flags read, after the Shop client is in place, and settles with the flags", async () => {
+    vi.clearAllMocks();
     let answer!: () => void;
     const flags = new Promise<void>((resolve) => (answer = resolve));
     vi.mocked(primeDappsFlags).mockReturnValue(flags as ReturnType<typeof primeDappsFlags>);
     let settled = false;
-    const loaded = clientLoader().then((data) => {
+    const loaded = clientLoader({ request: new Request("https://sites.test/shop/overview") }).then((data) => {
       settled = true;
       return data;
     });
