@@ -89,6 +89,16 @@ impl ImposterKey {
         format!("{},{}-spec.json", self.tile.x, self.tile.y)
     }
 
+    /// Every file the tile's archive may hold: its spec and its two textures.
+    pub fn member_names(&self) -> [String; 3] {
+        let TileKey { x, y, .. } = self.tile;
+        [
+            self.spec_member_name(),
+            format!("{x},{y}.boimp"),
+            format!("{x},{y}-floor.boimp"),
+        ]
+    }
+
     /// Where the zip lives in a store, the local one and the publications
     /// alike: `v{version}/{level}/{x},{y}.{key}.zip`.
     pub fn rel(&self) -> String {

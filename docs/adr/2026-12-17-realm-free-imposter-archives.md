@@ -30,6 +30,9 @@ and spellings that said which directory a request read.
   publications. `<version>` is the engine's bake version: the key names the
   scenes alone, so a change to what a bake makes of the same scenes takes a
   new version, and every tile is baked again under it.
+- **What an archive holds.** The tile's spec, which names its key, and its two
+  textures. The node serves and publishes none that holds another file: the
+  Explorer unpacks an archive among the realm's other tiles of the level.
 - **No realm in the path.** An archive belongs to no realm: every realm with
   the same scenes at a tile is answered from the same archive. A request
   names its realm in `?realm=` only so that the node knows where the scenes

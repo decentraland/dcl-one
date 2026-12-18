@@ -1,7 +1,10 @@
 //! The imposter zip's contract: a `{x},{y}-spec.json` member whose `crc`
 //! (the tile's key, a JSON number of up to 128 bits) must equal the key of
 //! the request before the archive lands (a bake that wrote a stale or
-//! foreign tile is refused).
+//! foreign tile is refused), and beside it at most the tile's two textures,
+//! `{x},{y}.boimp` and `{x},{y}-floor.boimp`. The Explorer unpacks an archive
+//! into the one directory it keeps a realm's tiles of a level in, so any other
+//! member could stand in for another tile.
 
 use std::io::{Cursor, Read, Write};
 
@@ -31,6 +34,14 @@ pub fn spec_key(bytes: &[u8], spec_member: &str) -> Result<u128> {
 }
 
 pub fn verify_zip(bytes: &[u8], key: &ImposterKey) -> Result<()> {
+    let members = key.member_names();
+    let archive = zip::ZipArchive::new(Cursor::new(bytes)).context("unreadable zip")?;
+    for name in archive.file_names() {
+        let name = name.context("a zip member's name")?;
+        if !members.iter().any(|member| *member == name) {
+            return Err(anyhow!("zip member {name:?} is none of the tile's"));
+        }
+    }
     let found = spec_key(bytes, &key.spec_member_name())?;
     if found != key.key {
         return Err(anyhow!(
@@ -91,6 +102,30 @@ mod tests {
             verify_zip(&test_zip_bytes(0, 100, KEY), &low).is_err(),
             "all 128 bits"
         );
+    }
+
+    /// An archive with a good spec and another tile's files, or a path out of
+    /// the directory it is unpacked into, is refused whole.
+    #[test]
+    fn verify_rejects_members_of_no_tile_or_another() {
+        let key = ImposterKey::new(1, 0, 0, 100, KEY).unwrap();
+        let spec = (
+            key.spec_member_name(),
+            format!(r#"{{"crc":{KEY}}}"#).into_bytes(),
+        );
+        let alone = stored_zip_bytes(std::slice::from_ref(&spec)).unwrap();
+        verify_zip(&alone, &key).unwrap();
+        for other in [
+            "0,101-spec.json",
+            "0,101.boimp",
+            "../0,100.boimp",
+            "sub/0,100.boimp",
+            "0,100.boimp/",
+            "readme.txt",
+        ] {
+            let zip = stored_zip_bytes(&[spec.clone(), (other.to_string(), vec![1])]).unwrap();
+            assert!(verify_zip(&zip, &key).is_err(), "{other}");
+        }
     }
 
     #[test]
