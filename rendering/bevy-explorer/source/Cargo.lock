@@ -1469,6 +1469,7 @@ dependencies = [
  "tokio",
  "ui_core",
  "wallet",
+ "web-time",
 ]
 
 [[package]]

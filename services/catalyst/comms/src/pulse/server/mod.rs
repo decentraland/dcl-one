@@ -1116,7 +1116,12 @@ impl PulseServer {
                 }
                 // A repeat of the state still times the sender's clock; `sample_ms` is not part
                 // of the state, so it never makes one.
-                self.board.observe_sample(peer, now, input.sample_ms);
+                // measurement build only, not for merge: the live run's "off" leg
+                static IGNORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                let ignore = *IGNORE
+                    .get_or_init(|| std::env::var_os("PULSE_MEAS_IGNORE_SAMPLE_MS").is_some());
+                self.board
+                    .observe_sample(peer, now, input.sample_ms.filter(|_| !ignore));
                 let sample_tick = self.board.sample_tick(peer, now);
                 self.board
                     .scene_content_mut(peer)
