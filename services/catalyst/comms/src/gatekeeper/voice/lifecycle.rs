@@ -81,47 +81,68 @@ async fn drain_expired_rooms(state: &CommsState, community: bool) -> Result<(), 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let outcomes = stream::iter(page)
         .map(|(id, revision, scope)| async move {
-            let Ok(_permit) = tokio::time::timeout_at(deadline, state.background_room()).await else {
+            let Ok(_permit) = tokio::time::timeout_at(deadline, state.background_room()).await
+            else {
                 return Ok::<_, ApiError>(());
             };
             if tokio::time::Instant::now() >= deadline {
                 return Ok(());
             }
-            // Only legacy names can be reused. Keep admission locked until the
-            // response for those rooms during the rolling upgrade.
-            let legacy = if scope.is_none() {
-                let Some(tx) = state.voice_db.begin_room_cleanup(community, id, revision).await? else {
-                    return Ok(());
-                };
-                Some(tx)
-            } else {
-                None
-            };
-            let logical = scope.unwrap_or(id);
-            let generation = scope.map(|_| id);
-            let room = if community {
-                crate::rooms::community_room(CommunityId::from_uuid(logical), generation)
-            } else {
-                crate::rooms::private_room(logical, generation)
-            };
-            if tokio::time::Instant::now() >= deadline {
-                return Ok(());
-            }
-            if let Err(error) = delete_webhook_room(state, &room).await {
-                tracing::warn!(%id, community, reason = %error.message, "expired room delete will retry");
-                return Ok(());
-            }
-            if let Some(tx) = legacy {
-                tx.commit().await?;
-            } else {
-                state.voice_db.finish_room_cleanup(community, id, revision).await?;
-            }
-            Ok(())
+            attempt_cleanup(state, community, id, revision, scope, Some(deadline)).await
         })
         .buffer_unordered(KICK_CONCURRENCY.min(4))
         .collect::<Vec<_>>()
         .await;
     outcomes.into_iter().collect()
+}
+
+// Explicit end already persisted this intent. A failed first attempt,
+// including a lost acknowledgement, leaves it for the existing dispatcher.
+pub(super) async fn attempt_cleanup(
+    state: &CommsState,
+    community: bool,
+    id: Uuid,
+    revision: Uuid,
+    scope: Option<Uuid>,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<(), ApiError> {
+    // Only legacy names can be reused. Keep admission locked until the
+    // response for those rooms during the rolling upgrade.
+    let legacy = if scope.is_none() {
+        let Some(tx) = state
+            .voice_db
+            .begin_room_cleanup(community, id, revision)
+            .await?
+        else {
+            return Ok(());
+        };
+        Some(tx)
+    } else {
+        None
+    };
+    let logical = scope.unwrap_or(id);
+    let generation = scope.map(|_| id);
+    let room = if community {
+        crate::rooms::community_room(CommunityId::from_uuid(logical), generation)
+    } else {
+        crate::rooms::private_room(logical, generation)
+    };
+    if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
+        return Ok(());
+    }
+    if let Err(error) = delete_webhook_room(state, &room).await {
+        tracing::warn!(%id, community, reason = %error.message, "voice room delete will retry");
+        return Ok(());
+    }
+    if let Some(tx) = legacy {
+        tx.commit().await?;
+    } else {
+        state
+            .voice_db
+            .finish_room_cleanup(community, id, revision)
+            .await?;
+    }
+    Ok(())
 }
 
 // Bound webhook media operations independently of the client's other call
@@ -291,32 +312,29 @@ async fn notify_community_streaming_ended(state: &CommsState, rooms: &[(Communit
     }
 }
 
-/// Drops the LiveKit room and the presence rows together; the row count is
+/// Retires membership and records the LiveKit delete together; the row count is
 /// the participant count the ended notification reports.
 pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     state: &CommsState,
     community_id: CommunityId,
     what: &'static str,
 ) -> Result<(), ApiError> {
-    let generation = state.voice_db.community_generation(community_id).await?;
-    let room_name = crate::rooms::community_room(community_id, generation);
-    let room_service = state.room_service();
-    let (livekit, deleted) = tokio::join!(
-        async {
-            if state.livekit.configured {
-                room_service.delete_room(&room_name).await
-            } else {
-                Ok(())
-            }
-        },
-        state
-            .voice_db
-            .delete_community_voice_chat(community_id, generation),
-    );
-    if let Err(e) = livekit {
-        tracing::warn!(error = %e, room = %room_name, "failed to delete {what}");
+    let (participant_count, generation, revision) =
+        state.voice_db.retire_community(community_id).await?;
+    let logical = community_id.as_uuid();
+    if state.livekit.configured
+        && let Err(error) = attempt_cleanup(
+            state,
+            true,
+            generation.unwrap_or(logical),
+            revision,
+            generation.map(|_| logical),
+            None,
+        )
+        .await
+    {
+        tracing::warn!(%what, reason = %error.message, "community room cleanup will retry");
     }
-    let participant_count = deleted?;
     notify_community_streaming_ended(state, &[(community_id, participant_count)]).await;
     state.social.community_voice_rooms_closed().await;
     Ok(())

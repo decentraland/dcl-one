@@ -329,9 +329,17 @@ pub async fn end_private_call(
         Err(DeleteRoomError::RoomDoesNotExist) => return Ok(None),
         Err(DeleteRoomError::Db(e)) => return Err(e.into()),
     };
-    let room_name = crate::rooms::private_room(ended.call.id, ended.generation);
-    if let Err(e) = state.room_service().delete_room(&room_name).await {
-        tracing::warn!(error = %e, room = %room_name, "failed to delete livekit private voice room");
+    if let Err(error) = super::lifecycle::attempt_cleanup(
+        state,
+        false,
+        ended.generation.unwrap_or(ended.call.id),
+        ended.cleanup_revision,
+        ended.generation.map(|_| ended.call.id),
+        None,
+    )
+    .await
+    {
+        tracing::warn!(reason = %error.message, "private room cleanup will retry");
     }
     Ok(Some(ended))
 }

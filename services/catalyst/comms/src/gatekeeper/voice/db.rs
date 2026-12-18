@@ -152,6 +152,7 @@ pub enum PrivateJoin {
 #[derive(Debug, Clone)]
 pub struct EndedPrivateCall {
     pub(super) generation: Option<Uuid>,
+    pub(super) cleanup_revision: Uuid,
     pub call: PrivateVoiceChatRow,
     pub users: Vec<String>,
 }
@@ -691,8 +692,15 @@ impl VoiceDb {
              ), del AS ( \
                 DELETE FROM social.private_voice_chats WHERE id = (SELECT call_id FROM target) \
                 RETURNING id, caller_address, callee_address, room_generation \
-             ) \
-             SELECT d.id, d.caller_address, d.callee_address, d.room_generation, m.address FROM del d CROSS JOIN members m",
+             ), queued AS (
+                INSERT INTO social.voice_room_cleanup (community,room_id,logical_scope,due_at)
+                SELECT false, COALESCE(room_generation,id), CASE WHEN room_generation IS NOT NULL THEN id END,
+                       timezone('UTC',clock_timestamp()) + interval '1 minute' FROM del
+                ON CONFLICT (community,room_id) DO UPDATE SET revision=EXCLUDED.revision, due_at=EXCLUDED.due_at
+                RETURNING revision
+             )
+             SELECT d.id, d.caller_address, d.callee_address, d.room_generation, m.address, q.revision
+             FROM del d CROSS JOIN members m CROSS JOIN queued q",
         )
         .bind(call_id)
         .bind(address)
@@ -704,6 +712,7 @@ impl VoiceDb {
         };
         Ok(EndedPrivateCall {
             generation: first.get("room_generation"),
+            cleanup_revision: first.get("revision"),
             call: voice_row(first),
             users: rows.iter().map(|r| r.get::<String, _>("address")).collect(),
         })
@@ -911,6 +920,41 @@ impl VoiceDb {
 
     pub fn is_active_community_user(&self, user: &CommunityVoiceChatUserRow, now_ms: i64) -> bool {
         is_active_community_user(&self.cfg, user, now_ms)
+    }
+
+    /// Serialize explicit end with admission. A separate statement after
+    /// the lock sees every join that committed while we were waiting.
+    pub(super) async fn retire_community(
+        &self,
+        community_id: CommunityId,
+    ) -> sqlx::Result<(i64, Option<Uuid>, Uuid)> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('voice.room:' || $1::uuid::text, 0))",
+        )
+        .bind(community_id)
+        .execute(&mut *tx)
+        .await?;
+        let result = sqlx::query_as(
+            "WITH removed AS (
+                DELETE FROM social.community_voice_chat_users WHERE community_id=$1
+                RETURNING room_generation
+             ), retired AS (
+                SELECT count(*) AS members, (SELECT room_generation FROM removed LIMIT 1) AS generation FROM removed
+             ), queued AS (
+                INSERT INTO social.voice_room_cleanup (community,room_id,logical_scope,due_at)
+                SELECT true,COALESCE(generation,$1),CASE WHEN generation IS NOT NULL THEN $1 END,
+                       timezone('UTC',clock_timestamp()) + interval '1 minute' FROM retired
+                ON CONFLICT (community,room_id) DO UPDATE SET revision=EXCLUDED.revision,due_at=EXCLUDED.due_at
+                RETURNING revision
+             )
+             SELECT members,generation,revision FROM retired CROSS JOIN queued"
+        ).bind(community_id).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(result)
     }
 
     /// Deletes the room's rows and returns how many there were (the
