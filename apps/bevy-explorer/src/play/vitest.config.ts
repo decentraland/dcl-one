@@ -6,6 +6,17 @@ import { validateImplAlias } from "../../../../library/web-core/validate/vite.mj
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const library = (path: string) => at("../../../../library/" + path);
 
+const PLAY_NODE_REALM = [
+  "test/editorScene.test.ts",
+  "test/manaEvidence.test.ts",
+  "test/manaPurchase.test.ts",
+];
+const SHOP_CORE_NODE_REALM = [
+  "shop/names/name.test.ts",
+  "ui/apps/shop/checkout/chain/chain.test.ts",
+];
+const WEB_CORE_NODE_REALM = ["thumbnail.test.ts"];
+
 export default defineConfig({
   resolve: {
     alias: [
@@ -38,6 +49,8 @@ export default defineConfig({
     // HUD tests render the whole shell with lazy chunks; the default 5 s fails under shared-machine load.
     testTimeout: 15000,
     execArgv: ["--no-experimental-webstorage"],
+    // Recycle a vmForks worker once its heap exceeds this after a file finishes.
+    vmMemoryLimit: "512MB",
     projects: [
       {
         // This host under the harness the Explorer HUD was written for upstream
@@ -45,8 +58,20 @@ export default defineConfig({
         extends: true,
         test: {
           name: "play",
+          pool: "vmForks",
           include: ["**/*.test.{ts,tsx}"],
-          exclude: ["**/node_modules/**", "**/*.browser.test.ts"],
+          exclude: ["**/node_modules/**", "**/*.browser.test.ts", ...PLAY_NODE_REALM],
+          setupFiles: ["test/setup.ts"],
+          css: false,
+        },
+      },
+      {
+        // Tests that rely on Node's own realm (Web Crypto, undici streams, native instanceof).
+        extends: true,
+        test: {
+          name: "play-node",
+          pool: "forks",
+          include: PLAY_NODE_REALM,
           setupFiles: ["test/setup.ts"],
           css: false,
         },
@@ -57,6 +82,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "play-shared",
+          pool: "vmForks",
           include: ["../../../../library/ui/apps/hud/**/*.test.{ts,tsx}", "../../../../library/explorer-core/**/*.test.{ts,tsx}"],
           setupFiles: ["test/setup.ts"],
           css: false,
@@ -79,8 +105,20 @@ export default defineConfig({
         extends: true,
         test: {
           name: "shop-core",
+          pool: "vmForks",
           dir: library("."),
           include: ["shop/**/*.test.ts", "ui/apps/shop/checkout/**/*.test.ts"],
+          exclude: ["**/node_modules/**", ...SHOP_CORE_NODE_REALM],
+          environment: "node",
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "shop-core-node",
+          pool: "forks",
+          dir: library("."),
+          include: SHOP_CORE_NODE_REALM,
           environment: "node",
         },
       },
@@ -89,8 +127,19 @@ export default defineConfig({
         extends: true,
         test: {
           name: "web-core",
+          pool: "vmForks",
           dir: library("web-core"),
           include: ["**/*.test.ts"],
+          exclude: ["**/node_modules/**", ...WEB_CORE_NODE_REALM],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "web-core-node",
+          pool: "forks",
+          dir: library("web-core"),
+          include: WEB_CORE_NODE_REALM,
         },
       },
     ],
