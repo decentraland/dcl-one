@@ -49,8 +49,9 @@
   color: var(--dcl-text-primary);
 }
 
+/* Not in Figma, which draws no count: the secondary grey reads under 4.5:1 on the profile gradient. */
 .count {
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-secondary-on-brand);
 }
 
 /* On the profile gradient the secondary grey falls under 4.5:1; this one reads at 5.4:1 or more. */

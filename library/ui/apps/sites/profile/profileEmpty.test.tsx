@@ -178,6 +178,28 @@ describe("a profile tab's one-line empty note", () => {
     }
   )
 
+  // The count above a list and the empty lines of Overview and Badges: the same grey, for the same reason. The
+  // panel behind Overview's lines was sampled at #4f2079 (1440) and #3d1a5c (390).
+  it.each([
+    ['ProfileCommunities.module.css', 'count'],
+    ['ProfilePlaces.module.css', 'count'],
+    ['collectibles.module.css', 'count'],
+    ['ProfileOverview.module.css', 'empty'],
+    ['ProfileBadges.module.css', 'empty']
+  ])('draws %s .%s in a grey that reads on the profile', (file, rule) => {
+    // The rule's own colour, wherever the selector also stands in a list of selectors.
+    const bodies = [...css(file).matchAll(new RegExp(`\\.${rule} \\{([^}]*)\\}`, 'g'))].map(
+      (match) => match[1]
+    )
+    const colors = bodies.flatMap((body) => /color: ([^;]+);/.exec(body ?? '')?.[1] ?? [])
+    expect(colors).toEqual(['var(--dcl-text-secondary-on-brand)'])
+    for (const background of [...BACKGROUNDS, '#4f2079', '#3d1a5c']) {
+      expect(contrastRatio(hexOf('text-secondary-on-brand'), background)).toBeGreaterThanOrEqual(
+        4.5
+      )
+    }
+  })
+
   it('would not read in the greys it replaced', () => {
     for (const token of ['text-disabled', 'text-secondary']) {
       expect(contrastRatio(hexOf(token), '#682d9f')).toBeLessThan(4.5)
