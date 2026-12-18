@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { contrastRatio } from '../../../components/ProfilePic/nameColor'
 import { CollectiblesPanel } from './collectibles'
 import { ProfileCommunities } from './ProfileCommunities'
 import { PlacesOwnerEmpty, ProfilePlaces } from './ProfilePlaces'
@@ -130,5 +131,56 @@ describe('when a profile tab is loading', () => {
     expect(
       screen.getByRole('status').contains(screen.getByRole('progressbar', { hidden: true }))
     ).toBe(true)
+  })
+})
+
+describe('when a loading list will show no count', () => {
+  it('holds no line for one, so the grid stays where the loaded list puts it', () => {
+    render(
+      <CollectiblesPanel
+        state={{ kind: 'loading', label: 'Loading creations', cards: 8, showCount: false }}
+      />
+    )
+    expect(screen.getByRole('status').textContent).toBe('Loading creations')
+    expect(screen.getAllByTestId('profile-item-skeleton')).toHaveLength(8)
+  })
+
+  it('holds the line when the list shows its count', () => {
+    render(
+      <CollectiblesPanel
+        state={{ kind: 'loading', label: 'Loading assets', cards: 8, showCount: true }}
+      />
+    )
+    expect(screen.getByRole('status').textContent).toBe('\u00a0Loading assets')
+  })
+})
+
+describe("a profile tab's one-line empty note", () => {
+  // Sampled in Chrome behind the note on a member's Communities and Photos, at 1440 and 390, plus the gradient's start.
+  const BACKGROUNDS = ['#682d9f', '#672d9c', '#3b1658', '#7434b1']
+  const tokens = readFileSync(join(process.cwd(), 'foundations/colors/colors.css'), 'utf8')
+  const hexOf = (token: string): string => {
+    const value = new RegExp(`--dcl-${token}:\\s*([^;]+);`).exec(tokens)?.[1]?.trim() ?? ''
+    const alias = /^var\(--dcl-([a-z0-9-]+)\)$/.exec(value)
+    return alias ? hexOf(alias[1]!) : value
+  }
+
+  it.each(['ProfileCommunities.module.css', 'collectibles.module.css', 'ProfilePlaces.module.css'])(
+    'reads on the profile gradient in %s',
+    (file) => {
+      const token = /\n\.note \{\n {2}color: var\(--dcl-([a-z0-9-]+)\);/.exec(css(file))?.[1]
+      expect(token).toBe('text-secondary-on-brand')
+      const color = hexOf(token!)
+      expect(color).toMatch(/^#[0-9a-f]{6}$/i)
+      for (const background of BACKGROUNDS) {
+        expect(contrastRatio(color, background)).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  )
+
+  it('would not read in the greys it replaced', () => {
+    for (const token of ['text-disabled', 'text-secondary']) {
+      expect(contrastRatio(hexOf(token), '#682d9f')).toBeLessThan(4.5)
+    }
   })
 })

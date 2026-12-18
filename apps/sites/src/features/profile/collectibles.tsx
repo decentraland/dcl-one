@@ -94,13 +94,14 @@ const LOADING_CARDS = 8;
 export function unreadyState<T extends { id: string }>(
   query: CollectiblesQuery<T>,
   rows: readonly T[],
-  copy: { noun: string; unavailable: string; unreadable: string },
+  /** `showCount: false` for a list that shows no count, so its loading holds no line for one. */
+  copy: { noun: string; unavailable: string; unreadable: string; showCount?: boolean },
   focus: FocusRows,
 ): CollectiblesState | null {
   if (query.isError && !query.data) {
     return { kind: "error", message: copy.unavailable, action: tryAgain(query, focus) };
   }
-  if (!query.data) return { kind: "loading", label: `Loading ${copy.noun}`, cards: LOADING_CARDS };
+  if (!query.data) return { kind: "loading", label: `Loading ${copy.noun}`, cards: LOADING_CARDS, showCount: copy.showCount };
   if (rows.length === 0 && receivedAny(query.data)) {
     // The status line says when the reader's Try again is reading and when it failed; a refetch they
     // did not ask for (e.g. on window focus) keeps the first result's copy.

@@ -198,8 +198,11 @@ export function useCategoryTabs<T extends string | null>(
 }
 
 export type CollectiblesState =
-  /** `cards` draws that many card skeletons in the grid while loading; without it, a spinner. */
-  | { kind: 'loading'; label: string; cards?: number }
+  /**
+   * `cards` draws that many card skeletons in the grid while loading; without it, a spinner. With skeletons the
+   * line of the count is held too, unless the list will show none (`showCount: false`, as the list's own).
+   */
+  | { kind: 'loading'; label: string; cards?: number; showCount?: boolean }
   /** A read failed: say so, with the way to try again. Never shown as an empty list. */
   | { kind: 'error'; message: string; action?: ReactNode }
   /** Nothing to list: an empty message, announced by its title, or a one-line note. */
@@ -259,6 +262,8 @@ export function CollectiblesPanel({
 }: CollectiblesPanelProps) {
   const list = state.kind === 'list' ? state : null
   const countShown = list !== null && list.showCount !== false
+  // While skeletons stand for a list that will show its count, the count's line is held for it.
+  const countHeld = state.kind === 'loading' && Boolean(state.cards) && state.showCount !== false
   const more = state.kind === 'list' || state.kind === 'empty-note' ? state.more : undefined
 
   return (
@@ -276,18 +281,13 @@ export function CollectiblesPanel({
         tabIndex={panelTabIndex(state, panel !== undefined, panelRef !== undefined)}
       >
         {/* One live region, always mounted, so a screen reader hears how loading ended. */}
-        <p
-          className={
-            countShown || (state.kind === 'loading' && state.cards) ? styles.count : styles.status
-          }
-          role="status"
-        >
+        <p className={countShown || countHeld ? styles.count : styles.status} role="status">
           {state.kind === 'loading' ? (
             <>
-              {state.cards ? (
+              {countHeld ? (
                 // The line the count takes once loaded, so the grid does not move when it arrives.
                 <span aria-hidden="true">{'\u00a0'}</span>
-              ) : (
+              ) : state.cards ? null : (
                 <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
               )}
               <span className={styles.visuallyHidden}>{state.label}</span>

@@ -53,8 +53,9 @@
   color: var(--dcl-text-secondary);
 }
 
+/* On the profile gradient the secondary grey falls under 4.5:1; this one reads at 5.4:1 or more. */
 .note {
-  color: var(--dcl-text-secondary);
+  color: var(--dcl-text-secondary-on-brand);
   font-style: italic;
   line-height: 1.5;
 }
