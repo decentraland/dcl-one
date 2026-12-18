@@ -4,6 +4,7 @@ import { removeBasePath } from '../lib/logic/remove-base-path';
 import { transformBase64ResourceToBinary, withAssetDir } from '../lib/data-layer/host/fs-utils';
 import { importAsset, saveThumbnail } from '../redux/data-layer';
 import { useAppDispatch, useAppSelector } from '../redux/hooks';
+import { useSnackbar } from './useSnackbar';
 import { modelImportStarted, selectAssetCatalog, updateAssetCatalog } from '../redux/app';
 
 import {
@@ -20,16 +21,25 @@ import { getTextureTools, resizeModelTextures } from '../components/ImportAsset/
 /**
  * The asset as it is imported: a model whose textures break the size constraints has them
  * resized, which the dialog announced before the import was confirmed. A model that cannot be
- * resized imports as it was dropped, so one bad texture does not lose the whole import.
+ * resized imports as it was dropped, so one bad texture does not lose the whole import, and
+ * `onFailed` is told so the creator learns the dialog's promise was not kept.
  */
-async function withFittingTextures(asset: Asset): Promise<Asset> {
+async function withFittingTextures(asset: Asset, onFailed: (name: string) => void) {
   if (!isModelAsset(asset) || !asset.textureIssues?.length) return asset;
   try {
     return await resizeModelTextures(asset);
   } catch (error) {
     console.error(`Could not resize the textures of ${asset.blob.name}:`, error);
+    onFailed(asset.blob.name);
     return asset;
   }
+}
+
+function resizeFailedMessage(names: string[]) {
+  const list = names.join(', ');
+  return names.length === 1
+    ? `Could not resize the textures of ${list}, so it was imported with its textures as they were.`
+    : `Could not resize the textures of ${list}, so they were imported with their textures as they were.`;
 }
 
 export interface UseAssetImportOptions {
@@ -81,6 +91,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
   } = options;
 
   const dispatch = useAppDispatch();
+  const { pushNotification } = useSnackbar();
   const catalog = useAppSelector(selectAssetCatalog) ?? { basePath: '', assets: [] };
   const { basePath, assets } = catalog;
 
@@ -121,10 +132,12 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
 
       if (filesToProcess.length === 0) return;
 
-      const [checkedAssets, textureTools] = await Promise.all([
-        processAssets(filesToProcess),
-        getTextureTools(),
-      ]);
+      const checkedAssets = await processAssets(filesToProcess);
+      // Asking the host can take seconds, so it is asked only when a texture needs resizing.
+      const needsResize = checkedAssets.some(
+        asset => isModelAsset(asset) && !!asset.textureIssues?.length,
+      );
+      const textureTools = needsResize ? await getTextureTools() : undefined;
       // Without a host that resizes textures, none is announced and none is attempted.
       const processedAssets = textureTools
         ? checkedAssets
@@ -157,9 +170,10 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
       try {
         const importBasePath = withAssetDir();
         const importedPaths: string[] = [];
+        const notResized: string[] = [];
 
         for (const pending of assetsToImport) {
-          const asset = await withFittingTextures(pending);
+          const asset = await withFittingTextures(pending, name => notResized.push(name));
           const content = await convertAssetToBinary(asset);
           const assetPackageName = buildAssetPath(asset);
           const assetPath = `${importBasePath}/${assetPackageName}/${formatFileName(asset)}`;
@@ -190,6 +204,7 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
         }
 
         dispatch(updateAssetCatalog({ assets: catalog, customAssets: [] }));
+        if (notResized.length) void pushNotification('warning', resizeFailedMessage(notResized));
 
         setPendingAssets([]);
         setIsModalOpen(false);
@@ -203,15 +218,17 @@ export function useAssetImport(options: UseAssetImportOptions = {}): UseAssetImp
         setIsImporting(false);
       }
     },
-    [dispatch, catalog, onImportComplete, onImportError],
+    [dispatch, catalog, onImportComplete, onImportError, pushNotification],
   );
 
   const cancelImport = useCallback(() => {
+    // Esc and a click outside also land here; the files being written are not stopped by that.
+    if (isImporting) return;
     setPendingAssets([]);
     setIsModalOpen(false);
     setImportError(null);
     onCancel?.();
-  }, [onCancel]);
+  }, [isImporting, onCancel]);
 
   return {
     isModalOpen,

@@ -13,11 +13,15 @@ const mocks = vi.hoisted(() => ({
   resizeModelTextures: vi.fn(),
   getTextureTools: vi.fn(),
   processAssets: vi.fn(),
+  pushNotification: vi.fn(),
 }));
 
 vi.mock('../redux/hooks', () => ({
   useAppDispatch: () => mocks.dispatch,
   useAppSelector: () => ({ basePath: '', assets: [] }),
+}));
+vi.mock('./useSnackbar', () => ({
+  useSnackbar: () => ({ pushNotification: mocks.pushNotification }),
 }));
 vi.mock('../components/ImportAsset/textures', async importOriginal => ({
   ...(await importOriginal<typeof Textures>()),
@@ -140,6 +144,55 @@ describe('useAssetImport', () => {
 
         expect([...importedContent().get('rock.glb')!]).toEqual([1, 2, 3]);
       });
+
+      it('should warn that the model kept its textures when the resize fails', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        mocks.resizeModelTextures.mockRejectedValue(new Error('no canvas'));
+
+        await submit(model(glb('rock.glb', [1, 2, 3]), 1));
+
+        expect(mocks.pushNotification).toHaveBeenCalledWith(
+          'warning',
+          expect.stringContaining('rock.glb'),
+        );
+      });
+
+      it('should not warn when the resize works', async () => {
+        const original = model(glb('rock.glb', [1, 2, 3]), 1);
+        mocks.resizeModelTextures.mockResolvedValue(original);
+
+        await submit(original);
+
+        expect(mocks.pushNotification).not.toHaveBeenCalled();
+      });
+
+      it('should keep the dialog open when it is closed while the import runs', async () => {
+        const original = model(glb('rock.glb', [1, 2, 3]), 1);
+        let finishResize: (asset: ModelAsset) => void = () => {};
+        mocks.resizeModelTextures.mockReturnValue(
+          new Promise<ModelAsset>(resolve => (finishResize = resolve)),
+        );
+        mocks.processAssets.mockResolvedValueOnce([original]);
+        const onCancel = vi.fn();
+        const { result } = renderHook(() => useAssetImport({ onCancel }));
+        await act(async () => {
+          await result.current.startImport([original.blob]);
+        });
+
+        let importing: Promise<void> = Promise.resolve();
+        act(() => {
+          importing = result.current.submitImport([original]);
+        });
+        act(() => result.current.cancelImport());
+
+        expect(result.current.isModalOpen).toBe(true);
+        expect(onCancel).not.toHaveBeenCalled();
+        await act(async () => {
+          finishResize(original);
+          await importing;
+        });
+        expect(result.current.isModalOpen).toBe(false);
+      });
     });
 
     describe('and the preview of a model gave no picture', () => {
@@ -221,6 +274,16 @@ describe('useAssetImport', () => {
       const { textureToolsDownloadMb } = await start();
 
       expect(textureToolsDownloadMb).toBe(20);
+    });
+
+    it('should not ask the host when every texture fits', async () => {
+      mocks.processAssets.mockResolvedValueOnce([{ ...oversized, textureIssues: [] }]);
+      const { result } = renderHook(() => useAssetImport());
+      await act(async () => {
+        await result.current.startImport([oversized.blob]);
+      });
+
+      expect(mocks.getTextureTools).not.toHaveBeenCalled();
     });
 
     it('should announce none when no host can resize them', async () => {
