@@ -9,8 +9,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getAddress, toHex } from "viem";
 import {
   dclLogoUrl as sitesLogo,
@@ -23,6 +24,7 @@ import {
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setIdentity } from "@/data/lib/auth/session";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import WearablePreview from "../../wearable-preview/WearablePreview";
 import ChromeNavBridge from "./ChromeNavBridge";
 import SitesTopBar from "./SitesTopBar";
 import SitesLayout from "./SitesLayout";
@@ -39,6 +41,10 @@ const { callBalance } = vi.hoisted(() => ({ callBalance: vi.fn() }));
 vi.mock("@/data/lib/shop/checkout/chain/rpc", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/data/lib/shop/checkout/chain/rpc")>(),
   shopChainReader: () => ({ call: callBalance }),
+}));
+
+vi.mock("../../wearable-preview/WearablePreview", () => ({
+  default: vi.fn(({ profile }: { profile?: string }) => <canvas data-profile={profile} />),
 }));
 
 let baseAuth: ChromeAuth;
@@ -233,8 +239,9 @@ describe("Sites native chrome integration", () => {
       expect(screen.getByRole("link", { name: /names/i }).getAttribute("href")).toBe("/shop/names");
     });
 
-    it("should not offer LAND yet", () => {
-      expect(screen.queryByRole("link", { name: "LAND" })).toBeNull();
+    // LAND's page is anyone's with the rollout on (market/access-rule.ts `everyone`): no wallet read decides it.
+    it("should offer LAND before the wallet read answers", async () => {
+      expect((await screen.findByRole("link", { name: "LAND" })).getAttribute("href")).toBe("/shop/lands");
     });
 
     describe("and the wallet read matches the session", () => {
@@ -269,8 +276,8 @@ describe("Sites native chrome integration", () => {
             act(() => wallet.emit("accountsChanged", [otherAccount]));
           });
 
-          it("should hide LAND", () => {
-            expect(menu.queryByRole("link", { name: "LAND" })).toBeNull();
+          it("should keep LAND", () => {
+            expect(menu.getByRole("link", { name: "LAND" })).toBeTruthy();
           });
 
           describe("and it switches back", () => {
@@ -320,8 +327,8 @@ describe("Sites native chrome integration", () => {
           expect(screen.getByRole("link", { name: /names/i })).toBeTruthy();
         });
 
-        it("should keep LAND hidden", () => {
-          expect(screen.queryByRole("link", { name: "LAND" })).toBeNull();
+        it("should still offer LAND: the wallet does not decide it", () => {
+          expect(screen.getByRole("link", { name: "LAND" })).toBeTruthy();
         });
       });
     },
@@ -355,8 +362,8 @@ describe("Sites native chrome integration", () => {
       await act(async () => resolve([checksummedAccount]));
     });
 
-    it("should keep LAND hidden", () => {
-      expect(screen.queryByRole("link", { name: "LAND" })).toBeNull();
+    it("should still offer LAND: the wallet does not decide it", () => {
+      expect(screen.getByRole("link", { name: "LAND" })).toBeTruthy();
     });
   });
 
@@ -606,6 +613,87 @@ describe("when a Sites page reports its area", () => {
   });
 });
 
+describe("signed-in account portrait", () => {
+  let auth: ChromeAuth;
+  let desktop: EventTarget & { matches: boolean };
+  let view: ReturnType<typeof render>;
+  const trigger = () => screen.getByRole("button", { name: "Account: Ada" });
+  const snapshot = () => document.querySelector<HTMLImageElement>('img[src="/body.png"]');
+  const portrait = () => document.querySelector("canvas[data-profile]");
+  const status = (value: "ready" | "empty" | "error") =>
+    act(() => vi.mocked(WearablePreview).mock.lastCall![0].onStatus?.(value));
+
+  beforeEach(() => {
+    desktop = Object.assign(new EventTarget(), { matches: true });
+    const matchMedia = window.matchMedia;
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(min-width: 1024px)" ? desktop : matchMedia(query));
+    auth = { ...baseAuth, signedIn: true, name: "Ada", account: shopAccount, bodyUrl: "/body.png", avatarUrl: "/face.png" };
+    view = render(<Host pathname={`/profile/${otherAccount}`} auth={auth} />);
+  });
+
+  it("should render the signed-in account on open and restore its snapshot after a renderer failure", () => {
+    expect(portrait()).toBeNull();
+    fireEvent.click(trigger());
+    expect(portrait()?.getAttribute("data-profile")).toBe(shopAccount);
+    const loadingImage = snapshot()!;
+    expect(loadingImage).toBeTruthy();
+    status("ready");
+    expect(snapshot()).toBeNull();
+    fireEvent.error(loadingImage);
+    expect(portrait()).toBeTruthy();
+    status("error");
+    expect(snapshot()).toBeTruthy();
+    expect(portrait()).toBeNull();
+    fireEvent.click(trigger());
+    expect(portrait()).toBeNull();
+    view.rerender(<Host auth={{ ...auth, account: otherAccount }} />);
+    fireEvent.click(trigger());
+    expect(portrait()?.getAttribute("data-profile")).toBe(otherAccount);
+    expect(snapshot()).toBeTruthy();
+  });
+
+  it("should release the desktop portrait on resize and recreate it when the open panel becomes wide again", () => {
+    fireEvent.click(trigger());
+    const first = portrait();
+    expect(first).toBeTruthy();
+    act(() => { desktop.matches = false; desktop.dispatchEvent(new Event("change")); });
+    expect(portrait()).toBeNull();
+    expect(trigger().querySelector("img")?.getAttribute("src")).toBe("/face.png");
+    act(() => { desktop.matches = true; desktop.dispatchEvent(new Event("change")); });
+    expect(portrait()).toBeTruthy();
+    expect(portrait()).not.toBe(first);
+  });
+
+  it("should try the viewer without a snapshot and keep the menu usable after an empty avatar", () => {
+    view.rerender(<Host auth={{ ...auth, bodyUrl: undefined }} />);
+    fireEvent.click(trigger());
+    expect(portrait()?.getAttribute("data-profile")).toBe(shopAccount);
+    const slot = portrait()!.parentElement!.parentElement!;
+    status("empty");
+    expect(slot.childElementCount).toBe(0);
+    expect(trigger().querySelector("img")?.getAttribute("src")).toBe("/face.png");
+    expect(screen.getByRole("link", { name: "View Profile" })).toBeTruthy();
+    fireEvent.click(trigger());
+    fireEvent.click(trigger());
+    expect(portrait()?.getAttribute("data-profile")).toBe(shopAccount);
+  });
+
+  it("should finish loading the same viewer after a broken snapshot and release it on error", () => {
+    fireEvent.click(trigger());
+    const loading = portrait();
+    expect(loading).toBeTruthy();
+    fireEvent.error(snapshot()!);
+    expect(snapshot()).toBeNull();
+    status("ready");
+    expect(portrait()).toBe(loading);
+    status("error");
+    expect(portrait()).toBeNull();
+    expect(snapshot()).toBeNull();
+    expect(screen.getByRole("link", { name: "View Profile" })).toBeTruthy();
+  });
+});
+
 describe("when the signed-in web visitor opens the profile", () => {
   let logout: Mock<() => void>;
   let switchAccount: Mock<() => void>;
@@ -778,11 +866,12 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       beforeEach(async () => {
         await screen.findByRole("combobox", { name: "Red de la billetera" });
         openPanel = document.getElementById(avatar.getAttribute("aria-controls")!);
-        await waitFor(() => expect(openPanel?.querySelector('[data-balance="mana"]')?.textContent).toBe("MANA: 0"));
+        await screen.findByTestId("navbar-mana-ethereum");
       });
 
-      it("should keep the available balance", () => {
-        expect(openPanel?.querySelector('[data-balance="mana"]')?.textContent).toBe("MANA: 0");
+      it("should keep the available balance in the header only", () => {
+        expect(screen.getByTestId("navbar-mana-ethereum").textContent).toBe("0");
+        expect(openPanel?.querySelector("[data-balance]")).toBeNull();
       });
 
       it("should read both networks", () => {
@@ -790,7 +879,7 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       });
 
       it("should drop the failed Polygon balance", () => {
-        expect(openPanel?.querySelector('[data-balance="polygonMana"]')).toBeNull();
+        expect(screen.queryByTestId("navbar-mana-polygon")).toBeNull();
       });
 
       it("should show the avatar body lazily", () => {
@@ -810,7 +899,7 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       });
 
       it("should hide the MANA balance", () => {
-        expect(document.querySelector('[data-balance="mana"]')).toBeNull();
+        expect(screen.queryByTestId("navbar-mana-ethereum")).toBeNull();
       });
 
       describe("and the panel is toggled again", () => {
@@ -841,8 +930,9 @@ describe("when Nav Profile reads the matching browser wallet", () => {
       panel = document.getElementById(avatar.getAttribute("aria-controls")!)!;
     });
 
-    it("should reserve a busy balance row", () => {
-      expect(panel.querySelector('[aria-busy="true"]')).toBeTruthy();
+    it("should keep the panel actions available without a busy balance row", () => {
+      expect(within(panel).getByRole("link", { name: "Ver perfil" })).toBeTruthy();
+      expect(panel.querySelector('[aria-busy="true"]')).toBeNull();
     });
 
     it("should show no amounts yet", () => {
@@ -852,11 +942,12 @@ describe("when Nav Profile reads the matching browser wallet", () => {
     describe("and the reads resolve", () => {
       beforeEach(async () => {
         await act(async () => resolveBalance(toHex(0n, { size: 32 })));
-        await waitFor(() => expect(panel.querySelector('[aria-busy="true"]')).toBeNull());
+        await screen.findByTestId("navbar-mana-polygon");
       });
 
-      it("should show the Polygon balance", () => {
-        expect(panel.querySelector('[data-balance="polygonMana"]')?.textContent).toBe("MANA en Polygon: 0");
+      it("should show the settled Polygon amount only in the header", () => {
+        expect(screen.getByTestId("navbar-mana-polygon").textContent).toBe("0");
+        expect(panel.querySelector("[data-balance]")).toBeNull();
       });
     });
   });
@@ -999,9 +1090,10 @@ describe("when the notifications include a community event and a sale", () => {
     expect(event.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
   });
 
-  it("should show a badged thumbnail for the sale", () => {
-    expect(sale.querySelectorAll("img")).toHaveLength(2);
+  it("should show the sold item's image with the type icon as its badge", () => {
+    expect(sale.querySelectorAll("img")).toHaveLength(1);
     expect(sale.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
+    expect(sale.querySelectorAll("svg")).toHaveLength(1);
   });
 });
 
@@ -1111,6 +1203,44 @@ describe("when a signed-in visitor has an unread notification", () => {
   });
 });
 
+describe("when the bell is opened on a Shop page", () => {
+  let bell: HTMLElement;
+  let showModal: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    showModal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    render(
+      <Host
+        pathname="/shop"
+        auth={{
+          ...baseAuth,
+          signedIn: true,
+          account: "0xa",
+          fetchNotifications: async () => ({ notifications: [] }),
+        }}
+      />,
+    );
+    bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+    await screen.findByText("No Notifications Yet");
+  });
+
+  afterEach(() => {
+    showModal.mockRestore();
+  });
+
+  it("should hang the panel from the bell inside the bar, not open a modal in the middle of the page", () => {
+    const panel = screen.getByRole("dialog", { name: "Notifications" });
+    expect(panel.closest("header")).not.toBeNull();
+    expect(panel.getAttribute("data-presentation")).toBe("popover");
+    expect(showModal).not.toHaveBeenCalled();
+  });
+
+  it("should mark the bell expanded", () => {
+    expect(bell.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
 describe("when Home notifications are opened", () => {
   let bell: HTMLElement;
 
@@ -1191,5 +1321,234 @@ describe("when the header shows the signed-in wallet's balances", () => {
   it("should name each MANA balance with its network and link it to the wallets page", () => {
     expect(screen.getByRole("link", { name: "12.5 MANA on Ethereum" }).getAttribute("href")).toBe("/account/wallets");
     expect(screen.getByRole("link", { name: "3 MANA on Polygon" }).getAttribute("href")).toBe("/account/wallets");
+  });
+});
+
+describe("the shared Sites inbox", () => {
+  const notices = (count: number) => Array.from({ length: count }, (_, i) => ({
+    id: String(i),
+    type: "governance_announcement",
+    address: null,
+    read: false,
+    timestamp: String(1000 - i),
+    metadata: { title: `Announcement ${i + 1}` },
+  }));
+  function accountWith(rows: ReturnType<typeof notices>) {
+    return {
+      ...baseAuth,
+      signedIn: true,
+      account: "0xa",
+      fetchNotifications: vi.fn(async () => ({ notifications: rows })),
+      markNotificationsRead: vi.fn(async (_ids: string[]) => {}),
+    };
+  }
+
+  it.each(["/", "/shop", "/create/collections"])("preloads %s and keeps all 11 rows reachable", async (pathname) => {
+    const user = userEvent.setup();
+    const auth = accountWith(notices(11));
+    render(<Host auth={auth} pathname={pathname} />);
+    const bell = await screen.findByRole("button", { name: /11 unread/ });
+    expect(auth.fetchNotifications).toHaveBeenCalledOnce();
+    await user.click(bell);
+    expect(await screen.findByText("Announcement 11")).toBeTruthy();
+    await user.click(bell);
+    expect(auth.markNotificationsRead).not.toHaveBeenCalled();
+  });
+
+  it("refreshes while visible, pauses when hidden and refreshes on return", async () => {
+    const auth = accountWith(notices(1));
+    vi.useFakeTimers();
+    try {
+      focusManager.setFocused(true);
+      const view = render(<Host auth={auth} />);
+      await act(() => vi.advanceTimersByTimeAsync(60_100));
+      expect(auth.fetchNotifications).toHaveBeenCalledTimes(2);
+      focusManager.setFocused(false);
+      await act(() => vi.advanceTimersByTimeAsync(60_100));
+      expect(auth.fetchNotifications).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        focusManager.setFocused(true);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(auth.fetchNotifications).toHaveBeenCalledTimes(3);
+      view.unmount();
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for the connected wallet even if the server provided an account", () => {
+    const auth = accountWith(notices(1));
+    render(<Host auth={{ ...auth, notificationsReady: false }} />);
+    expect(auth.fetchNotifications).not.toHaveBeenCalled();
+  });
+
+  it("shows a sale and accepted offer with missing descriptions using the supplied asset and bid amount", async () => {
+    const user = userEvent.setup();
+    const link = "https://decentraland.org/marketplace/contracts/0xabc0000000000000000000000000000000000001/tokens/5";
+    const fetchNotifications = vi.fn().mockResolvedValue({
+      notifications: [
+        { id: "sale", type: "item_sold", metadata: { nftName: "Night Sky", link } },
+        { id: "bid", type: "bid_accepted", metadata: { nftName: "Hat", price: "2250000000000000000", link } },
+      ],
+    });
+    render(<Host auth={{ ...accountWith([]), fetchNotifications }} />);
+    await user.click(await screen.findByRole("button", { name: /2 unread/ }));
+    expect(screen.getByRole("link", { name: /Item Sold.*Night Sky/ }).getAttribute("href")).toBe(
+      "/shop/token/0xabc0000000000000000000000000000000000001/5",
+    );
+    expect(screen.getByRole("link", { name: /Bid Accepted.*Hat · 2.25 MANA/ })).toBeTruthy();
+  });
+
+  it("reports an offline write immediately and does not replay it on reconnect", async () => {
+    const user = userEvent.setup();
+    const auth = accountWith(notices(1));
+    auth.markNotificationsRead.mockRejectedValueOnce(new Error("offline"));
+    render(<Host auth={auth} />);
+    await user.click(await screen.findByRole("button", { name: /1 unread/ }));
+    try {
+      onlineManager.setOnline(false);
+      await user.click(screen.getByText("Mark all read"));
+      expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t mark");
+      expect(screen.getByRole("button", { name: /1 unread/ })).toBeTruthy();
+    } finally {
+      await act(async () => { onlineManager.setOnline(true); });
+    }
+    expect(auth.markNotificationsRead).toHaveBeenCalledOnce();
+  });
+
+  it("clears a failed write alert once the server confirms the selected row was read", async () => {
+    const user = userEvent.setup();
+    const rows = notices(2);
+    const auth = accountWith(rows);
+    auth.markNotificationsRead.mockRejectedValueOnce(new Error("response lost"));
+    render(<Host auth={auth} pathname="/shop" />);
+    const bell = await screen.findByRole("button", { name: /2 unread/ });
+    await user.click(bell);
+    await user.click(screen.getByRole("button", { name: "Mark as read: Announcement 1" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t mark");
+    auth.fetchNotifications.mockResolvedValue({ notifications: [{ ...rows[0], read: true }, rows[1]] });
+    await user.click(bell);
+    await user.click(bell);
+    await screen.findByRole("button", { name: /1 unread/ });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark as read: Announcement 2" })).toBeTruthy();
+  });
+
+  it("only marks selected unread rows and keeps the badge on a failed PUT", async () => {
+    const user = userEvent.setup();
+    const rows = notices(3);
+    rows[2].read = true;
+    const auth = accountWith(rows);
+    auth.markNotificationsRead.mockRejectedValueOnce(new Error("offline"));
+    render(<Host auth={auth} />);
+    await user.click(await screen.findByRole("button", { name: /2 unread/ }));
+    const first = screen.getByRole("button", { name: "Mark as read: Announcement 1" });
+    await user.click(first);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t mark");
+    expect(screen.getByRole("button", { name: /2 unread/ })).toBeTruthy();
+    await user.click(first);
+    await screen.findByRole("button", { name: /1 unread/ });
+    expect(auth.markNotificationsRead).toHaveBeenLastCalledWith(["0"]);
+    await user.click(screen.getByText("Mark all read"));
+    await waitFor(() => expect(screen.queryByText("Mark all read")).toBeNull());
+    expect(auth.markNotificationsRead).toHaveBeenLastCalledWith(["1"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a failed bulk write visible after opening a link while it was pending", async () => {
+    const user = userEvent.setup();
+    const rows = notices(2);
+    const auth = accountWith(rows);
+    auth.fetchNotifications.mockResolvedValue({
+      notifications: rows.map(row => ({ ...row, metadata: { ...row.metadata, link: "/shop" } })),
+    });
+    let fail!: (error: Error) => void;
+    auth.markNotificationsRead.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    render(<Host auth={auth} />);
+    const bell = await screen.findByRole("button", { name: /2 unread/ });
+    await user.click(bell);
+    await user.click(screen.getByText("Mark all read"));
+    await user.click(screen.getByRole("link", { name: /Announcement 1/ }));
+    expect(auth.markNotificationsRead).toHaveBeenCalledOnce();
+    await act(async () => fail(new Error("offline")));
+    await user.click(bell);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn’t mark");
+  });
+
+  it("cancels a stale refresh on read confirmation and fetches the latest rows", async () => {
+    const user = userEvent.setup();
+    const rows = notices(2);
+    const auth = accountWith(rows.slice(0, 1));
+    const fetchNotifications = vi.fn<(signal?: AbortSignal) => Promise<unknown>>()
+      .mockResolvedValueOnce({ notifications: [rows[0]] })
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue({ notifications: [rows[1], { ...rows[0], read: true }] });
+    render(<Host auth={{ ...auth, fetchNotifications }} />);
+    await user.click(await screen.findByRole("button", { name: /1 unread/ }));
+    await waitFor(() => expect(fetchNotifications).toHaveBeenCalledTimes(2));
+    const stale = fetchNotifications.mock.calls[1][0];
+    expect(stale?.aborted).toBe(false);
+    await user.click(screen.getByText("Mark all read"));
+    await screen.findByText("Announcement 2");
+    expect(stale?.aborted).toBe(true);
+    expect(screen.queryByRole("button", { name: "Mark as read: Announcement 1" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark as read: Announcement 2" })).toBeTruthy();
+  });
+
+  it("marks the returned page only and leaves a new arrival unread", async () => {
+    const user = userEvent.setup();
+    const rows = notices(51);
+    const auth = accountWith(rows.slice(0, 50));
+    let finish!: () => void;
+    auth.markNotificationsRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    render(<Host auth={auth} />);
+    const bell = await screen.findByRole("button", { name: /50 unread/ });
+    await user.click(bell);
+    expect(screen.queryByText("Announcement 51")).toBeNull();
+    await user.click(screen.getByText("Mark 50 read"));
+    await waitFor(() => expect(auth.markNotificationsRead).toHaveBeenCalledWith(rows.slice(0, 50).map(r => r.id)));
+    auth.fetchNotifications.mockResolvedValue({ notifications: [rows[50], ...rows.slice(0, 49)] });
+    await user.click(bell);
+    await user.click(bell);
+    await screen.findByText("Announcement 51");
+    await act(async () => finish());
+    await screen.findByRole("button", { name: /1 unread/ });
+    expect(screen.getByRole("button", { name: "Mark as read: Announcement 51" })).toBeTruthy();
+  });
+
+  it("keeps a late read response for wallet A out of wallet B's broadcast state", async () => {
+    const user = userEvent.setup();
+    const auth = accountWith(notices(1));
+    let finish!: () => void;
+    auth.markNotificationsRead.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const view = render(<Host auth={auth} />);
+    await user.click(await screen.findByRole("button", { name: /1 unread/ }));
+    await user.click(screen.getByText("Mark all read"));
+    await waitFor(() => expect(auth.markNotificationsRead).toHaveBeenCalledOnce());
+    view.rerender(<Host auth={{ ...accountWith(notices(1)), account: "0xb" }} />);
+    await screen.findByRole("button", { name: /1 unread/ });
+    await act(async () => finish());
+    expect(screen.getByRole("button", { name: /1 unread/ })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("retries a failed load and marks a linked Shop offer when opening it", async () => {
+    const user = userEvent.setup();
+    const auth = accountWith([]);
+    const fetchNotifications = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+      notifications: [{
+        id: "offer", type: "bid_received", read: false, timestamp: "1000",
+        metadata: { title: "Bid Received", description: "You received a bid of 5 MANA for this Hat.", link: "https://decentraland.org/marketplace/account?section=bids" },
+      }],
+    });
+    render(<Host pathname="/" auth={{ ...auth, fetchNotifications }} />);
+    await user.click(screen.getByRole("button", { name: "Notifications" }));
+    await user.click(await screen.findByText("Retry"));
+    const offer = await screen.findByRole("link", { name: /Bid Received.*5 MANA/ });
+    expect(offer.getAttribute("href")).toBe("/shop/my-items?section=bids");
+    await user.click(offer);
+    await waitFor(() => expect(auth.markNotificationsRead).toHaveBeenCalledWith(["offer"]));
   });
 });

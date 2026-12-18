@@ -465,7 +465,7 @@ mod tests {
         use crate::{
             sky_envmap::{SkyAmbient, SkyEnvmapSettings},
             stylized_sky::StylizedSky,
-            CloudCover, FogDensity, ShadowBiasOverride,
+            CloudCover, FogDensity, LightDirectionHold, ShadowBiasOverride,
         };
         use bevy_atmosphere::prelude::AtmosphereModel;
         use common::structs::{AppConfig, FogSetting};
@@ -498,6 +498,7 @@ mod tests {
             .init_resource::<AmbientLight>()
             .init_resource::<SkyEnvmapSettings>()
             .init_resource::<ShadowBiasOverride>()
+            .init_resource::<LightDirectionHold>()
             .init_resource::<SceneEnvironment>()
             .add_systems(Update, crate::apply_global_light);
         app
@@ -733,7 +734,7 @@ mod tests {
             PortableSource::new("pid".to_owned(), None, None, true),
         );
         let player = world
-            .spawn((GlobalTransform::default(), OutOfWorld { spawn_point: None }))
+            .spawn((GlobalTransform::default(), OutOfWorld::default()))
             .id();
         world.insert_resource(PrimaryPlayerRes(player));
         app.update();
@@ -765,7 +766,7 @@ mod tests {
             },
         };
         use bevy_atmosphere::prelude::*;
-        use pipeline_test::{compile_pipelines, render_target};
+        use pipeline_test::{assert_web_binding_budget, compile_pipelines, render_target};
         #[derive(Resource, Default)]
         struct Captured(Option<Image>);
         fn capture(app: &mut App, target: &Handle<Image>, label: &str) -> [u8; 4] {
@@ -888,6 +889,8 @@ mod tests {
             }
         }
         assert!(compile_pipelines(&mut app) > 0);
+        assert_web_binding_budget::<crate::stylized_sky::StylizedSkyMaterial>(&app);
+        assert_web_binding_budget::<bevy_atmosphere::skybox::SkyBoxMaterial>(&app);
         let front = capture(&mut app, &target, "texture-forward");
         assert!(
             front[0] > 200 && front[1] < 30 && front[2] < 30,

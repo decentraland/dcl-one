@@ -9,14 +9,15 @@ use std::{
     sync::OnceLock,
 };
 
+use bevy::log::tracing_subscriber::{Layer, Registry};
 use bevy::{
     app::AppExit,
-    log::{tracing_subscriber::Layer, LogPlugin},
+    log::{tracing_subscriber::fmt::writer::BoxMakeWriter, BoxedLayer},
     prelude::*,
 };
 use clap::Parser;
 use console::log_ring::LogRingLayer;
-use dcl_deno_ipc::init_runtime;
+use dcl_deno_ipc::{init_runtime, InvalidSandboxOverride, SandboxRefused};
 use mimalloc::MiMalloc;
 use perf_output::{
     layer::PerfLogLayer,
@@ -24,7 +25,8 @@ use perf_output::{
 };
 use system_ui::crash_report;
 use webgpu_build::{
-    serialized_app_config, DecentralandApp, DecentralandAppConfig, DecentralandArguments,
+    logging::Logging, serialized_app_config, DecentralandApp, DecentralandAppConfig,
+    DecentralandArguments,
 };
 
 // mimalloc; with the profiler, wrapped to count every allocation and its bytes
@@ -205,29 +207,29 @@ fn main() {
     create_logs_folder();
     create_log_files();
 
-    let decentraland_app = DecentralandApp::new(LogPlugin {
-        filter: "wgpu=error,naga=error,bevy_animation=error,matrix=error,symphonia=warn"
-            .to_string(),
-        custom_layer: move |_| {
-            // appending, as `startup_error` does, so neither writes over the other's lines
-            let (non_blocking, guard) = tracing_appender::non_blocking(
-                File::options()
-                    .append(true)
-                    .open(SESSION_LOG.get().unwrap())
-                    .unwrap(),
+    let decentraland_app = DecentralandApp::new(Logging {
+        // `RUST_LOG`, when set, replaces the default filter
+        filter: std::env::var("RUST_LOG")
+            .ok()
+            .filter(|filter| !filter.is_empty())
+            .unwrap_or_else(|| {
+                "info,wgpu=error,naga=error,bevy_animation=error,matrix=error,symphonia=warn"
+                    .to_owned()
+            }),
+        record_layer: {
+            // the benchmark log, then the ring `/scene_logs` reads
+            let layer = <PerfLogLayer as Layer<Registry>>::and_then(
+                PerfLogLayer::new(&BENCHMARK_LOG),
+                LogRingLayer::new(),
             );
-            Box::leak(guard.into());
-            let layer = bevy::log::tracing_subscriber::fmt::layer()
-                .with_writer(non_blocking)
-                .with_ansi(false)
-                .and_then(PerfLogLayer::new(&BENCHMARK_LOG))
-                .and_then(LogRingLayer::new());
             #[cfg(feature = "performance-profiler")]
-            let layer =
-                layer.and_then(webgpu_build::perf::profiled_scopes::profiled_scopes_layer());
-            Some(Box::new(layer))
+            let layer = Layer::<Registry>::and_then(
+                layer,
+                webgpu_build::perf::profiled_scopes::profiled_scopes_layer(),
+            );
+            Some(Box::new(layer) as BoxedLayer)
         },
-        ..default()
+        session_log: Some(BoxMakeWriter::new(session_log_writer())),
     });
 
     #[cfg(target_os = "linux")]
@@ -251,16 +253,19 @@ fn main() {
                 decentraland_app_config.arguments.v8,
                 std::sync::atomic::Ordering::SeqCst,
             );
-            init_runtime().unwrap();
-            // the autopilot ends its run with a code, success or failure
-            let exit = decentraland_app.build(decentraland_app_config).run();
-            // the app is gone, so its av threads are leaving: let them, rather than have
-            // process teardown kill one inside ffmpeg
-            #[cfg(feature = "ffmpeg")]
-            av::video_stream::join_av_threads(std::time::Duration::from_secs(2));
-            match exit {
-                AppExit::Success => 0,
-                AppExit::Error(code) => code.get().into(),
+            if let Err(error) = init_runtime() {
+                scene_runtime_startup_error(error)
+            } else {
+                // the autopilot ends its run with a code, success or failure
+                let exit = decentraland_app.build(decentraland_app_config).run();
+                // the app is gone, so its av threads are leaving: let them, rather than have
+                // process teardown kill one inside ffmpeg
+                #[cfg(feature = "ffmpeg")]
+                av::video_stream::join_av_threads(std::time::Duration::from_secs(2));
+                match exit {
+                    AppExit::Success => 0,
+                    AppExit::Error(code) => code.get().into(),
+                }
             }
         }
         // No need to generate a crash report if the failure is due to an user error
@@ -276,6 +281,19 @@ fn main() {
     if exit_code != 0 {
         std::process::exit(exit_code);
     }
+}
+
+/// The session log, appended to as `startup_error` appends, so neither writes over the other's
+/// lines.
+fn session_log_writer() -> tracing_appender::non_blocking::NonBlocking {
+    let (non_blocking, guard) = tracing_appender::non_blocking(
+        File::options()
+            .append(true)
+            .open(SESSION_LOG.get().unwrap())
+            .unwrap(),
+    );
+    Box::leak(guard.into());
+    non_blocking
 }
 
 fn decentraland_app_config() -> Result<DecentralandAppConfig, UserError> {
@@ -362,6 +380,16 @@ fn check_csv_folder(path: Option<&std::path::Path>, autopilot: bool) -> Result<(
     Err(UserError(BENCHMARK_OUTPUT_ERROR))
 }
 
+fn scene_runtime_startup_error(error: anyhow::Error) -> i32 {
+    let message = format!("failed to start the scene runtime: {error:#}");
+    startup_error(&message);
+    if error.is::<InvalidSandboxOverride>() || error.is::<SandboxRefused>() {
+        return 1;
+    }
+    // Preserve the crash marker and panic diagnostics for an unexpected startup failure.
+    panic!("{message}");
+}
+
 /// The reason a launch stops before the app runs. It is logged, and also appended to the session
 /// log at once: the logger's writer to that file is non-blocking and the process exits right
 /// after, before the writer would get to it, and a Windows build has no console to show it.
@@ -406,13 +434,17 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
     };
 
     if let Some(link) = &args.client.deep_link {
-        platform::deeplink::parse_place_link(link)
-            .map_err(|e| e.to_string())
-            .and_then(|place| apply_place_link(&mut args.launch, place))
-            .map_err(|e| {
-                error!("{link}: {e}");
-                UserError(USAGE_ERROR)
-            })?;
+        let place = platform::deeplink::parse_place_link(link).map_err(|e| {
+            error!("{link}: {e}");
+            UserError(USAGE_ERROR)
+        })?;
+        if args.client.referrer.is_none() {
+            args.client.referrer = place.referrer.clone();
+        }
+        apply_place_link(&mut args.launch, place).map_err(|e| {
+            error!("{link}: {e}");
+            UserError(USAGE_ERROR)
+        })?;
     }
 
     webgpu_build::launch::latch(&args.launch, None).map_err(|e| {
@@ -590,6 +622,20 @@ mod tests {
     use std::{ffi::OsString, path::Path};
 
     use super::*;
+
+    #[test]
+    fn scene_runtime_configuration_failures_exit_gracefully() {
+        let invalid_override =
+            anyhow::anyhow!("unknown sandbox mode").context(InvalidSandboxOverride);
+        assert_eq!(scene_runtime_startup_error(invalid_override), 1);
+        assert_eq!(scene_runtime_startup_error(SandboxRefused.into()), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "failed to start the scene runtime: missing sidecar")]
+    fn unexpected_scene_runtime_startup_failures_preserve_the_crash_path() {
+        scene_runtime_startup_error(anyhow::anyhow!("missing sidecar"));
+    }
 
     #[test]
     fn the_first_root_with_an_exported_movement_scene_is_the_default_portable() {

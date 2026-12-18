@@ -2,19 +2,31 @@
 
 import { ShopCredits } from '../../foundations/icons/shop'
 import { GeneralWarning } from '../../foundations/icons/general'
-import { formatCredits } from '../../../shop/checkout/lib/currency'
+import { formatCredits, formatCreditsFull } from '../../../shop/checkout/lib/currency'
 import { formatMana, type ManaWei } from '../../../shop/model/money'
 import { t } from '../../../shop/discovery/intl'
 import { ShopManaMark } from './ShopManaMark'
+import { CurrencyTip, useCurrencyName, useCurrencyTipsOn } from '../../components/CurrencyTip/CurrencyTip'
 import creditsCoin from '../../assets/credits-coin.svg'
 import styles from './ShopCataloguePrice.module.css'
+
+/**
+ * The design system's `price` sizes (Figma `price`, 4731:86210): `sm` is a 12px mark with body/sm-strong, `md` a 16px
+ * one with body/md-strong and `lg` a 20px one with heading/4, 4px apart in Text/Primary. Without a size an amount keeps
+ * the cards' styles. ShopCurrencyAmount's `size` is another shape, the icon's px; one shape for both is a follow-up.
+ */
+export type ShopCatalogueAmountSize = 'sm' | 'md' | 'lg'
+
+const MARK_PX: Record<ShopCatalogueAmountSize, number> = { sm: 12, md: 16, lg: 20 }
 
 // Existing cart, outfit and checkout styles still target the shared price hooks on these elements (`shop-price` on
 // every root, `shop-price__*` inside it).
 /**
  * A credit amount: the coin, the compact figure, and "N Credits" for screen readers. `className` adds the
  * caller's styles to the wrapper; `coinClassName` sizes the coin from CSS instead of the default 15px. `colour` draws
- * the full-colour coin the cards use (shop/credits-coin) instead of the mark in the text colour.
+ * the full-colour coin the cards use (shop/credits-coin) instead of the mark in the text colour. `full` writes the
+ * exact, grouped figure ("1,250") in place of the compact one ("1.25K"), as a payment shows it. A `strike` (the price
+ * before a sale) keeps the cards' struck look and takes no `size`: a size's rules would out-rank it.
  */
 export function ShopCatalogueCreditsAmount({
   credits,
@@ -22,7 +34,9 @@ export function ShopCatalogueCreditsAmount({
   strike = false,
   className,
   coinClassName,
-  colour = false
+  colour = false,
+  size,
+  full = false
 }: {
   credits: number
   testId?: string
@@ -30,54 +44,99 @@ export function ShopCatalogueCreditsAmount({
   className?: string
   coinClassName?: string
   colour?: boolean
+  size?: ShopCatalogueAmountSize
+  full?: boolean
 }) {
+  const markPx = coinClassName ? undefined : size ? MARK_PX[size] : 15
+  // With the marks' tips on, the exact amount's title moves to the figure: the mark's own tip names the currency.
+  const tips = useCurrencyTipsOn()
+  const title = t('assetCard.credits', { count: credits })
   return (
     <span
       className={`${styles.credits} shop-price__credits${strike ? ` ${styles.was}` : ''}${className ? ` ${className}` : ''}`}
       data-testid={testId || undefined}
-      title={t('assetCard.credits', { count: credits })}
+      data-size={strike ? undefined : size}
+      title={tips ? undefined : title}
     >
-      {strike ? null : colour ? (
-        <img
-          src={creditsCoin}
-          alt=""
-          aria-hidden="true"
-          width={coinClassName ? undefined : 15}
-          height={coinClassName ? undefined : 15}
-          className={`${styles.mark} ${styles.coin} shop-price__mark ${coinClassName ?? ''}`.trim()}
-        />
-      ) : (
-        <ShopCredits
-          aria-hidden="true"
-          size={coinClassName ? undefined : 15}
-          className={`${styles.mark} shop-price__mark ${coinClassName ?? ''}`.trim()}
-        />
+      {strike ? null : (
+        <CurrencyTip currency="credits">
+          {(ref) =>
+            colour ? (
+              <img
+                ref={ref}
+                src={creditsCoin}
+                alt=""
+                aria-hidden="true"
+                width={markPx}
+                height={markPx}
+                className={`${styles.mark} ${styles.coin} shop-price__mark ${coinClassName ?? ''}`.trim()}
+              />
+            ) : (
+              <ShopCredits
+                ref={ref}
+                aria-hidden="true"
+                size={markPx}
+                className={`${styles.mark} shop-price__mark ${coinClassName ?? ''}`.trim()}
+              />
+            )
+          }
+        </CurrencyTip>
       )}
-      <span aria-hidden>{formatCredits(credits)}</span>
+      <span aria-hidden title={tips ? title : undefined}>
+        {full ? formatCreditsFull(credits) : formatCredits(credits)}
+      </span>
       <span className={`${styles.unit} shop-sr`}>{t('assetCard.credits', { count: credits })}</span>
     </span>
   )
 }
 
+/** A MANA amount: its network's mark, the grouped figure and "MANA" for screen readers. `size` as for Credits. */
 export function ShopCatalogueManaAmount({
   wei,
   network = 'polygon',
-  testId
+  testId,
+  size,
+  markSize,
+  wrap = false,
+  namesNetwork = false
 }: {
   wei: ManaWei
   network?: 'polygon' | 'ethereum'
   testId?: string
+  size?: ShopCatalogueAmountSize
+  /**
+   * Lets a figure too long for its column (a resale's exact wei price) break onto more lines instead of running past
+   * it, so every digit stays readable. One line, as a price is drawn elsewhere, by default.
+   */
+  wrap?: boolean
+  /**
+   * The MANA mark's size where it differs from the figure's: Figma's table-cell price draws the 20px (`lg`) mark
+   * beside a `sm` figure. The figure's own size by default.
+   */
+  markSize?: ShopCatalogueAmountSize
+  /** Screen readers hear whose MANA it is ("MANA on Ethereum"), where rows of both networks can stand together. */
+  namesNetwork?: boolean
 }) {
   const amount = formatMana(wei, { group: true })
+  const mark = markSize ?? size
+  const tips = useCurrencyTipsOn()
+  const name = useCurrencyName({ network })
+  const title = `${amount} MANA`
   return (
     <span
       className={`${styles.mana} shop-price__mana`}
       data-testid={testId || undefined}
-      title={`${amount} MANA`}
+      data-size={size}
+      data-wrap={wrap || undefined}
+      title={tips ? undefined : title}
     >
-      <ShopManaMark size={14} network={network} className={`${styles.mark} shop-price__mark`} />
-      <span>{amount}</span>
-      <span className={`${styles.unit} shop-sr`}> MANA</span>
+      <ShopManaMark
+        size={mark ? MARK_PX[mark] : 14}
+        network={network}
+        className={`${styles.mark} shop-price__mark`}
+      />
+      <span title={tips ? title : undefined}>{amount}</span>
+      <span className={`${styles.unit} shop-sr`}> {namesNetwork ? name : 'MANA'}</span>
     </span>
   )
 }
@@ -93,6 +152,9 @@ export function ShopCataloguePrice({
     | { kind: 'creditsUnavailable' | 'manaAtCheckout' | 'soldOut' | 'notForSale' }
   network?: 'polygon' | 'ethereum'
 }) {
+  // Under the tips the mark names its MANA on hover: the note on its checkout price moves to the text, so the two never
+  // show on one hover.
+  const tips = useCurrencyTipsOn()
   switch (price.kind) {
     case 'credits':
       return (
@@ -131,10 +193,10 @@ export function ShopCataloguePrice({
           className={`${styles.price} shop-price`}
           data-kind="mana-at-checkout"
           data-testid="card-price"
-          title={t('assetCard.manaPriceOnPage')}
+          title={tips ? undefined : t('assetCard.manaPriceOnPage')}
         >
           <ShopManaMark size={14} network={network} className={`${styles.mark} shop-price__mark`} />
-          <span>{t('assetCard.manaOnly')}</span>
+          <span title={tips ? t('assetCard.manaPriceOnPage') : undefined}>{t('assetCard.manaOnly')}</span>
         </span>
       )
     case 'soldOut':

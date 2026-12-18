@@ -331,7 +331,72 @@ describe('PlaceCard live motion', () => {
     expect(touch).toMatch(/\.liveBy,[^{]*\{[^}]*position: static;[^}]*opacity: 1/)
   })
 
+  it('leaves the By row tappable on a touch screen, where a tap leaves the card hovered', () => {
+    const touch = mediaOf('(max-width: 990.98px), (hover: none)')
+    expect(touch).toMatch(/\.liveBy,[^{]*\.liveCard:hover \.liveBy[^{]*\{[^}]*pointer-events: auto/)
+  })
+
+  it('still hands the By row to JUMP IN on a hovering desktop', () => {
+    expect(css).toMatch(/\.liveCard:hover \.liveBy:has\(\+ \.liveJump\),\s*\.liveCard:focus-within \.liveBy:has\(\+ \.liveJump\) \{\s*opacity: 0;\s*pointer-events: none;/)
+  })
+
   it('reveals the live rail controls immediately under reduced motion', () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.liveBy,\s*\.liveJump \{\s*transition: none;\s*\}\s*\.liveJump \{\s*transform: none;/)
+  })
+})
+
+describe('PlaceCard keepDetails', () => {
+  it('keeps the creator, rating and coordinates in the tree beside the revealed actions', () => {
+    const { container } = setup({ product: 'explorer', keepDetails: true, rating: 90, creator: { name: 'Mojito' }, actions: <button type="button">Like</button> })
+    expect(container.querySelector('[data-access]')?.className).toMatch(/keepDetails/)
+    expect(screen.getByText('90%')).toBeInTheDocument()
+    expect(screen.getByText('Mojito')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Like' })).toBeInTheDocument()
+  })
+
+  it('opens the actions beneath the details instead of swapping them out, at a fixed card height', () => {
+    expect(css).toMatch(/\.keepDetails:has\(\.reveal\) \{\s*block-size: var\(--card-height\);/)
+    expect(css).toMatch(/\.keepDetails \.meta:has\(\+ \.reveal\) \{[^}]*opacity: 1;/)
+    expect(css).toMatch(/\.keepDetails:is\(:hover, :focus-within\)[^{]*\.swap:has\(\.reveal\)[^{]*\{\s*grid-template-rows: auto 1fr;/)
+  })
+
+  it('leaves other cards as they were', () => {
+    const { container } = setup({ product: 'explorer' })
+    expect(container.querySelector('[data-access]')?.className).not.toMatch(/keepDetails/)
+  })
+})
+
+describe('PlaceCard in the Explorer', () => {
+  const media = (container: HTMLElement): Element | null => container.querySelector('[data-access] > div')
+
+  it('draws the cover scrim only under tags over the cover', () => {
+    const bare = setup({ product: 'explorer', showPlayers: false })
+    expect(media(bare.container)).not.toHaveAttribute('data-over')
+    bare.unmount()
+    const tagged = setup({ product: 'explorer', featured: true, showPlayers: false })
+    expect(media(tagged.container)).toHaveAttribute('data-over')
+    expect(css).toMatch(/\.explorer \.media:not\(\[data-over\]\)::after \{\s*content: none;/)
+  })
+
+  it("marks a featured place with the design system's featured glyph, and the web card with its medal", () => {
+    const explorer = setup({ product: 'explorer', featured: true, featuredLabel: 'Featured' })
+    const tag = screen.getByText('Featured')
+    expect(tag.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(tag.querySelector('svg')?.getAttribute('class') ?? '').toMatch(/featuredIcon/)
+    explorer.unmount()
+    setup({ featured: true, featuredLabel: 'Featured' })
+    expect(screen.getByText('Featured').querySelector('svg')?.getAttribute('class') ?? '').not.toMatch(/featuredIcon/)
+  })
+
+  it('draws the rating icon at 18px, and the web card at 14px', () => {
+    const explorer = setup({ product: 'explorer', rating: 90 })
+    expect(screen.getByText('90%').querySelector('svg')).toHaveAttribute('width', '18')
+    explorer.unmount()
+    setup({ rating: 90 })
+    expect(screen.getByText('90%').querySelector('svg')).toHaveAttribute('width', '14')
+  })
+
+  it('draws the outlined lock before a private title', () => {
+    expect(css).toMatch(/\.explorer \.lockFilled \{\s*display: none;\s*\}\s*\.explorer \.lockOutline \{\s*display: block;/)
   })
 })

@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 
 use crate::protocol::bus::REQUEST_DEADLINE;
 use crate::protocol::bus::cluster::{ClusterLookup, MAX_REPLY_BYTES, SelectionRetirementLookup};
+use crate::protocol::bus::statistics::Member;
 use crate::protocol::bus::topology::{DISCOVERY_SUBJECT, encode_discovery};
 use crate::pulse::cluster::control::{
     ControlPositions, ControlSnapshot, DEFAULT_CONTROL_POSITION_CAPACITY,
@@ -60,6 +61,10 @@ pub struct NatsFeedOptions {
     pub commit_hash: String,
     pub discovery_interval_ms: u64,
     pub capacity: usize,
+    /// Serve only the statistics stream: no assignments, lookups, completions, control
+    /// positions, topology or discovery. For a Pulse that runs no clustering but has a broker,
+    /// so its native members still reach every `serve`.
+    pub statistics_only: bool,
 }
 
 impl Default for NatsFeedOptions {
@@ -70,6 +75,7 @@ impl Default for NatsFeedOptions {
             commit_hash: DEFAULT_COMMIT_HASH.to_string(),
             discovery_interval_ms: DEFAULT_DISCOVERY_INTERVAL_MS,
             capacity: DEFAULT_CHANNEL_CAPACITY,
+            statistics_only: false,
         }
     }
 }
@@ -152,9 +158,7 @@ impl NatsClusterFeed {
             control: std::sync::Mutex::new(ControlPositions::default()),
             control_enabled: Notify::new(),
             control_poison_logged: AtomicBool::new(false),
-            statistics: Mutex::new(crate::pulse::statistics::Statistics::with_incarnation(
-                statistics_epoch,
-            )),
+            statistics: Mutex::new(crate::pulse::statistics::Statistics::new()),
             statistics_epoch,
             statistics_sequence: AtomicU64::new(0),
             statistics_pending: Notify::new(),
@@ -264,6 +268,12 @@ impl ClusterFeedPublisher for NatsClusterFeed {
         record(self.shared.outbox.lock().queue_topology(payload));
         self.shared.pending.notify_one();
     }
+
+    fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
+        if self.shared.statistics.lock().members(taken_at_ms, members) {
+            self.shared.statistics_pending.notify_one();
+        }
+    }
 }
 
 /// What a client connection event means for `pulse_nats_connected` and
@@ -371,12 +381,16 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
                 shared.pending.notify_one();
                 tracing::info!("cluster feed connected");
                 let connected = Instant::now();
-                tokio::select! {
-                    _ = drain(&shared, &options, &client) => {}
-                    _ = serve_lookups(&shared, &client) => {}
-                    _ = serve_completions(&shared, &client) => {}
-                    _ = serve_control_positions(&shared, &client) => {}
-                    _ = serve_statistics(&shared, &client) => {}
+                if options.statistics_only {
+                    publish_statistics(&shared, &client).await;
+                } else {
+                    tokio::select! {
+                        _ = drain(&shared, &options, &client) => {}
+                        _ = serve_lookups(&shared, &client) => {}
+                        _ = serve_completions(&shared, &client) => {}
+                        _ = serve_control_positions(&shared, &client) => {}
+                        _ = publish_statistics(&shared, &client) => {}
+                    }
                 }
                 // A socket the server accepts and drops at once is a failure
                 // for the backoff: the delay resets after a link that held.
@@ -395,63 +409,8 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
     }
 }
 
-/// Reuses Pulse's connection. Subscription is installed before the first full
-/// snapshot so readers can use that first snapshot as the producer-ready fence.
-/// `OBSERVATIONS_SUBJECT` is subscribed before `PRODUCER_SUBJECT` on the same
-/// client, so a producer reply also proves observations are subscribed; the
-/// live-Pulse test in `tests/archipelago_socket_bounds.rs` relies on that order.
-async fn serve_statistics(shared: &Shared, client: &async_nats::Client) {
-    use crate::protocol::bus::statistics::{
-        OBSERVATIONS_SUBJECT, Observation, PRODUCER_SUBJECT, ProducerRequest,
-    };
-    let Ok(Ok(observations)) =
-        tokio::time::timeout(REQUEST_DEADLINE, client.subscribe(OBSERVATIONS_SUBJECT)).await
-    else {
-        return;
-    };
-    let Ok(Ok(control)) =
-        tokio::time::timeout(REQUEST_DEADLINE, client.subscribe(PRODUCER_SUBJECT)).await
-    else {
-        return;
-    };
-    let mut observations = futures::stream::select(observations, control);
-    let receive = async {
-        while let Some(message) = observations.next().await {
-            if message.subject.as_str() == PRODUCER_SUBJECT {
-                let Some(reply) = message.reply.filter(|reply| private_reply(reply.as_str()))
-                else {
-                    continue;
-                };
-                let Some(request) = ProducerRequest::decode(&message.payload) else {
-                    continue;
-                };
-                let response = shared.statistics.lock().control(request).encode();
-                if let Some(response) = response {
-                    let _ = tokio::time::timeout(
-                        REQUEST_DEADLINE,
-                        client.publish(reply, response.into()),
-                    )
-                    .await;
-                }
-                continue;
-            }
-            let Some(observation) = Observation::decode(&message.payload) else {
-                crate::pulse::metrics::statistics_observation_rejected();
-                continue;
-            };
-            shared
-                .statistics
-                .lock()
-                .observe(observation, chrono::Utc::now().timestamp_millis());
-            shared.statistics_pending.notify_one();
-        }
-    };
-    tokio::select! {
-        _ = receive => {}
-        _ = publish_statistics(shared, client) => {}
-    }
-}
-
+/// Publishes the statistics stream on Pulse's connection: changes as they arrive, a full
+/// checkpoint every few seconds, and a recovery snapshot after a reconnect.
 async fn publish_statistics(shared: &Shared, client: &async_nats::Client) {
     use crate::protocol::bus::statistics::SNAPSHOTS_SUBJECT;
     publish_statistics_with(
@@ -489,7 +448,7 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
     ready: impl Fn() -> Option<usize>,
     mut send: impl FnMut(crate::protocol::bus::statistics::Frames) -> F,
 ) {
-    use crate::protocol::bus::statistics::{Frames, TRANSFER_TIMEOUT};
+    use crate::protocol::bus::statistics::{Change, Frames, TRANSFER_TIMEOUT, Update};
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut recovery = true;
@@ -506,16 +465,36 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
             pending = false;
             continue;
         };
-        let update = {
+        // The first snapshot of a producer is the cold start, not a forced recovery. The mark
+        // lives with the statistics, so a restart of this loop after a reconnect counts alike.
+        let (update, forced) = {
             let mut statistics = shared.statistics.lock();
+            let forced = recovery && statistics.has_started();
             if recovery {
                 statistics.require_recovery();
             }
-            statistics.next_update(full)
+            let update = statistics.next_update(full);
+            if update.is_some() {
+                statistics.mark_started();
+            }
+            (update, forced)
         };
+        if forced {
+            crate::pulse::metrics::statistics_forced_recovery(
+                crate::pulse::metrics::RECOVERY_TRANSFER,
+            );
+        }
         pending = update.is_some();
         let Some(update) = update else {
             continue;
+        };
+        let measured: Option<fn(usize)> = match &update {
+            Update::Snapshot { .. } => Some(crate::pulse::metrics::statistics_checkpoint_bytes),
+            Update::Change {
+                change: Change::Members { .. },
+                ..
+            } => Some(crate::pulse::metrics::statistics_members_change_bytes),
+            Update::Change { .. } => None,
         };
         let Ok(previous) =
             shared
@@ -536,10 +515,15 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
             tracing::warn!("statistics transfer exceeds supported capacity or frame budget");
             continue;
         };
+        let size = parts.payload_len();
         recovery = !matches!(
             tokio::time::timeout(TRANSFER_TIMEOUT, send(parts)).await,
             Ok(true)
         );
+        // Only a transfer that completed counts toward the size series.
+        if let (false, Some(record)) = (recovery, measured) {
+            record(size);
+        }
         if recovery {
             pending = false;
             tracing::warn!("statistics transfer interrupted; awaiting complete recovery");
@@ -898,7 +882,7 @@ async fn drain<S: FeedSink + Sync>(shared: &Arc<Shared>, options: &NatsFeedOptio
                 shared.statistics.lock().discovery(payload.clone());
                 shared.statistics_pending.notify_one();
                 let error = match tokio::time::timeout(
-                    crate::topology::TOPOLOGY_RECEIPT_TTL, sink.send(DISCOVERY_SUBJECT.to_string(), payload)
+                    crate::topology::STATUS_DELIVERY_DEADLINE, sink.send(DISCOVERY_SUBJECT.to_string(), payload)
                 ).await {
                     Ok(error) => error,
                     Err(_) => { crate::pulse::metrics::nats_publish_failed(); return; }

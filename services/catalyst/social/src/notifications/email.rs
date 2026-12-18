@@ -58,9 +58,12 @@ pub fn make_code() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct EmailConfig {
+    pub notifications_cdn_url: String,
+    pub shop_email_assets_url: String,
     pub sendgrid_api_key: Option<String>,
+    pub sendgrid_account_api_key: Option<String>,
     /// `SENDGRID_API_URL`; empty means no SendGrid.
     pub api_url: String,
     /// `DISPOSABLE_EMAIL_DOMAINS_URL`; empty fetches no list.
@@ -85,6 +88,12 @@ pub struct EmailConfig {
     pub environment: String,
     /// `turnstile-verification` and `credits-blacklisted-domains`.
     pub dapps_flags: DappsFlags,
+}
+
+impl std::fmt::Debug for EmailConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmailConfig").finish_non_exhaustive()
+    }
 }
 
 impl EmailConfig {
@@ -130,7 +139,7 @@ impl EmailSource {
 pub use crate::shared::notifications::SendFailure;
 
 /// Where a notification email's signed unsubscribe links point.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Unsubscribe {
     signing_key: String,
     base_url: String,
@@ -387,8 +396,17 @@ impl EmailSender {
             data["code"] = json!(code);
             data["source"] = json!(source.as_str());
         }
+        let key = match source {
+            EmailSource::Account => self
+                .cfg
+                .sendgrid_account_api_key
+                .as_deref()
+                .or(self.cfg.sendgrid_api_key.as_deref()),
+            EmailSource::Credits => self.cfg.sendgrid_api_key.as_deref(),
+        };
         match self
             .send_with_template(
+                key,
                 template,
                 to,
                 data,
@@ -430,6 +448,7 @@ impl EmailSender {
         custom_args: Json,
     ) -> Result<Option<String>, SendFailure> {
         self.send_with_template(
+            self.cfg.sendgrid_api_key.as_deref(),
             self.cfg.notification_template_id.as_deref(),
             to,
             data,
@@ -440,16 +459,17 @@ impl EmailSender {
 
     async fn send_with_template(
         &self,
+        api_key: Option<&str>,
         template_id: Option<&str>,
         to: &str,
         data: Json,
         custom_args: Json,
     ) -> Result<Option<String>, SendFailure> {
         let (Some(api_key), Some(from), Some(template_id), true) = (
-            self.cfg.sendgrid_api_key.as_deref(),
+            api_key,
             self.cfg.from_email.as_deref(),
             template_id,
-            self.html_configured(),
+            !self.cfg.api_url.trim().is_empty(),
         ) else {
             return Err(SendFailure::NotConfigured);
         };
@@ -536,8 +556,8 @@ impl EmailSender {
         let Some(unsubscribe) = &self.unsubscribe else {
             return Err(SendFailure::NoSigningKey);
         };
-        let Some(rendered) =
-            templates::render(kind, address, metadata).map_err(SendFailure::Permanent)?
+        let Some(rendered) = templates::render(kind, address, metadata, &self.cfg)
+            .map_err(SendFailure::Permanent)?
         else {
             return Ok(None);
         };
@@ -799,6 +819,109 @@ pub fn refusal_fields(body: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn the_account_key_only_sends_account_confirmations() {
+        use axum::http::{HeaderMap, StatusCode};
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().route(
+            "/v3/mail/send",
+            axum::routing::post(
+                move |headers: HeaderMap, axum::Json(body): axum::Json<Json>| async move {
+                    let key = headers[AUTHORIZATION].to_str().unwrap().to_owned();
+                    let refused = key == "Bearer refused";
+                    sent.send((key, body)).unwrap();
+                    if refused {
+                        StatusCode::UNAUTHORIZED
+                    } else {
+                        StatusCode::ACCEPTED
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = EmailConfig {
+            api_url: format!("http://{}", listener.local_addr().unwrap()),
+            account_base_url: "https://dev.example/account".into(),
+            sendgrid_account_api_key: Some("account".into()),
+            from_email: Some("sender@example.org".into()),
+            validate_email_template_id: Some("confirmation".into()),
+            notification_template_id: Some("generic".into()),
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let to = "user@example.org";
+        let sender = EmailSender::new(cfg.clone(), Outbound::for_tests());
+        assert!(!sender.html_configured() && !sender.notifications_configured());
+        assert_eq!(
+            sender.send_generic(to, json!({}), json!({})).await,
+            Err(SendFailure::NotConfigured)
+        );
+        assert_eq!(
+            sender.send_html(to, "s", "h", "t", &json!({})).await,
+            Err(SendFailure::NotConfigured)
+        );
+        assert!(
+            sender
+                .send_confirmation(EmailSource::Credits, to, ADDR, CODE, None)
+                .await
+                .is_err()
+        );
+        assert!(received.try_recv().is_err());
+        sender
+            .send_confirmation(EmailSource::Account, to, ADDR, CODE, None)
+            .await
+            .unwrap();
+        let (key, body) = received.try_recv().unwrap();
+        assert_eq!(key, "Bearer account");
+        assert_eq!(body["template_id"], "confirmation");
+        assert_eq!(
+            body["personalizations"][0]["dynamic_template_data"]["confirmUrl"],
+            format!("https://dev.example/account/confirm-email/{CODE}?address={ADDR}")
+        );
+
+        cfg.sendgrid_api_key = Some("shared".into());
+        cfg.sendgrid_account_api_key = Some("refused".into());
+        let sender = EmailSender::new(cfg.clone(), Outbound::for_tests());
+        assert!(
+            sender
+                .send_confirmation(EmailSource::Account, to, ADDR, CODE, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(received.try_recv().unwrap().0, "Bearer refused");
+        assert!(
+            received.try_recv().is_err(),
+            "a refusal must not retry with the shared key"
+        );
+        sender
+            .send_confirmation(EmailSource::Credits, to, ADDR, CODE, None)
+            .await
+            .unwrap();
+        assert_eq!(received.try_recv().unwrap().0, "Bearer shared");
+
+        cfg.sendgrid_account_api_key = None;
+        let sender = EmailSender::new(cfg, Outbound::for_tests());
+        sender
+            .send_confirmation(EmailSource::Account, to, ADDR, CODE, None)
+            .await
+            .unwrap();
+        assert_eq!(received.try_recv().unwrap().0, "Bearer shared");
+        server.abort();
+    }
+
+    #[test]
+    fn email_debug_omits_credentials() {
+        let config = EmailConfig {
+            sendgrid_api_key: Some("mail-canary".into()),
+            sendgrid_account_api_key: Some("account-canary".into()),
+            turnstile_secret_key: Some("challenge-canary".into()),
+            ..Default::default()
+        };
+        for output in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(!output.contains("canary"));
+        }
+    }
+
     /// A refusal names only the request fields SendGrid blames: never the
     /// message or the body, which can echo the recipient.
     #[test]
@@ -946,7 +1069,13 @@ mod tests {
     async fn an_empty_api_url_sends_nothing() {
         let mut cfg = configured(false).cfg;
         cfg.api_url = String::new();
+        cfg.sendgrid_account_api_key = Some("account".into());
         let s = EmailSender::new(cfg, Outbound::for_tests());
+        assert!(matches!(
+            s.send_confirmation(EmailSource::Account, "to@example.com", ADDR, CODE, None)
+                .await,
+            Err(ApiError::Internal(message)) if message == "email delivery is not configured"
+        ));
         assert_eq!(
             s.send_html("to@example.com", "s", "<p>h</p>", "h", &json!({}))
                 .await,
@@ -1173,6 +1302,60 @@ mod tests {
             Err(SendFailure::NotConfigured)
         );
         assert!(!sender().notifications_configured());
+    }
+
+    #[test]
+    fn notification_artwork_comes_from_configuration_at_render_time() {
+        let sender = EmailSender::new(
+            EmailConfig {
+                shop_email_assets_url: "https://images.example.org/email".into(),
+                notifications_cdn_url: "https://images.example.org/icons".into(),
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        )
+        .with_unsubscribe(Some("test-key"), "https://node.example.org");
+        let render = |kind, metadata: &Json| {
+            sender
+                .notification_data("test@example.org", "0xa", kind, metadata)
+                .unwrap()
+                .unwrap()
+        };
+        let grant = render(
+            "credits_on_demand_granted",
+            &json!({"denomination":"USD","creditsGranted":150,"shopEmailAssets":"https://ignored.example.org"}),
+        );
+        let html = grant["content"].as_str().unwrap();
+        assert_eq!(
+            html.matches("https://images.example.org/email/hero-credits.png")
+                .count(),
+            3
+        );
+        assert!(html.contains("https://images.example.org/email/credit-glyph.png"));
+        assert!(!html.contains("decentraland.org"));
+        let seasonal = render("credits_on_demand_granted", &json!({"creditsGranted":10}));
+        assert_eq!(
+            seasonal["bannerUrl"],
+            "https://images.example.org/email/seasonal-banner.png"
+        );
+        assert!(
+            seasonal["content"]
+                .as_str()
+                .unwrap()
+                .contains("https://images.example.org/email/seasonal-icon.png")
+        );
+        let pending = json!({"image":"https://assets-cdn.decentraland.org/streaming/streaming-notification.png"});
+        let event = render("events_started", &pending);
+        assert!(
+            event["content"]
+                .as_str()
+                .unwrap()
+                .contains("https://images.example.org/icons/streaming/streaming-notification.png")
+        );
+        assert_eq!(
+            pending["image"],
+            "https://assets-cdn.decentraland.org/streaming/streaming-notification.png"
+        );
     }
 
     #[test]

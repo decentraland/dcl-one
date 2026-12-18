@@ -11,7 +11,7 @@ use clap::Args;
 use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
@@ -98,7 +98,7 @@ pub struct MarketUpstreamsConfig {
 
 /// The marketplace: the collections and items mirrors, the trade ownership RPCs, the
 /// operator bearer, the catalog cache and the chain indexes.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct MarketplaceConfig {
     // marketplace (src/marketplace, the old catalyrst-market surface): the
     // collections and items mirrors, the ownership RPCs of POST /v1/trades,
@@ -406,7 +406,7 @@ pub struct MarketplaceConfig {
 
 /// The economy (`shop::evm`): the meta-transaction relay, its signers and the NAME custody
 /// chain.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct EconomyConfig {
     // economy (src/shop/evm, the old catalyrst-economy env table): the
     // meta-transaction relay policy, the broadcast paths, its signers and
@@ -549,13 +549,19 @@ pub struct EconomyConfig {
 
 /// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
 /// shop-server fold and the CreditUsed index.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ShopConfig {
     // credits (the old catalyrst-credits): the operator bearer, Stripe,
     // hCaptcha, the maintenance tick and the on-chain authorize signer.
     /// The credits operator bearer (or `_FILE`); unset refuses the admin routes.
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
+
+    /// Accept wallet flags only through the audited admin API. Enable on every
+    /// serving replica after all producers have stopped sending PostgreSQL
+    /// notifications. Any remaining writer with this disabled can take the lease.
+    #[arg(long, env = "CREDITS_WALLET_FLAGS_API_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_wallet_flags_api_only: bool,
 
     /// Wallets whose signed requests may read the credits reports (the
     /// cross-wallet credits list and its grant reasons), comma-separated: the
@@ -591,6 +597,24 @@ pub struct ShopConfig {
         default_value = "https://hcaptcha.com/siteverify"
     )]
     pub credits_captcha_verify_url: String,
+
+    /// Shop event dispatch. Shadow measures coverage without posting.
+    #[arg(long, env = "SHOP_SLACK_MODE", default_value = "off", value_parser = ["off","shadow","live"])]
+    pub shop_slack_mode: String,
+    /// UTC Unix seconds. Advance on each explicit live handoff.
+    #[arg(long, env = "SHOP_SLACK_ACTIVATED_AT", default_value_t = 0)]
+    pub shop_slack_activated_at: i64,
+    #[arg(long, env = "SHOP_SLACK_WINDOW_SECS", default_value_t = 300)]
+    pub shop_slack_window_secs: i64,
+    #[arg(long, env = "SHOP_SLACK_ACTIVITY_CHANNEL_ID")]
+    pub shop_slack_activity_channel_id: Option<String>,
+    #[arg(long, env = "SHOP_SLACK_OPS_CHANNEL_ID")]
+    pub shop_slack_ops_channel_id: Option<String>,
+    #[arg(long, env = "SHOP_SLACK_SITES_ORIGIN")]
+    pub shop_slack_sites_origin: Option<String>,
+    /// Read the bot token from the worker's secret mount only.
+    #[arg(long, env = "SHOP_SLACK_BOT_TOKEN", hide_env_values = true)]
+    pub shop_slack_bot_token: Option<String>,
 
     /// The Slack incoming webhook the credits alerts are posted to (or
     /// `_FILE`), a public https URL; unset, each alert is logged at error.
@@ -710,24 +734,100 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_EXTERNAL_CALL_SIGNER_KEY", hide_env_values = true)]
     pub credits_external_call_signer_key: Option<String>,
 
+    /// The Ethereum address a NAME route sends its leftovers to, and the bridged value when the registration fails; unset, `/v1/names/credit-route` answers 503.
+    #[arg(long, env = "CREDITS_NAME_ROUTE_RECOVERY")]
+    pub credits_name_route_recovery: Option<String>,
+
+    /// The Across API that quotes a NAME route (upstream ACROSS_API_URL); empty (the default outside the mirror posture), NAME routes are off.
+    #[arg(long, env = "CREDITS_NAME_ROUTE_ACROSS_API_URL", default_value = "")]
+    pub credits_name_route_across_api_url: String,
+
+    /// The 2-byte Across integrator id a NAME route's quote carries (upstream ACROSS_INTEGRATOR_ID).
+    #[arg(
+        long,
+        env = "CREDITS_NAME_ROUTE_ACROSS_INTEGRATOR_ID",
+        default_value = "0xdc1d"
+    )]
+    pub credits_name_route_across_integrator_id: String,
+
+    /// The most MANA over the NAME price a route may take from the executor (upstream's buffer cap), 2 to 50.
+    #[arg(
+        long,
+        env = "CREDITS_NAME_ROUTE_MAX_OVERHEAD_MANA",
+        default_value_t = 40
+    )]
+    pub credits_name_route_max_overhead_mana: u32,
+
+    /// How far below the NAME price at the MANA/USD feed a route's deposit may be, in basis points.
+    #[arg(
+        long,
+        env = "CREDITS_NAME_ROUTE_RATE_TOLERANCE_BPS",
+        default_value_t = 1000
+    )]
+    pub credits_name_route_rate_tolerance_bps: u32,
+
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
-    /// authorizations, the MANA top-up routes refuse, and the node refuses to start with a card
+    /// authorizations (by default; CREDITS_TRIAL_ALL_BUYERS opens them), the MANA top-up routes refuse, and the node refuses to start with a card
     /// rail, a mock card, a relay fallback, an uncapped relay or no revoker. The relay's writes
     /// then open with OPS_WRITES_ENABLED, the credits switch, instead of DATA_WRITES_ENABLED.
     #[arg(long, env = "CREDITS_TRIAL_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_mode: bool,
 
-    /// The trial's buyers, comma-separated addresses (or `_FILE`): the root signer of a request's
-    /// auth chain must be one of them. Empty or unset under CREDITS_TRIAL_MODE: no new credit is
-    /// authorized.
+    /// Stop the photo goal scan after every Camera publisher (including repair) has
+    /// been upgraded to write receipts in a Credits trial. Keep false during rollout.
+    #[arg(long, env = "CREDITS_TRIAL_PHOTO_SCAN_DISABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_photo_scan_disabled: bool,
+
+    /// The trial's buyers, comma-separated addresses (or `_FILE`): unless CREDITS_TRIAL_ALL_BUYERS,
+    /// the root signer of a request's auth chain must be one of them. Empty or unset under
+    /// CREDITS_TRIAL_MODE without that switch: no new credit is authorized.
     #[arg(long, env = "CREDITS_TRIAL_BUYERS", hide_env_values = true)]
     pub credits_trial_buyers: Option<String>,
 
     /// Under CREDITS_TRIAL_MODE, the relay pays gas for every wallet's meta-transactions instead
-    /// of CREDITS_TRIAL_BUYERS' alone. New credits still go to those buyers only, and the relay
-    /// keeps its own capped signer and the per-address daily quota. Ignored outside a trial.
+    /// of CREDITS_TRIAL_BUYERS' alone. It opens no authorization: new credits still go to those
+    /// buyers only unless CREDITS_TRIAL_ALL_BUYERS, and the relay keeps its own capped signer and
+    /// the per-address daily quota. Ignored outside a trial.
     #[arg(long, env = "CREDITS_TRIAL_RELAY_ALL_WALLETS", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_trial_relay_all_wallets: bool,
+
+    /// Under CREDITS_TRIAL_MODE, every wallet gets new credit authorizations, not only
+    /// CREDITS_TRIAL_BUYERS: any wallet holding credits can spend them. The rest of the trial
+    /// stays (no card rail, the revoker, the capped relay). Ignored outside a trial.
+    #[arg(long, env = "CREDITS_TRIAL_ALL_BUYERS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_trial_all_buyers: bool,
+
+    /// The App Store app's bundle id; unset, the App Store purchase routes answer 503.
+    #[arg(long, env = "APPLE_BUNDLE_ID")]
+    pub apple_bundle_id: Option<String>,
+
+    /// The app's Apple id, required when APPLE_ENVIRONMENT is production.
+    #[arg(long, env = "APPLE_APP_APPLE_ID")]
+    pub apple_app_apple_id: Option<i64>,
+
+    /// production or sandbox, required with APPLE_BUNDLE_ID: the App Store environment signed data must name.
+    #[arg(long, env = "APPLE_ENVIRONMENT")]
+    pub apple_environment: Option<String>,
+
+    /// A directory of Apple's DER root certificates (`.cer`/`.der`) the App Store chains must end in.
+    #[arg(long, env = "APPLE_ROOT_CERTS_DIR")]
+    pub apple_root_certs_dir: Option<String>,
+
+    /// The App Store products sold for Credits, `{"<productId>": <credits>}`.
+    #[arg(long, env = "IAP_PRODUCT_CATALOG_USD")]
+    pub iap_product_catalog_usd: Option<String>,
+
+    /// Cents of App Store purchases one wallet may make in total (0: uncapped).
+    #[arg(long, env = "IAP_WALLET_TOTAL_LIMIT_CENTS", default_value_t = 0)]
+    pub iap_wallet_total_limit_cents: i64,
+
+    /// Cents of App Store purchases one wallet may make in 24 hours (0: uncapped).
+    #[arg(long, env = "IAP_WALLET_DAILY_LIMIT_CENTS", default_value_t = 0)]
+    pub iap_wallet_daily_limit_cents: i64,
+
+    /// Cents of App Store purchases this node credits in 24 hours (0: none); required with APPLE_BUNDLE_ID.
+    #[arg(long, env = "IAP_DAILY_LIMIT_CENTS")]
+    pub iap_daily_limit_cents: Option<i64>,
 
     /// The Shop's page a paid pack order returns to, with `order=<id>` appended.
     /// Empty: the Stripe Checkout order flow answers 503.
@@ -756,7 +856,7 @@ pub struct ShopConfig {
     /// Credits' feature service; empty uses explicit node overrides only.
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_URL", default_value = "")]
     pub credits_feature_flags_url: String,
-    /// Credits' own Referer context, normalized with https when no scheme is supplied.
+    /// Optional Credits flag audience. With CREDITS_FEATURE_FLAGS_URL it must match the shared site origin.
     #[arg(long, env = "CREDITS_SERVER_URL", default_value = "")]
     pub credits_server_url: String,
     #[arg(long, env = "CREDITS_FEATURE_FLAGS_REFRESH_SECS", default_value_t = 60)]
@@ -767,8 +867,8 @@ pub struct ShopConfig {
     #[arg(long, env = "SHOP_FEATURE_FLAGS_URL", default_value = "")]
     pub shop_feature_flags_url: String,
 
-    /// The site the flags are asked for: the service answers by Referer (as sites' `FEATURE_FLAGS_ORIGIN`).
-    /// The mirror posture asks as decentraland.org; empty asks as the origin of `SHOP_BASE_URL`.
+    /// Shared Referer for all feature flag documents, including Social and Credits.
+    /// Empty uses the origin of `SHOP_BASE_URL`, including for Explorer, Builder and Events.
     #[arg(long, env = "SHOP_FEATURE_FLAGS_ORIGIN", default_value = "")]
     pub shop_feature_flags_origin: String,
 
@@ -784,8 +884,7 @@ pub struct ShopConfig {
     #[arg(long, env = "SHOP_NOTIFY_SKIP_DELIVERY", default_value_t = false, action = clap::ArgAction::Set)]
     pub shop_notify_skip_delivery: bool,
 
-    /// Where the purchase receipt's images are served from; empty uses `SHOP_BASE_URL/email`, the
-    /// Shop app's `public/email`.
+    /// Credits grant and purchase receipt images. Empty uses PUBLIC_URL/notifications/assets/email.
     #[arg(long, env = "SHOP_EMAIL_ASSETS_URL", default_value = "")]
     pub shop_email_assets_url: String,
 
@@ -953,6 +1052,10 @@ mod tests {
         assert!(
             !c.shop.credits_trial_relay_all_wallets,
             "a trial relays for its buyers alone unless told otherwise"
+        );
+        assert!(
+            !c.shop.credits_trial_all_buyers,
+            "a trial authorizes its buyers alone unless told otherwise"
         );
         assert!(c.economy.mana_usd_aggregator_address.is_none());
         assert_eq!(

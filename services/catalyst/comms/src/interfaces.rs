@@ -22,10 +22,22 @@ use crate::rooms::{ActiveDeployment, ResolveError, ResolvedRoom, RoomRequest};
 use crate::shared::identity::{Address, AuthorityNotEstablished, PermissionDecision};
 use crate::world_identity::{Parcel, ParcelSet, SceneId, WorldName};
 
+/// Post-commit hint shared by Worlds and moderation. Contains no user data.
+pub const CONNECTED_BANS: &str = "comms-connected-bans";
+
 /// The worlds permission core as comms asks it; every method is the worlds
 /// `Policy` method of the same name.
 #[async_trait::async_trait]
 pub trait AccessPolicy: Send + Sync {
+    /// A superset of connected wallets to recheck. Without a bulk lookup
+    /// every wallet needs an individual admission decision.
+    async fn block_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        Ok(wallets.to_vec())
+    }
+
     /// The access setting of `world`, `None` when it is unknown.
     async fn access_type(
         &self,
@@ -91,6 +103,10 @@ pub trait AccessPolicy: Send + Sync {
 /// `rooms` function of the same name over the ONE pool.
 #[async_trait::async_trait]
 pub trait SceneIdentity: Send + Sync {
+    /// Classify a Pulse realm by its world key. An ambiguous alias has no authority.
+    async fn avatar_world(&self, _realm: &str) -> Result<AvatarWorld, ResolveError> {
+        Err(ResolveError::AvatarCatalogueUnavailable)
+    }
     /// Classify complete room bytes. Refusal is distinct from unrelated rooms;
     /// catalogue failures remain errors. Implementations must not infer lobbies.
     async fn classify_room(
@@ -123,6 +139,13 @@ pub trait SceneIdentity: Send + Sync {
     /// How many scenes the world has here, counted up to two: a Cast watcher
     /// needs a parcel in a world with several.
     async fn world_scene_count(&self, world: &WorldName) -> Result<usize, ResolveError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AvatarWorld {
+    OtherRealm,
+    World(WorldName),
+    Ambiguous,
 }
 
 /// Name ownership is supplied by Shop, which owns both its NFT index and
@@ -244,10 +267,10 @@ pub trait SocialDirectory: Send + Sync {
         &self,
         notification: &StreamingNotification,
     ) -> Result<(), sqlx::Error>;
-    /// A community voice room closed (ended, expired or finished): social
+    /// One or more community voice rooms closed. Social
     /// tells the open voice-chat streams it ENDED, as upstream's
     /// community-voice polling does. Nothing by default.
-    async fn community_voice_room_closed(&self, _community: crate::CommunityId) {}
+    async fn community_voice_rooms_closed(&self) {}
     /// Insert only the in-app notice in the moderation owner's transaction.
     /// Implementations must perform no network work or implicit email delivery.
     async fn notify_moderation_notification(
@@ -283,16 +306,6 @@ pub trait LoginRecorder: Send + Sync {
         wallet: &str,
         login_id: uuid::Uuid,
     ) -> Result<(), LoginRecordError>;
-}
-
-/// Records nothing: the node's social writes are off.
-pub struct NoLoginRecorder;
-
-#[async_trait::async_trait]
-impl LoginRecorder for NoLoginRecorder {
-    async fn record_login(&self, _: &str, _: uuid::Uuid) -> Result<(), LoginRecordError> {
-        Ok(())
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -721,6 +734,7 @@ pub mod test_support {
     fn copy_resolve(error: &ResolveError) -> ResolveError {
         use ResolveError::*;
         match error {
+            AvatarCatalogueUnavailable => AvatarCatalogueUnavailable,
             UnresolvedRoom(room) => UnresolvedRoom(room.clone()),
             SceneNotInWorld { world, scene } => SceneNotInWorld {
                 world: world.clone(),

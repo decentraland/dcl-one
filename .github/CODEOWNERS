@@ -25,6 +25,7 @@
 # social
 /services/catalyst/social/ @decentraland/apis
 /.github/workflows/profile-images-benchmark.yml @decentraland/apis
+/.github/workflows/profile-images-images.yml @decentraland/apis
 /tooling/social-*.cjs @decentraland/apis
 /tooling/social-captures.json @decentraland/apis
 /tooling/tests/social-*.test.cjs @decentraland/apis
@@ -58,6 +59,9 @@
 /.github/workflows/protocol.yml @decentraland/client @decentraland/apis
 /.github/workflows/protocol-release.yml @decentraland/client @decentraland/apis
 
+# satellite-tiles
+/library/dcl-satellite-tiles/ @decentraland/client @decentraland/apis
+
 # sdk
 # UNASSIGNED /library/js-sdk-toolchain/
 # UNASSIGNED /library/hashing/
@@ -70,6 +74,7 @@
 /tooling/migration/ @decentraland/apis
 /tooling/tests/migration_*.py @decentraland/apis
 /tooling/tests/test_migration.py @decentraland/apis
+/tooling/tests/test_migration_content.py @decentraland/apis
 
 # creator-sdk
 /apps/dcl-scene-cli/ @decentraland/client
@@ -101,6 +106,7 @@
 /library/ui/ @decentraland/web-applications
 /library/web-core/ @decentraland/web-applications
 /tooling/creators-e2e/ @decentraland/web-applications
+/tooling/ui-control-ceiling.json @decentraland/web-applications
 /tooling/ui-kit-ceiling.json @decentraland/web-applications
 /tooling/ui-token-floor.json @decentraland/web-applications
 
@@ -124,6 +130,11 @@
 /.github/actions/creator-hub-*/ @decentraland/web-applications
 /tooling/creator-hub-ci.py @decentraland/web-applications
 /tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
+
+# wearable-validator
+/library/wearable-validator/ @decentraland/web-applications
+/services/wearable-validator/ @decentraland/web-applications
+/.github/workflows/wearable-validator.yml @decentraland/web-applications
 
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client
@@ -154,7 +165,7 @@
 /rendering/bevy-explorer/source/.cargo/config.toml @robtfm
 /rendering/bevy-explorer/source/local-harness/benchmark/ @robtfm
 /rendering/bevy-explorer/source/local-harness/presence/harness-util/ @robtfm
-/rendering/bevy-explorer/source/vendor/ @robtfm
+/library/vendor/basisu/ @robtfm
 /rendering/bevy-explorer/vendor/ @robtfm
 /rendering/bevy-explorer/patches/ @robtfm
 

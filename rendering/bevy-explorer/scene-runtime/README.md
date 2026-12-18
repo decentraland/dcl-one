@@ -28,18 +28,20 @@ workspace, beside this folder.
 ## Building
 
 `just scene-runtime`, in `source/`, builds everything a client needs into
-`source/assets/scene-runtime` (`js_guest.wasm`, `tables.txt`, `library.js`), and
+`source/assets/scene-runtime` (`js_guest.wasm`, `scene_rewrite.wasm`, `tables.txt`, `library.js`), and
 `just native-debug` and `just wasm` do that where it has not been done. The steps by hand:
 
 ```bash
 sh build_js_guest.sh                 # built/js_guest.wasm
 node rewrite-library/build.js        # rewrite-library/out/library.js
 cargo run --release --manifest-path scene_rewrite/Cargo.toml -- pack scene_rewrite/tables <out>
+# fails where the engine cannot read a component as this repository's SDK writes it
+cargo run --release --manifest-path scene_rewrite/Cargo.toml -- supported rewrite-library/out/components.js
 ```
 
 The guest needs the `wasm32-unknown-unknown` target, a C compiler that targets wasm32 and
-`protoc` ([`js-guest`](js-guest/README.md#building)). The library needs Node 24 and the SDK's
-packages installed in `library/js-sdk-toolchain` (`make install`, then
+`protoc` ([`js-guest`](js-guest/README.md#building)), which the rewrite needs too. The library
+needs Node 24 and the SDK's packages installed in `library/js-sdk-toolchain` (`make install`, then
 `SDK_PROTOC=protoc make build`), since its build uses their esbuild.
 
 ## Scenes
@@ -86,7 +88,10 @@ from tables, one to a build of the SDK (`scene_rewrite/tables`). A bundle is rew
 its engine is a known build's; its tween system, its input system with its pointer-event
 system, and its adapter of React are each replaced only where that function is in some table
 too. So a scene built with an SDK that changed one of them since the tables were learnt keeps
-its own, as script, and nothing reports it: the scene runs, and costs more. Nothing learns a
+its own, as script, and nothing reports it: the scene runs, and costs more. The pointer-event
+system of an SDK from before 7.6.5 is not learnt, since it shows no hint for a callback with no
+hover text and the library's does: such a scene keeps that system, and its input system and
+adapter of React with it. The oldest release there is a table for is 7.5.0. Nothing learns a
 table when an SDK is published.
 
 To see what a bundle got, rewrite it and look for the calls of the library it was given:
@@ -140,3 +145,34 @@ the JavaScript scene).
 `tools/look_web.mjs <url> <seconds> <screenshot>` opens the web client on a realm, prints what
 the scene logs and saves a screenshot; it is how a real scene's folder (one with a built
 `bin/index.js`) is looked at in the guest.
+
+## The components of a scene's SDK
+
+The core writes and reads a component in the shape the bundle's own SDK has it, and so sends the
+bytes the bundle would. The rewrite reads that shape off the encoder the bundle defines the
+component with (`scene_rewrite/src/codecs.rs`) and gives it to the core
+(`js-guest/src/shape.rs`): nothing is learnt of an SDK for it. A bundle of the SDK in this
+repository keeps its engine and is given its shapes only. The core writes no component it has
+no shape of: the bundle's own encoder does, and the engine reads its bytes by number. The
+components the library defines that the bundle has not got, such as those its renderer of the
+user interface needs, are in the engine's shapes, which the build holds that SDK to.
+
+The rewrite holds each shape to what the engine reads, which it has from the protocol the engine
+is built of (`scene_rewrite/build.rs`, `src/support.rs`). Where its SDK has a component or a
+field the engine has not, or a field's number is of another type in the engine, or a list on one
+side only, or its name is another number's there, the scene runs all the same, and what of it the
+engine cannot read does nothing or the wrong thing. The engine's log and the scene's say which
+component it is and why, and the player is told in the chat, once a session for each scene. What
+only the engine has is not said, nor is a field whose number the protocol has since retired
+(`reserved`): a field taken out of a component has to leave its number so, or it is said of every
+scene built before. Nor are the fields of `GONE_WITHOUT` in `src/support.rs`, which such a scene
+goes without.
+
+Where an encoder is not as the SDK's generated code has one (an obfuscated bundle, say), or the
+bundle has two copies of the SDK that differ on a component, the core cannot be told what to
+write. All of such a scene's components are then its own code's to write: the bundle is not
+rewritten, and one whose SDK hands its engine the core itself is given none.
+
+The build of the scene runtime holds the SDK in this repository to the same (`supported`,
+above), with nothing gone without: a change to the SDK or the protocol that the engine built
+with it could not read all of fails there.

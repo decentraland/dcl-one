@@ -4,5 +4,6 @@
   "category": "primitives",
   "tags": ["invisible", "wall", "collider"],
   "description": "A wall that is invisible. It can be used to create a wall that the player can't walk through.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 2
 }

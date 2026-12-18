@@ -380,7 +380,7 @@ describe("old /blog/<post-slug> links", () => {
 });
 
 describe("reserved category slugs", () => {
-  describe("when the CMS has a `search` or `author` category", () => {
+  describe("when the CMS has a category named after a reserved blog route", () => {
     let warn: MockInstance<typeof console.warn>;
     let fetchMock: ReturnType<typeof installFakeCms>;
     let data: BlogListData;
@@ -389,7 +389,7 @@ describe("reserved category slugs", () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       fetchMock = installFakeCms(undefined, {
-        categories: () => [...CMS_CATEGORIES, category("cat-search", "search", "Search"), category("cat-author", "author", "Author")],
+        categories: () => [...CMS_CATEGORIES, category("cat-search", "search", "Search"), category("cat-author", "author", "Author"), category("cat-preview", "preview", "Preview")],
       });
       data = await list(loadBlogHome(req("/blog")));
     });
@@ -407,8 +407,11 @@ describe("reserved category slugs", () => {
       vi.setSystemTime(Date.now() + 10 * 60_000);
       await loadBlogHome(req("/blog"));
       expect(requestedUrls(fetchMock).filter((u) => u.includes("/blog/categories")).length).toBeGreaterThan(1);
-      expect(warn).toHaveBeenCalledTimes(2);
-      expect(warn.mock.calls.map(([m]) => String(m))).toEqual([expect.stringContaining('"search"'), expect.stringContaining('"author"')]);
+      expect(warn.mock.calls.map(([m]) => String(m))).toEqual([
+        expect.stringContaining('"search"'),
+        expect.stringContaining('"author"'),
+        expect.stringContaining('"preview"'),
+      ]);
     });
   });
 });
@@ -493,5 +496,39 @@ describe("unavailable", () => {
       controller.abort();
       await expect(pending).rejects.toThrow("This operation was aborted");
     });
+  });
+});
+
+describe("optional list artwork", () => {
+  it("returns the loaded category without waiting for a stalled image", async () => {
+    vi.useFakeTimers();
+    installFakeCms(undefined, { hang: (url) => url.pathname.endsWith("/assets/cat-image") });
+    const result = loadBlogCategory(req("/blog/platform"), "platform");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await result).toMatchObject({ status: 200, payload: { title: "Platform", shareImage: undefined } });
+  });
+
+  it("keeps shared artwork available to the remaining reader after cancellation", async () => {
+    const fetchCms = installFakeCms();
+    let notify!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { notify = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("/assets/cat-image")) {
+        notify();
+        await gate;
+      }
+      return fetchCms(input, init);
+    });
+    const controller = new AbortController();
+    const first = loadBlogCategory(new Request("https://sites.test/blog/platform", { signal: controller.signal }), "platform");
+    await started;
+    const second = loadBlogCategory(req("/blog/platform"), "platform");
+    controller.abort();
+    release();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect((await list(second)).shareImage).toBe("https://images.example/cat-image.png");
+    expect(requestedUrls(fetchCms).filter((url) => new URL(url).pathname.endsWith("/assets/cat-image"))).toHaveLength(1);
   });
 });

@@ -401,8 +401,8 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
     );
     assert_eq!(body["message"], lists::ITEM_NOT_FOUND_MESSAGE);
 
-    // Who picked, and the item's stats: the signer first, pickedByUser only when signed.
-    let (status, body) = call(
+    // Who picked an item is not served; its count is, pickedByUser only when signed.
+    let (status, _) = call(
         app(),
         "GET",
         &format!("/v1/picks/{item}"),
@@ -410,15 +410,7 @@ async fn lists_are_created_shared_edited_and_deleted_by_their_owner_only() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        (
-            body["data"]["results"][0]["userAddress"].as_str(),
-            body["data"]["total"].as_i64(),
-            body["data"]["pages"].as_i64()
-        ),
-        (Some(other.as_str()), Some(1), Some(1))
-    );
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     let (status, body) = get(app(), &format!("/v1/picks/{item}/stats")).await;
     assert_eq!(
         (
@@ -892,6 +884,20 @@ async fn campaigns_are_operator_data_read_publicly_with_the_builder_shape() {
         StatusCode::PAYLOAD_TOO_LARGE,
         "past the items body cap: {out}"
     );
+    // A body the client stops sending is not one too large.
+    let cut_short = Body::from_stream(futures::stream::iter([
+        Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"{\"items\":[")),
+        Err(std::io::Error::other("the client went away")),
+    ]));
+    let mut req = Request::builder()
+        .method("PUT")
+        .uri(&items_path)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in bearer("campaign-token").iter() {
+        req = req.header(k, v);
+    }
+    let resp = app().oneshot(req.body(cut_short).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "a body cut short");
     let (status, out) = call(
         app(),
         "PUT",
@@ -1122,7 +1128,11 @@ async fn the_marketplace_flag_reads_this_nodes_overrides_and_never_writes_the_sh
     state.refresh_feature_flags().await.unwrap();
     assert!(!state.marketplace_features(), "absent reads off");
 
-    assert_eq!(stored().await, before, "the shared dapps row is Social's");
+    assert_eq!(
+        stored().await,
+        before,
+        "only the shared publisher writes the dapps row"
+    );
     state.set_marketplace_features(true);
 }
 
@@ -1134,6 +1144,7 @@ async fn the_import_check_admits_a_creators_item_order_and_keeps_a_token_in_mana
     };
     let pool = state.pool.clone();
     let _rows = MIRROR_STATE_LOCK.lock().await;
+    let _spot = crate::price::test_support::SNAPSHOTS.lock().await;
     let t = tag();
     let contract = contract_of(&t, 4);
     let creator = sf::address().to_lowercase();

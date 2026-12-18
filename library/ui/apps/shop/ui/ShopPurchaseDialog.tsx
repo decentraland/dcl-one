@@ -1,12 +1,14 @@
 // ShopPurchaseDialog — one step of buying in the Shop, in the design system's Explorer modal (ShopModal), as the
 // design's "Buy Items · Credits + MANA" and "Cart · Credits + MANA" flows draw it:
 //  - Buy Item / Buy N Items: the balance, each item (its card, name, creator and Credits price), then CANCEL and BUY.
-//    Where MANA is offered, the same step lists a payment option per currency (Credits, MANA) under the items, with the
+//    One item is the same row as several (the design's "Buy Items" flow). Where MANA is offered, the same step is
+//    Choose your payment method and lists a payment option per currency (Credits, MANA) under the items, with the
 //    buyer's balance and what each pays, and a cart adds its total under them. One option is picked at a time (the
 //    design's checkboxes also allow both, which isn't offered yet).
 //  - Insufficient Funds: what is missing, BUY CREDITS; where MANA is offered, both options shown off, as neither pays.
 //  - Confirm in your wallet: while the buyer's own wallet asks them to sign.
-//  - Processing, Purchase successful (what was bought, NEW), and the Error modal ("Oops! Something went wrong": what
+//  - Processing: the title and balance over the step's one button, its label hidden behind the spinner.
+//  - Purchase successful (what was bought, NEW), and the Error modal ("Oops! Something went wrong": what
 //    happened, CANCEL and TRY AGAIN when it may be tried again, else CLOSE; or CANCEL and SWITCH TO <network> AND RETRY
 //    when the buyer's wallet has to send it from that network).
 // A NAME is one row whose card is the NAME's art, and a NAME's Purchase successful has no next step past CONTINUE
@@ -33,10 +35,13 @@ import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import illustrationCredits from '../assets/modal/illustration-credits.png'
-import illustrationError from '../assets/modal/illustration-error.png'
+import illustrationError from '../assets/modal/illustration-error-cross.png'
+import illustrationPending from '../assets/modal/illustration-pending.png'
+import illustrationSignIn from '../assets/modal/illustration-sign-in.png'
 import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
+import polygonManaColor from '../assets/modal/polygon-mana-color.svg'
 import priceCredit from '../assets/modal/price-credit.svg'
 import { ShopItemCard } from './ShopItemCard'
 import { ShopNameTile } from './ShopNameTile'
@@ -145,7 +150,8 @@ export type ShopPurchaseStep =
   /**
    * Authorize MANA. `venue`: what the allowance is for, named ("the Marketplace"); `network`: its chain, named;
    * `required`: the MANA this purchase needs, in wei. `waiting`: the wallet or the chain is confirming it; `failed`:
-   * it didn't go through (`message` says why), and AUTHORIZE tries again.
+   * it didn't go through (`message` says why), and AUTHORIZE tries again, unless `retry` is false: what it needs to go out
+   * (the relay) is off, so pressing again can't send it either, and the step offers only CLOSE.
    */
   | {
       step: 'authorize'
@@ -154,6 +160,7 @@ export type ShopPurchaseStep =
       required: bigint
       state: 'ready' | 'waiting' | 'failed'
       message?: string
+      retry?: false
       progress?: ShopPaymentProgress
       /**
        * `exact`: the allowance asked is exactly `required` (Credits and MANA together). Nothing revokes what a purchase that
@@ -235,6 +242,8 @@ export function shopStepLeave(view: { step: ShopPurchaseStep['step']; retry?: bo
       return 'Continue shopping'
     case 'namePending':
       return 'Close'
+    case 'authorize':
+      return view.retry === false ? 'Close' : 'Cancel'
     case 'failed':
       return view.retry || view.switchTo != null ? 'Cancel' : 'Close'
     default:
@@ -395,9 +404,7 @@ export function ShopPurchaseDialog({
             {mana ? (
               `Your Credits and MANA are not enough for ${what(view.items)}. Buy Credits or add MANA to continue.`
             ) : (
-              <>
-                You will need to buy <strong>{formatCreditsFull(view.need)} Credits</strong> to purchase {what(view.items)}.
-              </>
+              `You will need to buy ${formatCreditsFull(view.need)} Credits to purchase ${what(view.items)}.`
             )}
           </p>
           <ItemList items={view.items} />
@@ -419,9 +426,10 @@ export function ShopPurchaseDialog({
           label={buyTitle(view.count ?? 1, view.subject === 'name')}
           busy
           actions={
-            <Button appearance="hud" size="dialog" disabled>
-              Processing...
-            </Button>
+            // The design's button in its loading state, as Confirm in your wallet draws it.
+            <span className={styles.waiting} role="status" aria-label={view.simulation ? 'Simulating your purchase' : 'Processing your purchase'}>
+              <Spinner variant="thick" size={22.667} />
+            </span>
           }
         >
           <ShopModalHeader>
@@ -429,7 +437,6 @@ export function ShopPurchaseDialog({
             {view.balance != null && <Balance credits={view.balance} />}
             <PaymentCount progress={view.progress} />
           </ShopModalHeader>
-          <Working label={view.simulation ? 'Simulating your purchase' : 'Processing your purchase'} />
           <SimulationNote shown={view.simulation} />
         </ShopModal>
       )
@@ -472,18 +479,27 @@ export function ShopPurchaseDialog({
       return <MethodStep view={view} cancel={cancel} onPay={onPay} />
     case 'authorize': {
       const waiting = view.state === 'waiting'
+      // Nothing it could send: CLOSE alone, the step's own way out (as `shopStepLeave` names it). The flow sends
+      // `retry: false` only with a failed authorization, and never asks again once it has.
+      const closeOnly = view.retry === false
       return (
         <ShopModal
           label="Authorize MANA"
           busy={waiting}
           actions={
-            <>
-              {cancel}
-              {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
-              <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
-                {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
-              </ArmedButton>
-            </>
+            closeOnly ? (
+              <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>
+                Close
+              </Button>
+            ) : (
+              <>
+                {cancel}
+                {/* It appears where BUY was: a click meant for that one doesn't authorize. */}
+                <ArmedButton size="dialog" disabled={waiting} onClick={onAuthorize}>
+                  {waiting ? 'Authorizing...' : view.state === 'failed' ? 'Try again' : 'Authorize'}
+                </ArmedButton>
+              </>
+            )
           }
         >
           <ShopModalHeader>
@@ -566,6 +582,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="pending" />
             <h2 className={styles.title}>Purchase in progress</h2>
           </ShopModalHeader>
           {/* A status: what it says changes while the dialog stays up (RETRY opening, minutes later), and is announced. */}
@@ -625,6 +642,7 @@ export function ShopPurchaseDialog({
           }
         >
           <ShopModalHeader>
+            <Illustration kind="signIn" />
             <h2 className={styles.title}>Sign in to buy</h2>
           </ShopModalHeader>
           <p className={styles.text}>Buying needs an account: sign in to pay with your Credits.</p>
@@ -648,17 +666,19 @@ function Balance({ credits, mana, network }: { credits: number | null; mana?: bi
   return (
     <p className={styles.balance}>
       <span>Your Balance:</span>
-      <img src={creditsCoin} alt="" aria-hidden="true" width={16} height={16} />
-      <span className={styles.balanceAmount} title={credits == null ? undefined : `${formatCreditsFull(credits)} Credits`}>
-        {credits == null ? '—' : formatCreditsFull(credits)}
+      <span className={styles.balancePrice}>
+        <img src={creditsCoin} alt="" aria-hidden="true" width={16} height={16} />
+        <span className={styles.balanceAmount} title={credits == null ? undefined : `${formatCreditsFull(credits)} Credits`}>
+          {credits == null ? '—' : formatCreditsFull(credits)}
+        </span>
       </span>
       {mana != null && (
-        <>
+        <span className={styles.balancePrice}>
           <ShopManaMark size={16} network={network ?? 'polygon'} />
           <span className={styles.balanceAmount} title={`${formatMana(mana as ManaWei, { group: true })} MANA`}>
             {formatMana(mana as ManaWei, { group: true, decimals: 2 })}
           </span>
-        </>
+        </span>
       )}
     </p>
   )
@@ -675,8 +695,15 @@ function SimulationNote({ shown }: { shown?: boolean }): React.JSX.Element | nul
 }
 
 /** The modal-illustration above a title, as the design system's sheet draws each. */
-function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'error' }): React.JSX.Element {
-  const src = { success: illustrationSuccess, credits: illustrationCredits, sign: illustrationSign, error: illustrationError }[kind]
+function Illustration({ kind }: { kind: 'success' | 'credits' | 'sign' | 'signIn' | 'pending' | 'error' }): React.JSX.Element {
+  const src = {
+    success: illustrationSuccess,
+    credits: illustrationCredits,
+    sign: illustrationSign,
+    signIn: illustrationSignIn,
+    pending: illustrationPending,
+    error: illustrationError
+  }[kind]
   return (
     <span className={styles.illustration} aria-hidden="true">
       <img className={styles[kind]} src={src} alt="" />
@@ -842,7 +869,7 @@ function Working({ label, size }: { label: string; size?: 'small' }): React.JSX.
 function MethodStep({
   view,
   cancel,
-  onPay
+  onPay,
 }: {
   view: Extract<ShopPurchaseStep, { step: 'method' }>
   cancel: React.ReactNode
@@ -865,8 +892,8 @@ function MethodStep({
   const method = picked && pays(picked) ? picked : null
   const count = view.items.length
   const name = isName(view.items)
-  // A NAME's: the design's Choose your payment method, its CTA BUY NAME.
-  const title = name ? 'Choose your payment method' : buyTitle(count)
+  // One item's or a NAME's: the design's Choose your payment method (a NAME's CTA BUY NAME); a cart's, Buy N Items.
+  const title = name || count === 1 ? 'Choose your payment method' : buyTitle(count)
   return (
     <ShopModal
       label={title}
@@ -910,15 +937,9 @@ function tick(t: Ticked, option: 'credits' | 'mana', together: boolean): Ticked 
   return together ? { ...t, [option]: !t[option] } : { ...NONE, [option]: true }
 }
 
-/** MANA per credit at the prices given ("10"), or null where the Credits can't price it. */
-function manaPerCredit(mana: bigint, credits: number | null): string | null {
-  if (credits == null || credits <= 0 || mana <= 0n) return null
-  return formatMana((mana / BigInt(credits)) as ManaWei, { group: true, decimals: 2 })
-}
-
 /**
  * The design's payment options: one per currency, each with its mark, its name over the buyer's balance, and what it
- * pays (MANA with its rate to Credits). An option that can't pay, alone or in a `split`, is shown off. With both ticked
+ * pays. An option that can't pay, alone or in a `split`, is shown off. With both ticked
  * (the split), each says its part: the Credits the balance pays and the MANA for the rest. Drawn as the design's
  * checkboxes: real checkboxes where the two may go together (`split`), radios where one is picked at a time; `onPick`
  * absent: none may be picked (Insufficient Funds).
@@ -936,21 +957,22 @@ function PaymentOptions({
   ticked: Ticked
   onPick?: (option: 'credits' | 'mana') => void
 }): React.JSX.Element {
-  // Ethereum MANA pays a NAME's fixed price: no rate to Credits.
   const ethereum = mana.network === 'ethereum'
   const network = ethereum ? 'ethereum' : 'polygon'
-  const rate = ethereum ? null : manaPerCredit(mana.price, credits.price)
   const both = split != null && ticked.credits && ticked.mana
   const creditsFigure = both ? split.credits : credits.price
   const manaFigure = both ? split.mana : mana.price
   const kind = split != null ? 'checkbox' : 'radio'
+  const creditsOff = onPick == null || (!credits.pays && split == null)
+  const manaOff = onPick == null || (!mana.pays && split == null)
   return (
     <div className={styles.options} role={kind === 'radio' ? 'radiogroup' : 'group'} aria-label="Payment method">
       <PaymentOption
         label="Credits"
         kind={kind}
         checked={ticked.credits}
-        disabled={onPick == null || (!credits.pays && split == null)}
+        disabled={creditsOff}
+        short={creditsOff && credits.balance != null && credits.price != null && credits.balance < credits.price ? 'Not enough Credits' : undefined}
         onChange={() => onPick?.('credits')}
         mark={<img src={creditsCoin} alt="" aria-hidden="true" width={32} height={32} />}
         balance={
@@ -972,12 +994,13 @@ function PaymentOptions({
         }
       />
       <PaymentOption
-        label={ethereum ? 'Ethereum MANA' : 'MANA'}
+        label={ethereum ? 'Ethereum MANA' : 'Polygon MANA'}
         kind={kind}
         checked={ticked.mana}
-        disabled={onPick == null || (!mana.pays && split == null)}
+        disabled={manaOff}
+        short={manaOff && mana.balance < mana.price ? 'Not enough MANA' : undefined}
         onChange={() => onPick?.('mana')}
-        mark={<GeneralDecentralandColor size={32} aria-hidden="true" />}
+        mark={ethereum ? <GeneralDecentralandColor size={32} aria-hidden="true" /> : <img src={polygonManaColor} alt="" aria-hidden="true" width={32} height={32} />}
         balance={
           <>
             MANA Balance:
@@ -986,13 +1009,10 @@ function PaymentOptions({
           </>
         }
         price={
-          <>
-            <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
-              <ShopManaMark size={20} network={network} />
-              <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
-            </span>
-            {rate != null && <span className={styles.optionRate}>1 Credit = {rate} MANA</span>}
-          </>
+          <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
+            <ShopManaMark size={20} network={network} />
+            <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
+          </span>
         }
       />
     </div>
@@ -1005,6 +1025,7 @@ function PaymentOption({
   kind,
   checked,
   disabled,
+  short,
   onChange,
   mark,
   balance,
@@ -1014,6 +1035,8 @@ function PaymentOption({
   kind: 'radio' | 'checkbox'
   checked: boolean
   disabled: boolean
+  /** Why it is off: its balance can't pay ("Not enough Credits"), said under the balance. */
+  short?: string
   onChange: () => void
   mark: React.ReactNode
   balance: React.ReactNode
@@ -1029,6 +1052,7 @@ function PaymentOption({
       <span className={styles.optionInfo}>
         <span className={styles.optionLabel}>{label}</span>
         <span className={styles.optionBalance}>{balance}</span>
+        {short && <span className={styles.optionShort}>{short}</span>}
       </span>
       <span className={styles.optionPrice}>{price}</span>
     </label>

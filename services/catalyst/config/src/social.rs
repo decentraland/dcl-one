@@ -26,6 +26,25 @@ fn cast_presenter_public_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').into())
 }
 
+fn drive_video_origin(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "*" => Ok("*".into()),
+        value => {
+            let origin = cast_presenter_public_url(value)?;
+            if origin
+                == url::Url::parse(value)
+                    .map_err(|e| e.to_string())?
+                    .origin()
+                    .ascii_serialization()
+            {
+                Ok(origin)
+            } else {
+                Err("expected an origin without a path".into())
+            }
+        }
+    }
+}
+
 // @well-known-components/env-config-provider getNumber uses parseFloat,
 // including numeric prefixes and Infinity, and rejects NaN.
 fn source_number(raw: &str) -> Result<f64, String> {
@@ -162,15 +181,12 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_GLOBAL_MODERATORS", default_value = "")]
     pub communities_global_moderators: String,
 
-    /// Feature service base; `dapps.json` is fetched with SERVICE_BASE_URL as Referer.
+    /// Feature service base for the shared `dapps.json` publication.
     #[arg(long, env = "FF_URL", default_value = "")]
     pub social_feature_flags_url: String,
 
-    #[arg(
-        long,
-        env = "SERVICE_BASE_URL",
-        default_value = "https://social-service-ea.decentraland.zone"
-    )]
+    /// Optional Social flag audience. With FF_URL, this must match the shared site origin.
+    #[arg(long, env = "SERVICE_BASE_URL", default_value = "")]
     pub social_service_base_url: String,
 
     #[arg(
@@ -241,9 +257,9 @@ pub struct SocialConfig {
     #[arg(long, env = "RESTRICTED_NAMES", default_value = "")]
     pub restricted_names: String,
 
-    /// Base of community thumbnail URLs (old CDN_URL); default PUBLIC_URL. Emitted URLs carry
-    /// `?v=<hash>` and are long-cached: a caching CDN here must key on the `v` parameter only
-    /// and strip other query parameters.
+    /// Base of community thumbnail URLs. Blank or unset uses `<PUBLIC_URL>/social-api`.
+    /// Emitted URLs carry `?v=<hash>` and are long-cached. A caching CDN must
+    /// key on the `v` parameter only and strip other query parameters.
     #[arg(long, env = "COMMUNITIES_CDN_URL")]
     pub communities_cdn_url: Option<String>,
 
@@ -252,19 +268,13 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_PLACES_OWNERSHIP_CHECK", default_value_t = true, action = clap::ArgAction::Set)]
     pub communities_places_ownership_check: bool,
 
-    /// Mirror the public community listing from `COMMUNITIES_UPSTREAM_URL`
-    /// (`social::communities::mirror`): read-only copies, no local roles.
+    /// Legacy option. Scheduled community imports are disabled.
     #[arg(long, env = "COMMUNITIES_MIRROR_UPSTREAM", default_value_t = false, action = clap::ArgAction::Set)]
     pub communities_mirror_upstream: bool,
 
     /// The social API the listing mirrors from (the mirror posture's).
     #[arg(long, env = "COMMUNITIES_UPSTREAM_URL", default_value = "")]
     pub communities_upstream_url: String,
-
-    /// The base the upstream serves community thumbnails under (the mirror
-    /// posture's).
-    #[arg(long, env = "COMMUNITIES_MIRROR_THUMBNAIL_URL", default_value = "")]
-    pub communities_mirror_thumbnail_url: String,
 
     #[arg(long, env = "COMMUNITIES_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub communities_mirror_interval_secs: u64,
@@ -508,6 +518,15 @@ pub struct SocialConfig {
     #[arg(long, env = "CAST_BOT_BIN")]
     pub cast_bot_bin: Option<std::path::PathBuf>,
 
+    /// Comma-separated public Drive IDs accessible outside active Cast playback
+    /// (or DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE).
+    #[arg(long, env = "DRIVE_VIDEO_ALLOWED_FILE_IDS", hide_env_values = true)]
+    pub drive_video_allowed_file_ids: Option<String>,
+
+    /// Browser origin for Drive playback. Unset uses the presenter's credential-free wildcard.
+    #[arg(long, env = "DRIVE_VIDEO_CORS_ORIGIN", value_parser = drive_video_origin)]
+    pub drive_video_cors_origin: Option<String>,
+
     /// Cast presentations running at once on this node; 0 is unlimited.
     #[arg(long, env = "MAX_CONCURRENT_PRESENTATIONS", default_value_t = 10)]
     pub max_concurrent_presentations: usize,
@@ -626,6 +645,10 @@ pub struct SocialConfig {
     #[arg(long, env = "SENDGRID_API_KEY", hide_env_values = true)]
     pub sendgrid_api_key: Option<String>,
 
+    /// Optional key only for Account confirmation. Without it the shared key applies.
+    #[arg(long, env = "SENDGRID_ACCOUNT_API_KEY", hide_env_values = true)]
+    pub sendgrid_account_api_key: Option<String>,
+
     /// SendGrid's API origin; `/v3/mail/send` is appended. Empty means no SendGrid.
     #[arg(
         long,
@@ -735,12 +758,8 @@ pub struct SocialConfig {
     #[arg(long, env = "FIRST_WEAR_IMAGE_BASE")]
     pub first_wear_image_base: Option<String>,
 
-    /// Base of the notification icons (upstream `CDN_URL`), e.g. `<base>/credits/notification-icon.png`.
-    #[arg(
-        long,
-        env = "NOTIFICATIONS_CDN_URL",
-        default_value = "https://assets-cdn.decentraland.org"
-    )]
+    /// Referral and streaming icons. Empty uses PUBLIC_URL/notifications/assets.
+    #[arg(long, env = "NOTIFICATIONS_CDN_URL", default_value = "")]
     pub notifications_cdn_url: String,
 
     /// Tick of the notification outbox worker.
@@ -772,17 +791,14 @@ pub struct SocialConfig {
     #[arg(long, env = "CATALYRST_BADGES_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_badges_admin_token: Option<String>,
 
-    /// The base every badge asset path resolves against: upstream's CDN, so
-    /// the URLs are upstream's. `<node>/badges/assets` serves BADGES_ASSETS_DIR.
-    #[arg(
-        long,
-        env = "BADGES_PUBLIC_ASSET_BASE_URL",
-        default_value = "https://assets-cdn.decentraland.org"
-    )]
-    pub badges_public_asset_base_url: String,
+    /// The base every badge asset path resolves against; default PUBLIC_URL/badges/assets
+    /// while BADGES_ASSETS_DIR is set, else upstream's CDN (`Config::badges_asset_base_url`).
+    #[arg(long, env = "BADGES_PUBLIC_ASSET_BASE_URL")]
+    pub badges_public_asset_base_url: Option<String>,
 
     /// Badge art mirrored from upstream's CDN (`<badge>[/<tier>]/{2d,3d}/...`)
-    /// or uploaded by the admin `PUT`, served at /badges/assets; a shared
+    /// or uploaded by the admin `PUT`, served at /badges/assets and, unless
+    /// BADGES_PUBLIC_ASSET_BASE_URL is set, linked from there; a shared
     /// volume when several processes serve the badges routes.
     #[arg(long, env = "BADGES_ASSETS_DIR")]
     pub badges_assets_dir: Option<String>,
@@ -884,7 +900,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TRANSLATE_REQUEST_TIMEOUT_SECS", default_value_t = 30)]
     pub translate_request_timeout_secs: u64,
 
-    /// Prune translation_cache rows older than this many days; 0 keeps them.
+    /// Refresh and prune by days since the last successful translation. Zero disables both.
     #[arg(long, env = "TRANSLATE_CACHE_TTL_DAYS", default_value_t = 0)]
     pub translate_cache_ttl_days: u64,
 
@@ -919,6 +935,7 @@ pub struct SocialConfig {
     pub profile_images_cache_max_bytes: u64,
 
     /// Upstream profile-images service, the explicit last resort; must be a public http(s) host.
+    /// With it set, the `profile-images` worker draws only the profiles no SYNC_SOURCE peer holds.
     #[arg(long, env = "PROFILE_IMAGES_ORIGIN_URL", default_value = "")]
     pub profile_images_origin_url: String,
 
@@ -1016,7 +1033,7 @@ pub struct SocialConfig {
 }
 
 /// The Pulse room authority (`comms::gatekeeper`).
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct RoomAuthorityConfig {
     // comms::gatekeeper: the Pulse room authority (the application relay's
     // admission check, POST /internal/pulse/room-authority/v1).
@@ -1148,12 +1165,6 @@ fn first_set<'a>(primary: &'a Option<String>, alias: &'a Option<String>) -> Opti
         .find(|v| !v.is_empty())
 }
 
-impl std::fmt::Debug for SocialConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SocialConfig").finish_non_exhaustive()
-    }
-}
-
 #[allow(
     clippy::cast_possible_truncation,
     reason = "test fixtures use small literal values"
@@ -1163,6 +1174,25 @@ mod tests {
     use crate::config::Config;
 
     const BASE: [(&str, &str); 1] = [("DATABASE_URL", "postgres:///catalyst")];
+
+    #[test]
+    fn drive_cors_uses_a_single_origin_or_wildcard() {
+        for (value, origin) in [
+            ("", "*"),
+            ("*", "*"),
+            ("https://Cast.example.org:443/", "https://cast.example.org"),
+            ("http://localhost:5173", "http://localhost:5173"),
+        ] {
+            assert_eq!(super::drive_video_origin(value).as_deref(), Ok(origin));
+        }
+        for value in [
+            "https://cast.example.org/path",
+            "http://example.org",
+            "https://user@example.org",
+        ] {
+            assert!(super::drive_video_origin(value).is_err());
+        }
+    }
 
     #[test]
     fn the_cast_presenter_public_url_is_secure_and_plain() {

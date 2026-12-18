@@ -4,7 +4,7 @@ use clap::Args;
 
 /// Content: peer sync and its failed-deployment retry, snapshot generation, the history
 /// prune and the chain endpoint local deploys verify contract-wallet signatures against.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ContentConfig {
     /// Comma-separated peer content URLs (`https://host/content`). Plaintext
     /// http:// is accepted for loopback hosts only. Empty: no sync configured.
@@ -547,12 +547,12 @@ impl ContentConfig {
 }
 
 /// The content validator: the access policy of local deploys.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct ValidatorConfig {
     // content validator (src/content/validator): the access policy of local
     // deploys (the old catalyrst-server names); its chain checks read
     // ETH_RPC_URL and RPC_ENDPOINT_POLYGON.
-    /// Third Party Registry subgraph on L2: the approved providers the shop lists, and every provider the builder reads a third-party collection's managers from (unset: third-party builder requests answer 503); public https.
+    /// Legacy URL accepted for configuration compatibility. Startup still requires HTTPS and a public host outside this node. Shop and Builder read the published registry index.
     #[arg(
         long,
         env = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",

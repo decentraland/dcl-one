@@ -43,17 +43,24 @@
       # `nix build .#bevy-explorer` and `.#bevy-explorer.tests`. An evaluation of the Explorer
       # builds its patched sources, and `nix flake check` evaluates every attribute of
       # `packages` and `checks`, so the Explorer is in neither. The same holds for its avatar
-      # renderer and the profile-images image that carries it (`nix build .#image-profile-images`),
-      # built for both Linux systems.
+      # renderers, the profile-images image that carries them (`nix build .#image-profile-images`)
+      # and the wearable validator's image (`.#image-wearable-validator`), built for both Linux
+      # systems.
       legacyPackages = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
         let
           rust = rustPackages system;
           avatar-render = import ./infra/packages/avatar-render.nix rust;
-        in { inherit avatar-render; }
+          wearable-validator = rust.pkgs.callPackage ./infra/packages/wearable-validator.nix { };
+        in { inherit avatar-render wearable-validator; }
           // import ./infra/containers/profile-images.nix {
             inherit (rust) pkgs;
             inherit avatar-render;
             inherit (self.packages.${system}) catalyst;
+            revision = self.rev or self.dirtyRev or "unversioned";
+          }
+          // import ./infra/containers/wearable-validator.nix {
+            inherit (rust) pkgs;
+            inherit avatar-render wearable-validator;
             revision = self.rev or self.dirtyRev or "unversioned";
           }
           // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
@@ -93,7 +100,8 @@
           default = pkgs.mkShell (environment // {
             packages = with pkgs; [
               rust nodejs_26 shellPnpm
-              postgresql_18 process-compose watchexec livekit livekit-ingress valkey nats-server python3 bashInteractive
+              postgresql_18 process-compose watchexec livekit livekit-ingress valkey nats-server bashInteractive
+              (python3.withPackages (ps: [ ps.pillow ]))
               gitMinimal git-lfs gh ripgrep libarchive pkg-config cmake clang protobuf curl jq ffmpeg-headless dev
             ];
             LOCALE_ARCHIVE = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.glibcLocales}/lib/locale/locale-archive";

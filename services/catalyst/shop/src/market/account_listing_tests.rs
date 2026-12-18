@@ -1322,6 +1322,65 @@ async fn a_transaction_past_the_capture_bound_marks_its_network_dirty() {
     db.drop().await;
 }
 
+/// The LAND rights time fill changes no column the listing reads, so the
+/// capture records none of its updates, at any batch size: with the capture
+/// on, 5,000 rights filled leave Ethereum clean, with no overflow. What
+/// bounds a statement is the walk's batch size (here 6 batches of
+/// [`crate::land_authz::indexer::TOKEN_TIME_FILL_BATCH`] keys), which the
+/// land-authz fill tests pin; the capture does not.
+#[tokio::test]
+async fn the_land_rights_time_fill_leaves_the_account_listing_clean() {
+    let Some(db) = OwnDb::create("account_land_time_fill").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    // 5,000 rights and their mints, written before the build installs the
+    // capture, as step 0132 leaves them.
+    let land = crate::land_authz::LAND_REGISTRY_MAINNET;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             SELECT 100 + g, 0, 1700000000 + g, '{land}', 'transfer', g, '{SELLER}' FROM generate_series(1, 5000) g;
+             INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{land}', g, '{SELLER}', 100 + g, 0 FROM generate_series(1, 5000) g"
+        ),
+    )
+    .await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    let overflows = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT overflow_captures FROM shop.account_listing_network WHERE network = 'ethereum'",
+        )
+        .fetch_one(pool)
+    };
+    assert_eq!(
+        networks(pool).await,
+        net_state((0, 0), (0, 0)),
+        "clean before"
+    );
+    assert_eq!(overflows().await.unwrap(), 0);
+    let state = crate::land_authz::LandAuthzState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        crate::land_authz::Settings::for_tests(),
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+    let pass = crate::land_authz::indexer::fill_token_times(&state, deadline)
+        .await
+        .unwrap();
+    assert_eq!((pass.batches, pass.filled, pass.done), (6, 5_000, true));
+    assert_eq!(
+        networks(pool).await,
+        net_state((0, 0), (0, 0)),
+        "Ethereum stays clean"
+    );
+    assert_eq!(overflows().await.unwrap(), 0);
+    db.drop().await;
+}
+
 /// A transaction whose identities span more collections than the bound
 /// overflows too, and marks every network it named: here a Polygon token of
 /// each of 257 collections and an Ethereum NAME change hands together. The
@@ -1948,6 +2007,75 @@ async fn a_second_runner_supersedes_the_first_pass() {
     db.drop().await;
 }
 
+/// The scalars after the every-seller page's six parameters: each
+/// network's bumped signers as `(caller, bits)`, the caller as 40 hex digits
+/// (strictly increasing for the joined shape), with the trade cursors caught
+/// up or not.
+fn listed_scalars(eth: &[(String, i16)], matic: &[(String, i16)], caught: bool) -> String {
+    let list = |signers: &[(String, i16)]| {
+        let callers: Vec<String> = signers
+            .iter()
+            .map(|(caller, _)| format!("\"\\\\x{caller}\""))
+            .collect();
+        let bits: Vec<String> = signers.iter().map(|(_, bits)| bits.to_string()).collect();
+        format!(
+            "'{{{}}}'::bytea[], '{{{}}}'::smallint[]",
+            callers.join(","),
+            bits.join(",")
+        )
+    };
+    format!(
+        "100, 100, 100, 100, {caught}, {caught}, 100, 0, 0, '{{}}', '{{}}', {}, {}",
+        list(eth),
+        list(matic)
+    )
+}
+
+/// One execution of the every-seller page ([`listed_page_sql`]), prepared in
+/// a transaction after `settings` (`SET LOCAL` statements) with `scalars`
+/// ([`listed_scalars`]): its plan, `EXPLAIN (FORMAT JSON)`, and its total.
+async fn listed_run(
+    pool: &PgPool,
+    wide: bool,
+    joined: bool,
+    settings: &str,
+    scalars: &str,
+) -> (serde_json::Value, i64) {
+    let types: Vec<&str> = LISTED_SCALARS.iter().map(|(_, ty)| *ty).collect();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "{settings}
+         PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
+        types.join(", "),
+        listed_page_sql(wide, TOTAL_CAP, joined)
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    // Literals: EXECUTE takes no subquery.
+    let execute = format!(
+        "EXECUTE listed_plan(4102444800000 - 1, '2026-01-01', NULL, '{{0,1,2}}', 24, 0, {scalars})"
+    );
+    let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (FORMAT JSON) {execute}"
+    )))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let total: i64 = sqlx::query(sqlx::AssertSqlSafe(execute))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+        .get("total");
+    // A prepared statement outlives the transaction.
+    sqlx::raw_sql("DEALLOCATE listed_plan")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    (plan[0]["Plan"].clone(), total)
+}
+
 /// The every-seller page's plans, `EXPLAIN (FORMAT JSON)`, and its total,
 /// for the narrow and wide statements under both plan cache modes, at the
 /// default `random_page_cost` (4, as on the dev database) and at an
@@ -1961,54 +2089,19 @@ async fn listed_plans(
     joined: bool,
     signers: usize,
 ) -> Vec<(String, serde_json::Value, i64)> {
-    let types: Vec<&str> = LISTED_SCALARS.iter().map(|(_, ty)| *ty).collect();
-    // Literals: EXECUTE takes no subquery.
-    let callers: Vec<String> = (1..=signers)
-        .map(|g| format!("\"\\\\xff{g:038x}\""))
-        .collect();
-    let callers = format!("'{{{}}}'::bytea[]", callers.join(","));
-    let bits = format!("array_fill(1::smallint, ARRAY[{signers}])");
-    let caught = signers == 0;
-    let scalars = format!(
-        "100, 100, 100, 100, {caught}, {caught}, 100, 0, 0, '{{}}', '{{}}', {callers}, {bits}, {callers}, {bits}"
-    );
+    let synthetic: Vec<(String, i16)> = (1..=signers).map(|g| (format!("ff{g:038x}"), 1)).collect();
+    let scalars = listed_scalars(&synthetic, &synthetic, signers == 0);
     let mut plans = Vec::new();
     for wide in [false, true] {
         for mode in ["force_custom_plan", "force_generic_plan"] {
             for page_cost in ["4", "1.1"] {
-                let mut conn = pool.acquire().await.unwrap();
-                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                    "SET plan_cache_mode = {mode}; SET random_page_cost = {page_cost};
-                     PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
-                    types.join(", "),
-                    listed_page_sql(wide, TOTAL_CAP, joined)
-                )))
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-                let execute = format!(
-                    "EXECUTE listed_plan(4102444800000 - 1, '2026-01-01', NULL, '{{0,1,2}}', 24, 0, {scalars})"
+                let settings = format!(
+                    "SET LOCAL plan_cache_mode = {mode}; SET LOCAL random_page_cost = {page_cost};"
                 );
-                let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "EXPLAIN (FORMAT JSON) {execute}"
-                )))
-                .fetch_one(&mut *conn)
-                .await
-                .unwrap();
-                let total: i64 = sqlx::query(sqlx::AssertSqlSafe(execute))
-                    .fetch_one(&mut *conn)
-                    .await
-                    .unwrap()
-                    .get("total");
-                sqlx::raw_sql(
-                    "DEALLOCATE listed_plan; RESET plan_cache_mode; RESET random_page_cost",
-                )
-                .execute(&mut *conn)
-                .await
-                .unwrap();
+                let (plan, total) = listed_run(pool, wide, joined, &settings, &scalars).await;
                 plans.push((
                     format!("wide={wide} {mode} random_page_cost={page_cost}"),
-                    plan[0]["Plan"].clone(),
+                    plan,
                     total,
                 ));
             }
@@ -2164,6 +2257,76 @@ async fn every_sellers_joined_page_hashes_each_networks_signers() {
     db.drop().await;
 }
 
+/// At the cap, the joined page decides every row as the lookup does, merged
+/// and hashed. Each network's 10,000 signers hold every seller of the plan
+/// rows, ahead of synthetic ones, with bits that differ by network: on
+/// Polygon, the rows' network, a third of the sellers bumped the offers'
+/// venue and a third another venue; on Ethereum, a fifth bumped the offers'
+/// venue. The lookup's total drops exactly the probe-decided rows of the
+/// first third, and with the two lists swapped the joined page drops those
+/// of the fifth: each row reads its own network's bits.
+#[tokio::test]
+async fn every_sellers_joined_page_decides_as_the_lookup_at_the_cap() {
+    let Some(db) = OwnDb::create("account_listed_joined_cap").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_listed_plan_rows(pool).await;
+    // The plan rows' sellers are 0 to 1,999; the probe decides rows 33, 66,
+    // up to 29,997, whose offers are at venue bit 1.
+    let sellers = 2000;
+    let list = |bits: &dyn Fn(usize) -> i16| -> Vec<(String, i16)> {
+        (0..sellers)
+            .map(|s| (format!("{s:040x}"), bits(s)))
+            .chain((1..=LISTED_SIGNER_CAP - sellers).map(|g| (format!("ff{g:038x}"), 1)))
+            .collect()
+    };
+    let matic = list(&|s| [1, 2, 0][s % 3]);
+    let eth = list(&|s| i16::from(s % 5 == 0));
+    assert_eq!(
+        (eth.len(), matic.len()),
+        (LISTED_SIGNER_CAP, LISTED_SIGNER_CAP)
+    );
+    let dropped = |bumped: &dyn Fn(usize) -> bool| -> i64 {
+        (33..=30_000)
+            .step_by(33)
+            .filter(|g| bumped(g % sellers))
+            .count()
+            .try_into()
+            .unwrap()
+    };
+    let custom = "SET LOCAL plan_cache_mode = force_custom_plan;";
+    let merged =
+        format!("{custom} SET LOCAL enable_hashjoin = off; SET LOCAL enable_nestloop = off;");
+    let hashed =
+        format!("{custom} SET LOCAL enable_mergejoin = off; SET LOCAL enable_nestloop = off;");
+    let joins = |plan: &serde_json::Value| -> Vec<String> {
+        function_scan_joins(plan)
+            .into_iter()
+            .map(|(_, join)| join)
+            .collect()
+    };
+    let scalars = listed_scalars(&eth, &matic, false);
+    let (_, lookup) = listed_run(pool, false, false, custom, &scalars).await;
+    assert_eq!(lookup, 30_000 - dropped(&|s| s % 3 == 0));
+    let (plan, total) = listed_run(pool, false, true, &merged, &scalars).await;
+    assert_eq!(joins(&plan), ["Merge Join", "Merge Join"]);
+    assert_eq!(total, lookup, "merged");
+    let (plan, total) = listed_run(pool, false, true, &hashed, &scalars).await;
+    assert_eq!(joins(&plan), ["Hash Join", "Hash Join"]);
+    assert_eq!(total, lookup, "hashed");
+    let swapped = listed_scalars(&matic, &eth, false);
+    for settings in [&merged, &hashed] {
+        let (_, total) = listed_run(pool, false, true, settings, &swapped).await;
+        assert_eq!(
+            total,
+            30_000 - dropped(&|s| s % 5 == 0),
+            "swapped, {settings}"
+        );
+    }
+    db.drop().await;
+}
+
 /// The larger network's count of bumped signers picks the page statement:
 /// either network past the lookup's limit joins both, either past the cap
 /// reads exactly.
@@ -2221,6 +2384,23 @@ fn only_strictly_increasing_signers_are_joined() {
     assert!(strictly_increasing(&over));
     assert_eq!(listed_statement(&over, &[]), None);
     assert_eq!(listed_statement(&[], &over), None);
+}
+
+/// Whether `plan` groups `shop.trade_event`'s rows by hash: a hashed
+/// aggregate with a read of that table below it.
+fn hashes_trade_events(plan: &serde_json::Value) -> bool {
+    fn reads(node: &serde_json::Value) -> bool {
+        node["Relation Name"].as_str() == Some("trade_event")
+            || node["Plans"].as_array().into_iter().flatten().any(reads)
+    }
+    let hashed = plan["Node Type"].as_str() == Some("Aggregate")
+        && plan["Strategy"].as_str() == Some("Hashed");
+    (hashed && reads(plan))
+        || plan["Plans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(hashes_trade_events)
 }
 
 /// The scalars give each network's bumped signers once each, strictly
@@ -2302,16 +2482,23 @@ async fn every_sellers_signer_arrays_are_unique_and_ordered_per_network() {
                 .await
                 .unwrap();
         }
-        let sc = sqlx::query(sqlx::AssertSqlSafe(scalars_sql(
-            "$1",
-            "NULL::text",
-            "NULL::text",
-            true,
-        )))
-        .bind(page_clock(Utc::now()))
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
+        let sql = scalars_sql("$1", "NULL::text", "NULL::text", true);
+        let clock = page_clock(Utc::now());
+        if !sorts {
+            // Priced out, the sort is gone: the signers are grouped by hash.
+            let plan: serde_json::Value =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {sql}")))
+                    .bind(clock)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert!(hashes_trade_events(&plan[0]["Plan"]), "{plan:#}");
+        }
+        let sc = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(clock)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
         tx.rollback().await.unwrap();
         for (net, prefix) in [(ChainNet::Ethereum, "s_eth"), (ChainNet::Matic, "s_matic")] {
             let venues = crate::market::trade_events::marketplaces(net);
@@ -2501,4 +2688,602 @@ async fn a_reshape_prices_older_rows_as_a_build_while_the_pages_serve() {
     );
     assert_rebuilds(pool).await;
     db.drop().await;
+}
+
+/// The step that puts the guard on the token_right capture function.
+macro_rules! guard_step {
+    () => {
+        "0134_shop_account_listing_token_right_guard"
+    };
+}
+
+/// The contract of the rights rows the token_right capture tests write: a
+/// registry no listing reads, so only the capture is under test.
+const RIGHTS: &str = "0x00000000000000000000000000000000000001a1";
+
+/// What `sql` captures, run alone in a transaction rolled back: each
+/// capture's (kind, key, who), sorted.
+async fn token_right_captures(pool: &PgPool, sql: &str) -> Vec<(String, String, Option<String>)> {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(&mut *tx)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let mut captured: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT kind, key, who FROM shop.account_listing_capture WHERE txid = txid_current()",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    captured.sort();
+    captured
+}
+
+/// Rights rows 1..=4,100 of RIGHTS, every tenth unowned, written before the
+/// build turns capture on; the rows are built and served.
+async fn seed_rights_and_serve(pool: &PgPool) -> i64 {
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{RIGHTS}', g, CASE WHEN g % 10 <> 0 THEN '{OTHER}' END, g, 0
+             FROM generate_series(1, 4100) g"
+        ),
+    )
+    .await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    epoch
+}
+
+/// An update of land_authz.token_right that leaves the four columns the
+/// rows read (its key, owner and updated_block) as they were captures
+/// nothing: one of any other column, alone; the four set to their own
+/// values, on an owned row and on an unowned one (whose owner is NULL on
+/// both sides); the fold's upsert rewriting rows with their values, its
+/// event time included; and two backfills of every row, past the capture
+/// bound (another column, then only the event time and its block, as the
+/// land-authz time fill writes them), which leave both networks clean and
+/// the rows served.
+#[tokio::test]
+async fn a_token_right_update_that_keeps_the_read_columns_captures_nothing() {
+    let Some(db) = OwnDb::create("account_token_right_guard").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let epoch = seed_rights_and_serve(pool).await;
+    let row = |set: &str, token: u32| {
+        format!(
+            "UPDATE land_authz.token_right SET {set} WHERE token_address = '{RIGHTS}' AND token_id = {token}"
+        )
+    };
+    for set in [
+        "x = 7",
+        "y = 8",
+        "operator = '0x00000000000000000000000000000000000000c3'",
+        "update_operator = '0x00000000000000000000000000000000000000c4'",
+        "updated_log = 5",
+        "minted_block = 3",
+        "minted_log = 1",
+        "estate_size = 2",
+        "updated_time = 9",
+        "updated_time_block = 1",
+        "token_address = token_address, token_id = token_id, owner = owner, updated_block = updated_block",
+    ] {
+        for token in [1, 10] {
+            assert_eq!(
+                token_right_captures(pool, &row(set, token)).await,
+                [],
+                "{set} on {token}"
+            );
+        }
+    }
+    let fold = format!(
+        "INSERT INTO land_authz.token_right
+             (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log,
+              minted_block, minted_log, updated_time, updated_time_block)
+         SELECT token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log,
+                minted_block, minted_log, 1700000000 + updated_block, updated_block
+         FROM land_authz.token_right WHERE token_address = '{RIGHTS}' AND token_id IN (1, 10)
+         ON CONFLICT (token_address, token_id) DO UPDATE SET
+             owner = EXCLUDED.owner, operator = EXCLUDED.operator, update_operator = EXCLUDED.update_operator,
+             x = EXCLUDED.x, y = EXCLUDED.y, updated_block = EXCLUDED.updated_block,
+             updated_log = EXCLUDED.updated_log, minted_block = EXCLUDED.minted_block,
+             minted_log = EXCLUDED.minted_log, updated_time = EXCLUDED.updated_time,
+             updated_time_block = EXCLUDED.updated_time_block"
+    );
+    assert_eq!(token_right_captures(pool, &fold).await, []);
+    // Two backfills of all 4,100 rows, unowned ones included, each in one
+    // transaction: one capture each would be past the bound. The second
+    // writes only the event time and its block, as the time fill does.
+    for set in [
+        "minted_block = coalesce(minted_block, 0) + 1",
+        "updated_time = 1700000000 + updated_block, updated_time_block = updated_block",
+    ] {
+        exec(
+            pool,
+            &format!("UPDATE land_authz.token_right SET {set} WHERE token_address = '{RIGHTS}'"),
+        )
+        .await;
+    }
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    let overflows: i64 = sqlx::query_scalar(
+        "SELECT sum(overflow_captures)::bigint FROM shop.account_listing_network",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(overflows, 0);
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    drop(conn);
+    db.drop().await;
+}
+
+/// Each of the four columns the rows read, set to a new value, still
+/// captures as before: an owner change captures the key under both owners
+/// (from none, too), an updated_block change under its owner, and a new key
+/// both keys and both identities; an insert and a delete capture their key
+/// and its identity.
+#[tokio::test]
+async fn each_read_column_of_a_token_right_still_captures() {
+    let Some(db) = OwnDb::create("account_token_right_reads").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_rights_and_serve(pool).await;
+    let key = |contract: &str, token: u32| format!("ethereum:{contract}:{token}");
+    let capture = |kind: &str, key: &str, who: Option<&str>| {
+        (kind.to_owned(), key.to_owned(), who.map(str::to_owned))
+    };
+    let row = |set: &str, token: u32| {
+        format!(
+            "UPDATE land_authz.token_right SET {set} WHERE token_address = '{RIGHTS}' AND token_id = {token}"
+        )
+    };
+    let elsewhere = "0x00000000000000000000000000000000000001a2";
+    let (k1, k2, k10) = (key(RIGHTS, 1), key(RIGHTS, 2), key(RIGHTS, 10));
+    for (sql, want) in [
+        (
+            row(&format!("owner = '{SELLER}'"), 1),
+            vec![capture("token", &k1, Some(OTHER)), capture("token", &k1, Some(SELLER))],
+        ),
+        (
+            row(&format!("owner = '{SELLER}'"), 10),
+            vec![capture("token", &k10, None), capture("token", &k10, Some(SELLER))],
+        ),
+        (row("owner = NULL", 1), vec![capture("token", &k1, None), capture("token", &k1, Some(OTHER))]),
+        (row("updated_block = updated_block + 1", 1), vec![capture("token", &k1, Some(OTHER))]),
+        (
+            row("token_id = 9999", 1),
+            vec![
+                capture("identity", &k1, None),
+                capture("identity", &key(RIGHTS, 9999), None),
+                capture("token", &k1, Some(OTHER)),
+                capture("token", &key(RIGHTS, 9999), Some(OTHER)),
+            ],
+        ),
+        (
+            row(&format!("token_address = '{elsewhere}'"), 1),
+            vec![
+                capture("identity", &k1, None),
+                capture("identity", &key(elsewhere, 1), None),
+                capture("token", &k1, Some(OTHER)),
+                capture("token", &key(elsewhere, 1), Some(OTHER)),
+            ],
+        ),
+        (
+            format!(
+                "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+                 VALUES ('{RIGHTS}', 9999, '{SELLER}', 1, 0)"
+            ),
+            vec![
+                capture("identity", &key(RIGHTS, 9999), None),
+                capture("token", &key(RIGHTS, 9999), Some(SELLER)),
+            ],
+        ),
+        (
+            format!("DELETE FROM land_authz.token_right WHERE token_address = '{RIGHTS}' AND token_id = 2"),
+            vec![capture("identity", &k2, None), capture("token", &k2, Some(OTHER))],
+        ),
+    ] {
+        let mut want = want;
+        want.sort();
+        assert_eq!(token_right_captures(pool, &sql).await, want, "{sql}");
+    }
+    db.drop().await;
+}
+
+/// Compare the identity reads and both sides of the NULL-safe update guard.
+fn capture_columns(
+    table: &str,
+    alias: &str,
+    expected_reads: usize,
+    capture_name: &str,
+) -> std::collections::BTreeSet<String> {
+    const SCHEMA: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/35_shop_account_listing.sql"
+    ));
+    let function = |name: &str| {
+        let start = SCHEMA
+            .find(&format!("CREATE FUNCTION {name}("))
+            .unwrap_or_else(|| panic!("the schema creates {name}"));
+        let len = SCHEMA[start..].find("\n$$;").expect("the function ends");
+        (start, &SCHEMA[start..start + len])
+    };
+    let (at, identities) = function("shop.account_listing_identities");
+    let prefix = format!("{alias}.");
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let columns = |text: &str, prefix: &str| -> std::collections::BTreeSet<String> {
+        text.match_indices(prefix)
+            .filter(|(i, _)| !text[..*i].ends_with(word))
+            .map(|(i, _)| {
+                let rest = &text[i + prefix.len()..];
+                rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())].to_owned()
+            })
+            .collect()
+    };
+    let (mut rows, mut triggers) = (0, 0);
+    let mut read = std::collections::BTreeSet::new();
+    let mut subqueries = 0;
+    for (i, _) in SCHEMA.match_indices(table) {
+        let after = &SCHEMA[i + table.len()..];
+        if SCHEMA[..i].ends_with("('") && after.starts_with("', '") {
+            rows += 1;
+        } else if SCHEMA[..i].ends_with(" ON ") && after.starts_with(" FOR EACH ") {
+            triggers += 1;
+        } else if (at..at + identities.len()).contains(&i)
+            && after
+                .strip_prefix(&format!(" {alias}"))
+                .is_some_and(|rest| !rest.starts_with(word))
+        {
+            if alias == "tr" {
+                // Only token_right uses this alias throughout the function.
+                read.extend(columns(identities, &prefix));
+                subqueries += 1;
+                continue;
+            }
+            // Other tables also use e. Scope this read from (SELECT to
+            // the parenthesis that closes it.
+            let start = SCHEMA[..i].rfind("(SELECT").expect("a subquery");
+            let mut depth = 0;
+            let end = SCHEMA[start..]
+                .char_indices()
+                .find_map(|(j, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    (depth == 0).then_some(start + j)
+                })
+                .expect("the subquery closes");
+            let subquery = &SCHEMA[start..end];
+            assert!(
+                !subquery.contains("e.*"),
+                "an `e.*` read takes every column"
+            );
+            read.extend(columns(subquery, &prefix));
+            subqueries += 1;
+        } else {
+            panic!(
+                "{table} named outside its install rows and account_listing_identities' `{alias}`: {}",
+                &SCHEMA[i.saturating_sub(80)..i + table.len()]
+            );
+        }
+    }
+    assert_eq!(
+        (rows, triggers, subqueries),
+        (2, 2, expected_reads),
+        "a new reference to {table}: check the columns the guard compares"
+    );
+    assert!(!read.contains(""), "a wildcard reads every column");
+    let (_, capture) = function(capture_name);
+    let compared = capture
+        .split_once("IF (NEW.")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(list, _)| format!("NEW.{list}"))
+        .expect("the guard compares NEW's columns");
+    let guard: std::collections::BTreeSet<String> = compared
+        .split(", ")
+        .map(|c| c.trim_start_matches("NEW.").to_owned())
+        .collect();
+    assert_eq!(read, guard);
+
+    assert!(
+        capture.contains(&format!(
+            "IS NOT DISTINCT FROM ({})",
+            compared.replace("NEW.", "OLD.")
+        )),
+        "the guard compares OLD's same columns, NULL as a value"
+    );
+    let own: std::collections::BTreeSet<String> = columns(capture, "OLD.")
+        .union(&columns(capture, "NEW."))
+        .cloned()
+        .collect();
+    assert!(
+        own.is_subset(&guard),
+        "the capture reads {own:?}, the guard compares {guard:?}"
+    );
+    guard
+}
+
+#[test]
+fn the_token_right_guard_compares_every_column_the_rows_read() {
+    capture_columns(
+        "land_authz.token_right",
+        "tr",
+        2,
+        "shop.account_listing_capture_token_right",
+    );
+}
+
+/// A capture migration replaces exactly one function with the full fresh
+/// definition, including its language, volatility and security settings.
+fn assert_capture_definition(function: &str, name: &str, step: &str) {
+    const SCHEMA: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/35_shop_account_listing.sql"
+    ));
+    let head = format!("CREATE FUNCTION {function}");
+    let start = SCHEMA.find(&head).expect("the bootstrap creates it");
+    let len = SCHEMA[start..].find("\n$$;").expect("it ends") + "\n$$;".len();
+    let definition = &SCHEMA[start + "CREATE FUNCTION ".len()..start + len];
+    assert!(
+        step.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
+        "{} must replace the function with the bootstrap's definition exactly:\n\n{definition}\n",
+        name
+    );
+    assert_eq!(step.matches("CREATE OR REPLACE FUNCTION").count(), 1);
+    assert!(
+        !step.contains("CREATE FUNCTION "),
+        "{} creates nothing",
+        name
+    );
+}
+
+/// A database migrated from the capture function without its guard, the
+/// guard's step unrecorded, ends with the definition a fresh one has, as
+/// PostgreSQL prints it whole (language, volatility, security, settings and
+/// body).
+async fn assert_capture_upgrade(label: &'static str, function: &str, step: &str) {
+    let Some(db) = OwnDb::create(label).await else {
+        return;
+    };
+    let pool = &db.pool;
+    let definition = || async {
+        sqlx::query_scalar::<_, String>("SELECT pg_get_functiondef($1::text::regprocedure)")
+            .bind(function)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let fresh = definition().await;
+    let guard = fresh
+        .find("    IF TG_OP = 'UPDATE' THEN")
+        .expect("the update guard");
+    let after = fresh
+        .find("    IF shop.account_listing_overflowed('ethereum')")
+        .expect("the body after the guard");
+    let older = format!("{}{}", &fresh[..guard], &fresh[after..]);
+    exec(pool, &older).await;
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(step)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_ne!(definition().await, fresh);
+    let done =
+        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert_eq!(done.steps, [step]);
+    assert_eq!(definition().await, fresh);
+    db.drop().await;
+}
+
+#[test]
+fn the_token_right_guard_step_carries_the_bootstrap_definition() {
+    assert_capture_definition(
+        "shop.account_listing_capture_token_right()",
+        guard_step!(),
+        include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/migrations/",
+            guard_step!(),
+            ".sql"
+        )),
+    );
+}
+
+#[tokio::test]
+async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap() {
+    assert_capture_upgrade(
+        "account_token_right_step",
+        "shop.account_listing_capture_token_right()",
+        guard_step!(),
+    )
+    .await;
+}
+
+/// Transfers of RIGHTS tokens 1..=5,000 in land_authz.authz_event at blocks
+/// 101..=5,100, indexed without their sender and transaction (as rows indexed
+/// before step 0073 are), and an approval of token 1 at block 99, written
+/// before the build turns capture on; the rows are built and served.
+async fn seed_transfers_and_serve(pool: &PgPool) -> i64 {
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             SELECT 100 + g, 0, 1700000000 + g, '{RIGHTS}', 'transfer', g, '{OTHER}' FROM generate_series(1, 5000) g;
+             INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             VALUES (99, 0, 1700000000, '{RIGHTS}', 'approval', 1, '{OTHER}')"
+        ),
+    )
+    .await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    epoch
+}
+
+/// An update of land_authz.authz_event that leaves the six columns the rows
+/// read (token_address, token_id, kind, block_number, log_index, block_time)
+/// as they were captures nothing: one of any other column, alone; the
+/// transfer-parties repair's sender and transaction together; the six set to
+/// their own values; on a transfer and on an approval. The repair of every
+/// transfer in one transaction, past the capture bound, leaves both networks
+/// clean and the rows served.
+#[tokio::test]
+async fn an_authz_event_update_that_keeps_the_read_columns_captures_nothing() {
+    let Some(db) = OwnDb::create("account_authz_event_guard").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let epoch = seed_transfers_and_serve(pool).await;
+    let row = |set: &str, block: u32| {
+        format!(
+            "UPDATE land_authz.authz_event SET {set} WHERE block_number = {block} AND log_index = 0"
+        )
+    };
+    for set in [
+        format!("from_address = '{SELLER}'"),
+        "tx_hash = '0x01'".to_owned(),
+        format!("from_address = '{SELLER}', tx_hash = '0x01'"),
+        format!("account = '{SELLER}'"),
+        "operator = '0x00000000000000000000000000000000000000c3'".to_owned(),
+        "approved = true".to_owned(),
+        "token_address = token_address, token_id = token_id, kind = kind, block_number = block_number, \
+         log_index = log_index, block_time = block_time"
+            .to_owned(),
+    ] {
+        for block in [101, 99] {
+            assert_eq!(
+                token_right_captures(pool, &row(&set, block)).await,
+                [],
+                "{set} on {block}"
+            );
+        }
+    }
+    // The transfer-parties repair of all 5,000 transfers in one transaction,
+    // as `repair_transfer_parties` writes them: two captures each would be
+    // past the bound.
+    exec(
+        pool,
+        "UPDATE land_authz.authz_event e SET from_address = '0x0000000000000000000000000000000000000000',
+             tx_hash = '0x' || lpad(to_hex(e.block_number), 64, '0')
+         WHERE e.kind = 'transfer' AND (e.from_address IS NULL OR e.tx_hash IS NULL)",
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    let overflows: i64 = sqlx::query_scalar(
+        "SELECT sum(overflow_captures)::bigint FROM shop.account_listing_network",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(overflows, 0);
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    drop(conn);
+    db.drop().await;
+}
+
+/// Each of the six columns the rows read, set to a new value, still captures
+/// as before: the block time (the block-time repair), the position and the
+/// token capture the transfer's key twice (old and new), a kind change only
+/// the side that is a transfer, a new key both keys; an insert and a delete
+/// of a transfer capture its key.
+#[tokio::test]
+async fn each_read_column_of_an_authz_event_still_captures() {
+    let Some(db) = OwnDb::create("account_authz_event_reads").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_transfers_and_serve(pool).await;
+    let key = |contract: &str, token: u32| format!("ethereum:{contract}:{token}");
+    let token = |key: &str| ("token".to_owned(), key.to_owned(), None::<String>);
+    let row = |set: &str, block: u32| {
+        format!(
+            "UPDATE land_authz.authz_event SET {set} WHERE block_number = {block} AND log_index = 0"
+        )
+    };
+    let elsewhere = "0x00000000000000000000000000000000000001a2";
+    let (k1, k2) = (key(RIGHTS, 1), key(RIGHTS, 2));
+    for (sql, want) in [
+        (row("block_time = block_time + 1", 101), vec![token(&k1), token(&k1)]),
+        (row("block_number = 90000", 101), vec![token(&k1), token(&k1)]),
+        (row("log_index = 7", 101), vec![token(&k1), token(&k1)]),
+        (row("kind = 'approval'", 101), vec![token(&k1)]),
+        (row("kind = 'transfer'", 99), vec![token(&k1)]),
+        (row("token_id = 9999", 101), vec![token(&k1), token(&key(RIGHTS, 9999))]),
+        (
+            row(&format!("token_address = '{elsewhere}'"), 101),
+            vec![token(&k1), token(&key(elsewhere, 1))],
+        ),
+        (
+            format!(
+                "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+                 VALUES (90000, 0, 1800000000, '{RIGHTS}', 'transfer', 9999, '{SELLER}')"
+            ),
+            vec![token(&key(RIGHTS, 9999))],
+        ),
+        (
+            "DELETE FROM land_authz.authz_event WHERE block_number = 102 AND log_index = 0".to_owned(),
+            vec![token(&k2)],
+        ),
+    ] {
+        let mut want = want;
+        want.sort();
+        assert_eq!(token_right_captures(pool, &sql).await, want, "{sql}");
+    }
+    db.drop().await;
+}
+
+#[test]
+fn the_authz_event_guard_compares_every_column_the_rows_read() {
+    let guard = capture_columns(
+        "land_authz.authz_event",
+        "e",
+        3,
+        "shop.account_listing_capture_authz_event",
+    );
+    assert!(
+        guard.contains("block_time"),
+        "the block-time repair is a change"
+    );
+}
+
+/// The step that puts the guard on the authz_event capture function.
+macro_rules! authz_event_guard_step {
+    () => {
+        "0136_shop_account_listing_authz_event_guard"
+    };
+}
+
+#[test]
+fn the_authz_event_guard_step_carries_the_bootstrap_definition() {
+    assert_capture_definition(
+        "shop.account_listing_capture_authz_event()",
+        authz_event_guard_step!(),
+        include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/schemas/migrations/",
+            authz_event_guard_step!(),
+            ".sql"
+        )),
+    );
+}
+
+#[tokio::test]
+async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap() {
+    assert_capture_upgrade(
+        "account_authz_event_step",
+        "shop.account_listing_capture_authz_event()",
+        authz_event_guard_step!(),
+    )
+    .await;
 }

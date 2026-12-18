@@ -6,10 +6,12 @@
 // features import them: that test watches the entry. Sections use local data only: no network,
 // wallet or engine call.
 
-import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
+import { BrowseControl, BrowseLoading, BrowsePanel, BrowseToolbar, Button, CharCounter, CodeInput, CountBadge, DateField, DclLogo, EmptyState, EquippedItemCard, FieldLabel, GeneralColorPalette, GeneralExternalLink, KeyCap, MaskIcon, MenuDivider, MenuList, MenuPanel, MenuRow, MenusCommunity, MenusDelete, MenusNotifications, MenusTranslate, Panel, ShopCard, ShopCardPrice, Slider, Spinner, SubmitField, Switch } from '@dcl/one-ui'
 import { useId, useState, useSyncExternalStore } from 'react'
 import { getHudScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import {
+  ConfirmationDialog,
+  showConfirmation,
   AnchoredMenu,
   ARM_MS,
   ArmedButton,
@@ -21,6 +23,8 @@ import {
   ContextMenu,
   ControlButton,
   Dropdown,
+  ExplorerDialog,
+  GetNameButton,
   HeaderButton,
   HintsButton,
   Icon,
@@ -40,8 +44,10 @@ import {
   SearchField,
   Select,
   showConfirm,
+  openPopup,
   showDialog,
   showToast,
+  Slot,
   Submenu,
   Tabs,
   TextArea,
@@ -53,7 +59,12 @@ import {
   type Rarity
 } from '.'
 import { SHOWCASE_INDEX, type ShowcaseName } from './ShowcaseIndex'
-import { pressedWith, releasePointerFocus, type PressedWith } from '../lib/pressedWith'
+import { releasePointerFocus, useMenuOpener } from '../lib/pressedWith'
+import confirmDeleteImage from '../assets/confirmation/delete.png'
+import confirmWarningImage from '../assets/confirmation/warning.png'
+import confirmBanIcon from '../assets/confirmation/ban-icon.png'
+import confirmTransferIcon from '../assets/confirmation/transfer-icon.png'
+import confirmCommunityImage from '../assets/communities/discover-communities.png'
 import reelShareIcon from '../assets/camera-reel/share-x.png'
 import reelLinkIcon from '../assets/camera-reel/copy-link.png'
 import reelDownloadIcon from '../assets/camera-reel/download.png'
@@ -64,6 +75,9 @@ import sampleEmote from '../assets/backpack/silhouette-1.webp'
 import { ChatBubble, DaySeparator, MemberRow } from '../features/chat/Chat'
 import { seedProfiles } from '../features/session/profileStore'
 import { EmoteSlot } from '../features/emotes/EmoteSlot'
+import { CategoryIcon } from '../features/backpack/categoryIcons'
+import slotHiddenIcon from '../assets/backpack/icon-hidden.webp'
+import slotShownIcon from '../assets/backpack/icon-visible.webp'
 import streamBadge from '../assets/voice/stream-badge.png'
 
 // A chat bubble resolves its sender through the profile store, so the demo line's author is seeded.
@@ -230,6 +244,13 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
 
   ArmedButton: () => <ArmedShowcase />,
 
+  GetNameButton: () => (
+    <div style={row}>
+      <GetNameButton onClick={() => {}} />
+      <GetNameButton size="lg" onClick={() => {}} />
+    </div>
+  ),
+
   SignIn: () => <SignInShowcase />,
 
   LogoPattern: () => (
@@ -257,11 +278,26 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <Button appearance="hud"
         variant="secondary"
         onClick={() => {
-          void showDialog({
-            title: 'Report submitted',
-            body: 'Thanks — our moderators will review this report.',
-            actions: [{ id: 'ok', label: 'OK', variant: 'primary' }]
-          })
+          void showConfirmation({ text: 'Are you sure you want to delete this Outfit?', cancelLabel: 'CANCEL', confirmLabel: 'YES', image: confirmDeleteImage })
+        }}
+      >
+        Confirmation with a picture
+      </Button>
+      <Button appearance="hud"
+        variant="secondary"
+        onClick={() => {
+          openPopup((close) => (
+            <ExplorerDialog
+              title="Report submitted"
+              actions={
+                <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
+                  OK
+                </Button>
+              }
+            >
+              Thanks for your report. Our moderators will review it.
+            </ExplorerDialog>
+          ))
         }}
       >
         Alert
@@ -285,6 +321,65 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       </Button>
     </div>
   ),
+
+  ConfirmationDialog: () => {
+    const nothing = (): void => undefined
+    return (
+      <div style={{ ...row, alignItems: 'flex-start', gap: 24 }}>
+        <ConfirmationDialog text="Are you sure you want to leave 'All Hail The Cube'?" cancelLabel="NO" confirmLabel="YES" image={confirmCommunityImage} imageRim quitBadge onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog
+          text="Are you sure you want to delete [Genesis Plaza] from [All Hail The Cube]'s Places?"
+          subText="Photos and events associated with this Place won't appear on the Community's profile anymore."
+          cancelLabel="CANCEL"
+          confirmLabel="DELETE"
+          image={confirmDeleteImage}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Are you sure you want to ban [Pablo] from the [All Hail The Cube] Community?"
+          cancelLabel="CANCEL"
+          confirmLabel="BAN"
+          image={confirmBanIcon}
+          user={{ name: 'Pablo', color: '#ffd140' }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Transferring Community Ownership to Pablo"
+          subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
+          cancelLabel="CANCEL"
+          confirmLabel="TRANSFER"
+          image={confirmTransferIcon}
+          fromUser={{ name: 'Eve', color: '#ff40fe' }}
+          user={{ name: 'Pablo', color: '#73d3d3' }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog
+          text="Something went wrong"
+          subText="Your gift wasn't delivered. Please try again or contact Support."
+          cancelLabel="CLOSE"
+          confirmLabel="TRY AGAIN"
+          image={confirmWarningImage}
+          imageFit="contain"
+          link={{ label: 'Contact Support', onClick: nothing }}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+        <ConfirmationDialog text="Sign out?" subText="You leave the world and return to the start screen." subTextBlock cancelLabel="Cancel" confirmLabel="Sign Out" onCancel={nothing} onConfirm={nothing} />
+        <ConfirmationDialog
+          text="Are you sure you want to ban [SomePlayerName15] from the [Decentraland Community Thirty] Community?"
+          subText="Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you."
+          cancelLabel="CANCEL"
+          confirmLabel="BAN"
+          image={confirmDeleteImage}
+          onCancel={nothing}
+          onConfirm={nothing}
+        />
+      </div>
+    )
+  },
 
   Modal: () => (
     // The cards the popup layer centres, drawn in place (not modal here).
@@ -323,6 +418,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <ControlButton shape="circle" aria-label="circle">＋</ControlButton>
       <ControlButton shape="pill">＋ Pill</ControlButton>
       <ControlButton active aria-label="active">✓</ControlButton>
+      <ControlButton size="xs" variant="solid" aria-label="smallest">✕</ControlButton>
       <ControlButton size="sm" aria-label="small">✕</ControlButton>
       <ControlButton size="lg" aria-label="large">✕</ControlButton>
     </div>
@@ -393,6 +489,10 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         <Chip variant="dark" label="All" selected onClick={() => undefined} />
         <Chip variant="dark" label="Head" onClick={() => undefined} />
       </div>
+      <div style={{ ...row, gap: 10, marginTop: 12 }}>
+        <Chip variant="dark" labelStyle="plain" label="All" selected onClick={() => undefined} />
+        <Chip variant="dark" labelStyle="plain" label="Explorer" onClick={() => undefined} />
+      </div>
     </>
   ),
 
@@ -419,6 +519,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         { kind: 'option', label: 'Mentions Only', checked: false },
         { kind: 'option', label: 'None', checked: false },
         { kind: 'separator' },
+        { label: 'Make Community Owner', disabledReason: 'Community ownership can only be transferred to users who own a NAME.' },
         { label: 'Delete Chat History', icon: <MenusDelete size={20} />, danger: true }
       ]}
     />
@@ -491,7 +592,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
   ),
 
   NameColorPicker: () => (
-    <ColorPicker label="Name color" value="#40eaff" presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']} hueOnly swatch onChange={() => undefined} />
+    <ColorPicker
+      label="Name color"
+      value="#40eaff"
+      presets={['#a140ff', '#ff40ad', '#ff9840', '#ffe340', '#40ff45', '#40eaff']}
+      hueOnly
+      trigger={(button) => (
+        <Button square="md" iconOnly variant="translucent" forceState={button['aria-expanded'] ? 'hover' : undefined} {...button}>
+          <GeneralColorPalette />
+        </Button>
+      )}
+      onChange={() => undefined}
+    />
   ),
 
   Brand: () => (
@@ -529,6 +641,18 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
     </div>
   ),
 
+  Slot: () => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 138px)', gap: 12, padding: 12, background: 'var(--lava-1)', borderRadius: 14 }}>
+      <Slot label="Hat (empty)" icon={<CategoryIcon category="hat" size={39} />} />
+      {(['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique', 'exotic'] as Rarity[]).map((r) => (
+        <Slot key={r} label={`Hat (${r})`} icon={<CategoryIcon category="hat" size={39} />} thumbnail={sampleEmote} rarity={r} onUnequip={() => undefined} />
+      ))}
+      <Slot label="Hat (selected)" icon={<CategoryIcon category="hat" size={39} />} thumbnail={sampleEmote} rarity="epic" selected />
+      <Slot label="Hair (hidden)" icon={<CategoryIcon category="hair" size={39} />} thumbnail={sampleEmote} rarity="rare" hidden onToggleHidden={() => undefined} hiddenIcon={<MaskIcon src={slotHiddenIcon} size={20} />} shownIcon={<MaskIcon src={slotShownIcon} size={20} />} />
+      <Slot label="Hair (shown anyway)" icon={<CategoryIcon category="hair" size={39} />} thumbnail={sampleEmote} rarity="rare" hidden forced onToggleHidden={() => undefined} hiddenIcon={<MaskIcon src={slotHiddenIcon} size={20} />} shownIcon={<MaskIcon src={slotShownIcon} size={20} />} />
+    </div>
+  ),
+
   EquippedItemCard: () => (
     <>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 108px)', gap: 12 }}>
@@ -557,6 +681,40 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         ))}
       </div>
     </>
+  ),
+
+  ShopCardTile: () => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 150px)', gap: '26px 24px' }}>
+      <ShopCard
+        variant="tile"
+        name="On sale emote"
+        rarity="epic"
+        categoryIcon={<Icon name="emotes" size={20} />}
+        price={<ShopCardPrice kind="credits" coin amount="13" />}
+        headingLevel={3}
+        actions={
+          <>
+            <Button size="sm">Buy</Button>
+            <Button variant="secondaryLight" size="sm" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" aria-label="Open On sale emote on the web">
+              <GeneralExternalLink size={16} aria-hidden="true" />
+            </Button>
+          </>
+        }
+      />
+      <ShopCard
+        variant="tile"
+        name="Listed item"
+        rarity="legendary"
+        categoryIcon={<Icon name="emotes" size={20} />}
+        headingLevel={3}
+        actions={
+          <Button variant="secondaryLight" size="sm" href="https://decentraland.org/shop/item/0xa42e166edac870aa5351b098ae6458d39ca0fca6/0" target="_blank" rel="noopener" endIcon={<GeneralExternalLink aria-hidden="true" />}>
+            View
+          </Button>
+        }
+      />
+      <ShopCard variant="tile" name="Base item" rarity="base" categoryIcon={<Icon name="emotes" size={20} />} headingLevel={3} />
+    </div>
   ),
 
   Toast: () => (
@@ -623,17 +781,20 @@ export function Showcase(): React.JSX.Element {
 }
 
 function AnchoredMenuDemo(): React.JSX.Element {
-  const [anchor, setAnchor] = useState<{ x: number; y: number; opener: Element; openedWith: PressedWith } | null>(null)
+  const menu = useMenuOpener<{ x: number; y: number; opener: Element }>()
+  const anchor = menu.target
   const [pub, setPub] = useState(true)
   return (
     <>
       <Button appearance="hud"
         variant="secondary"
         onClick={(e) => {
+          if (anchor != null) {
+            releasePointerFocus(e)
+            return menu.close()
+          }
           const box = e.currentTarget.getBoundingClientRect()
-          const opener = e.currentTarget
-          releasePointerFocus(e)
-          setAnchor(anchor == null ? { x: box.left + box.width / 2, y: box.top + box.height / 2, opener, openedWith: pressedWith(e) } : null)
+          menu.press(e, { x: box.left + box.width / 2, y: box.top + box.height / 2, opener: e.currentTarget })
         }}
       >
         Open the photo options
@@ -642,16 +803,17 @@ function AnchoredMenuDemo(): React.JSX.Element {
         <AnchoredMenu
           anchor={anchor}
           ignore={anchor.opener}
-          openedWith={anchor.openedWith}
-          onClose={() => setAnchor(null)}
+          openedWith={menu.openedWith ?? 'pointer'}
+          onClose={menu.close}
+          width={186}
           aria-label="Photo options"
           items={[
-            { kind: 'toggle', label: 'Set as Public', checked: pub, onChange: setPub },
+            { kind: 'toggle', label: 'Make public', checked: pub, onChange: setPub },
             { kind: 'separator' },
-            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={18} />, onClick: () => {} },
-            { label: 'Copy Link', icon: <MaskIcon src={reelLinkIcon} size={18} />, onClick: () => {} },
-            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={18} />, onClick: () => {} },
-            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={18} />, onClick: () => {} }
+            { label: 'Share on X', icon: <MaskIcon src={reelShareIcon} size={20} />, onClick: () => {} },
+            { label: 'Copy link', icon: <MaskIcon src={reelLinkIcon} size={20} />, onClick: () => {} },
+            { label: 'Download', icon: <MaskIcon src={reelDownloadIcon} size={20} />, onClick: () => {} },
+            { label: 'Delete', icon: <MaskIcon src={reelDeleteIcon} size={20} />, onClick: () => {} }
           ]}
         />
       )}
@@ -730,16 +892,19 @@ function FormControlsShowcase(): React.JSX.Element {
         <span style={{ fontSize: 14 }}>Display name</span>
         <TextInput value={name} onChange={setName} placeholder="Your name" maxLength={15} />
         <TextInput value={name} onChange={setName} variant="light" placeholder="light variant" maxLength={15} />
+        <TextInput value={name} onChange={setName} variant="light" size="control" placeholder="Write here" aria-label="At the compact white Dropdown's size" />
         <TextInput value="not-a-url" onChange={() => {}} invalid aria-label="Invalid example" />
         <TextInput value={name} onChange={setName} maxLength={15} aria-label="With an action" action={{ icon: 'dice', label: 'Random name', onClick: () => setName('RuneStarfall') }} />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>About me</span>
         <TextArea value={bio} onChange={setBio} placeholder="Tell people about yourself" maxLength={400} counter />
+        <TextArea value={bio} onChange={setBio} variant="light" size="control" resize="none" placeholder="Write about yourself" aria-label="About me, light" />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>Birth date (no native picker — see DateField)</span>
         <DateField label="Birth date" value={dob} onChange={setDob} />
+        <DateField entry="text" variant="light" fieldSize="control" label="Birth date, typed" value={dob} onChange={setDob} error="Enter a date as DD/MM/YYYY" />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontSize: 14 }}>Resolution</span>
@@ -773,6 +938,9 @@ function FieldLabelShowcase(): React.JSX.Element {
       </FieldLabel>
       <TextInput id={id} value={status} onChange={setStatus} maxLength={30} />
       <CharCounter current={status.length} max={30} />
+      <FieldLabel variant="caps" icon={<Icon name="profile" size={20} />}>
+        Real name
+      </FieldLabel>
       <div style={{ ...row, gap: 16 }}>
         <CharCounter current={12} max={40} format="spaced" />
         <CharCounter current={12} max={40} format="words" />

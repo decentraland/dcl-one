@@ -790,6 +790,43 @@ mod test {
         SCENE_MATERIAL_REVEAL_MESH_TAG_MASK,
     };
 
+    #[test]
+    fn scene_and_standard_materials_share_prepass_view_preparation() {
+        use bevy::{
+            app::{App, SubApp},
+            pbr::{PrepassPipeline, PrepassPipelinePlugin, PrepassViewBindGroup},
+            prelude::{Assets, Shader, StandardMaterial},
+            render::{render_resource::SpecializedMeshPipelines, Render, RenderApp},
+        };
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Shader>>();
+        app.insert_sub_app(RenderApp, SubApp::new());
+        app.add_plugins((
+            PrepassPipelinePlugin::<StandardMaterial>::default(),
+            PrepassPipelinePlugin::<crate::SceneMaterial>::default(),
+        ));
+
+        // The two material pipelines specialize independently, but only one
+        // system should prepare the shared view bindings in the render world.
+        let render = app.sub_app(RenderApp);
+        let world = render.world();
+        assert!(world.contains_resource::<PrepassViewBindGroup>());
+        assert!(world
+            .contains_resource::<SpecializedMeshPipelines<PrepassPipeline<StandardMaterial>>>());
+        assert!(world
+            .contains_resource::<SpecializedMeshPipelines<PrepassPipeline<crate::SceneMaterial>>>(
+            ));
+        let prepare_count = render
+            .get_schedule(Render)
+            .unwrap()
+            .graph()
+            .systems()
+            .filter(|(_, system, _)| system.name().contains("prepare_prepass_view_bind_group"))
+            .count();
+        assert_eq!(prepare_count, 1);
+    }
+
     /// the reveal height a shader reads back from a tag (reveal_discard in
     /// bound_material_effect.wgsl)
     fn decode(tag: u32) -> Option<f32> {
@@ -1392,6 +1429,140 @@ mod test {
             compiled,
             "no bound_material.wgsl pipeline compiled with a normal map and prepass normals"
         );
+    }
+
+    /// A blended material's emission is scaled by its alpha once, by the blend, for a glTF
+    /// material and an SDK one alike: a black quad of alpha 0.1 with an emissive of 0.2 in blue
+    /// (1.0 after the shader's x5) draws 0.1 in blue over black. Needs a GPU, so `#[ignore]`d:
+    ///
+    /// ```text
+    /// cargo test -p scene_material blended_emission_takes_the_alpha_once -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn blended_emission_takes_the_alpha_once() {
+        use std::sync::{Arc, Mutex};
+
+        use bevy::{
+            asset::RenderAssetUsages,
+            core_pipeline::tonemapping::{DebandDither, Tonemapping},
+            prelude::*,
+            render::{
+                camera::RenderTarget,
+                gpu_readback::{Readback, ReadbackComplete},
+                render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+                storage::ShaderStorageBuffer,
+            },
+        };
+        use pipeline_test::{assert_web_binding_budget, compile_pipelines, headless_app};
+
+        use crate::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
+
+        let mut app = headless_app();
+        app.add_plugins(MaterialPlugin::<SceneMaterial>::default());
+        app.insert_resource(AmbientLight {
+            brightness: 0.0,
+            ..default()
+        });
+        app.finish();
+        app.cleanup();
+
+        let w = 256u32;
+        let mut target = Image::new_fill(
+            Extent3d {
+                width: w,
+                height: w,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0; 8],
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::all(),
+        );
+        target.texture_descriptor.usage |=
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
+        let world = app.world_mut();
+        let target = world.resource_mut::<Assets<Image>>().add(target);
+        // the unbounded scene's cell table, as SceneBoundPlugin inserts it
+        world.resource_mut::<Assets<ShaderStorageBuffer>>().insert(
+            EMPTY_SCENE_CELLS.id(),
+            ShaderStorageBuffer::new(&[0; 8], RenderAssetUsages::RENDER_WORLD),
+        );
+
+        let quad = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Rectangle::new(0.2, 0.2));
+        // a glTF's scene material (gltf_scene_material) and an SDK PBR one (MaterialDefinition)
+        for (x, extension) in [
+            (-0.2, SceneBound::new_unbounded()),
+            (0.2, SceneBound::new_unbounded().with_plain_emissive()),
+        ] {
+            let material = world
+                .resource_mut::<Assets<SceneMaterial>>()
+                .add(SceneMaterial {
+                    base: StandardMaterial {
+                        base_color: Color::linear_rgba(0.0, 0.0, 0.0, 0.1),
+                        emissive: LinearRgba::rgb(0.0, 0.0, 0.2),
+                        alpha_mode: AlphaMode::Blend,
+                        reflectance: 0.0,
+                        ..default()
+                    },
+                    extension,
+                });
+            world.spawn((
+                Mesh3d(quad.clone()),
+                MeshMaterial3d(material),
+                Transform::from_xyz(x, 0.0, 0.0),
+            ));
+        }
+        world.spawn((
+            Camera3d::default(),
+            Camera {
+                hdr: true,
+                target: RenderTarget::Image(target.clone().into()),
+                clear_color: ClearColorConfig::Custom(Color::BLACK),
+                ..default()
+            },
+            Msaa::Off,
+            Tonemapping::None,
+            DebandDither::Disabled,
+            Transform::from_xyz(0.0, 0.0, 1.5).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+
+        compile_pipelines(&mut app);
+        assert_web_binding_budget::<SceneMaterial>(&app);
+        for _ in 0..5 {
+            app.update();
+        }
+        let data: Arc<Mutex<Option<Vec<u8>>>> = default();
+        let sink = data.clone();
+        app.world_mut().spawn(Readback::texture(target)).observe(
+            move |trigger: Trigger<ReadbackComplete>| {
+                *sink.lock().unwrap() = Some(trigger.event().0.clone());
+            },
+        );
+        for _ in 0..20 {
+            app.update();
+            if data.lock().unwrap().is_some() {
+                break;
+            }
+        }
+        let bytes = data.lock().unwrap().clone().expect("no readback");
+        let blue = |x: u32| {
+            let i = ((w / 2 * w + x) * 8 + 4) as usize;
+            half::f16::from_le_bytes([bytes[i], bytes[i + 1]]).to_f32()
+        };
+        // the quads' centres stand 0.2 m either side of the view's, 1.5 m from the camera; the
+        // default vertical field of view is 45 degrees
+        let off = (0.2 / 1.5 / std::f32::consts::FRAC_PI_8.tan() * (w / 2) as f32) as u32;
+        let (gltf, sdk) = (blue(w / 2 - off), blue(w / 2 + off));
+        println!("glTF {gltf}, SDK {sdk}");
+        for (name, value) in [("glTF", gltf), ("SDK", sdk)] {
+            assert!(
+                (value - 0.1).abs() < 0.005,
+                "the {name} material's emission is {value}, not 0.1"
+            );
+        }
     }
 
     /// a glTF mesh's scene material, for a scene model and an emote prop alike: the glTF's own

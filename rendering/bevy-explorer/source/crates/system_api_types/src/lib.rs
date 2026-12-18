@@ -30,8 +30,9 @@ pub struct AvatarShapeNametag {
     /// A claimed NAME: the tag carries the verified badge and no suffix. One that isn't is followed
     /// by `#` and the end of the avatar's id, as a scene avatar's is.
     pub claimed: bool,
-    /// The name's colour. Absent, the engine's own for that name: the name's hue when claimed, the
-    /// name's and the id's otherwise.
+    /// The name's colour, each channel held to 0..=1; a channel that isn't finite reads 0. Absent,
+    /// the engine's own for that name: the name's hue when claimed, the name's and the id's
+    /// otherwise.
     #[serde(default)]
     #[ts(optional)]
     pub color: Option<NameColor>,
@@ -686,6 +687,8 @@ pub struct TextureOptimizationStatus {
     pub replay: bool,
 }
 
+/// A remote player the HUD must treat differently. `moderated` is set while moderation hides the
+/// player (blocked either way, or banned from the scene room); such a player is left out of Nearby.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
@@ -695,6 +698,7 @@ pub struct AvatarModifierState {
     pub hide_avatar: bool,
     pub hide_profile: bool,
     pub pulse_absent: bool,
+    pub moderated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -897,6 +901,21 @@ pub struct PlatformBanNotice {
     pub expires_at: Option<String>,
 }
 
+/// What Auto Graphics has lowered for the session, sent when it starts lowering graphics and
+/// when it stops on lower graphics. The player's saved settings are unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct AutoGraphicsNotice {
+    /// Graphics are still being lowered: the rest is what is lowered so far
+    pub lowering: bool,
+    pub shadows_off: bool,
+    /// The render resolution as a percentage; absent when it was not lowered
+    pub render_scale_percent: Option<u32>,
+    pub bloom_off: bool,
+}
+
 /// What refused the signed-in wallet as banned: the scene, or the world it is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1010,6 +1029,9 @@ pub enum PermissionType {
     Websocket,
     OpenUrl,
     OpenExplorerUi,
+    /// Sending other players what names the files of a scene served by a local dev server: its
+    /// `b64-` hashes hold each file's absolute path on this machine.
+    SendLocalFilePaths,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
@@ -1027,11 +1049,14 @@ pub struct PermanentPermissionItem {
 }
 
 #[derive(Clone, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PermissionRequest {
     pub ty: PermissionType,
     pub additional: Option<String>,
     pub scene: String,
+    /// A portable experience asks: no realm rule applies to it.
+    pub is_portable: bool,
     pub id: usize,
 }
 

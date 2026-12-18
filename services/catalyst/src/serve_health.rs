@@ -145,11 +145,26 @@ async fn store_ready(trees: Arc<[PathBuf]>, probing: Arc<AtomicBool>) -> bool {
     .unwrap_or(false)
 }
 
+/// The trees the storage check lists: the content tree, and the item-files and report-evidence
+/// trees when this process binds them.
+fn store_trees(storage: &crate::storage::Storage) -> Arc<[PathBuf]> {
+    std::iter::once(storage.root())
+        .chain(storage.item_files().map(|items| items.root()))
+        .chain(storage.report_evidence().map(|evidence| evidence.root()))
+        .map(PathBuf::from)
+        .collect()
+}
+
 fn map_is_configured(land: &land_authz::Settings, market: &shop::market::Settings) -> bool {
     land.network == land_authz::NETWORK_MAINNET
         && land.is_configured()
         && market.market.indexes.nft_enabled
         && (market.data_writes_enabled || market.trades_sync_upstream_url.is_some())
+}
+
+async fn content_ready(sync: Arc<crate::content::SyncStatus>) -> bool {
+    sync.refresh().await;
+    sync.is_ready()
 }
 
 pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
@@ -159,11 +174,7 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
         let pool = pool.clone();
         async move { database_ready(&pool).await }
     });
-    let storage = &routes.content.storage;
-    let trees: Arc<[PathBuf]> = std::iter::once(storage.root())
-        .chain(storage.item_files().map(|items| items.root()))
-        .map(PathBuf::from)
-        .collect();
+    let trees = store_trees(&routes.content.storage);
     let probing = Arc::new(AtomicBool::new(false));
     checks.register("storage", Diagnostic, move || {
         store_ready(trees.clone(), probing.clone())
@@ -182,7 +193,7 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     if !config.node.serve_unsynced {
         // Sync state can describe another replica, including during a lease handoff.
         let sync = routes.content.sync.clone();
-        checks.register("content", Diagnostic, move || ready(sync.is_ready()));
+        checks.register("content", Diagnostic, move || content_ready(sync.clone()));
     }
     if let Some(about_comms) = routes.content.about_comms().cloned() {
         checks.register("comms", Diagnostic, move || {
@@ -206,6 +217,22 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::atomic::AtomicUsize;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn the_content_diagnostic_reads_the_leader_on_a_cold_replica() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let leader = crate::content::SyncStatus::default();
+        leader.set_state(crate::content::SyncState::Syncing);
+        crate::content::sync::status_mirror::publish(&pool, &leader, "leader")
+            .await
+            .unwrap();
+        let replica = Arc::new(crate::content::SyncStatus::default());
+        replica.attach_fleet(pool);
+        assert!(!replica.is_ready());
+        assert!(content_ready(replica).await);
+    }
 
     #[test]
     fn node_readiness_requires_a_map_only_with_all_its_sources() {
@@ -291,6 +318,33 @@ mod tests {
                 })
             )
         );
+    }
+
+    /// A bound report-evidence tree is listed with the others, and its loss fails the check.
+    #[tokio::test]
+    async fn the_store_check_lists_the_report_evidence_tree_when_bound() {
+        let root = std::env::temp_dir().join(format!("catalyst-health-{}", uuid::Uuid::new_v4()));
+        let evidence = root.join("evidence");
+        let layout = crate::storage::StorageLayout::legacy(&root.join("node"))
+            .with_report_evidence(Some(crate::storage::TreeBinding::any(evidence.clone())));
+        let storage = crate::storage::Storage::from_layout(layout).await.unwrap();
+        let trees = store_trees(&storage);
+        assert!(
+            trees.iter().any(|tree| tree.starts_with(&evidence)),
+            "{trees:?}"
+        );
+        let probing = Arc::new(AtomicBool::new(false));
+        assert!(store_ready(trees.clone(), probing.clone()).await);
+        std::fs::remove_dir_all(&evidence).unwrap();
+        assert!(!store_ready(trees, probing).await);
+
+        let unbound = crate::storage::Storage::from_layout(crate::storage::StorageLayout::legacy(
+            &root.join("other"),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(store_trees(&unbound).len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

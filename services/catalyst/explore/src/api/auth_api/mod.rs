@@ -403,6 +403,8 @@ pub struct LiveResponse {
 /// identities-list,identity-revoke}` calls (`ops::admin::explore`).
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/health/ready", get(health_ok))
+        .route("/health/startup", get(health_ok))
         .route("/health/live", get(health_live))
         .route("/health", get(health_live))
         .route("/accounts", delete(accounts::delete_account))
@@ -448,7 +450,7 @@ where
     }
 }
 
-fn invalid_json_body() -> Response {
+pub(super) fn invalid_json_body() -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(json!({ "error": "Bad request", "message": "Invalid JSON body" })),
@@ -614,6 +616,12 @@ pub async fn admin_revoke_identity(state: &AppState, id: &str) -> (StatusCode, V
         status,
         json!({ "ok": removed, "identityId": id, "revoked": removed }),
     )
+}
+
+/// Readiness and startup deliberately check HTTP responsiveness only.
+/// The node's root `/health` checks database readiness.
+async fn health_ok() -> &'static str {
+    "OK"
 }
 
 async fn health_live() -> impl IntoResponse {
@@ -2337,7 +2345,22 @@ mod tests {
             return;
         };
         let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        // Exercise several active polling intervals with no binding. Keep the
+        // database and cross-replica socket exchange on the real clock.
+        tokio::time::pause();
         socket_state.auth_sockets.spawn(&socket_state, &jobs);
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::resume();
+        let idle = jobs
+            .report()
+            .into_iter()
+            .find(|job| job.name == "auth-api-socket-push")
+            .unwrap();
+        assert_eq!(idle.passes, 1);
+        assert!(
+            idle.progress
+                .is_some_and(|line| line.ends_with("no socket bindings"))
+        );
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";
@@ -2559,7 +2582,12 @@ mod tests {
         });
         let body = serde_json::to_vec(&json!({ "identity": identity })).unwrap();
         let unsigned = call(&app, json_post("/auth-api/identities", body.clone())).await;
-        assert_eq!(unsigned.0, StatusCode::UNAUTHORIZED, "{}", unsigned.1);
+        assert_eq!(
+            (unsigned.0, unsigned.1["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("Invalid Auth Chain")),
+            "{}",
+            unsigned.1
+        );
 
         let headers = crate::shared::signed_fetch::test_support::signed_headers(
             "post",
@@ -3256,6 +3284,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn auth_health_probes_keep_their_distinct_response_formats() {
+        use tower::ServiceExt;
+        let app = crate::api::router(crate::api::tests_support::state_without_db().await);
+        for path in ["/auth-api/health/ready", "/auth-api/health/startup"] {
+            let response = app.clone().oneshot(get_req(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/plain; charset=utf-8",
+                "{path}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), b"OK", "{path}");
+        }
+        for path in ["/auth-api/health/live", "/auth-api/health"] {
+            let (status, body) = call(&app, get_req(path)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(body["timestamp"].is_i64(), "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn auth_routes_use_the_allowlist_for_preflight_and_responses() {
         use tower::ServiceExt;
         let state = crate::api::tests_support::state_without_db().await;
@@ -3307,7 +3359,6 @@ mod tests {
             "/auth-api/requests",
             "/auth-api/requests/test",
             "/auth-api/v2/requests/test/outcome",
-            "/auth-api/identities",
         ] {
             for request in [
                 json_post(uri, b"{".to_vec()),
@@ -3326,6 +3377,62 @@ mod tests {
                 );
             }
         }
+        let signed = crate::shared::signed_fetch::test_support::signed_headers(
+            "post",
+            "/auth-api/identities",
+            "{}",
+            true,
+        )
+        .await;
+        for mut request in [
+            json_post("/auth-api/identities", b"{".to_vec()),
+            json_post("/auth-api/identities", b"[]".to_vec()),
+            Request::builder()
+                .method("POST")
+                .uri("/auth-api/identities")
+                .body(Body::from("{}"))
+                .unwrap(),
+        ] {
+            request.headers_mut().extend(signed.clone());
+            let (status, body) = call(&app, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body,
+                json!({ "error": "Bad request", "message": "Invalid JSON body" })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsigned_identity_posts_fail_auth_before_json_parsing() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let app = app(&state);
+        for request in [
+            json_post("/auth-api/identities", b"{}".to_vec()),
+            json_post("/auth-api/identities", b"{".to_vec()),
+            json_post("/auth-api/identities", b"[]".to_vec()),
+        ] {
+            let (status, body) = call(&app, request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body,
+                json!({
+                    "error": "Invalid Auth Chain",
+                    "message": "This endpoint requires a signed fetch request. See ADR-44.",
+                })
+            );
+        }
+        let bad_sig = crate::shared::signed_fetch::test_support::signed_headers(
+            "post",
+            "/auth-api/wrong",
+            "{}",
+            true,
+        )
+        .await;
+        let mut req = json_post("/auth-api/identities", b"{".to_vec());
+        req.headers_mut().extend(bad_sig);
+        let (status, body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     }
 
     #[tokio::test]

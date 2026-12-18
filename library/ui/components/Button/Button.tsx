@@ -3,11 +3,13 @@ import type {
   ButtonHTMLAttributes,
   KeyboardEvent,
   MouseEvent,
+  ReactElement,
   ReactNode,
   Ref
 } from 'react'
 import styles from './Button.module.css'
 import { secureRel } from '../../link.helpers'
+import { Tooltip, type TooltipSide } from '../Tooltip/Tooltip'
 
 type AccessibleName = { 'aria-label': string } | { 'aria-labelledby': string }
 type NamedContent = Exclude<ReactNode, null | undefined | boolean>
@@ -16,6 +18,7 @@ type Variant =
   | 'primary'
   | 'secondary'
   | 'secondaryLight'
+  | 'secondaryDark'
   | 'outline'
   | 'dark'
   | 'text'
@@ -26,6 +29,7 @@ type Variant =
   | 'iconOnly'
   | 'inline'
   | 'translucent'
+  | 'transparentLight'
 type NativeProps =
   | (Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
       href?: never
@@ -59,13 +63,20 @@ export type ButtonHudVariant =
   | 'method'
   | 'navigate'
   | 'navigateExit'
-/** `bare` takes its size from the caller's class and is not dimmed while disabled. */
+  /** The confirmation dialog's two buttons. */
+  | 'dialogConfirm'
+  | 'dialogCancel'
+/**
+ * `bare` takes its size from the caller's class and is not dimmed while disabled. `cardIcon` is a 40px
+ * square for one glyph beside a `card` button; name it with `aria-label`.
+ */
 export type ButtonHudSize =
   | 'sm'
   | 'md'
   | 'lg'
   | 'row'
   | 'card'
+  | 'cardIcon'
   | 'cardSm'
   | 'header'
   | 'modal'
@@ -92,9 +103,15 @@ type DefaultLook = (
       trailingIcon?: never
       startIcon?: never
       endIcon?: never
+      labelStyle?: never
     }
 ) & {
   appearance?: 'default'
+  /**
+   * `plain` keeps a label someone wrote (a link's title, a name) as written, in body/sm-strong, with 20px icons
+   * at `md`: Figma's `button` with its label overridden, as a profile's link buttons draw it. `caps` by default.
+   */
+  labelStyle?: 'caps' | 'plain'
   size?: 'xl' | 'lg' | 'md' | 'sm'
   /** Responsive uses the mobile dimensions below 768px or with a coarse primary pointer. */
   viewport?: 'desktop' | 'mobile' | 'responsive'
@@ -104,12 +121,26 @@ type DefaultLook = (
   startIcon?: ReactNode
   endIcon?: ReactNode
   forceState?: 'hover' | 'pressed' | 'focus'
-  contentLayout?: 'intrinsic' | 'fill'
+  /**
+   * How the icons and label sit in a button wider than its content: `intrinsic` (the default) shrink-wraps them in the
+   * middle; `fill` spreads them across the button, the label from the start and cut with an ellipsis when it does not
+   * fit; `center` keeps them in the middle and cuts the label the same way.
+   */
+  contentLayout?: 'intrinsic' | 'fill' | 'center'
+  /**
+   * An icon-only Button's `aria-label`, shown in the dark tooltip on this side on hover and focus. A Button with a
+   * text label or named by `aria-labelledby` shows none.
+   */
+  tooltip?: TooltipSide
 } & ({ iconOnly?: false } | ({ iconOnly: true } & AccessibleName)) &
   ({ variant?: Exclude<Variant, 'iconOnly'> } | ({ variant: 'iconOnly' } & AccessibleName)) &
   ({ tone?: never } | { tone?: 'danger'; variant?: 'primary' | 'outline'; iconOnly?: false }) &
   (
-    | { round?: never; variant?: Exclude<Variant, 'translucent'> }
+    | {
+        round?: never
+        square?: never
+        variant?: Exclude<Variant, 'translucent' | 'transparentLight'>
+      }
     | {
         /**
          * A small round icon-only button this many pixels across, set beside text or on a picture.
@@ -121,8 +152,38 @@ type DefaultLook = (
          * without a border, so these sizes and looks follow the Sites controls instead.
          */
         round: ButtonRound
+        square?: never
         iconOnly: true
         variant: 'text' | 'outline' | 'dark' | 'translucent'
+        size?: never
+        viewport?: never
+        tone?: never
+      }
+    | {
+        /**
+         * Figma's `button-icon`, squared: a square icon-only button of this size (xl 56px, lg 48, md 40, sm 32,
+         * xs 22, xxs 16), its icon 40, 32, 24, 22, 16 and 14px. `translucent` is Squared Dark, 60% black under the
+         * default icon colour and 80% on hover and press; `transparentLight` is Squared Transparent Light, no fill
+         * and 10% white on hover and press. It takes no `size` or `viewport`.
+         */
+        square: ButtonSquareSize
+        round?: never
+        iconOnly: true
+        variant: 'translucent' | 'transparentLight'
+        size?: never
+        viewport?: never
+        tone?: never
+      }
+    | {
+        /**
+         * The primary Button as a 40px square holding one glyph, beside a `md` Button in a row of
+         * actions: Figma's `button`, primary at md (its fill, hover, press and 12px corners), with
+         * its 20px icon. Figma's `button-icon` set has no primary fill, so it is the only size.
+         */
+        square: 'md'
+        round?: never
+        iconOnly: true
+        variant: 'primary'
         size?: never
         viewport?: never
         tone?: never
@@ -140,6 +201,8 @@ type DefaultLook = (
 
 /** The diameters of a `round` icon-only Button. */
 export type ButtonRound = 24 | 28 | 32 | 34
+/** The sizes of a `square` icon-only Button, Figma's button-icon: xl 56px, lg 48, md 40, sm 32, xs 22, xxs 16. */
+export type ButtonSquareSize = 'xl' | 'lg' | 'md' | 'sm' | 'xs' | 'xxs'
 /** The icon sizes an icon-only Button can force. */
 export type ButtonIconSize = 14 | 16 | 20 | 24
 
@@ -162,7 +225,8 @@ type HudLook = {
 
 /**
  * Not in Figma: the Explorer HUD's icon control (close, back, a menu's toggle, a count). `square`,
- * `circle` and `pill` are a 30px box (`sm` 26px, `lg` 32px; a pill grows to its content) with a
+ * `circle` and `pill` are a 30px box (`xs` 20px, with a square's corners at their smallest, `sm` 26px, `lg` 32px;
+ * a pill grows to its content) with a
  * `ghost` fill unless `variant` says otherwise. As a button it sets `aria-pressed` from `active`;
  * pass `aria-pressed={undefined}` for a control that is not a toggle. As a link it sets none.
  */
@@ -170,7 +234,7 @@ type HudControlLook = {
   appearance: 'hud'
   control: 'square' | 'circle' | 'pill'
   variant?: ButtonHudControlVariant
-  size?: 'sm' | 'md' | 'lg'
+  size?: 'xs' | 'sm' | 'md' | 'lg'
   /** The selected or pressed look. */
   active?: boolean
   radius?: never
@@ -302,14 +366,18 @@ function DefaultButton(props: DefaultProps) {
     endIcon,
     iconOnly = false,
     round,
+    square,
     iconSize,
+    tooltip,
     forceState,
     className,
+    labelStyle,
     contentLayout = 'intrinsic',
     disabled = false,
     ...native
   } = props
-  const layout = contentLayout === 'fill' ? 'fill' : 'intrinsic'
+  const layout =
+    contentLayout === 'fill' || contentLayout === 'center' ? contentLayout : 'intrinsic'
   const compact = iconOnly || variant === 'iconOnly'
   const unavailable =
     disabled || loading || native['aria-disabled'] === true || native['aria-disabled'] === 'true'
@@ -354,7 +422,9 @@ function DefaultButton(props: DefaultProps) {
     'data-viewport': viewport,
     'data-icon-only': compact || undefined,
     'data-round': (compact && round) || undefined,
+    'data-square': (compact && square) || undefined,
     'data-icon-size': (compact && iconSize) || undefined,
+    'data-label-style': labelStyle === 'plain' ? 'plain' : undefined,
     'data-force-state': forceState,
     'aria-busy': loading || native['aria-busy'],
     'aria-disabled': unavailable || native['aria-disabled']
@@ -377,9 +447,18 @@ function DefaultButton(props: DefaultProps) {
       }
       handler?.(event)
     }
+  const name = native['aria-label']
+  const withTooltip = (control: ReactElement) =>
+    !compact || !tooltip || typeof name !== 'string' ? (
+      control
+    ) : (
+      <Tooltip label={name} side={tooltip} surface="dark-bold" labelChild>
+        {control}
+      </Tooltip>
+    )
   if (typeof native.href === 'string') {
     const { href, target, rel, onClick, onAuxClick, onKeyDown, ...anchor } = native
-    return (
+    return withTooltip(
       <a
         {...anchor}
         {...common}
@@ -404,7 +483,7 @@ function DefaultButton(props: DefaultProps) {
     onKeyDown,
     ...button
   } = native as ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }
-  return (
+  return withTooltip(
     <button
       {...button}
       {...common}

@@ -3,18 +3,20 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock, type MockInstance } from 'vitest'
 import { clearPlacesCache } from '@explorer-core/features/places/placesApi'
 import * as analytics from '@explorer-core/lib/analytics'
-import { setPlaceLike } from '@explorer-core/features/map/mapApi'
+import { setPlaceFavorite, setPlaceLike } from '@explorer-core/features/map/mapApi'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import { PopupHost, resetPopups } from '../../design'
+import { forgetPlaceVotes } from '../../features/places/PlaceActions'
 import { PlaceCard } from '../../features/places/PlaceCard'
 import { placeJumpLink, placeShareUrl } from '../../features/places/placeDetailFormat'
 import { PlacesPage } from '../../features/places/PlacesPage'
 import { SessionProvider } from '../../features/session/SessionContext'
-import { fakeSession } from '../harness'
+import { fakeSession, renderSettled } from '../harness'
 
 vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@explorer-core/features/map/mapApi')>()),
-  setPlaceLike: vi.fn()
+  setPlaceLike: vi.fn(),
+  setPlaceFavorite: vi.fn()
 }))
 
 const parcel = { id: 'p1', title: 'Plaza', description: '', image: '', positions: ['1,1'], base_position: '1,1', owner: null }
@@ -80,6 +82,105 @@ describe('Places browser cards', () => {
     await act(async () => resolveAccess('denied'))
     expect(screen.getByText('Invited only')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Jump in to Plaza' })).toBeNull()
+  })
+
+  describe('when the card shows again (Places closed and reopened)', () => {
+    const pressed = (name: string): string | null => screen.getByRole('button', { name }).getAttribute('aria-pressed')
+    const as = (session: EngineSession, address: string): EngineSession => ({ ...session, profile: { ...session.profile, data: { ...session.profile.data, address } } }) as EngineSession
+
+    it('should show the votes and favourite its signed read answered at once, before reading them again', async () => {
+      const session = as(fakeSession(), '0xme')
+      vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'p1', user_like: true, user_dislike: false, user_favorite: true })
+      const card = <SessionProvider value={session}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>
+      const first = render(card)
+      expect(pressed('Like')).toBe('false')
+      fireEvent.focus(screen.getByRole('button', { name: 'Plaza' }))
+      await waitFor(() => expect(pressed('Like')).toBe('true'))
+      first.unmount()
+
+      render(card)
+      expect(pressed('Like')).toBe('true')
+      expect(pressed('Favorite')).toBe('true')
+      expect(pressed('Dislike')).toBe('false')
+    })
+
+    it('should show a vote the service confirmed, and not to another wallet', async () => {
+      const session = as(fakeSession(), '0xme')
+      vi.mocked(setPlaceLike).mockResolvedValueOnce({ likes: 1, dislikes: 0, user_like: true, user_dislike: false })
+      const view = (current: EngineSession) => <SessionProvider value={current}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>
+      const first = render(view(session))
+      fireEvent.click(screen.getByRole('button', { name: 'Like' }))
+      await waitFor(() => expect(setPlaceLike).toHaveBeenCalledWith('p1', true))
+      await waitFor(() => expect(pressed('Like')).toBe('true'))
+      first.unmount()
+
+      const again = render(view(session))
+      expect(pressed('Like')).toBe('true')
+      again.unmount()
+
+      render(view(as(session, '0xother')))
+      expect(pressed('Like')).toBe('false')
+    })
+
+    it('should keep the Like it knew when only Favorite was pressed', async () => {
+      const session = as(fakeSession(), '0xme')
+      vi.mocked(setPlaceFavorite).mockResolvedValueOnce({ favorites: 1, user_favorite: true })
+      const view = <SessionProvider value={session}><PlaceCard place={{ ...parcel, user_like: true } as typeof parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>
+      const first = render(view)
+      fireEvent.click(screen.getByRole('button', { name: 'Favorite' }))
+      await waitFor(() => expect(pressed('Favorite')).toBe('true'))
+      first.unmount()
+
+      render(view)
+      expect(pressed('Favorite')).toBe('true')
+      expect(pressed('Like')).toBe('true')
+    })
+
+    describe('and its row already carries the player\'s votes (signed)', () => {
+      it('should show the row\'s votes, not the ones it remembers', async () => {
+        const session = as(fakeSession(), '0xme')
+        vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'p1', user_like: true, user_dislike: false, user_favorite: true })
+        const first = render(<SessionProvider value={session}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+        fireEvent.focus(screen.getByRole('button', { name: 'Plaza' }))
+        await waitFor(() => expect(pressed('Like')).toBe('true'))
+        first.unmount()
+
+        render(<SessionProvider value={session}><PlaceCard place={{ ...parcel, user_like: false, user_favorite: false } as typeof parcel} signedRow onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+        expect(pressed('Like')).toBe('false')
+        expect(pressed('Favorite')).toBe('false')
+      })
+    })
+
+    describe('and another view changed the place\'s votes since', () => {
+      it('should start from the row again', async () => {
+        const session = as(fakeSession(), '0xme')
+        vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'p1', user_like: true, user_dislike: false, user_favorite: true })
+        const card = <SessionProvider value={session}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>
+        const first = render(card)
+        fireEvent.focus(screen.getByRole('button', { name: 'Plaza' }))
+        await waitFor(() => expect(pressed('Favorite')).toBe('true'))
+        first.unmount()
+
+        // as the minimap's or the map panel's confirmed write does
+        forgetPlaceVotes('p1')
+        render(card)
+        expect(pressed('Favorite')).toBe('false')
+        expect(pressed('Like')).toBe('false')
+      })
+    })
+
+    it('should remember nothing without a wallet', async () => {
+      const session = fakeSession()
+      vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'p1', user_like: true, user_dislike: false, user_favorite: true })
+      const card = <SessionProvider value={session}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>
+      const first = render(card)
+      fireEvent.focus(screen.getByRole('button', { name: 'Plaza' }))
+      await waitFor(() => expect(pressed('Like')).toBe('true'))
+      first.unmount()
+
+      render(card)
+      expect(pressed('Like')).toBe('false')
+    })
   })
 
   it('should show the catalogue share, not likes over all votes', () => {
@@ -183,7 +284,8 @@ describe('Places browser cards', () => {
 
   describe('when Share is pressed on a card', () => {
     afterEach(() => {
-      resetPopups()
+      // the popup host is still mounted here
+      act(() => resetPopups())
       vi.unstubAllGlobals()
       vi.restoreAllMocks()
     })
@@ -256,7 +358,7 @@ describe('when the startup lobby opens the recent Places grid', () => {
   let closeLobbyPlaces: Mock<() => void>
   let track: MockInstance<typeof analytics.track>
 
-  beforeEach(() => {
+  beforeEach(async () => {
     clearPlacesCache()
     vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify({
       ok: true,
@@ -267,7 +369,7 @@ describe('when the startup lobby opens the recent Places grid', () => {
     teleport = vi.fn(() => 'sent' as const)
     closeLobbyPlaces = vi.fn()
     const session = { ...fakeSession(), phase: 'lobby' as const }
-    render(
+    await renderSettled(
       <SessionProvider value={session}>
         <PlacesPage
           places={places}
@@ -287,7 +389,7 @@ describe('when the startup lobby opens the recent Places grid', () => {
   })
 
   it('should attribute direct travel to the lobby section without recording a detail open', async () => {
-    await userEvent.click(screen.getByRole('tab', { name: 'Recent' }))
+    await userEvent.click(within(screen.getByRole('group', { name: 'Places sections' })).getByRole('button', { name: 'Recent' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Jump in to Plaza' }))
     expect(teleport).toHaveBeenCalledOnce()
     expect(closeLobbyPlaces).toHaveBeenCalledOnce()

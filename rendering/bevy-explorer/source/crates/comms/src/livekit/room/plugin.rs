@@ -64,7 +64,9 @@ impl Plugin for LivekitRoomPlugin {
                 ),
                 verify_room_tasks,
             )
-                .chain(),
+                .chain()
+                // Ahead of `Input`'s transport update, so it sees what the room events delivered.
+                .in_set(common::sets::SceneSets::Init),
         );
         app.add_systems(Last, close_rooms_on_app_exit.run_if(on_event::<AppExit>));
     }
@@ -464,7 +466,7 @@ fn process_channel_control(
 
 /// Outgoing messages are published only while the room is connected; otherwise they wait in
 /// the transport's bounded channel and go out once it is (again).
-fn process_network_message(
+pub fn process_network_message(
     rooms: Query<
         (&mut LivekitRoom, &mut LivekitNetworkMessage),
         (With<Connected>, Without<RoomSuspended>),
@@ -501,10 +503,9 @@ fn process_network_message(
                         destination_identities,
                     };
 
-                    let local_participant = room.local_participant();
-                    room.publishes.push(livekit_runtime.spawn(async move {
-                        local_participant.publish_data(packet).await.map(|()| size)
-                    }));
+                    let room = &mut *room;
+                    room.publisher
+                        .publish(&room.room, &livekit_runtime, packet, size);
                 }
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -649,25 +650,14 @@ fn unsubscribe_to_voice(
     }
 }
 
-fn verify_room_tasks(rooms: Query<&mut LivekitRoom>, livekit_runtime: LivekitRuntimeRes) {
+fn verify_room_tasks(rooms: Query<&mut LivekitRoom>) {
     for mut room in rooms {
-        let mut i = 0;
-        while i < room.publishes.len() {
-            if room.publishes[i].is_finished() {
-                let task = room.publishes.swap_remove(i);
-
-                let res = livekit_runtime.block_on(task);
-                match res {
-                    Ok(Ok(size)) => room.traffic.record_sent(size),
-                    Ok(Err(err)) => {
-                        error!("Failed to complete room task due to {err}.");
-                    }
-                    Err(err) => {
-                        debug_panic!("Failed to pull RoomTask due to '{err}'.");
-                    }
+        while let Some(sent) = room.publisher.try_recv_sent() {
+            match sent {
+                Ok(size) => room.traffic.record_sent(size),
+                Err(err) => {
+                    error!("Failed to complete room task due to {err}.");
                 }
-            } else {
-                i += 1;
             }
         }
     }

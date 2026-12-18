@@ -112,6 +112,28 @@ pub(super) fn rejection(status: StatusCode, message: impl Into<String>) -> Respo
         .into_response()
 }
 
+/// A store failure of deployment content `hash`: a stored blob that could not be kept is the
+/// retryable 503 with `Retry-After`, any other failure a 500 with `what` and the error.
+pub(super) fn store_failed(
+    what: &str,
+    hash: &str,
+    error: catalyst_storage::StorageError,
+) -> Response {
+    if let catalyst_storage::StorageError::NotRefreshed(error) = &error {
+        tracing::warn!(hash, %error, "deploy: a stored file could not be kept");
+        let mut response = rejection(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The content store is busy; retry shortly",
+        );
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            catalyst_storage::REFRESH_RETRY_AFTER_SECS.into(),
+        );
+        return response;
+    }
+    internal(format!("{what} {hash}: {error}")).into_response()
+}
+
 /// A request refused before validation: 400.
 pub(super) fn err_one(message: impl Into<String>) -> Response {
     rejection(StatusCode::BAD_REQUEST, message)
@@ -1202,7 +1224,6 @@ pub(super) async fn persist_publish_on(
             parcels,
             size: *size,
             replacement,
-            forward_to: state.forwarder.as_deref().map(|f| f.target()),
             quota: charge.as_ref(),
             name_check: Some(&name_check),
         },
@@ -1259,6 +1280,7 @@ pub(super) async fn finish_publish(
     } = validated;
     let replacement = replacement.as_ref().expect("persisted authorization");
     let name_owner = name_owner.as_ref().expect("persisted owner");
+    crate::jobs::shared_cache::hint(&state.pool, "world-index-reload");
     // A new holder's publish moved worlds.owner: re-decide the previous one now.
     if let Some(previous) = &deployed.previous_owner {
         state.policy.note_owner(world, Some(name_owner));
@@ -1273,7 +1295,6 @@ pub(super) async fn finish_publish(
         partial,
         content_size = size,
         user_agent = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("unknown"),
-        forwarded = state.forwarder.is_some(),
         "POST /entities - deployed (validated + authorized + persisted)"
     );
     worlds_metrics::world_deployed(world.key());
@@ -1284,9 +1305,6 @@ pub(super) async fn finish_publish(
             .unblock_if_under_quota(&owner, chrono::Utc::now().naive_utc())
             .await
     });
-    if let Some(forwarder) = &state.forwarder {
-        forwarder.kick();
-    }
     deployed.created_at_ms
 }
 
@@ -1377,11 +1395,7 @@ async fn deploy_entity_inner(
     // Every upload is referenced and named by its own hash, as validation checked.
     for blob in uploads.by_name.values() {
         if let Err(e) = state.storage.store_file(&blob.hash, &blob.path).await {
-            return internal(format!(
-                "Failed to persist deployment content {}: {e}",
-                blob.hash
-            ))
-            .into_response();
+            return store_failed("Failed to persist deployment content", &blob.hash, e);
         }
     }
 
@@ -1446,6 +1460,32 @@ mod tests {
     use serde_json::json;
 
     const NOW_MS: i64 = 1_700_000_000_000;
+
+    /// A stored file that could not be kept is the retryable 503; any other store failure a 500.
+    #[test]
+    fn a_store_that_could_not_keep_its_blob_is_retried_later() {
+        let kept = store_failed(
+            "persisting",
+            "bafy",
+            catalyst_storage::StorageError::NotRefreshed(
+                std::io::ErrorKind::PermissionDenied.into(),
+            ),
+        );
+        assert_eq!(kept.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(kept.headers()[axum::http::header::RETRY_AFTER], "5");
+        let other = store_failed(
+            "persisting",
+            "bafy",
+            catalyst_storage::StorageError::Io(std::io::ErrorKind::Other.into()),
+        );
+        assert_eq!(other.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            other
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .is_none()
+        );
+    }
 
     /// A contract-wallet check that could not run is a 503, one the client
     /// source's budget refused a 429, and any other failure the refusal.

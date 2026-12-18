@@ -1,25 +1,23 @@
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
-import Chip from '/@/atoms/Chip';
-import { SelectOption } from '/@/atoms/Select';
 import Text from '/@/atoms/Text';
 
 import { useWorkspace } from '/@/hooks/useWorkspace';
 import { ProjectCard } from '/@/components/ProjectCard';
 import { t } from '/@/modules/store/translation/utils';
-import { TEMPLATES, Difficulty, type Template } from '/@/modules/templates';
+import { TEMPLATES, Difficulty } from '/@/modules/templates';
 
 import NewScenePng from '/assets/images/new-scene.png';
 
-import { analytics, misc } from '#preload';
+import { analytics } from '#preload';
 import { Container } from '../Container';
-import { FiltersBar } from '../FiltersBar';
+import { FilterPills, FiltersBar, SelectField, type FilterOption } from '../FiltersBar';
 import { Navbar, NavbarItem } from '../Navbar';
-import { ToolbarSelect } from '../ToolbarSelect';
 import { Title } from '../Title';
 import { TutorialsWrapper } from '../Tutorials';
 import { CreateProject } from '../Modals/CreateProject';
 
+import { templateCodeAction } from './code-action';
 import { SortBy, type ModalType, type CreateProjectValue } from './types';
 import { sortTemplatesBy } from './utils';
 
@@ -31,8 +29,13 @@ const DIFFICULTY_FILTERS = (
     { value: Difficulty.EASY, label: 'templates.filters.difficulty.easy' },
     { value: Difficulty.INTERMEDIATE, label: 'templates.filters.difficulty.medium' },
     { value: Difficulty.HARD, label: 'templates.filters.difficulty.hard' },
-  ] as const
+  ] satisfies FilterOption<Difficulty>[]
 ).filter(({ value }) => TEMPLATES.some($ => $.difficulty === value));
+
+const SORT_OPTIONS: FilterOption<SortBy>[] = [
+  { value: SortBy.DEFAULT, label: 'templates.sort.default' },
+  { value: SortBy.NEWEST, label: 'templates.sort.newest' },
+];
 
 export function TemplatesPage() {
   const navigate = useNavigate();
@@ -71,15 +74,6 @@ export function TemplatesPage() {
     [createProject],
   );
 
-  const handleViewCode = useCallback(
-    ({ repo }: Template) =>
-      () => {
-        void analytics.track('Template Code Viewed', { template: repo });
-        misc.openExternal(repo);
-      },
-    [],
-  );
-
   const handleClickDifficulty = useCallback((value?: Difficulty) => {
     void analytics.track('Templates Filtered', { difficulty: value ?? 'all' });
     setDifficulty(value);
@@ -89,16 +83,6 @@ export function TemplatesPage() {
   const handleSort = useCallback((value: SortBy) => {
     setSortBy(value);
   }, []);
-
-  const dropdownOptions = useCallback(
-    (template: Template) => [
-      {
-        text: t('templates.actions.code'),
-        handler: handleViewCode(template),
-      },
-    ],
-    [],
-  );
 
   const count = templates.length + 1; // +1 for empty scene...
 
@@ -115,17 +99,21 @@ export function TemplatesPage() {
             onBack={handleBack}
           />
           <FiltersBar>
+            <Text variant="h6">{t('templates.results', { count })}</Text>
             <>
-              <Text variant="h6">{t('templates.results', { count })}</Text>
-              <Filters
+              <FilterPills
+                label="templates.filters.title"
+                options={DIFFICULTY_FILTERS}
                 value={difficulty}
-                onClick={handleClickDifficulty}
+                onChange={handleClickDifficulty}
+              />
+              <SelectField
+                label="templates.sort.title"
+                value={sortBy}
+                options={SORT_OPTIONS}
+                onChange={handleSort}
               />
             </>
-            <Sort
-              value={sortBy}
-              onChange={handleSort}
-            />
           </FiltersBar>
           <div className="template-list">
             <ProjectCard
@@ -133,8 +121,8 @@ export function TemplatesPage() {
               title={t('templates.new_scene.title')}
               description={t('templates.new_scene.description')}
               imageUrl={NewScenePng}
-              width={300}
-              height={480}
+              width={320}
+              height={320}
               onClick={handleClickTemplate()}
             />
             {sortTemplatesBy(templates, sortBy).map(template => (
@@ -144,19 +132,10 @@ export function TemplatesPage() {
                 description={template.description}
                 imageUrl={template.imageUrl}
                 videoUrl={template.videoUrl}
-                dropdownOptions={dropdownOptions(template)}
-                width={300}
-                height={480}
+                action={templateCodeAction(template.repo)}
+                width={320}
+                height={320}
                 onClick={handleClickTemplate(template.repo)}
-                content={template.tags.map($ => (
-                  <Chip
-                    key={$}
-                    className="tag-chip"
-                    label={$}
-                    size="medium"
-                    variant="outlined"
-                  />
-                ))}
               />
             ))}
           </div>
@@ -171,65 +150,5 @@ export function TemplatesPage() {
         />
       )}
     </main>
-  );
-}
-
-function Filters({
-  value,
-  onClick,
-}: {
-  value?: Difficulty;
-  onClick: (value?: Difficulty) => void;
-}) {
-  const handleClick = useCallback(
-    (difficulty: Difficulty) => () => {
-      onClick(difficulty === value ? undefined : difficulty);
-    },
-    [value],
-  );
-
-  return (
-    <div className="filter-by">
-      <Text variant="body1">{t('templates.filters.title')}</Text>
-      {DIFFICULTY_FILTERS.map(filter => (
-        <Chip
-          key={filter.value}
-          className="filter-chip"
-          label={t(filter.label)}
-          size="medium"
-          variant={value === filter.value ? 'filled' : 'outlined'}
-          onClick={handleClick(filter.value)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function Sort({ value, onChange }: { value: SortBy; onChange: (value: SortBy) => void }) {
-  const handleSort = useCallback((value: SortBy) => {
-    onChange(value);
-  }, []);
-
-  return (
-    <>
-      <p>{t('templates.sort.title')}</p>
-      <ToolbarSelect
-        value={value}
-        onChange={handleSort}
-      >
-        <SelectOption
-          className="sort-item"
-          value={SortBy.DEFAULT}
-        >
-          {t('templates.sort.default')}
-        </SelectOption>
-        <SelectOption
-          className="sort-item"
-          value={SortBy.NEWEST}
-        >
-          {t('templates.sort.newest')}
-        </SelectOption>
-      </ToolbarSelect>
-    </>
   );
 }

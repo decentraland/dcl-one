@@ -55,7 +55,7 @@ export function PlacesPage({
   }
   const open = (place: DiscoverPlace, origin?: PlaceCardOrigin): void => openPlaceDetail({ place, onJumpIn: (picked) => jumpIn(picked, origin) })
 
-  if (compact != null) return <PlacesBrowser account={account} columns={COMPACT_PLACES_COLUMNS} analyticsSource="lobby" isStartup={isStartup} onPick={open} onTravel={jumpIn} />
+  if (compact != null) return <PlacesBrowser account={account} columns={COMPACT_PLACES_COLUMNS} compact analyticsSource="lobby" isStartup={isStartup} onPick={open} onTravel={jumpIn} />
 
   const p = profile.data
   return (

@@ -280,7 +280,7 @@ impl FakeGraph {
                 let where_ = vars.get("where").cloned().unwrap_or(json!({}));
                 fn valid_filter(filter: &Value) -> bool {
                     filter.as_object().is_none_or(|fields| {
-                        (!fields.contains_key("or")
+                        (!(fields.contains_key("or") || fields.contains_key("and"))
                             || fields
                                 .keys()
                                 .all(|key| matches!(key.as_str(), "or" | "and" | "_change_block")))
@@ -297,7 +297,6 @@ impl FakeGraph {
                 if !valid_filter(&where_) {
                     return Err(());
                 }
-                let id_gt = s(&where_, "id_gt");
                 let skip = vars.get("skip").and_then(Value::as_i64).unwrap_or(0) as usize;
                 fn matches(r: &Value, where_: &Value) -> bool {
                     where_.as_object().into_iter().flatten().all(|(key, want)| {
@@ -332,6 +331,8 @@ impl FakeGraph {
                             want.as_array().is_some_and(|branches| {
                                 branches.iter().all(|branch| matches(r, branch))
                             })
+                        } else if key == "id_gt" {
+                            field("id").as_str() > want.as_str()
                         } else if let Some(name) = key.strip_suffix("_in") {
                             want.as_array()
                                 .is_some_and(|list| list.iter().any(|w| same(&field(name), w)))
@@ -352,10 +353,8 @@ impl FakeGraph {
                         }
                     })
                 }
-                let mut rows: Vec<Value> = all
-                    .into_iter()
-                    .filter(|r| (id_gt.is_empty() || s(r, "id") > id_gt) && matches(r, &where_))
-                    .collect();
+                let mut rows: Vec<Value> =
+                    all.into_iter().filter(|r| matches(r, &where_)).collect();
                 let ident = |after: &str| {
                     query.find(after).map(|i| {
                         query[i + after.len()..]
@@ -364,11 +363,7 @@ impl FakeGraph {
                             .collect::<String>()
                     })
                 };
-                let order_by = if id_gt.is_empty() {
-                    ident("orderBy: ").unwrap_or_else(|| "id".to_string())
-                } else {
-                    "id".to_string()
-                };
+                let order_by = ident("orderBy: ").unwrap_or_else(|| "id".to_string());
                 let desc = ident("orderDirection: ").is_some_and(|d| d == "desc");
                 rows.sort_by(|a, b| {
                     let (x, y) = (
@@ -1731,6 +1726,44 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         body["data"][1]["tradeId"].as_str(),
         Some(resale_id.as_str())
     );
+    // The item filter reads the order's Polygon token range: token 5 is
+    // copy 5 of item 0. The route takes the network from the request or
+    // from the collection of `contractAddress`.
+    for (query, listed) in [
+        ("itemId=0", true),
+        ("itemId=0&network=MATIC", true),
+        ("itemId=0&network=ETHEREUM", false),
+        ("itemId=1", false),
+        ("itemId=1&network=MATIC", false),
+    ] {
+        let (status, body) = get(
+            app(),
+            &format!("/v1/orders?contractAddress={c_nft}&{query}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        let found = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|order| order["id"] == "legacy-order-1");
+        assert_eq!(found, listed, "{query}: {body}");
+    }
+    // A composite item with no contract address names no network: the
+    // legacy leg takes the network of the item's collection.
+    for (item, listed) in [(0, true), (1, false)] {
+        for sort in ["", "&sortBy=issued_id_asc&first=1"] {
+            let (status, body) =
+                get(app(), &format!("/v1/orders?itemId={c_nft}-{item}{sort}")).await;
+            assert_eq!(status, StatusCode::OK, "{item}{sort}: {body}");
+            let found = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|order| order["id"] == "legacy-order-1");
+            assert_eq!(found, listed, "{item}{sort}: {body}");
+        }
+    }
     // `/v1/nfts` gives a token with no legacy order its open v3 listing,
     // but only one its current owner signed.
     let resold_token = format!(
@@ -2403,6 +2436,7 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     .await
     .unwrap();
     let path = format!("/v1/picks/{item}");
+    let stats = format!("/v1/picks/{item}/stats");
     let with = |state: &mut SharedState, wallet| {
         Arc::get_mut(state).expect("an unshared state").eip1654 =
             Some(Arc::new(StubEip1654(wallet)));
@@ -2422,15 +2456,19 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body["data"]["results"][0]["userAddress"], contract,
-        "the caller (the contract) first: {body}"
+        (
+            body["data"]["count"].as_i64(),
+            body["data"]["pickedByUser"].as_bool()
+        ),
+        (Some(1), Some(true)),
+        "the caller (the contract) picked it: {body}"
     );
 
     for (wallet, code) in [
@@ -2451,8 +2489,8 @@ async fn a_contract_wallet_picks_through_the_eip1654_validator() {
         let (status, body) = call(
             market_router(state.clone()),
             "GET",
-            &path,
-            contract_wallet_headers(&contract, "get", &path).await,
+            &stats,
+            contract_wallet_headers(&contract, "get", &stats).await,
             None,
         )
         .await;
@@ -2534,7 +2572,7 @@ async fn contract_wallet_checks_are_budgeted_per_source_before_any_rpc_call() {
     Arc::get_mut(&mut state).expect("an unshared state").eip1654 =
         Some(Arc::new(SourceBudgeted::new(counter.clone())));
     let contract = format!("0x{:0>40}", "c0de2").to_lowercase();
-    let path = format!("/v1/picks/{}-0", contract_of(&tag(), 8));
+    let path = format!("/v1/picks/{}-0/stats", contract_of(&tag(), 8));
     let get_from = |peer: &'static str| {
         let (app, path, contract) = (
             scope_client_source(market_router(state.clone()), Vec::new()),
@@ -2671,11 +2709,12 @@ async fn writes_ask_the_contract_and_optional_reads_fail_closed() {
         StatusCode::UNAUTHORIZED,
         "a write asks the contract: {body}"
     );
+    let stats = format!("/v1/picks/{item}/stats");
     let (status, body) = call(
         market_router(state.clone()),
         "GET",
-        &path,
-        contract_wallet_headers(&contract, "get", &path).await,
+        &stats,
+        contract_wallet_headers(&contract, "get", &stats).await,
         None,
     )
     .await;
@@ -3170,6 +3209,237 @@ async fn a_first_wear_item_is_buyable_as_the_routes_read_it() {
         .unwrap();
     let behind = lookup(urn(2)).await.unwrap_err();
     assert_eq!(behind.status(), StatusCode::SERVICE_UNAVAILABLE);
+    own.drop().await;
+}
+
+/// A page that names its items by URN aggregates their orders as the same
+/// page by item ID does: the order aggregation is bounded to the contracts
+/// of the URNs' items, and another contract's orders, cheaper ones included,
+/// change nothing it returns. The first-wear lookup reads the same row.
+#[tokio::test]
+async fn a_page_by_urn_reads_the_orders_of_its_items_as_by_id() {
+    let up = FakeGraph::new();
+    let url = serve_graph(up.clone()).await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let t = tag();
+    let (a, b) = (
+        contract_of(&t, 1).to_lowercase(),
+        contract_of(&t, 2).to_lowercase(),
+    );
+    for c in [&a, &b] {
+        seed_item_row(&pool, c, "1", CREATOR).await;
+        seed_item_row(&pool, c, "2", CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET search_is_store_minter = false, search_is_collection_approved = true \
+         WHERE contract_address = ANY($1)",
+    )
+    .bind(vec![a.clone(), b.clone()])
+    .execute(&pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        &pool,
+        &super::chain_walk::ChainNet::ALL,
+        true,
+        Duration::ZERO,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \
+         SELECT 'collections', n, 'test', timezone('UTC', now()) FROM unnest(ARRAY['ethereum', 'matic']) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Item 2 of each contract: an open order of a token its seller holds,
+    // the other contract's cheaper. Item 1 of each: a v3 resale.
+    let token = |item: u64| {
+        (alloy_primitives::U256::from(item) << 216u32 | alloy_primitives::U256::from(1u64))
+            .to_string()
+    };
+    let market =
+        super::nft_index::deployments::Deployments::mainnet(super::chain_walk::ChainNet::Matic)
+            .markets[1]
+            .0;
+    for (c, price) in [(&a, "3000"), (&b, "1000")] {
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             VALUES ('matic', $1, $2::numeric, $3, 2, 1, 1, 1, 1, 0, 1)",
+        )
+        .bind(c)
+        .bind(token(2))
+        .bind(WALLET_A)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.legacy_order (network, marketplace_address, order_id, contract_address, token_id, seller, price, expires_at, status, \
+                 created_block, created_log, created_at, updated_block, updated_log, updated_at) \
+             VALUES ('matic', $1, $2, $3, $4::numeric, $5, $6::numeric, $7, 'open', 1, 0, 1, 1, 0, 1)",
+        )
+        .bind(market)
+        .bind(format!("urn-order-{c}"))
+        .bind(c)
+        .bind(token(2))
+        .bind(WALLET_A)
+        .bind(price)
+        .bind((chrono::Utc::now().timestamp() + 86_400) * 1000)
+        .execute(&pool)
+        .await
+        .unwrap();
+        backed_resale(&pool, "matic", 137, c, &token(1)).await;
+    }
+    republish_nft(&pool).await;
+
+    let urn = |c: &str, item: u8| format!("urn:decentraland:matic:collections-v2:{c}:{item}");
+    let page = |query: String| {
+        let state = state.clone();
+        async move {
+            let (code, data) = get(
+                market_router(state),
+                &format!("/v2/catalog?isOnSale=true&{query}"),
+            )
+            .await;
+            assert_eq!(code, StatusCode::OK, "{query}: {data}");
+            data
+        }
+    };
+    for named in [
+        vec![(a.as_str(), 1)],
+        vec![(a.as_str(), 2)],
+        vec![(a.as_str(), 2), (b.as_str(), 1)],
+    ] {
+        let by_urn = named
+            .iter()
+            .map(|(c, item)| format!("urn={}", urn(c, *item)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let by_id = named
+            .iter()
+            .map(|(c, item)| format!("id={c}-{item}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let (urn_page, id_page) = (
+            page(format!("{by_urn}&network=MATIC")).await,
+            page(by_id).await,
+        );
+        assert_eq!(urn_page["total"], named.len(), "{urn_page}");
+        assert_eq!(urn_page["data"], id_page["data"], "{named:?}");
+    }
+    let row = &page(format!("urn={}&network=MATIC", urn(&a, 2))).await["data"][0];
+    assert_eq!(
+        (
+            row["id"].as_str(),
+            row["listings"].as_i64(),
+            row["minListingPrice"].as_str()
+        ),
+        (Some(format!("{a}-2").as_str()), Some(1), Some("3000")),
+        "{row}"
+    );
+    let first_wear = super::catalog::on_sale_item(&state, &urn(&a, 2))
+        .await
+        .unwrap()
+        .expect("an open order stands");
+    assert_eq!(first_wear.id, format!("{a}-2"));
+    own.drop().await;
+}
+
+/// A page by URN that names items on both chains and no `network` keeps both
+/// networks: the creator-hub inspector's read of a Polygon and an Ethereum v1
+/// wearable, with both indexes published. It equals the page by ID on `/v1`
+/// and `/v2`, and a page of the Polygon URN alone keeps `matic`.
+#[tokio::test]
+async fn a_page_by_urns_on_both_chains_keeps_both_networks() {
+    let up = FakeGraph::new();
+    let url = serve_graph(up.clone()).await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = state.pool.clone();
+    super::trade_events::tests::publish_cursors(&pool).await;
+    let t = tag();
+    let (polygon, ethereum) = (
+        contract_of(&t, 1).to_lowercase(),
+        contract_of(&t, 2).to_lowercase(),
+    );
+    seed_item_row(&pool, &polygon, "1", CREATOR).await;
+    seed_item_row(&pool, &ethereum, "42", CREATOR).await;
+    let collection = format!("urn:decentraland:ethereum:collections-v1:mix{}", &t[..12]);
+    sqlx::query(
+        "UPDATE shop.collections SET network = 'ethereum', chain_id = 1, urn = $2 WHERE contract_address = $1",
+    )
+    .bind(&ethereum)
+    .bind(&collection)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.items SET network = 'ethereum', chain_id = 1, item_type = 'wearable_v1', urn = $2 || ':hat' \
+         WHERE contract_address = $1",
+    )
+    .bind(&ethereum)
+    .bind(&collection)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved = true WHERE contract_address = ANY($1)",
+    )
+    .bind(vec![polygon.clone(), ethereum.clone()])
+    .execute(&pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        &pool,
+        &super::chain_walk::ChainNet::ALL,
+        true,
+        Duration::ZERO,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \
+         SELECT m, n, 'test', timezone('UTC', now()) \
+         FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n \
+         ON CONFLICT (mirror, network) DO NOTHING",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let polygon_urn = format!("urn:decentraland:matic:collections-v2:{polygon}:1");
+    let ethereum_urn = format!("{collection}:hat");
+    let page = |uri: String| {
+        let state = state.clone();
+        async move {
+            let (code, data) = get(market_router(state), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {data}");
+            data
+        }
+    };
+    for version in [1, 2] {
+        let by_id = page(format!(
+            "/v{version}/catalog?first=2&id={polygon}-1&id={ethereum}-42"
+        ))
+        .await;
+        assert_eq!(by_id["total"], 2, "v{version}: {by_id}");
+        let by_urn = page(format!(
+            "/v{version}/catalog?first=2&urn={polygon_urn}&urn={ethereum_urn}"
+        ))
+        .await;
+        assert_eq!(by_urn["total"], 2, "v{version}: {by_urn}");
+        assert_eq!(by_urn["data"], by_id["data"], "v{version} both chains");
+
+        let by_id = page(format!("/v{version}/catalog?first=1&id={polygon}-1")).await;
+        assert_eq!(by_id["total"], 1, "v{version}: {by_id}");
+        let by_urn = page(format!("/v{version}/catalog?first=1&urn={polygon_urn}")).await;
+        assert_eq!(by_urn["data"], by_id["data"], "v{version} Polygon alone");
+    }
     own.drop().await;
 }
 
@@ -8424,6 +8694,53 @@ async fn open_orders_batch_preserves_each_contracts_cheapest_window() {
     own.drop().await;
 }
 
+/// The graph refuses a filter with a field beside an `and`, which the expiry
+/// filter needs: the page's keyset past what `skip` reaches and the count's
+/// past its first page go under it.
+#[tokio::test]
+async fn the_unexpired_legacy_orders_are_read_and_counted_past_the_graphs_skip() {
+    const UNEXPIRED: i64 = 7_000;
+    const EXPIRED: i64 = 500;
+    let up = FakeGraph::new();
+    up.set(
+        "orders",
+        (0..UNEXPIRED + EXPIRED)
+            .map(|i| {
+                let expires_at = match i {
+                    i if i >= UNEXPIRED => "1600000000",
+                    i if i % 2 == 0 => "4102444800",
+                    _ => "4102444800000",
+                };
+                json!({
+                    "id": format!("order-{i:05}"), "status": "open", "price": "1",
+                    "expiresAt": expires_at, "createdAt": (1_700_000_000 + i).to_string(),
+                })
+            })
+            .collect(),
+    );
+    let state = state_without_db_settings(Settings {
+        matic_collections_subgraph_url: Some(serve_graph(up.clone()).await),
+        ..Settings::for_tests()
+    });
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    for status in [Some("open".to_string()), None] {
+        let filters = super::orders::OrderFilters {
+            status,
+            network: Some(super::wire::Network::Matic),
+            ..Default::default()
+        };
+        let window = super::readers::GRAPH_MAX_SKIP + 1_500;
+        let (rows, total) = super::orders::legacy_leg(&state, &filters, window, 1_700_000_000_000)
+            .await
+            .unwrap();
+        assert_eq!(total, UNEXPIRED, "{filters:?}");
+        let ids: std::collections::HashSet<String> =
+            rows.into_iter().map(|row| row.order.id).collect();
+        assert_eq!(ids.len() as i64, window, "{filters:?}");
+        assert!(ids.contains("order-06999") && !ids.contains("order-07000"));
+    }
+}
+
 #[tokio::test]
 async fn open_orders_batch_keeps_the_newest_v3_cap_per_contract() {
     let url = serve_empty_graph().await;
@@ -8563,9 +8880,7 @@ async fn order_publication_counters_name_the_route_of_each_check() {
     .await
     .unwrap();
 
-    let recorder = crate::comms::metrics::prometheus_builder()
-        .unwrap()
-        .build_recorder();
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
     let _recording = dcl_metrics::set_default_local_recorder(&recorder);
     let app = market_router(state.clone());
     let uri = "/v1/orders?network=MATIC&status=sold";
@@ -16555,6 +16870,56 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
         (on_sale("hat").await, on_sale("shoes").await),
         (Some("42".to_string()), None)
     );
+    // A page by the hat's URN, in its `mainnet` spelling too, reads both of
+    // its orders as the page by its ID does, naming its network as the
+    // first-wear lookup does or naming none: like an ID, a URN narrows the
+    // networks that must be ready to its items', and only Ethereum is
+    // published here.
+    for version in [1, 2] {
+        for scope in ["&network=ETHEREUM", ""] {
+            let by_id = get(
+                market_router(state.clone()),
+                &format!("/v{version}/catalog?id={contract}-42{scope}&isOnSale=true"),
+            )
+            .await;
+            assert_eq!(by_id.1["total"], 1, "{}", by_id.1);
+            for network in ["ethereum", "mainnet"] {
+                let (code, data) = get(
+                    market_router(state.clone()),
+                    &format!(
+                        "/v{version}/catalog?urn=urn:decentraland:{network}:collections-v1:test:hat{scope}&isOnSale=true"
+                    ),
+                )
+                .await;
+                assert_eq!(
+                    code,
+                    StatusCode::OK,
+                    "v{version} {network} {scope:?}: {data}"
+                );
+                assert_eq!(
+                    data["data"], by_id.1["data"],
+                    "v{version} {network} {scope:?}"
+                );
+            }
+        }
+    }
+    // A URN no item holds narrows to no network: an empty page, as for an
+    // unknown ID, not the unpublished Polygon index's 503.
+    for version in [1, 2] {
+        let (code, data) = get(
+            market_router(state.clone()),
+            &format!(
+                "/v{version}/catalog?urn=urn:decentraland:ethereum:collections-v1:test:nothing&isOnSale=true"
+            ),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "v{version}: {data}");
+        assert_eq!(
+            (&data["total"], &data["data"]),
+            (&json!(0), &json!([])),
+            "v{version}"
+        );
+    }
     sqlx::query("DELETE FROM shop.legacy_order WHERE order_id = 'legacy'")
         .execute(pool)
         .await

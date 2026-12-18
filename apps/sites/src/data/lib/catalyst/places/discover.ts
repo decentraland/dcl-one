@@ -138,11 +138,12 @@ export function liveMinUsersFrom(on: (flag: RemoteFlag) => boolean, variant: (fl
   return on(flag) ? liveMinUsers(variant(flag)) : 0;
 }
 
-/** The four busiest scenes with at least `minUsers` people, from the live feed. */
+/** The four busiest scenes with at least `minUsers` people, from the live feed. A place whose count is unknown is not
+    held to the minimum (it is not known to be under it) and sorts after the counted ones. */
 export function selectLiveRail(rows: readonly Destination[], minUsers = 0): Destination[] {
   return rows
-    .filter((place) => !hiddenFromBrowse(place) && (place.user_count ?? 0) >= minUsers)
-    .sort((a, b) => (b.user_count ?? 0) - (a.user_count ?? 0))
+    .filter((place) => !hiddenFromBrowse(place) && (place.user_count === null || place.user_count >= minUsers))
+    .sort((a, b) => (b.user_count ?? -1) - (a.user_count ?? -1))
     .slice(0, LIVE_NOW_LIMIT);
 }
 
@@ -160,7 +161,7 @@ export function browsePageRows(pages: readonly DestinationPage[], filters: Brows
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 
-/** The wallet a place is credited to: the deployer before the LAND or name owner, and only a wallet-shaped value. */
+/** The wallet a place is credited to: its creator before its owner, and only a wallet-shaped value. */
 export function placeCreatorAddress(place: Pick<Destination, "creator_address" | "owner">): string | undefined {
   for (const value of [place.creator_address, place.owner]) {
     const address = value?.trim().toLowerCase();

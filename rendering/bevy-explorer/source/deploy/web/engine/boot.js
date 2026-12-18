@@ -44,6 +44,10 @@
 //     __engineTextFocus — true while anything claims the keyboard: an engine-rendered text field,
 //       press-a-key capture, or the HUD's own declared `text` focus (the wasm keeps it current via
 //       __setEngineTextFocus); HUD hotkeys must not fire while set
+//     __bevyExitFullscreen — the engine's Cancel with the cursor free: leaves fullscreen, through the
+//       web shell (bevy-shell:exit-fullscreen) when the page is its frame
+//     __hudTakesCancel() — OPTIONAL, set by the HUD: true while the player's Cancel closes a HUD
+//       surface the engine cannot see (one that holds no input), so __bevyExitFullscreen stays
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
 //       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
 //       Explorer Error itself (engine_crash_event): the engine can no longer.
@@ -246,8 +250,8 @@ publish()
   }
 
   // Engine LOG lines — including every error!() — come through console.LOG, not console.error:
-  // bevy_log's wasm path (LogPlugin with no custom_layer) is tracing-wasm, whose only console
-  // binding is `log`. Each event is a 4-arg styled call whose first argument starts with the level
+  // the engine's wasm logging (src/logging) is tracing-wasm, whose only console binding is
+  // `log`. Each event is a 4-arg styled call whose first argument starts with the level
   // ("%cERROR%c src/lib.rs:505 …"). So the flood detector has to listen here, or the wgpu storm this
   // watchdog exists for never reaches it. FATAL_SIGNALS keeps the benign ERROR spam out.
   const origConsoleLog = console.log.bind(console)
@@ -364,12 +368,19 @@ const pressedControl = new Set()
 const keptByField = new Set()
 const forwardKeyToEngine = (e) => {
   const canvas = document.getElementById('mygame-canvas')
-  if (!canvas || e.target === canvas) return
+  if (!canvas) return
+  if (e.target === canvas) {
+    // A keyup can land on the canvas after a text field kept the keydown. Clear that stale
+    // press here too, so a later press on a HUD control starts a new sequence.
+    keptByField.delete(e.code)
+    return
+  }
   // the composed path: a field inside a shadow root (the scene editor's UI) is retargeted to its host
   const t = e.composedPath()[0] ?? e.target
-  if (isTextField(t)) {
-    if (e.type === 'keydown') keptByField.add(e.code)
-    else keptByField.delete(e.code)
+  if (e.type === 'keydown' && isTextField(t)) {
+    // A repeat may move into a field after its original press already reached the engine.
+    // Only the initial keydown decides who owns the press and its eventual keyup.
+    if (!e.repeat) keptByField.add(e.code)
     return
   }
   if (keptByField.has(e.code)) {
@@ -381,6 +392,11 @@ const forwardKeyToEngine = (e) => {
     keptByField.delete(e.code) // a fresh press: its keyup was lost
   }
   if (e.code === 'Tab') return
+  // F11 is the page's own key (fullscreen, below), never an engine binding: the clone would bubble back
+  // to window and request fullscreen a second time (or exit it, where the browser already reports the
+  // change). The same test as the handler's, so a remapped key that reports only `key` is kept off the
+  // engine too
+  if (e.code === 'F11' || e.key === 'F11') return
   // Space/Enter press a focused control (the HUD's or the scene editor's), not Jump
   if (e.type === 'keydown' && ACTIVATION_KEYS.has(e.code) && t instanceof Element && t.closest(CONTROLS)) {
     pressedControl.add(e.code)
@@ -459,17 +475,36 @@ window.set_url_params = (optionsJson) => {
   }
 }
 
-// ---- F11 fullscreen (ported from the old page) ---------------------------------------------------
+// ---- F11 fullscreen -----------------------------------------------------------------------------
+// The page goes fullscreen, not the canvas: the HUD is DOM beside the canvas (EngineHost), and a
+// fullscreen element shows only itself and what it holds, so a fullscreen canvas hid every panel.
+// It is element fullscreen, not the browser window's. There the browser keeps only its fullscreen
+// keys, so Ctrl+W and the other chords it keeps in a window reach the engine, and inside the web
+// shell the shell locks the bound keys and Escape (navigator.keyboard.lock, top-level only), so
+// Escape reaches the engine too.
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()
-    const canvas = document.getElementById('mygame-canvas')
-    if (canvas) {
-      if (!document.fullscreenElement) canvas.requestFullscreen?.()
-      else document.exitFullscreen?.()
-    }
+    // a refusal (an embedder without allow="fullscreen", a pending request, a user setting) is not an
+    // engine error: the unhandledrejection listener above would record it as one
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.()?.catch(() => {})
+    else document.exitFullscreen?.()?.catch(() => {})
   }
 })
+
+// CALLED BY THE WASM (src/web.rs page_exit_fullscreen): the player's Cancel found the cursor free and
+// nothing to close. With the keys locked the browser no longer leaves fullscreen on Escape, so the
+// engine asks; inside the web shell the shell leaves it, since it holds the lock. The engine sees only
+// the HUD surfaces that hold input: one that holds none (the debug panel) says through
+// __hudTakesCancel that this Cancel closes it.
+window.__bevyExitFullscreen = () => {
+  if (!document.fullscreenElement || window.__hudTakesCancel?.()) return
+  if (window.parent !== window && !window.credentialless) {
+    window.parent.postMessage({ type: 'bevy-shell:exit-fullscreen' }, window.location.origin)
+  } else {
+    document.exitFullscreen?.()
+  }
+}
 
 // ---- boot: compile WASM + warm the GPU cache, then wait for the host to launch -------------------
 initEngine()

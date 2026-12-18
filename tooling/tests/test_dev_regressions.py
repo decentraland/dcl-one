@@ -31,7 +31,7 @@ def cut_shard(rows, shard=None, table="", locale="C"):
         if shard is not None:
             env["CATALYST_TEST_SHARD"] = shard
         result = subprocess.run(["bash", "-euo", "pipefail", "-c", select], env=env, capture_output=True, text=True)
-        listed = Path(logs, "shard").read_text().split() if result.returncode == 0 else []
+        listed = Path(logs, "shard").read_text().splitlines() if result.returncode == 0 else []
         return result.returncode, listed, result.stderr
 
 
@@ -70,7 +70,8 @@ class AuthStressTests(unittest.TestCase):
                     guard.validate_auth_stress_workflow(changed)
 
     def test_auth_stress_compiles_same_graph_and_runs_exact_ignored_body_once(self):
-        with mock.patch.object(guard, 'compiled_targets', return_value={'dcl_auth': 'fixture'}) as compile, \
+        with mock.patch.dict(guard.os.environ, {}, clear=True), \
+                mock.patch.object(guard, 'compiled_targets', return_value={'dcl_auth': 'fixture'}) as compile, \
                 mock.patch.object(guard, 'run_external') as execute:
             guard.check_auth_stress()
         compile.assert_called_once_with(guard.SELECTION.split(), ROOT / 'services/catalyst',
@@ -92,7 +93,8 @@ class AuthStressTests(unittest.TestCase):
                 mock.patch.object(guard.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output)) as execute:
             guard.run_external('fixture', name, show_output=True)
         self.assertIn('--show-output', execute.call_args.args[0])
-        with mock.patch.object(guard, 'compiled_targets', return_value={}), \
+        with mock.patch.dict(guard.os.environ, {}, clear=True), \
+                mock.patch.object(guard, 'compiled_targets', return_value={}), \
                 mock.patch.object(guard, 'run_external') as execute, \
                 self.assertRaisesRegex(ValueError, 'auth stress library target missing'):
             guard.check_auth_stress()
@@ -221,32 +223,12 @@ class InventoryTests(unittest.TestCase):
     def test_bot_review_bodies_are_bound_to_their_existing_targets(self):
         bodies = {
             ("catalyst_comms", "lib"): [
-                "archipelago::observations::tests::saturated_heartbeats_cannot_drop_or_overtake_a_waiting_disconnect",
-                "archipelago::observations::tests::disconnect_waiters_retain_admission_credit_across_repeated_churn",
-                "archipelago::observations::tests::disconnect_admission_ignores_link_readiness_but_counts_bus_and_shutdown_loss",
-                "archipelago::observations::tests::refused_observations_count_every_loss_without_logging_on_the_socket_path",
                 "pulse::statistics::tests::draining_changes_releases_bytes_while_the_backlog_stays_nonempty",
-                "stats::tests::indexed_changes_preserve_order_and_rebuild_after_removal_and_recovery",
+                "stats::tests::members::changes_apply_in_order_by_wallet_and_leave_retained_snapshots_alone",
                 "stats::tests::content_tests::thumbnail_only_sql_matches_full_projection_for_metadata_and_selection_variants",
-                "gatekeeper::bus::broker::tests::terminal_submission_waits_for_capacity_without_admission_readiness",
-                "gatekeeper::bus::broker::tests::cancelled_terminal_heads_cannot_publish_after_a_link_rebuild",
-                "gatekeeper::bus::broker::tests::retained_head_is_bounded_and_cancellation_before_sdk_start_prevents_publication",
-                "gatekeeper::bus::broker::tests::retained_capability_rejects_every_non_disconnect_payload",
-                "archipelago::observations::tests::shutdown_deadline_cancels_unsubmitted_disconnect_and_counts_all_forced_loss_once",
-                "gatekeeper::bus::broker::tests::retained_sdk_deadline_and_link_changes_leave_submission_unconfirmed",
-                "archipelago::observations::tests::producer_registration_is_lazy_and_recovers_restart_without_replaying_events",
-                "pulse::statistics::tests::invalid_observations_are_counted_without_changing_population",
-                "pulse::statistics::tests::capacity_refuses_registration_without_forgetting_any_cursor",
-                "pulse::statistics::tests::capacity_metrics_report_retention_and_only_refused_registration_attempts",
-                "pulse::statistics::tests::candidate_confirmation_and_restart_preserve_exact_fences",
-                "pulse::statistics::tests::repeated_handovers_keep_every_outgoing_connectors_events_and_cursors",
-                "pulse::statistics::tests::backlog_recovery_retains_complete_state_across_handovers",
             ],
             ("catalyst_content", "lib"): [
                 "write_path_tests::a_profile_with_nul_metadata_preserves_the_write_error_and_active_profile",
-            ],
-            ("sockets_2", "test"): [
-                "pulse_nats_live::cancelled_terminal_disconnect_is_not_replayed_after_real_broker_reconnect",
             ],
         }
         for target, names in bodies.items():
@@ -394,7 +376,7 @@ class InventoryTests(unittest.TestCase):
              mock.patch.object(guard, "check_executable") as mandatory, \
              mock.patch.object(guard, "run_external") as execute:
             guard.check_external()
-        self.assertEqual([call.args[0] for call in execute.call_args_list], ["unit", "socket", "socket"])
+        self.assertEqual([call.args[0] for call in execute.call_args_list], ["unit", "socket"])
         self.assertEqual([call.args[1] for call in execute.call_args_list], [entry[2] for entry in guard.EXTERNAL])
         self.assertEqual([call.args[0] for call in mandatory.call_args_list], list(required.values()))
         self.assertEqual([call.args[1] for call in mandatory.call_args_list], ["unit", "socket", "config", "auth", "owner", "content", "root", "retry"])
@@ -452,6 +434,7 @@ class InventoryTests(unittest.TestCase):
         def check(environment, listed):
             with mock.patch.object(guard, "MANDATORY_ARCHIPELAGO", {("catalyst_comms", "lib"): ["required"]}), \
                  mock.patch.dict(guard.os.environ, environment, clear=True), \
+                 mock.patch.object(guard, "provisioned_selection", return_value=guard.SELECTION.split()), \
                  mock.patch.object(guard, "external_prerequisites", return_value="nats"), \
                  mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "nats fixture")) as process, \
                  mock.patch.object(guard, "run", side_effect=lambda command, *rest: output if command[0] == "cargo" else listed) as called, \
@@ -469,9 +452,9 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(mandatory.call_count, 1)
             self.assertEqual([call.args[0] for call in called.call_args_list[1:]],
                              [[executable, "--list", *ignored, "--format", "terse"]
-                              for executable in ("unit", "socket", "socket") for ignored in ([], ["--ignored"])])
+                              for executable in ("unit", "socket") for ignored in ([], ["--ignored"])])
         called, mandatory, execute, _ = check({"CATALYST_TEST_SHARD": "2/3", guard.EXTERNAL_SHARD: "2"}, listed)
-        self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket", "socket"), names)))
+        self.assertEqual([call.args for call in execute.call_args_list], list(zip(("unit", "socket"), names)))
         self.assertEqual(mandatory.call_count, 1)
         # A shard that does not run the tests still fails when one is renamed or no longer ignored.
         with self.assertRaisesRegex(ValueError, "absent/renamed or annotation changed"):
@@ -904,7 +887,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("one source file and kind: src/lib.rs\tlib", error)
         # A tab inside the path of a binary stays in the list.
-        self.assertEqual(run(None, ["a\tb"], keys=[("tests/a.rs", "test")])[1], ["/target/debug/deps/a", "b"])
+        self.assertEqual(run(None, ["a\tb"], keys=[("tests/a.rs", "test")])[1], ["/target/debug/deps/a\tb"])
         for bad in ("3", "0/3", "4/3", "1/0", "a/b", "1/3/3", "/3", "2/3x", " 2/3", "02/03", "-1/3"):
             with self.subTest(bad=bad):
                 self.assertEqual(run(bad, here)[0], 1)
@@ -923,11 +906,192 @@ class InventoryTests(unittest.TestCase):
                         for source, kind, path in rows if path.rsplit("/", 1)[1] in seconds)
         shards = [cut_shard(rows, f"{index}/2", table)[1] for index in (1, 2)]
         names = [[path.rsplit("/", 1)[1] for path in shard] for shard in shards]
-        # Greedy longest first: 4 at once, then the socket binaries; one of each group per shard.
+        # Greedy longest first: 2 effective slots (4-core runner running 4-thread binaries against shared Postgres),
+        # then the socket binaries; one of each group per shard.
         # The binary without a time keeps its byte-order place (7th of 11: shard 1 of 2) and runs first.
-        self.assertEqual(names, [["new", "node_1", "b", "c", "d", "sockets_1", "e", "f"],
-                                 ["a", "node_2", "sockets_2"]])
+        self.assertEqual(names, [["new", "node_1", "b", "c", "sockets_1", "f"],
+                                 ["a", "node_2", "d", "sockets_2", "e"]])
         self.assertEqual(sorted(sum(names, [])), sorted(path.rsplit("/", 1)[1] for _, _, path in rows))
+
+    def test_sliced_binary_spreads_all_slices_across_shards_and_stays_unsliced_on_single_shard(self):
+        script = (ROOT / "tooling/catalyst-test.sh").read_text()
+        select = script[script.index('shard="${CATALYST_TEST_SHARD:-1/1}"'):script.index('if [ "$planned" = true ]; then')]
+
+        def cut_lines(rows, shard, table):
+            with tempfile.TemporaryDirectory() as logs:
+                Path(logs, "binaries").write_text("".join("\t".join(row) + "\n" for row in rows))
+                Path(logs, "durations").write_text(table)
+                env = {**os.environ, "logs": logs, "durations": str(Path(logs, "durations")), "LC_ALL": "C"}
+                for variable in ("CATALYST_TEST_SHARD", "CATALYST_TEST_DOC_SHARD", guard.EXTERNAL_SHARD):
+                    env.pop(variable, None)
+                if shard is not None:
+                    env["CATALYST_TEST_SHARD"] = shard
+                res = subprocess.run(["bash", "-euo", "pipefail", "-c", select], env=env, capture_output=True, text=True)
+                lines = Path(logs, "shard").read_text().splitlines() if res.returncode == 0 else []
+                return res.returncode, lines, res.stderr
+
+        rows = [
+            ("shop/src/lib.rs", "lib", "/deps/catalyst_shop"),
+            ("builder/src/lib.rs", "lib", "/deps/catalyst_builder"),
+            ("social/src/lib.rs", "lib", "/deps/catalyst_social"),
+            ("tests/sockets_1.rs", "test", "/deps/sockets_1"),
+            ("tests/sockets_2.rs", "test", "/deps/sockets_2"),
+            ("tests/sockets_3.rs", "test", "/deps/sockets_3"),
+        ]
+        table = (
+            "shop/src/lib.rs\tlib\t492\t6\n"
+            "builder/src/lib.rs\tlib\t189\n"
+            "social/src/lib.rs\tlib\t174\n"
+            "tests/sockets_1.rs\ttest\t154\n"
+            "tests/sockets_2.rs\ttest\t39\n"
+            "tests/sockets_3.rs\ttest\t50\n"
+        )
+        # Single-shard run (1/1) keeps the binary unsliced.
+        code, single, err = cut_lines(rows, "1/1", table)
+        self.assertEqual(code, 0, err)
+        self.assertIn("/deps/catalyst_shop", single)
+        self.assertFalse(any("\tslice=" in line for line in single))
+
+        # Multi-shard runs spread all 6 slices evenly across shards without overlap or omission.
+        for total in (2, 3, 4):
+            shards = [cut_lines(rows, f"{index}/{total}", table) for index in range(1, total + 1)]
+            self.assertEqual([c for c, _, _ in shards], [0] * total)
+            all_lines = [line for _, lines, _ in shards for line in lines]
+            shop_slices = [line for line in all_lines if line.startswith("/deps/catalyst_shop\tslice=")]
+            self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/6" for p in range(1, 7)])
+            if total == 3:
+                per_shard = [sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards]
+                self.assertEqual(per_shard, [2, 2, 2])
+
+        # Invalid slice counts and slicing socket binaries fail closed.
+        for bad_table in (
+            "shop/src/lib.rs\tlib\t492\t0\n",
+            "shop/src/lib.rs\tlib\t492\t-2\n",
+            "shop/src/lib.rs\tlib\t492\tbad\n",
+            "shop/src/lib.rs\tlib\t-1\n",
+            "tests/sockets_1.rs\ttest\t154\t2\n",
+        ):
+            with self.subTest(bad_table=bad_table):
+                code, _, _ = cut_lines(rows, "1/3", bad_table)
+                self.assertNotEqual(code, 0)
+
+        # The checked-in tooling/catalyst-test-durations.tsv slices shop/src/lib.rs into 2 slices across 3 shards cleanly.
+        real_table = (ROOT / "tooling/catalyst-test-durations.tsv").read_text()
+        self.assertIn("shop/src/lib.rs\tlib\t", real_table)
+        shards = [cut_lines(rows, f"{index}/3", real_table) for index in (1, 2, 3)]
+        self.assertEqual([c for c, _, _ in shards], [0, 0, 0])
+        shop_slices = [line for _, lines, _ in shards for line in lines if line.startswith("/deps/catalyst_shop\tslice=")]
+        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/2" for p in range(1, 3)])
+        self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0, 1, 1])
+
+    def test_binary_runner_slices_partition_all_tests_disjointly_and_fail_closed(self):
+        with tempfile.TemporaryDirectory(prefix="sliced-binary-") as temporary:
+            directory = Path(temporary)
+            recorded = directory / "executed.txt"
+            tests = [f"mod_{i % 3}::case_{i:02d}" for i in range(13)]
+            ignored = ["mod_0::ignored_case"]
+            mock_bin = directory / "catalyst_shop-deadbeef"
+            mock_bin.write_text(
+                f"#!/usr/bin/env python3\n"
+                f"import sys\n"
+                f"tests = {tests!r}\n"
+                f"ignored = {ignored!r}\n"
+                f"args = sys.argv[1:]\n"
+                f"if args == ['--list', '--format', 'terse']:\n"
+                f"    for t in tests + ignored:\n"
+                f"        print(f'{{t}}: test')\n"
+                f"    print('mod_0::bench_case: benchmark')\n"
+                f"    sys.exit(0)\n"
+                f"assert args and args[0] == '--exact', f'unexpected args: {{args}}'\n"
+                f"selected = args[1:]\n"
+                f"ran = [t for t in selected if t in tests]\n"
+                f"ign = [t for t in selected if t in ignored]\n"
+                f"with open({str(recorded)!r}, 'a') as fh:\n"
+                f"    for t in ran:\n"
+                f"        fh.write(t + '\\n')\n"
+                f"print(f'test result: ok. {{len(ran)}} passed; 0 failed; {{len(ign)}} ignored; 0 measured; 0 filtered out; finished in 0.01s')\n"
+            )
+            mock_bin.chmod(0o755)
+
+            for parts in (3, 6, 20):
+                recorded.write_text("")
+                outputs = []
+                for part in range(1, parts + 1):
+                    res = subprocess.run(
+                        [ROOT / "tooling/catalyst-test-binary.sh", f"{mock_bin}\tslice={part}/{parts}", directory, "4", "4"],
+                        capture_output=True, text=True,
+                        env={**os.environ, "CATALYST_TEST_BINARY_TIMEOUT": "30"},
+                    )
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    self.assertIn(f"catalyst_shop-deadbeef[{part}/{parts}]: ok.", res.stdout)
+                    outputs.append(res.stdout)
+                executed = recorded.read_text().splitlines()
+                self.assertEqual(sorted(executed), sorted(tests), f"parts={parts}")
+                self.assertEqual(len(executed), len(tests), f"duplicate execution for parts={parts}")
+
+            # Invalid slice specs fail closed.
+            for bad in ("0/3", "4/3", "1/0", "a/3", "1/b", "01/3"):
+                with self.subTest(bad=bad):
+                    res = subprocess.run(
+                        [ROOT / "tooling/catalyst-test-binary.sh", f"{mock_bin}\tslice={bad}", directory, "4", "4"],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(res.returncode, 1)
+                    self.assertIn("invalid slice", res.stderr)
+
+            # Malformed or duplicate --list output fails closed.
+            for bad_out in ("garbage line\n", "dup: test\ndup: test\n", ""):
+                bad_bin = directory / "bad_list"
+                bad_bin.write_text(f"#!/usr/bin/env python3\nprint({bad_out!r}, end='')\n")
+                bad_bin.chmod(0o755)
+                res = subprocess.run(
+                    [ROOT / "tooling/catalyst-test-binary.sh", f"{bad_bin}\tslice=1/2", directory, "4", "4"],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+
+            # Timeout watchdog kills a stuck sliced binary cleanly and labels the slice.
+            hang_bin = directory / "hang_slice"
+            hang_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, time\n"
+                "if sys.argv[1:] == ['--list', '--format', 'terse']:\n"
+                "    print('a::ok: test\\nb::hang: test')\n"
+                "    sys.exit(0)\n"
+                "print('test b::hang has been running for over 60 seconds', flush=True)\n"
+                "time.sleep(60)\n"
+            )
+            hang_bin.chmod(0o755)
+            res = subprocess.run(
+                [ROOT / "tooling/catalyst-test-binary.sh", f"{hang_bin}\tslice=2/2", directory, "4", "4"],
+                capture_output=True, text=True,
+                env={**os.environ, "CATALYST_TEST_BINARY_TIMEOUT": "1"},
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("catalyst-test: hang_slice[2/2] ran past the 1s deadline; unfinished tests: b::hang", res.stdout)
+
+    def test_zero_second_binaries_share_the_link_work(self):
+        rows = [(f"tests/{i}.rs", "test", f"test/{i}") for i in range(30)]
+        table = "".join(f"{source}\ttest\t0\n" for source, _, _ in rows)
+        shards = [cut_shard(rows, f"{i}/3", table)[1] for i in (1, 2, 3)]
+        self.assertEqual([len(shard) for shard in shards], [10, 10, 10])
+
+    def test_empty_shard_uses_unsharded_builds(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": ""}), \
+                mock.patch.object(guard, "run") as planner, mock.patch.object(guard, "compiled_targets") as build:
+            self.assertEqual(guard.provisioned_selection(), guard.SELECTION.split())
+            planner.assert_not_called()
+            self.assertIs(guard.regression_targets({"required"}), build.return_value)
+            build.assert_called_once_with(guard.SELECTION.split(), ROOT / "services/catalyst",
+                                          selected={"required"}, kind="test")
+
+    def test_provisioned_build_keeps_every_required_target(self):
+        with mock.patch.dict(os.environ, {"CATALYST_TEST_SHARD": "2/3"}), \
+                mock.patch.object(guard, "run", return_value="--exclude\ncatalyst-social\n") as planner:
+            self.assertEqual(guard.provisioned_selection(), [*guard.SELECTION.split(), "--exclude", "catalyst-social"])
+        command = planner.call_args.args[0]
+        self.assertEqual(set(command[command.index("--") + 1:]),
+                         {f"{kind}/{name}" for name, kind in guard.external_targets()} | {"lib/dcl_auth"})
 
     def test_actual_test_script_rejects_filters_skipped_binaries_and_early_exit(self):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()
@@ -958,6 +1122,7 @@ class InventoryTests(unittest.TestCase):
                     script.replace('${CATALYST_TEST_DOC_SHARD:-$index}', '${CATALYST_TEST_DOC_SHARD:-0}'),
                     script.replace(' && [ "$doc" -le "$total" ]', ''),
                     script.replace('if [ "$doc" -eq "$index" ]; then', 'if [ "$doc" -ne "$index" ]; then'),
+                    script.replace('for part in range(1, count + 1):', 'for part in range(1, count):'),
                     script.replace("cores=", "exit 0\ncores=")]:
             with self.subTest(bad=bad[-100:]), self.assertRaisesRegex(ValueError, "catalyst-test.sh"):
                 guard.validate_test_script(bad)
@@ -974,6 +1139,7 @@ class InventoryTests(unittest.TestCase):
                     runner.replace("*[!0-9]*)", "*[!0-9a-z]*)"),
                     runner.replace(interrupt, ""),
                     runner.replace('"$binary" > "$log" 2>&1 &', '"$binary" > "$log" 2>&1'),
+                    runner.replace('selected = sorted(names)[part - 1 :: total]', 'selected = sorted(names)[:1]'),
                     runner.replace('wait "$running" || status=$?', "status=0"),
                     runner.replace('echo "$line" >> "$logs/failures"', ""),
                     runner.replace('\ncat "$log"\n', "\n")]:
@@ -1007,7 +1173,14 @@ class InventoryTests(unittest.TestCase):
                     workflow.replace("  test:\n", "  renamed-test:\n"),
                     workflow.replace(command, ""), workflow + command,
                     workflow.replace(command, "        if: false\n" + command),
-                    workflow.replace(command, "          echo disabled\n")]:
+                    workflow.replace(command, "          echo disabled\n"),
+                    workflow.replace("runtime_features=()", "runtime_features=(--lib)"),
+                    workflow.replace("DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '1'",
+                                     "DCL_TEST_REQUIRE_SCENE_HOST_SANDBOX: '0'"),
+                    workflow.replace("runtime_features=(--features", "runtime_features=(--exclude dcl_wasmtime --features"),
+                    workflow.replace("dcl_deno_ipc/embed-scene-runtime", "dcl_deno_ipc/v8"),
+                    workflow.replace(command, "          runtime_features=(--lib)\n" + command),
+                    workflow.replace('if ! cargo test --all "${runtime_features[@]}"', "if ! cargo test --all")]:
             with self.subTest(bad=bad[-100:]), self.assertRaises(ValueError):
                 guard.validate_bevy_workflow(bad)
 
@@ -1017,7 +1190,9 @@ class InventoryTests(unittest.TestCase):
             root = Path(tmp)
             for relative in ["services/catalyst/Cargo.toml", "services/catalyst/Cargo.lock",
                              "services/catalyst/comms/Cargo.toml", "rendering/bevy-explorer/source/Cargo.toml",
-                             "rendering/bevy-explorer/source/Cargo.lock", "rendering/bevy-explorer/source/crates/comms/Cargo.toml"]:
+                             "rendering/bevy-explorer/source/Cargo.lock", "rendering/bevy-explorer/source/crates/comms/Cargo.toml",
+                             "library/dcl-satellite-tiles/Cargo.toml", "services/catalyst/explore/Cargo.toml",
+                             "rendering/bevy-explorer/source/crates/image_processing/Cargo.toml"]:
                 destination = root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / relative, destination)
@@ -1031,6 +1206,25 @@ class InventoryTests(unittest.TestCase):
             lock = root / "services/catalyst/Cargo.lock"
             lock.write_text(lock.read_text().replace('name = "rusty_enet"\nversion = "0.4.0"', 'name = "rusty_enet"\nversion = "0.4.0"\nsource = "registry+https://example.invalid/index"'))
             with self.assertRaisesRegex(ValueError, "exactly one local"):
+                guard.verify_resolution(root)
+            lock.write_text((ROOT / "services/catalyst/Cargo.lock").read_text())
+            guard.verify_resolution(root)
+            # basisu: a second copy for the tiles crate, a registry lock, or a consumer off the shared pin
+            tiles = root / "library/dcl-satellite-tiles/Cargo.toml"
+            original = tiles.read_text()
+            tiles.write_text(original.replace('path = "../vendor/basisu"', 'path = "../../rendering/vendor/basisu"'))
+            with self.assertRaisesRegex(ValueError, "dcl-satellite-tiles: basisu must use the single pinned vendor path"):
+                guard.verify_resolution(root)
+            tiles.write_text(original)
+            engine_lock = root / "rendering/bevy-explorer/source/Cargo.lock"
+            original = engine_lock.read_text()
+            engine_lock.write_text(original.replace('name = "basisu"\nversion = "0.1.0"', 'name = "basisu"\nversion = "0.1.0"\nsource = "registry+https://example.invalid/index"'))
+            with self.assertRaisesRegex(ValueError, "the basisu lock must resolve exactly one local crate"):
+                guard.verify_resolution(root)
+            engine_lock.write_text(original)
+            explore = root / "services/catalyst/explore/Cargo.toml"
+            explore.write_text(explore.read_text().replace("dcl-satellite-tiles.workspace = true", 'dcl-satellite-tiles = { path = "../../../library/dcl-satellite-tiles" }'))
+            with self.assertRaisesRegex(ValueError, "explore: dcl-satellite-tiles must inherit"):
                 guard.verify_resolution(root)
 
     def test_missing_or_renamed_target(self):
@@ -1069,11 +1263,19 @@ class IntegrationTargetTests(unittest.TestCase):
     def test_each_shard_of_three_takes_one_group_of_each_kind(self):
         # The recorded times cut the shards; the node_* and sockets_* groups still fall in three shards.
         table = (ROOT / "tooling/catalyst-test-durations.tsv").read_text()
-        recorded = [line.split("\t")[:2] for line in table.splitlines() if line.strip() and not line.startswith("#")]
-        rows = {(source, kind) for source, kind in recorded} | {(path, "test") for path in self.targets.values()}
+        entries = [line.split("\t") for line in table.splitlines() if line.strip() and not line.startswith("#")]
+        slice_counts = {(fields[0], fields[1]): int(fields[3]) for fields in entries if len(fields) == 4}
+        rows = {(fields[0], fields[1]) for fields in entries} | {(path, "test") for path in self.targets.values()}
         rows = [(source, kind, f"/deps/{index}-{Path(source).stem}") for index, (source, kind) in enumerate(sorted(rows))]
         shards = [cut_shard(rows, f"{index}/3", table)[1] for index in (1, 2, 3)]
-        self.assertEqual(sorted(sum(shards, [])), sorted(path for _, _, path in rows))
+        expected = []
+        for source, kind, path in rows:
+            count = slice_counts.get((source, kind), 1)
+            if count > 1:
+                expected.extend(f"{path}\tslice={part}/{count}" for part in range(1, count + 1))
+            else:
+                expected.append(path)
+        self.assertEqual(sorted(sum(shards, [])), sorted(expected))
         for kind in ("node_", "sockets_"):
             places = [index for index, shard in enumerate(shards) for path in shard if f"-{kind}" in path]
             self.assertEqual(sorted(places), [0, 1, 2], f"{kind}* groups must fall in three shards")
@@ -1082,12 +1284,17 @@ class IntegrationTargetTests(unittest.TestCase):
         # A stale line would only be ignored, so every line names a real target once.
         recorded = [line.split("\t") for line in (ROOT / "tooling/catalyst-test-durations.tsv").read_text().splitlines()
                     if line.strip() and not line.startswith("#")]
-        self.assertEqual(len(recorded), len({(source, kind) for source, kind, _ in recorded}))
-        for source, kind, seconds in recorded:
+        self.assertEqual(len(recorded), len({(fields[0], fields[1]) for fields in recorded}))
+        for fields in recorded:
+            self.assertIn(len(fields), (3, 4))
+            source, kind, seconds = fields[:3]
             with self.subTest(source=source):
                 self.assertTrue((self.node / source).is_file())
                 self.assertIn(kind, ("lib", "bin", "test"))
                 self.assertRegex(seconds, r"^(0|[1-9][0-9]*)$")
+                if len(fields) == 4:
+                    self.assertRegex(fields[3], r"^[1-9][0-9]*$")
+                    self.assertFalse(Path(source).stem.startswith("sockets_"))
 
 
 class DevScriptTests(unittest.TestCase):

@@ -17,9 +17,9 @@
 //! its contract ([`collections::deployment`]); the ONE blob store
 //! (`storage`) for uploaded item files, by hash (an item's video streams
 //! there, [`items::video`]), which it serves itself (who may read a file is
-//! [`access::read_file`]); signed fetch through `src/auth` and the shared
-//! verifier the explore and social routes use (`shared::signed_fetch`,
-//! [`auth`]); the shop's Polygon collections
+//! [`access::read_file`], also for a [`preview_grant`]); signed fetch
+//! through `src/auth` and the shared verifier the explore and social routes
+//! use (`shared::signed_fetch`, [`auth`]); the shop's Polygon collections
 //! catalogue, read by shared SQL, for a collection's published
 //! and approved state ([`chain_state`]: 503 while the copy can't tell), the
 //! chain facts a collection's body and listings merge ([`collections`]) and
@@ -43,8 +43,9 @@
 //! writes are prepared here and signed and submitted by the client, the
 //! receipt verified over the Polygon RPC; a slot cheque is verified only;
 //! the node never holds a signing key. The signed-fetch window is the shared
-//! verifier's 60 seconds, and `BUILDER_POLYGON_RPC_URL` must be https to a
-//! public host, so a plaintext verifier can't be fed a fake receipt.
+//! verifier's 60 seconds, and the builder uses `RPC_ENDPOINT_POLYGON` only
+//! when it is https to a public host, so a plaintext verifier can't be fed a
+//! fake receipt.
 //!
 //! Mount: `serve` merges [`root_router`] at the root (the
 //! `builder-api.` host's paths) and nests [`router`] under `/builder-api`
@@ -75,6 +76,7 @@ pub mod limits;
 pub mod network;
 pub mod newsletter;
 pub mod onchain;
+pub mod preview_grant;
 pub mod publication;
 pub mod publication_chain;
 pub mod publication_fee;
@@ -173,10 +175,10 @@ pub struct RawSettings {
     pub public_url: Option<String>,
     /// `CREATE_WRITES_ENABLED` (false).
     pub writes_enabled: bool,
-    /// `BUILDER_POLYGON_RPC_URL`: the Polygon JSON-RPC that verifies
+    /// `RPC_ENDPOINT_POLYGON`: the Polygon JSON-RPC that verifies
     /// publication receipts and reads the rarities and their prices
-    /// ([`rarities`]); unset refuses begin/claim/verify and the rarities
-    /// routes with 503.
+    /// ([`rarities`]), kept only when https to a public host; unset or
+    /// dropped refuses begin/claim/verify and the rarities routes with 503.
     pub polygon_rpc_url: Option<String>,
     /// `BUILDER_ADMIN_ADDRESSES`: comma-separated admin wallets.
     pub admin_addresses: String,
@@ -348,18 +350,16 @@ impl Settings {
                 format!("ETH_NETWORK={name} has no builder contracts (mainnet|sepolia)")
             })?,
         };
-        let polygon_rpc_url = non_empty(&raw.polygon_rpc_url);
-        if let Some(url) = &polygon_rpc_url {
-            let parsed = url::Url::parse(url)
-                .map_err(|e| anyhow::anyhow!("BUILDER_POLYGON_RPC_URL is not a valid URL: {e}"))?;
-            if parsed.scheme() != "https" || !dcl_http::is_safe_http_url(url) {
-                bail!(
-                    "BUILDER_POLYGON_RPC_URL is {}:// to {}; publication receipts must be verified over a trusted TLS (https://) endpoint",
-                    parsed.scheme(),
-                    parsed.host_str().unwrap_or("?")
+        let polygon_rpc_url = non_empty(&raw.polygon_rpc_url).filter(|url| {
+            let trusted = url::Url::parse(url)
+                .is_ok_and(|u| u.scheme() == "https" && dcl_http::is_safe_http_url(url));
+            if !trusted {
+                tracing::warn!(
+                    "RPC_ENDPOINT_POLYGON is not https to a public host; the builder's publication, rarities and contract checks answer 503"
                 );
             }
-        }
+            trusted
+        });
         let newsletter = all_or_none([
             ("NEWSLETTER_SERVICE_URL", &raw.newsletter_service_url),
             ("NEWSLETTER_PUBLICATION_ID", &raw.newsletter_publication_id),
@@ -530,7 +530,7 @@ pub struct State {
     pub file_deadline: std::time::Duration,
     /// The request budgets per source, signer and route ([`limits`]).
     pub limits: limits::Limits,
-    /// The write switch the `builder-terms-forward` job last saw.
+    /// The write switch the terms delivery handler last saw.
     pub(crate) terms_forward_gate: PassGate,
     /// The write switch the `builder-validation-requests` job last saw.
     pub(crate) validation_sweep_gate: PassGate,
@@ -567,6 +567,7 @@ impl State {
         settings: Settings,
     ) -> anyhow::Result<Self> {
         let notices = curation::slack::Notices::new(settings.slack.clone(), settings.links.clone());
+        let content = blobs.clone();
         let blobs = blobs
             .item_files()
             .cloned()
@@ -585,6 +586,7 @@ impl State {
         }
         Ok(Self {
             items: ItemsComponent::new(pool.clone(), blobs)
+                .with_content(content)
                 .with_denylist(denylist.clone())
                 .with_network(settings.network),
             market,
@@ -610,26 +612,26 @@ impl State {
             ),
             file_deadline: items::upload::DEADLINE,
             limits,
-            terms_forward_gate: PassGate::new("builder-terms-forward"),
+            terms_forward_gate: PassGate::new(terms::FORWARD),
             validation_sweep_gate: PassGate::new("builder-validation-requests"),
         })
     }
 
-    /// Registers the builder's leased jobs: the terms forward every minute
-    /// ([`terms::forward_due`]) and the validation requests' sweep every ten
-    /// minutes ([`validator::sweep`]).
+    /// Register warehouse retries with the delivery dispatcher and run
+    /// the validation request sweep independently every ten minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        if self.settings.warehouse.is_some() && self.settings.writes_enabled {
+        // Do not hold either lease on a read-only replica.
+        if !self.settings.writes_enabled {
+            return;
+        }
+        if self.settings.warehouse.is_some() {
             let state = self.clone();
-            jobs.spawn_periodic_leased(
-                "builder-terms-forward",
-                PeriodicCfg::every(Duration::from_secs(60)),
-                move |_ctx| {
+            jobs.register_delivery_with_delay(
+                terms::FORWARD,
+                PeriodicCfg::every(terms::ACTIVE_INTERVAL).with_wake(terms::FORWARD),
+                move |ctx| {
                     let state = state.clone();
-                    async move {
-                        terms::forward_due(&state).await?;
-                        Ok(())
-                    }
+                    async move { terms::dispatch(&state, || ctx.is_cancelled()).await }
                 },
             );
         }
@@ -704,6 +706,10 @@ fn api_routes() -> Router<SharedState> {
         .route(
             "/v1/collections/{id}/items",
             get(handlers::collections::get_collection_items),
+        )
+        .route(
+            "/v1/collections/{id}/preview-access",
+            get(handlers::collections::get_preview_access),
         )
         .route(
             "/v1/collections/{id}",
@@ -782,6 +788,16 @@ fn api_routes() -> Router<SharedState> {
                 .layer(DefaultBodyLimit::max(handlers::validator::SMALL_BODY)),
         )
         .route(
+            "/v1/validator/claims/{id}/pictures",
+            post(handlers::validator::picture)
+                .layer(DefaultBodyLimit::max(handlers::validator::PICTURE_BODY)),
+        )
+        .route(
+            "/v1/collections/{id}/pictures/{hash}",
+            get(handlers::storage::get_validation_picture)
+                .head(handlers::storage::get_validation_picture),
+        )
+        .route(
             "/v1/collections/{id}/validations",
             post(handlers::review::validations),
         )
@@ -841,6 +857,25 @@ fn api_routes() -> Router<SharedState> {
             get(handlers::storage::get_storage_content_exists),
         )
         .route(
+            "/v1/storage/preview/{grant}/contents/{hash}",
+            get(handlers::storage::get_granted_content)
+                .head(handlers::storage::get_granted_content),
+        )
+        // A malformed granted path would otherwise fall to the content
+        // router's 404, outside this router's private headers.
+        .route(
+            "/v1/storage/preview/{grant}/",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
+            "/v1/storage/preview/{grant}",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
+            "/v1/storage/preview/{grant}/{*rest}",
+            get(handlers::storage::granted_not_found).head(handlers::storage::granted_not_found),
+        )
+        .route(
             "/v1/newsletter",
             post(handlers::newsletter::post_newsletter),
         )
@@ -857,7 +892,13 @@ fn finish(routes: Router<SharedState>, state: SharedState) -> Router {
             limits::per_source,
         ))
         .with_state(state);
-    writes::guard(router, writes_enabled).layer(cors)
+    // Outermost, so the writes guard's and the CORS layer's own answers keep
+    // the granted route's private headers too.
+    writes::guard(router, writes_enabled)
+        .layer(cors)
+        .layer(axum::middleware::from_fn(
+            handlers::storage::granted_headers,
+        ))
 }
 
 /// The whole builder surface, for the `/builder-api` nest: the API routes
@@ -906,23 +947,22 @@ mod router_tests {
                 "{named}: {err}"
             );
         }
-        let err = Settings::parse(RawSettings {
-            polygon_rpc_url: Some("http://rpc.example/v3/SECRET".into()),
-            ..RawSettings::default()
-        })
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("http:// to rpc.example") && !err.contains("SECRET"),
-            "{err}"
+        assert_eq!(
+            s.polygon_rpc_url.as_deref(),
+            Some("https://polygon-rpc.com")
         );
-        assert!(
-            Settings::parse(RawSettings {
-                polygon_rpc_url: Some("https://127.0.0.1/".into()),
+        for untrusted in [
+            "http://rpc.example/v3/SECRET",
+            "https://127.0.0.1/",
+            "not a url",
+        ] {
+            let s = Settings::parse(RawSettings {
+                polygon_rpc_url: Some(untrusted.into()),
                 ..RawSettings::default()
             })
-            .is_err()
-        );
+            .unwrap();
+            assert_eq!(s.polygon_rpc_url, None, "{untrusted}");
+        }
     }
 
     #[test]

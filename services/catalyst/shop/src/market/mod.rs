@@ -91,6 +91,7 @@ pub mod definitions;
 pub mod ethereum_bid_history;
 mod ethereum_bid_refold;
 pub mod ethereum_sales;
+mod event_index;
 pub mod features;
 pub mod federation;
 mod historical;
@@ -128,7 +129,8 @@ pub mod rentals;
 pub mod royalty_notices;
 pub mod sale_fold;
 pub(crate) mod sale_history;
-pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;
+pub use chain_walk::FAMILIES as CHAIN_WALK_METRICS;
+pub use sale_history::FAMILIES as SALES_METRICS;
 pub use trade_listing::FAMILIES as TRADE_LISTING_METRICS;
 pub mod sale_notices;
 pub(crate) mod sale_reads;
@@ -245,9 +247,8 @@ pub struct Settings {
     /// `RPC_ENDPOINT_POLYGON`: the POI list, and third-party ownership on
     /// the L2 of `ETH_NETWORK` (its `TRADE_RPC_URLS` entry otherwise).
     pub polygon_rpc_url: Option<String>,
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`: the registry subgraph the
-    /// builder reads on Amoy. No shop route reads it: the shop's provider
-    /// and holder routes read the registry index on every chain.
+    /// Validated legacy `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` value.
+    /// Provider and holder routes read the published registry index on every chain.
     pub third_party_registry_subgraph_url: Option<String>,
     /// `NFT_WORKER_BASE_URL`: the owner's third-party holdings (`third_party`).
     pub nft_worker_base_url: Option<String>,
@@ -1004,8 +1005,6 @@ impl MarketplaceState {
     }
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        catalog::spawn_picks_reload(self, jobs);
-        features::spawn_job(self, jobs);
         crate::coupons::spawn_job(self, jobs);
         crate::coupons::sync::spawn_job(self, jobs);
         federation::spawn_job(self, jobs);
@@ -1269,7 +1268,8 @@ async fn lambdas_status(
     }))
 }
 
-/// The routes this module serves, with lamb2's CORS and the gateway's 404
+/// The routes this module serves, with lamb2's CORS on `/lambdas/`,
+/// `/explorer/`, `/outfits/` and `/lamb2/status` and the gateway's 404
 /// under `/lambdas/` ([`lambdas_http`]), the NUL guard and the request
 /// timeout: `main.rs` merges it into the content router, whose layers cover
 /// only the routes it built itself.
@@ -1537,9 +1537,7 @@ pub fn market_router(state: SharedState) -> Router {
         .route("/v1/picks/{item_id}/stats", get(lists::get_item_pick_stats))
         .route(
             "/v1/picks/{item_id}",
-            get(lists::get_picks_by_item)
-                .post(erase(lists::pick_unpick_in_bulk))
-                .delete(erase(lists::unpick_everywhere)),
+            post(erase(lists::pick_unpick_in_bulk)).delete(erase(lists::unpick_everywhere)),
         )
         .route(
             "/v1/coupons",

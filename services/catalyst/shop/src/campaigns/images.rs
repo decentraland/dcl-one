@@ -136,8 +136,16 @@ async fn upload(State(state): State<Arc<ImageState>>, request: Request) -> Respo
     if !declared.is_some_and(|n| n <= MAX_IMAGE_BYTES) {
         return too_large();
     }
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_IMAGE_BYTES).await else {
-        return too_large();
+    let bytes = match axum::body::to_bytes(body, MAX_IMAGE_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return if error.into_inner().is::<http_body_util::LengthLimitError>() {
+                too_large()
+            } else {
+                // The client stopped sending it.
+                ApiError::bad_request("the image could not be read").into_response()
+            };
+        }
     };
     let Some(content_type) = sniff_image_type(&bytes) else {
         return ApiError::http(415, "a campaign image is a png, jpeg or webp").into_response();

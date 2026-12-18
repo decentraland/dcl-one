@@ -50,6 +50,17 @@ def path(text, request_uri):
 
 
 class SceneStorageModeTest(unittest.TestCase):
+    def test_both_modes_log_each_request_with_its_time_and_its_upstream_time(self):
+        for text in (render(), scene_storage()):
+            self.assertEqual(re.findall(r"\baccess_log [^;]+;", text).count("access_log /dev/stdout timed;"), 1)
+            self.assertNotIn("access_log /dev/stdout;", text)
+            fmt = re.search(r"log_format timed ([^;]+);", text).group(1)
+            self.assertIn('"$request" $status $body_bytes_sent', fmt, "the combined fields stay first")
+            self.assertTrue(fmt.rstrip().endswith("$request_time $upstream_response_time'"))
+        self.assertIn("'$remote_addr - $remote_user", render())
+        self.assertIn('"$http_referer" "$http_user_agent"', render())
+        self.assertIn("'$realip_remote_addr - $remote_user", scene_storage())
+
     def test_renders_only_the_storage_server_and_the_health_check(self):
         text = scene_storage()
         found = servers(text)

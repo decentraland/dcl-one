@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
-use catalyst::config::Config;
+use catalyst::config::{Config, StorageConfig};
 use catalyst::{comms, content, db, explore, http, ops, storage};
 use catalyst_config::posture;
 
@@ -62,7 +62,8 @@ enum Command {
         command: StorageCommand,
     },
     /// Imposter store operator commands (the old `catalyrst-bvimposters
-    /// seed|quarantine`), on the store at `BVIMPOSTERS_STORE_ROOT`.
+    /// seed|quarantine`), on the store at `BVIMPOSTERS_STORE_ROOT`; with
+    /// `IMPOSTERS_DIR` the seed publishes there and the quarantine refuses.
     Bvimposters {
         #[command(subcommand)]
         command: BvimpostersCommand,
@@ -355,12 +356,8 @@ enum CameraReelCommand {
         /// camera-reel-service's public bucket (its `BUCKET_URL`).
         #[arg(long, env = "CAMERA_REEL_SOURCE_BUCKET_URL", hide_env_values = true)]
         bucket_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: StorageConfig,
         /// Source rows per page.
         #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(i64).range(1..=10_000))]
         batch: i64,
@@ -379,28 +376,18 @@ enum CameraReelCommand {
 
 #[derive(Subcommand)]
 enum CommunitiesCommand {
-    /// One pass of the upstream communities mirror (the `communities-mirror`
-    /// job of `COMMUNITIES_MIRROR_UPSTREAM`, on demand): pages the upstream
-    /// public listing into `social.communities` as read-only mirrored rows
-    /// (no local roles; writes on them answer 403), resuming an interrupted
+    /// Import one snapshot of the public listing into `social.communities`.
+    /// Only an explicit invocation runs this command. Join and
+    /// leave are local; other writes answer 409. It resumes an interrupted
     /// pass, and prints the outcome as JSON. A complete pass deactivates the
     /// mirrored communities not listed for `--grace-secs`. Not behind
     /// SOCIAL_WRITES_ENABLED: a mirror is not local authority.
     Mirror {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_UPSTREAM_URL",
-            default_value = "https://social-api.decentraland.org"
-        )]
+        /// Social API base URL for the public listing. The mirror posture supplies a default.
+        #[arg(long, env = "COMMUNITIES_UPSTREAM_URL")]
         upstream_url: String,
-        #[arg(
-            long,
-            env = "COMMUNITIES_MIRROR_THUMBNAIL_URL",
-            default_value = "https://assets-cdn.decentraland.org"
-        )]
-        thumbnail_url: String,
         #[arg(long, default_value_t = 7200)]
         grace_secs: u64,
     },
@@ -440,12 +427,8 @@ enum ContentCommand {
     RepairProfileSnapshots {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: StorageConfig,
         /// The peers asked for a missing render (comma-separated).
         #[arg(long, env = "SYNC_SOURCE")]
         sync_source: String,
@@ -508,14 +491,26 @@ enum StorageCommand {
         allow_empty_reference_set: bool,
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: StorageConfig,
         #[arg(long, env = "GLOBAL_SCENES_URN")]
         global_scenes_urn: Option<String>,
+    },
+    /// Moves legacy player-report evidence from the content tree to the restricted tree
+    /// `STORAGE_REPORT_EVIDENCE_DIR` binds (`comms::gatekeeper::reports::migrate_legacy_evidence`):
+    /// copies and verifies each file, then switches its slots; reports what it would move unless
+    /// `--apply`. One run walks every candidate once. The old public copies stay until
+    /// `storage gc` retires the ones nothing else names. Bind the tree on every writer first.
+    MigrateReportEvidence {
+        #[arg(long)]
+        apply: bool,
+        /// Distinct evidence files per page.
+        #[arg(long, default_value_t = 500)]
+        limit: i64,
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[command(flatten)]
+        storage: StorageConfig,
     },
 }
 
@@ -531,6 +526,35 @@ enum BvimpostersCommand {
             default_value = "/var/lib/catalyst/bvimposters"
         )]
         store_root: String,
+        /// Import into the durable publications (`IMPOSTERS_DIR`) instead of
+        /// the store; needs `--realm`.
+        #[arg(long, env = "IMPOSTERS_DIR")]
+        imposters_dir: Option<std::path::PathBuf>,
+        /// The realm the cache was rendered for: its name in the realm table
+        /// or one of its spellings (such as
+        /// `https://realm-provider.decentraland.org/main`). The archives are
+        /// published under the realm's name; a realm the table does not have
+        /// is refused. The cache layout names none, so a publication import
+        /// refuses to guess it.
+        #[arg(long)]
+        realm: Option<String>,
+        /// The realm table, as `serve` reads it: run the import with the
+        /// node's environment.
+        #[arg(long, env = "BVIMPOSTERS_REALMS", default_value = "", value_parser = catalyst_config::parse_imposter_realms)]
+        realms: catalyst_config::ImposterRealms,
+        /// Its about URL is a spelling of the realm `main`, as for `serve`.
+        #[arg(long, env = "PUBLIC_URL")]
+        public_url: Option<String>,
+        /// With an upstream, `BVIMPOSTERS_UPSTREAM_REALM` is a spelling of
+        /// the realm `main`, as for `serve`.
+        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL")]
+        upstream_url: Option<String>,
+        #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM")]
+        upstream_realm: Option<String>,
+        /// The node's database, whose publication ledger records every
+        /// imported archive; needed with `IMPOSTERS_DIR`.
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: Option<String>,
     },
     /// Move every stored zip the list names (`{level}/{x},{y}.{crc}[.zip]`
     /// per line) out of the store; the list defaults to
@@ -545,6 +569,10 @@ enum BvimpostersCommand {
         store_root: String,
         #[arg(long, env = "BVIMPOSTERS_QUARANTINE_LIST")]
         default_list: Option<String>,
+        /// The command works on the local store alone and refuses when the
+        /// node serves publications.
+        #[arg(long, env = "IMPOSTERS_DIR")]
+        imposters_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -713,10 +741,14 @@ fn check_posture(config: &Config) -> anyhow::Result<()> {
     posture::check(config, &|key: &str| std::env::var(key).ok())
 }
 
-/// Checks Serve's configuration before initializing V8 or starting the runtime.
+/// Checks Serve's configuration before initializing V8 or starting the runtime:
+/// the shared posture checks, the DCL NAME reader that world writes need, the
+/// score API a mirror's user writes need (`index` takes neither write), then
+/// the messaging configuration.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
+    posture::unscored_votes(config)?;
     config.validate_serve_messaging()
 }
 
@@ -1237,7 +1269,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 CommunitiesCommand::Mirror {
                     database_url,
                     upstream_url,
-                    thumbnail_url,
                     grace_secs,
                 },
         } => {
@@ -1246,8 +1277,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let cfg = mirror::MirrorConfig {
                 source: explore::MirrorSource::checked(&upstream_url, &[])
                     .context("COMMUNITIES_UPSTREAM_URL")?,
-                thumbnail_base: explore::MirrorSource::checked(&thumbnail_url, &[])
-                    .context("COMMUNITIES_MIRROR_THUMBNAIL_URL")?,
                 interval: std::time::Duration::from_secs(grace_secs),
             };
             let pool = db::connect_pool(
@@ -1289,7 +1318,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     database_url,
                     source_database_url,
                     bucket_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     batch,
                     concurrency,
                     dry_run,
@@ -1324,9 +1353,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to CAMERA_REEL_SOURCE_DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = catalyst::settings::open_storage(&storage_settings).await?;
             let client = http::Outbound::new(
                 http::HttpClientCfg::default().with_total_timeout(import::FETCH_TIMEOUT),
             )
@@ -1394,7 +1421,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command:
                 ContentCommand::RepairProfileSnapshots {
                     database_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     sync_source,
                     batch,
                 },
@@ -1412,9 +1439,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = catalyst::settings::open_storage(&storage_settings).await?;
             let report =
                 content::profile_snapshots::repair(&pool, &storage, &client, &servers, batch)
                     .await?;
@@ -1428,7 +1453,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     min_age_secs,
                     allow_empty_reference_set,
                     database_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     global_scenes_urn,
                 },
         } => {
@@ -1443,9 +1468,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = catalyst::settings::open_storage(&storage_settings).await?;
             let globals: Vec<String> = global_scenes_urn
                 .map(|r| r.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default();
@@ -1459,14 +1482,90 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             println!("{}", serde_json::to_string(&report)?);
             Ok(())
         }
+        Command::Storage {
+            command:
+                StorageCommand::MigrateReportEvidence {
+                    apply,
+                    limit,
+                    database_url,
+                    storage: storage_settings,
+                },
+        } => {
+            let pool = operator_pool(&database_url).await?;
+            let storage = catalyst::settings::open_storage(&storage_settings).await?;
+            let report = comms::gatekeeper::reports::migrate_all_legacy_evidence(
+                &pool, &storage, limit, !apply,
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(())
+        }
         Command::Bvimposters {
             command:
                 BvimpostersCommand::Seed {
                     realm_cache_dir,
                     store_root,
+                    imposters_dir,
+                    realm,
+                    realms,
+                    public_url,
+                    upstream_url,
+                    upstream_realm,
+                    database_url,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
+            if let Some(imposters_dir) = imposters_dir {
+                let realm = realm
+                    .filter(|r| !r.trim().is_empty())
+                    .context("importing into IMPOSTERS_DIR needs --realm: the cache names none")?;
+                let set = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+                // The upstream's realm counts only with an upstream, as for `serve`.
+                let upstream_realm = set(upstream_url).map(|_| {
+                    set(upstream_realm)
+                        .unwrap_or_else(|| explore::imposters::DEFAULT_UPSTREAM_REALM.to_string())
+                });
+                let table = explore::imposters::key::Realms::build(
+                    &realms.0,
+                    set(public_url).as_deref(),
+                    upstream_realm.as_deref(),
+                )
+                .context("BVIMPOSTERS_REALMS")?;
+                anyhow::ensure!(
+                    table.resolve(&realm).is_some(),
+                    "--realm {realm:?} is no realm of the table (BVIMPOSTERS_REALMS, PUBLIC_URL, \
+                     BVIMPOSTERS_UPSTREAM_REALM): name one or a spelling of one"
+                );
+                let database_url = database_url
+                    .as_deref()
+                    .filter(|url| !url.trim().is_empty())
+                    .context("importing into IMPOSTERS_DIR needs DATABASE_URL: the publication ledger records each archive")?;
+                let pool = db::connect_pool(
+                    database_url,
+                    &db::PoolSettings {
+                        max_connections: 1,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .context("connecting to DATABASE_URL")?;
+                let published = explore::publication::PublishedStore::open(
+                    imposters_dir,
+                    explore::publication::IMPOSTERS,
+                    std::sync::Arc::new(explore::publication::PgLedger::new(pool)),
+                )?;
+                let source = Path::new(&realm_cache_dir).to_path_buf();
+                let counts = tokio::task::spawn_blocking(move || {
+                    explore::imposters::seed::seed_published(&published, &table, &realm, &source)
+                })
+                .await
+                .context("imposter import task")??;
+                println!(
+                    "imported {} skipped {} crc0 {} incomplete {}",
+                    counts.imported, counts.skipped, counts.crc0, counts.incomplete
+                );
+                return Ok(());
+            }
             let store =
                 explore::filecache::FileCache::new(Path::new(&store_root).to_path_buf(), u64::MAX);
             store
@@ -1485,9 +1584,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     list,
                     store_root,
                     default_list,
+                    imposters_dir,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
+            anyhow::ensure!(
+                imposters_dir.is_none(),
+                "bvimposters quarantine works on the local store, which a node with IMPOSTERS_DIR does not have"
+            );
             let store =
                 explore::filecache::FileCache::new(Path::new(&store_root).to_path_buf(), u64::MAX);
             store

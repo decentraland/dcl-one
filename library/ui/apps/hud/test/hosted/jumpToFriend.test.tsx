@@ -1,6 +1,6 @@
 // Jump to Location: offered for a friend who is not offline — in the profile card (the friend row's
 // menu, chat names, nametags, the voice panel), on the friend row, and in the passport — and it
-// travels to where the friend is, as unity-explorer does.
+// travels to where the friend is.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -95,14 +95,14 @@ describe('profile card', () => {
   it('offers Jump to Location for a friend who is online or away, and jumps', async () => {
     vi.mocked(locateFriend).mockResolvedValue({ kind: 'parcel', x: 3, y: -7 })
     const s = withSession(card('0xf'))
-    await userEvent.click(screen.getByRole('button', { name: 'Jump to Location' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Jump to Location' }))
     expect(locateFriend).toHaveBeenCalledWith('0xf', expect.anything())
     await vi.waitFor(() => expect(s.map.teleportToPlace).toHaveBeenCalledWith(3, -7))
   })
 
   it('offers it for an away friend too', () => {
     withSession(card('0xa'))
-    expect(screen.getByRole('button', { name: 'Jump to Location' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Jump to Location' })).toBeTruthy()
   })
 
   it('does not offer it for an offline friend or someone who is not a friend', () => {
@@ -112,12 +112,7 @@ describe('profile card', () => {
         {card('0xstranger')}
       </>
     )
-    expect(screen.queryByRole('button', { name: 'Jump to Location' })).toBeNull()
-  })
-
-  it("is not on the community card's member menu", () => {
-    withSession(<ProfileCard userId="0xf" x={10} y={10} context="community" onClose={vi.fn()} />)
-    expect(screen.queryByRole('button', { name: 'Jump to Location' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Jump to Location' })).toBeNull()
   })
 })
 
@@ -153,7 +148,7 @@ describe('friends panel row', () => {
 })
 
 describe('passport', () => {
-  it('shows Jump to Location in the header and the options menu for an online friend, and closes after jumping', async () => {
+  it('shows Jump to Location in the header alone, not in the options menu, for an online friend, and closes after jumping', async () => {
     vi.mocked(locateFriend).mockResolvedValue({ kind: 'world', world: 'boedo.dcl.eth' })
     const s = fakeSession()
     s.friends.list = [ONLINE]
@@ -164,8 +159,9 @@ describe('passport', () => {
       </SessionProvider>
     )
     await userEvent.click(screen.getByRole('button', { name: 'More options' }))
-    expect(screen.getByRole('menuitem', { name: 'Jump to Location' })).toBeTruthy()
-    await userEvent.click(screen.getAllByRole('button', { name: 'Jump to Location' })[0])
+    expect(screen.queryByRole('menuitem', { name: 'Jump to Location' })).toBeNull()
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByRole('button', { name: 'Jump to Location' }))
     await vi.waitFor(() => expect(s.map.changeRealm).toHaveBeenCalledWith('boedo.dcl.eth'))
     expect(onClose).toHaveBeenCalled()
   })

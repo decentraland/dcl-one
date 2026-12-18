@@ -115,18 +115,19 @@ impl Recount {
     }
 }
 
-pub(super) async fn run(pass: &Pass) -> anyhow::Result<u64> {
+pub(super) async fn run(pass: &Pass, cancel: &super::CancellationToken) -> anyhow::Result<u64> {
     let mut written = 0;
     for recount in Recount::ALL {
-        written += run_one(pass, recount).await?;
+        written += super::drain(cancel, written, || batch(pass, recount)).await?;
     }
     Ok(written)
 }
 
 /// Batches of one recount until its pass completes (or the tick's budget);
 /// returns the wallets written.
+#[cfg(test)]
 pub(crate) async fn run_one(pass: &Pass, recount: Recount) -> anyhow::Result<u64> {
-    Ok(super::drain(|| batch(pass, recount)).await?)
+    super::drain(&super::CancellationToken::new(), 0, || batch(pass, recount)).await
 }
 
 async fn batch(pass: &Pass, recount: Recount) -> Result<(u64, bool), sqlx::Error> {

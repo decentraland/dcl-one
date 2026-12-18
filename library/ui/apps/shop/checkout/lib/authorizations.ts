@@ -8,8 +8,9 @@ import type { ChainId } from "@shop/model/chain";
 import type { WalletKind } from "../../session";
 import { COLLECTION_MINTER_ABI, ERC20_ABI, ERC721_ABI } from "@shop/checkout/chain/abi";
 import { gaslessEnabled, rpcUrl } from "../chain/config";
+import { assertSender, relayRuns } from "../chain/sender";
 import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
-import { decodeExecuteMetaTransaction, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
+import { decodeExecuteMetaTransaction, GaslessUnavailableError, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
 import { sendAndConfirm, TxPendingError, TxRevertedError } from "../chain/wallet";
 import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
@@ -40,11 +41,25 @@ export function readProvider(): ChainReader {
   return shopChainReader();
 }
 
+/** What `owner` lets `auth`'s spender move of its token now (an allowance's `auth`). */
+export async function readAllowance(auth: ShopAuthorization, owner: string, reader: ChainReader = readProvider(), signal?: AbortSignal): Promise<bigint> {
+  return decodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", data: await reader.call(auth.chainId, auth.contractAddress, allowanceData(auth, owner), signal) });
+}
+
+/** `readAllowance` as of block `block` (the reader's `callAt`): a reader that can't pin a call fails the read. */
+export async function readAllowanceAt(auth: ShopAuthorization, owner: string, reader: ChainReader, block: bigint, signal?: AbortSignal): Promise<bigint> {
+  if (!reader.callAt) throw new Error("This reader can't read as of a block");
+  return decodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", data: await reader.callAt(auth.chainId, auth.contractAddress, allowanceData(auth, owner), block, signal) });
+}
+
+function allowanceData(auth: ShopAuthorization, owner: string): Hex {
+  return encodeFunctionData({ abi: ERC20_ABI, functionName: "allowance", args: [owner as Hex, auth.spenderAddress as Hex] });
+}
+
 export async function getAuthorizationStatus(auth: ShopAuthorization, owner: string, requiredWei?: bigint, reader: ChainReader = readProvider()): Promise<boolean> {
   switch (auth.kind) {
     case AuthorizationKind.Allowance: {
-      const data = encodeFunctionData({ abi: ERC20_ABI, functionName: "allowance", args: [owner as Hex, auth.spenderAddress as Hex] });
-      const allowance = decodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", data: await reader.call(auth.chainId, auth.contractAddress, data) });
+      const allowance = await readAllowance(auth, owner, reader);
       return requiredWei == null || requiredWei <= 0n ? allowance > 0n : allowance >= requiredWei;
     }
     case AuthorizationKind.Approval: {
@@ -117,6 +132,15 @@ export type AuthorizationContext = {
   locks?: LockManager | null;
   /** The caller already holds the exact grant's lock (`exactGrantLock`): a sale holds it across its own dispatch. */
   grantLockHeld?: boolean;
+  /** Relayed grants on or off for this caller (its rail's `gasless`); unset, this deployment's setting. */
+  gasless?: boolean;
+  /**
+   * A grant only through the relay, never sent from the wallet instead (its rail's `relayOnly`: the in-world Shop's,
+   * whose sale goes only through the relay, so an approve its wallet paid for could buy nothing the relay won't carry).
+   * Another chain, the relay off or no meta-transaction to send: nothing is signed or sent. A relay that refuses it, or
+   * whose answer is lost: that error, and the wallet is never asked to send it.
+   */
+  relayOnly?: boolean;
   /**
    * The buyer's confirmation the grant is for (`@shop/model/review`): its dialog may close, or its listing change, while
    * the wallet asks. Read before the wallet is asked, once the approve is signed and before it is recorded or sent (or
@@ -238,7 +262,7 @@ export async function exactAllowanceReady(auth: ShopAuthorization, account: stri
 }
 
 /** Runs `run` under the exact grant's lock, unless the caller holds it: none to take (or no Web Locks) sends nothing. */
-async function underGrantLock<T>(opts: AuthorizationContext & { auth: ShopAuthorization }, run: () => Promise<T>): Promise<T> {
+export async function underGrantLock<T>(opts: AuthorizationContext & { auth: ShopAuthorization }, run: () => Promise<T>): Promise<T> {
   if (opts.grantLockHeld) return run();
   const locks = opts.locks === undefined ? pageLocks() : opts.locks;
   if (!locks) throw new ExactGrantUnavailableError(NO_LOCKS);
@@ -281,7 +305,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
   if (pending) {
     if (await pendingGrantOpen(pending, account, reader, target)) {
       // Only the relay moves its nonce: without it nothing can, so this says so rather than "still confirming".
-      if (!gaslessEnabled() || !target) throw new ExactGrantUnavailableError();
+      if (!relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) || !target) throw new ExactGrantUnavailableError();
       if (Date.now() - pending.at < PENDING_GRANT_HOLD_MS) throw new AuthorizationPendingError();
       // Past the hold, the same terms send that same signed call again. Other terms sign a new approve, for this amount,
       // at the recorded one's own nonce: whichever of the two runs, the other never can, so the old amount is never sent
@@ -297,7 +321,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
     }
   }
   if (!supersede && (await getAuthorizationStatus(auth, account, amount, reader))) return;
-  if (!gaslessEnabled() || !target) throw new ExactGrantUnavailableError();
+  if (!relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) || !target) throw new ExactGrantUnavailableError();
   const attempt = newAttemptId();
   const functionData = encodeAuthorizationCall(auth, true, amount);
   const sent: { grant: PendingGrant | null } = { grant: null };
@@ -419,12 +443,19 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
   const reader = opts.reader ?? readProvider();
   const functionData = encodeAuthorizationCall(auth, active, opts.amount);
   const target = metaTxTargetFor(auth);
-  if (gaslessEnabled() && target) {
+  // Off the relay's chain (an Ethereum approval), only a wallet that pays its own gas sends it (a relay-only caller's,
+  // none): anything else, nothing.
+  assertSender({ chainId: auth.chainId, walletKind: opts.walletKind, relayOnly: opts.relayOnly });
+  // Where the relay sends it: none off the relay's chain, with the relay off, or for a token with no meta-transaction.
+  const relayed = target !== null && relayRuns(auth.chainId, opts.gasless ?? gaslessEnabled()) ? target : null;
+  // Relay only, and no relay to run it: nothing is signed, and the wallet never sends it instead.
+  if (opts.relayOnly && relayed === null) throw new GaslessUnavailableError("Fee-free approvals are off, so nothing was sent.", "disabled");
+  if (relayed !== null) {
     try {
       const { txHash } = await relayMetaTransaction({
         provider,
         reader,
-        target,
+        target: relayed,
         from: account,
         functionData,
         relayerUrl: opts.relayerUrl,
@@ -439,6 +470,8 @@ async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuth
       return;
     } catch (e) {
       if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError) throw e;
+      // Relay only: refused, lost or reverted, it is never sent from the wallet instead.
+      if (opts.relayOnly) throw e;
       // Unlike a purchase, this falls back to the wallet even when the relay may have sent the
       // call (`relayer-unreachable`): the same change applied twice leaves it applied once, so the
       // cost is a second prompt and its gas, and a web3 buyer can still approve or revoke while the
@@ -485,7 +518,7 @@ async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopA
 }
 
 /** A review that ended inside a grant (read by the relay or the wallet's send) is the grant's cancellation, as its callers say it. */
-async function asGrantCancelled<T>(run: () => Promise<T>): Promise<T> {
+export async function asGrantCancelled<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {

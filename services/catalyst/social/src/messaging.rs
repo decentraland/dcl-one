@@ -1998,6 +1998,10 @@ mod tests {
             eprintln!("SKIP: shared MLS budgets need CATALYST_TEST_DATABASE_URL");
             return;
         };
+        // Keep the route limiters on the shared store while real database
+        // calls run. The local fallback has a separate budget per process.
+        let _hold = crate::shared::test_wait::hold_paused_clock();
+        tokio::time::pause();
         let hour = Duration::from_secs(3600);
         let mut conn = pool.acquire().await.unwrap();
 

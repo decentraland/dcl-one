@@ -180,9 +180,8 @@ undeployed), which the places import skips, so it is reported too.
 
 ## Community thumbnails
 
-Upstream keeps a community's picture on its CDN bucket, not in this database, at
-`social/communities/<id>/raw-thumbnail.png`; the import moves the rows, and the takeover
-deletes the mirror row that pointed at upstream's copy. `migrate.py blobs social-service-ea`
+Upstream keeps a community's picture on its CDN bucket at
+`social/communities/<id>/raw-thumbnail.png`. `migrate.py blobs social-service-ea`
 copies them after `run`: for each community this source holds that the node has as `local` with
 no `social.community_thumbnails` row, it reads that object (by default from
 `https://assets-cdn.decentraland.org/`), checks it is a PNG, JPEG, GIF or WebP image, stores it

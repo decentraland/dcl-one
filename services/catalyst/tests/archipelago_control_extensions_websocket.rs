@@ -497,22 +497,6 @@ async fn fenced_completed_assignment_peer_close_echoes_and_preserves_selected_na
             .is_ok()
     );
     assert!(server.state.enforcement.island_of(&address).is_none());
-    let disconnects = || {
-        use catalyst::comms::protocol::bus::statistics::{
-            Event, OBSERVATIONS_SUBJECT, Observation,
-        };
-        server.bus.published().iter().filter(|(subject, payload)| {
-            subject == OBSERVATIONS_SUBJECT && Observation::decode(payload).is_some_and(|observation| matches!(observation.event, Event::Disconnect { address: wallet } if wallet == address))
-        }).count()
-    };
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while disconnects() == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(disconnects(), 1);
     drop((socket, server));
     fixture.finish().await;
 }
@@ -573,26 +557,15 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
     }));
     feed.enable_control_positions("test-realm").unwrap();
     let bus = Arc::new(BrokerBus::new(Some(broker.url()), "catalyst-comms"));
-    use axum::{Json, Router, http::StatusCode, routing::post};
-    let media = Router::new()
-        .route(
-            "/twirp/livekit.RoomService/GetParticipant",
-            post(|| async {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(
-                        serde_json::json!({"code":"not_found","msg":"participant does not exist"}),
-                    ),
-                )
-            }),
-        )
-        .route(
-            "/twirp/livekit.RoomService/RemoveParticipant",
-            post(|| async { Json(serde_json::json!({})) }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let media_url = format!("http://{}", listener.local_addr().unwrap());
-    let media_task = tokio::spawn(async move { axum::serve(listener, media).await.unwrap() });
+    use axum::{Json, routing::post};
+    let rooms =
+        std::sync::Arc::new(catalyst::shared::livekit::test_support::FakeLivekit::default());
+    rooms.host_every_room();
+    let media = rooms.router().route(
+        "/twirp/livekit.RoomService/RemoveParticipant",
+        post(|| async { Json(serde_json::json!({})) }),
+    );
+    let (media_url, media_task) = catalyst::shared::livekit::test_support::serve(media).await;
     let mut gatekeeper = Arc::try_unwrap(archipelago::gatekeeper_with_livekit(
         None,
         archipelago::configured_livekit(&media_url),
@@ -1087,10 +1060,6 @@ async fn legacy_heartbeat_authority_deadline_preserves_signaling_without_publish
             .published()
             .iter()
             .any(|(subject, _)| subject == LegacyRoomIntent::SUBJECT)
-    );
-    assert!(
-        server.bus.published().iter().any(|(subject, _)| subject
-            == catalyst::comms::protocol::bus::statistics::OBSERVATIONS_SUBJECT)
     );
     drop(held);
     socket.close(None).await.unwrap();

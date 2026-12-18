@@ -2,11 +2,15 @@
    `outline` and `solid` handles have no token. */
 .root {
   position: absolute;
-  top: 0;
-  bottom: 0;
   width: var(--scroll-thumb-w, 14px);
   pointer-events: none;
   touch-action: none;
+}
+/* The default inset has no specificity: a bundle can carry this stylesheet again after the host's, and the host's
+   class must still win. */
+:where(.root) {
+  top: 0;
+  bottom: 0;
 }
 /* Only while there is something to scroll: a track with a hidden pill takes no press. */
 .root[data-scrolls] {
@@ -49,6 +53,30 @@
 .dark .thumb {
   border-color: var(--dcl-transparencies-white-40);
   border-radius: var(--dcl-radius-full);
+}
+/* Figma's dark Scrollbar at size=md: 12px, rimmed in White 60. */
+.dark[data-size='md']:not(.x),
+.dark[data-size='md']:not(.x) .thumb {
+  width: var(--dcl-space-12);
+}
+.dark[data-size='md'].x,
+.dark[data-size='md'].x .thumb {
+  height: var(--dcl-space-12);
+}
+.dark[data-size='md'] .thumb {
+  border-color: var(--dcl-transparencies-white-60);
+}
+/* Figma's dark Scrollbar at size=sm: 10px, rimmed in Snow, on a white panel. Its width has no token. */
+.dark[data-size='sm']:not(.x),
+.dark[data-size='sm']:not(.x) .thumb {
+  width: 10px;
+}
+.dark[data-size='sm'].x,
+.dark[data-size='sm'].x .thumb {
+  height: 10px;
+}
+.dark[data-size='sm'] .thumb {
+  border-color: var(--dcl-neutrals-snow);
 }
 .solid,
 .solid .thumb {

@@ -24,8 +24,7 @@
 //! Pruning is the operator's choice (`CONTENT_HISTORY_PRUNE_ENABLED`),
 //! independent of `CONTENT_WRITES_ENABLED`. Local scenes and the rows they
 //! superseded always stay; every other superseded version, local or peer,
-//! goes. Nothing needs those: the forwarder never sends a superseded row, a
-//! peer only needs the active entity, and only scenes can be unpublished.
+//! goes. Peers only need the active entity, and only scenes can be unpublished.
 //!
 //! Superseded at: a row has no such column; it is the later of the row's own
 //! `local_timestamp` (a late replay lands already superseded) and its
@@ -265,7 +264,8 @@ async fn unlink(
 
 /// The keys of a pruned batch that no domain names any more are unlinked;
 /// the reference check runs right before the unlink, after the rows are gone,
-/// under the exclusive store lock. Every content writer that commits a
+/// under the exclusive store lock, in holds bounded as the collector's
+/// ([`gc::hold_spent`]). Every content writer that commits a
 /// deployment (local deploys, the peer-sync and read-through flush) takes its
 /// shared side and checks there that the files it names are stored, so a
 /// blob such a writer reuses is either named by its committed rows here or
@@ -281,27 +281,41 @@ async fn unlink_unreferenced(
     if keys.is_empty() {
         return Ok(());
     }
-    let mut lock = gc::lock_store_exclusive_within(pool, store_lock_wait).await?;
-    let referenced: HashSet<String> =
-        gc::referenced_among_on(&mut lock, gc::Pins::new(storage, global_scenes_urn), keys).await?;
-    for key in keys {
-        if referenced.contains(key) {
-            report.blobs_kept += 1;
-            continue;
-        }
-        match unlink(storage, &mut lock, key).await {
-            Err(crate::storage::StorageError::Authority(error)) => return Err(error.into()),
-            Ok(bytes) => {
-                report.blobs += 1;
-                report.bytes += bytes;
+    // Holds as the collector's: each ends once spent and takes at most twice what the last settled.
+    let (mut rest, mut size) = (keys, gc::UNLINK_BATCH);
+    while !rest.is_empty() {
+        let mut lock = gc::lock_store_exclusive_within(pool, store_lock_wait).await?;
+        let started = std::time::Instant::now();
+        let held = &rest[..rest.len().min(size)];
+        let referenced: HashSet<String> =
+            gc::referenced_among_on(&mut lock, gc::Pins::new(storage, global_scenes_urn), held)
+                .await?;
+        let mut settled = 0;
+        for key in held {
+            if gc::hold_spent(started, settled) {
+                break;
             }
-            Err(e) => {
-                report.blob_failures += 1;
-                tracing::warn!(key = %key, error = %e, "content history prune: could not unlink a blob");
+            settled += 1;
+            if referenced.contains(key) {
+                report.blobs_kept += 1;
+                continue;
+            }
+            match unlink(storage, &mut lock, key).await {
+                Err(crate::storage::StorageError::Authority(error)) => return Err(error.into()),
+                Ok(bytes) => {
+                    report.blobs += 1;
+                    report.bytes += bytes;
+                }
+                Err(e) => {
+                    report.blob_failures += 1;
+                    tracing::warn!(key = %key, error = %e, "content history prune: could not unlink a blob");
+                }
             }
         }
+        lock.commit().await?;
+        rest = &rest[settled..];
+        size = (settled * 2).min(gc::UNLINK_BATCH);
     }
-    lock.commit().await?;
     Ok(())
 }
 

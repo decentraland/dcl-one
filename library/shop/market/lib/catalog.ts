@@ -24,6 +24,9 @@ export type FavoriteItem = {
   available: number;
   /** The server's credit price for the creator's listing; null when it could not quote one. */
   priceCredits: number | null;
+  /** The creator's listing, which the cart buys; absent on items saved before it was kept. */
+  tradeId?: string | null;
+  urn?: string;
 };
 
 type Row = CatalogItem & { priceCredits?: number | null };
@@ -43,6 +46,8 @@ export function toFavoriteItem(row: Row): FavoriteItem {
     isOnSale: row.isOnSale && row.available > 0,
     available: row.available,
     priceCredits: typeof row.priceCredits === "number" && row.priceCredits > 0 ? row.priceCredits : null,
+    tradeId: row.tradeId ?? null,
+    ...(row.urn ? { urn: row.urn } : {}),
   };
 }
 

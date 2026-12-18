@@ -71,6 +71,7 @@
       "paths": [
         "/services/catalyst/social/",
         "/.github/workflows/profile-images-benchmark.yml",
+        "/.github/workflows/profile-images-images.yml",
         "/tooling/social-*.cjs",
         "/tooling/social-captures.json",
         "/tooling/tests/social-*.test.cjs"
@@ -142,6 +143,17 @@
       ]
     },
     {
+      "id": "satellite-tiles",
+      "description": "Satellite map tile paths and their KTX2 to JPEG conversion, which the Explorer engine and the catalyst node share",
+      "owners": [
+        "@decentraland/client",
+        "@decentraland/apis"
+      ],
+      "paths": [
+        "/library/dcl-satellite-tiles/"
+      ]
+    },
+    {
       "id": "sdk",
       "description": "The creator SDK packages (@dcl/sdk, ecs, react-ecs, js-runtime, sdk-commands, playground-assets)",
       "owners": [],
@@ -163,7 +175,8 @@
         "/services/catalyst/db/",
         "/tooling/migration/",
         "/tooling/tests/migration_*.py",
-        "/tooling/tests/test_migration.py"
+        "/tooling/tests/test_migration.py",
+        "/tooling/tests/test_migration_content.py"
       ]
     },
     {
@@ -223,6 +236,7 @@
         "/library/ui/",
         "/library/web-core/",
         "/tooling/creators-e2e/",
+        "/tooling/ui-control-ceiling.json",
         "/tooling/ui-kit-ceiling.json",
         "/tooling/ui-token-floor.json"
       ]
@@ -278,6 +292,16 @@
       ]
     },
     {
+      "id": "wearable-validator",
+      "description": "Wearable and emote rule book and its review job",
+      "owners": ["@decentraland/web-applications"],
+      "paths": [
+        "/library/wearable-validator/",
+        "/services/wearable-validator/",
+        "/.github/workflows/wearable-validator.yml"
+      ]
+    },
+    {
       "id": "explorer-client",
       "description": "Explorer source, its HUD UI and page core, local app builds, component workflows, the tools that rebuild and prove its sources and select its CI, and its Nix package",
       "owners": [
@@ -326,7 +350,7 @@
         "/rendering/bevy-explorer/source/.cargo/config.toml",
         "/rendering/bevy-explorer/source/local-harness/benchmark/",
         "/rendering/bevy-explorer/source/local-harness/presence/harness-util/",
-        "/rendering/bevy-explorer/source/vendor/",
+        "/library/vendor/basisu/",
         "/rendering/bevy-explorer/vendor/",
         "/rendering/bevy-explorer/patches/"
       ]

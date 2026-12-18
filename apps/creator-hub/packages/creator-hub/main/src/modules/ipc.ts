@@ -29,6 +29,7 @@ import * as ai from './ai';
 import * as aiSharing from './ai-sharing';
 import * as aiCli from './ai-cli';
 import * as aiWindow from './ai-window';
+import { openProjectFile } from './ai-open-file';
 import * as consoleWindow from './console-window';
 import * as mcpDiscovery from './mcp-discovery';
 import {
@@ -228,6 +229,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('ai.revertTurn', (_event, count) => revertTurn(count));
   // The details an agent outside the Hub connects with; null while outside access is off.
   handle('ai.getMcpServerInfo', () => getExternalMcpInfo());
+  handle('ai.openProjectFile', (_event, link) => openProjectFile(link));
   // The editor window reports which scene it has open, so the MCP server targets it and,
   // while outside access is on, Claude Code in that folder finds it (mcp-discovery).
   handle('ai.sceneOpened', (_event, path) => mcpDiscovery.sceneOpened(path));

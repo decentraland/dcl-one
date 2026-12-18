@@ -20,7 +20,7 @@
   gap: 18px;
   height: 68px;
   padding: 0 24px;
-  background: var(--scrim-head);
+  background: var(--black-50);
 }
 .title {
   margin: 0;
@@ -30,33 +30,47 @@
   color: var(--text);
 }
 
-/* Storage meter (current / max photos): the line over its bar. */
+/* Storage meter (current / max photos): the line over its bar, 16px under the band's top edge. */
 .storage {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  margin-top: 4px;
+  margin-bottom: 2px;
 }
 .storageBar {
   width: 240px;
-  height: 9px;
-  border-radius: var(--r-pill);
-  background: rgba(255, 255, 255, 0.3);
-  overflow: hidden;
-}
-.storageFill {
-  width: var(--fill, 0%);
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--text);
-  transition: width var(--dur-fast) ease;
+  min-height: 0;
 }
 .storageText {
+  font-size: 15.3px; /* the meter's own size, between two type steps; no token */
+  font-weight: 400;
+  line-height: 19px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.selected {
   font-size: 16px;
   font-weight: 500;
   line-height: 20px;
   color: var(--text);
   white-space: nowrap;
+}
+
+/* Storage full: the warning mark 9px right of the bar, level with it; its tip explains. */
+.full {
+  align-self: flex-start;
+  margin: 34px 0 0 -9px;
+}
+.fullMark {
+  display: flex;
+  color: var(--dcl-brand-melon);
+}
+.full .fullTip {
+  --tooltip-bg: var(--dcl-neutrals-black);
+  --tooltip-pad: 14px 15px;
+  --tooltip-radius: var(--r-sm);
+  max-width: 394px; /* the sentence on two lines; no token */
+  font-weight: 600;
 }
 
 /* Select, or the selection's count and actions, at the header's right end. */
@@ -75,6 +89,15 @@
   min-height: 280px;
 }
 
+/* The picture sits on the page's centre, with the title and the line under it. */
+.empty {
+  --es-screen-opacity: 1;
+  --es-icon-size: 100px;
+  --es-icon-gap: 7px;
+  --es-sub-size: var(--dcl-font-size-body-lg);
+  --es-sub-width: 546px;
+  --es-pad: 58px 20px 40px;
+}
 .emptyBody {
   color: var(--ink-7);
 }

@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, fireEvent, render } from '@testing-library/react'
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ScrollThumb, type ScrollThumbProps } from './ScrollThumb'
 
@@ -22,12 +24,12 @@ function Scroller({ swap }: { swap: { current: (long: boolean) => void } }) {
   )
 }
 
-function Plain({ tone }: Pick<ScrollThumbProps, 'tone'>) {
+function Plain({ tone, size }: Pick<ScrollThumbProps, 'tone' | 'size'>) {
   const ref = useRef<HTMLDivElement>(null)
   return (
     <div>
       <div ref={ref} data-testid="scroller" />
-      <ScrollThumb target={ref} length={50} tone={tone} />
+      <ScrollThumb target={ref} length={50} tone={tone} size={size} />
     </div>
   )
 }
@@ -185,6 +187,21 @@ describe('ScrollThumb', () => {
     expect(['web', 'dark', 'solid', 'outline'].filter((tone) => track.classList.contains(tone))).toEqual([])
   })
 
+  it('marks the dark tone at md and sm, and no other tone or size', () => {
+    const track = (ui: ReactElement): HTMLElement => {
+      const { container, unmount } = render(ui)
+      const el = container.querySelector('[aria-hidden="true"]') as HTMLElement
+      unmount()
+      return el
+    }
+    expect(track(<Plain tone="dark" size="md" />)).toHaveAttribute('data-size', 'md')
+    expect(track(<Plain tone="dark" size="sm" />)).toHaveAttribute('data-size', 'sm')
+    expect(track(<Plain tone="dark" />)).not.toHaveAttribute('data-size')
+    expect(track(<Plain tone="dark" size="lg" />)).not.toHaveAttribute('data-size')
+    expect(track(<Plain size="md" />)).not.toHaveAttribute('data-size')
+    expect(track(<Plain size="sm" />)).not.toHaveAttribute('data-size')
+  })
+
   it('moves the pill with a scroll that does not come from it, such as the keyboard', () => {
     const { getByTestId, container } = render(<Plain tone="web" />)
     const scroller = getByTestId('scroller')
@@ -242,5 +259,42 @@ describe('ScrollThumb', () => {
     scroller.scrollTop = 300
     expect(() => fireEvent.scroll(scroller)).not.toThrow()
     expect(thumb.style.transform).toBe('translateY(0px)')
+  })
+})
+
+describe('ScrollThumb stylesheet', () => {
+  // A bundle can carry this stylesheet again after a host's, so its default inset must lose to any host class.
+  const css = readFileSync(join(process.cwd(), 'components/ScrollThumb/ScrollThumb.module.css'), 'utf8')
+  const block = (selector: string) => {
+    const start = css.indexOf(`\n${selector} {`)
+    return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+  }
+
+  it('should keep the default top and bottom inset out of the class selector', () => {
+    expect(block('.root')).not.toMatch(/\b(top|bottom)\s*:/)
+  })
+
+  it('should draw the dark tone at md 12px across, down the side or along the bottom, with a White 60 rim', () => {
+    const rule = (selectors: string): string => {
+      const start = css.indexOf(`\n${selectors} {`)
+      return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+    }
+    expect(rule(".dark[data-size='md']:not(.x),\n.dark[data-size='md']:not(.x) .thumb")).toMatch(/\bwidth: var\(--dcl-space-12\);/)
+    expect(rule(".dark[data-size='md'].x,\n.dark[data-size='md'].x .thumb")).toMatch(/\bheight: var\(--dcl-space-12\);/)
+    expect(rule(".dark[data-size='md'] .thumb")).toMatch(/border-color: var\(--dcl-transparencies-white-60\);/)
+  })
+
+  it('should draw the dark tone at sm 10px across, with a Snow rim', () => {
+    const rule = (selectors: string): string => {
+      const start = css.indexOf(`\n${selectors} {`)
+      return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+    }
+    expect(rule(".dark[data-size='sm']:not(.x),\n.dark[data-size='sm']:not(.x) .thumb")).toMatch(/\bwidth: 10px;/)
+    expect(rule(".dark[data-size='sm'].x,\n.dark[data-size='sm'].x .thumb")).toMatch(/\bheight: 10px;/)
+    expect(rule(".dark[data-size='sm'] .thumb")).toMatch(/border-color: var\(--dcl-neutrals-snow\);/)
+  })
+
+  it('should give the default inset no specificity', () => {
+    expect(block(':where(.root)')).toMatch(/top: 0;[\s\S]*bottom: 0;/)
   })
 })

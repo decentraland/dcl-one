@@ -3,17 +3,20 @@
 // remaining supply, in one gasless batch. The rows are checked before any prompt.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 
-import { Button } from "@dcl/one-ui";
+import { Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
 import { useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
 import { issueTokens } from "../lib/issue";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import { t } from "@shop/discovery/intl";
+import styles from "./SellerForms.module.css";
 
-export function IssueForm({
+/** The issue dialog, the Shop's purchase modal: the recipients in its body, Cancel and Issue in its actions. */
+export function IssueModal({
   item,
   chainId = settlementChainId(),
   initialRecipients,
@@ -28,75 +31,110 @@ export function IssueForm({
   const qc = useQueryClient();
   const provider = useShopProvider();
   const block = useWalletBlock("Issuing copies");
+  const formId = useId();
   const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
   const write = useWrite();
   const total = totalToIssue(rows);
   const valid = isIssueValid(rows, item.remainingSupply);
+  const subtitle = `“${item.name}” · ${item.remainingSupply.toLocaleString("en-US")} left to issue`;
 
-  if (block || !provider) return block;
+  // A wallet that changes mid-write keeps the dialog open on the write's progress: closing it would end the write.
+  if (block || !provider)
+    return (
+      <Modal layout="purchase" title={t("myStore.issueCopies")} subtitle={subtitle} dismissible={!write.busy} closeButton={!write.busy} closeOnBackdrop={false} onClose={onClose}>
+        {block}
+        {write.busy ? <WriteStatus state={write.state} /> : null}
+      </Modal>
+    );
   if (write.state.kind === "done")
     return (
-      <div className="mk-section" data-testid="shop-issue-done">
-        <p role="status">
+      <Modal
+        layout="purchase"
+        title="Copies issued"
+        titleIcon={<GeneralVerified size={32} />}
+        onClose={onClose}
+        actions={
+          <Button size="lg" viewport="responsive" onClick={onClose}>
+            Close
+          </Button>
+        }
+      >
+        <p className={styles.lead} role="status" data-testid="shop-issue-done">
           Issued {total} {total === 1 ? "copy" : "copies"} of “{item.name}”.
         </p>
-        <Button size="sm" variant="outline" onClick={onClose}>
-          Close
-        </Button>
-      </div>
+      </Modal>
     );
   return (
-    <form
-      className="mk-panel mk-form"
-      aria-label={`Issue copies of ${item.name}`}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!valid) return;
-        void write.run("Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
-          const hash = await issueTokens({ provider, review, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId });
-          await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
-          return hash;
-        });
-      }}
+    <Modal
+      layout="purchase"
+      title={t("myStore.issueCopies")}
+      subtitle={subtitle}
+      dismissible={!write.busy}
+      closeButton={!write.busy}
+      closeOnBackdrop={false}
+      onClose={onClose}
+      actions={
+        <>
+          <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose} disabled={write.busy}>
+            Cancel
+          </Button>
+          <Button size="lg" viewport="responsive" type="submit" form={formId} disabled={!valid || write.busy}>
+            {write.busy ? "Issuing…" : "Issue"}
+          </Button>
+        </>
+      }
     >
-      <h2 className="mk-panel__title">Issue copies</h2>
-      <p className="mk-hint">Send fresh copies of “{item.name}” to any address. {item.remainingSupply.toLocaleString("en-US")} left to issue.</p>
-      {rows.map((row, i) => (
-        <div className="mk-actions" key={i} role="group" aria-label={`Recipient ${i + 1}`}>
-          <label className="mk-field">
-            <span className="mk-field__label">Address</span>
-            <input value={row.address} placeholder="0x…" onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, address: e.target.value } : r)))} disabled={write.busy} />
-            {row.address.trim() && !isValidIssueAddress(row.address) ? <p className="mk-field__error">Enter a valid address (0x…).</p> : null}
-          </label>
-          <label className="mk-field">
-            <span className="mk-field__label">Amount</span>
-            <input type="number" min={1} value={row.amount} onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, amount: Number(e.target.value) } : r)))} disabled={write.busy} />
-          </label>
-          {rows.length > 1 ? (
-            <Button size="sm" variant="outline" onClick={() => setRows(rows.filter((_, j) => j !== i))} disabled={write.busy}>
-              Remove recipient
-            </Button>
-          ) : null}
+      <form
+        id={formId}
+        className={styles.body}
+        aria-label={`Issue copies of ${item.name}`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!valid || write.busy) return;
+          void write.run("Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
+            const hash = await issueTokens({ provider, review, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId });
+            await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
+            return hash;
+          });
+        }}
+      >
+        <p className={styles.lead}>Send fresh copies of “{item.name}” to any address, in one batch with no gas.</p>
+        {rows.map((row, i) => (
+          <div className={styles.recipient} key={i} role="group" aria-label={`Recipient ${i + 1}`}>
+            <InputWebCreatorTools
+              label="Address"
+              value={row.address}
+              placeholder="0x…"
+              error={row.address.trim() && !isValidIssueAddress(row.address) ? "Enter a valid address (0x…)." : undefined}
+              onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, address: e.target.value } : r)))}
+              disabled={write.busy}
+            />
+            <InputWebCreatorTools
+              label="Amount"
+              type="number"
+              min={1}
+              value={row.amount}
+              onChange={(e) => setRows(rows.map((r, j) => (j === i ? { ...r, amount: Number(e.target.value) } : r)))}
+              disabled={write.busy}
+            />
+            {rows.length > 1 ? (
+              <Button className={styles.recipientRemove} size="sm" variant="text" onClick={() => setRows(rows.filter((_, j) => j !== i))} disabled={write.busy}>
+                Remove recipient
+              </Button>
+            ) : null}
+          </div>
+        ))}
+        <div className={styles.row}>
+          <Button size="sm" variant="secondary" onClick={() => setRows([...rows, { address: "", amount: 1 }])} disabled={write.busy}>
+            Add recipient
+          </Button>
+          <span className={styles.note}>
+            {total} {total === 1 ? "copy" : "copies"} to issue
+          </span>
         </div>
-      ))}
-      <div className="mk-actions">
-        <Button size="sm" variant="secondary" onClick={() => setRows([...rows, { address: "", amount: 1 }])} disabled={write.busy}>
-          Add recipient
-        </Button>
-        <span className="mk-hint">
-          {total} {total === 1 ? "copy" : "copies"} to issue
-        </span>
-      </div>
-      {total > item.remainingSupply ? <p className="mk-field__error">You can issue at most {item.remainingSupply} more copies of this item.</p> : null}
-      <div className="mk-actions">
-        <Button size="md" type="submit" disabled={!valid || write.busy}>
-          {write.busy ? "Issuing…" : `Issue ${total} ${total === 1 ? "copy" : "copies"}`}
-        </Button>
-        <Button size="md" variant="outline" onClick={onClose} disabled={write.busy}>
-          Cancel
-        </Button>
-      </div>
-      <WriteStatus state={write.state} />
-    </form>
+        {total > item.remainingSupply ? <FieldError>{`You can issue at most ${item.remainingSupply} more copies of this item.`}</FieldError> : null}
+        <WriteStatus state={write.state} />
+      </form>
+    </Modal>
   );
 }

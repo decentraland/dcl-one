@@ -501,6 +501,25 @@ describe('presentation', () => {
     expect(packets({ ...(ended as Following), topic: true }, [SLIDES]).show).toEqual({ tag: 'none' })
   })
 
+  it('keeps the presentation when the same bot publishes two screen shares in either order', () => {
+    const slides = { ...BOT, width: 1280, height: 720 }
+    const clip = { ...BOT, trackSid: 'livekit-video://bot/TR2', width: 640, height: 360 }
+    const shown = packets(presenting(), [{ ...SLIDES, videoState: 'playing' }])
+    let current = shown
+    for (const list of [[slides, clip], [clip, slides], [slides]]) {
+      const [next, fx] = snapshot(current, ...list)
+      const { width, height } = list[0]
+      expect(next.stream).toMatchObject({
+        tag: 'live',
+        source: { identity: BOT.identity, kind: 'presentation', size: { width, height } }
+      })
+      expect(next.show).toEqual(shown.show)
+      expect(fx).not.toContainEqual({ tag: 'publish', data: GET_STATE })
+      current = next
+    }
+    expect(packets(current, [SLIDES]).show).toMatchObject({ tag: 'showing', slides: { video: 'idle' } })
+  })
+
   it('ignores the stop of a replaced presentation', () => {
     const shown = packets(presenting(), [{ ...SLIDES, id: 'old' }, SLIDES, { type: 'presentation:stopped', id: 'old' }])
     expect(shown.show).toMatchObject({ tag: 'showing', slides: { id: 'p1' } })

@@ -32,7 +32,7 @@
 -- write path inserted lower($1) and the catalogue lists lowercase names) and
 -- read with name = $key, the lowercase key every reader binds
 -- (src/worlds/identity.rs::WorldName; a raw input is bound as lower($1)), so
--- the PKs serve every lookup and no lower() expression index exists; wallet
+-- the PK serves those lookups. Realm overrides have their own lookup index. Wallet
 -- addresses are lowercase 0x + 40
 -- hex (social::Address); parcels are canonical "x,y"; every timestamp column
 -- is `timestamp without time zone` holding UTC (the pool pins TimeZone=UTC);
@@ -128,6 +128,11 @@ CREATE TABLE worlds.worlds (
         CHECK (preview_wearable_urns IS NULL OR cardinality(preview_wearable_urns) <= 8),
     CONSTRAINT worlds_settings_version_nonneg CHECK (settings_version >= 0)
 );
+
+-- Settings and /about look up only explicit overrides for one label at a time.
+CREATE INDEX worlds_realm_name_override_idx
+    ON worlds.worlds (lower(btrim(realm_name_override) COLLATE "C"))
+    WHERE realm_name_override IS NOT NULL;
 
 -- /world/{name}/about, /world/{name}/scenes, the mirror, the permission core
 -- and the room resolver look worlds up by the lowercase key and read one
@@ -616,23 +621,8 @@ CREATE TABLE worlds.federation_peer_status (
 -- ==== end section: worlds-federation ====
 
 -- ==== section: forwarding ====
--- The worlds lane of the upstream forwarding outbox (content's
--- src/content/forward.rs; content.forward_outbox is the content lane): one
--- row per local world publish this node sends on, unchanged, to
--- WORLDS_FORWARD_UPSTREAM_URL. `store::deploy_scene` upserts it in the
--- publish transaction, so a committed scene has its row and a refused publish
--- never does; a re-publish of the same entity replaces its row. The leased
--- `worlds-forward` worker claims one due row at a time, sends after the claim
--- committed and records the outcome; `attempts` fences a late finish.
--- `world_name` is the scene's world and the worker's join key. No FK to
--- worlds.world_scenes: a replaced or undeployed scene deletes its row there
--- while this row stays the forwarding record, and the worker reads the scene
--- missing (or turned into a mirror row) as superseded and never sends it,
--- since a worlds upstream applies the last publish it receives and an old
--- scene sent late would roll the world back. Another target's open rows are
--- closed `failed` after 20 minutes (the upstream's 5-minute age window plus
--- the 15 minutes a timestamp may lead). Terminal rows are deleted 30 days
--- after their last update.
+-- Historical forwarding records retained for authenticated admin reads.
+-- Current servers no longer enqueue, send, retry or prune these rows.
 CREATE TABLE worlds.forward_outbox (
     id bigint GENERATED ALWAYS AS IDENTITY,
     entity_id text NOT NULL,

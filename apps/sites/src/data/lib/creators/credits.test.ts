@@ -7,7 +7,6 @@ import {
   authorizePublication,
   cancelCreditsOrder,
   createCreditsCheckout,
-  creditsCanPayPublication,
   creditsUrl,
   fetchCreditsBalance,
   pollCreditsOrder
@@ -29,7 +28,7 @@ describe('fetchCreditsBalance', () => {
     mockedFetch.mockResolvedValue(
       jsonResponse({ credits: [], totalCredits: '0', usd: { balanceCents: 5600, credits: 560 } })
     )
-    await expect(fetchCreditsBalance(ADDRESS)).resolves.toEqual({ credits: 560, balanceCents: 5600 })
+    await expect(fetchCreditsBalance(ADDRESS)).resolves.toEqual({ credits: 560, balanceCents: 5600, cardPurchases: 'open' })
     const [address, baseUrl, path] = mockedFetch.mock.calls[0]
     expect(address).toBe(ADDRESS)
     expect(baseUrl).toBe(`${window.location.origin}/credits`)
@@ -38,7 +37,19 @@ describe('fetchCreditsBalance', () => {
 
   it('treats a missing USD block as an empty balance', async () => {
     mockedFetch.mockResolvedValue(jsonResponse({ credits: [], totalCredits: '0' }))
-    await expect(fetchCreditsBalance(ADDRESS)).resolves.toEqual({ credits: 0, balanceCents: 0 })
+    await expect(fetchCreditsBalance(ADDRESS)).resolves.toEqual({ credits: 0, balanceCents: 0, cardPurchases: 'open' })
+  })
+
+  it("carries the node's card switch, closed for any answer it does not know", async () => {
+    for (const [sent, read] of [
+      ['paused', 'paused'],
+      ['not-allowed', 'paused'],
+      ['open', 'open'],
+      ['limited', 'paused']
+    ] as const) {
+      mockedFetch.mockResolvedValueOnce(jsonResponse({ usd: { balanceCents: 0, credits: 0 }, cardPurchases: sent }))
+      await expect(fetchCreditsBalance(ADDRESS)).resolves.toMatchObject({ cardPurchases: read })
+    }
   })
 
   it('surfaces server failures as CreditsServerError', async () => {
@@ -85,6 +96,16 @@ describe('authorizePublication', () => {
 })
 
 describe('createCreditsCheckout', () => {
+  it("words the node's card switch refusal for the creator, not as a failure", async () => {
+    mockedFetch.mockResolvedValueOnce(
+      jsonResponse({ ok: false, error: 'card purchases are paused', code: 'CARD_PURCHASES_PAUSED' }, 403)
+    )
+    await expect(createCreditsCheckout(ADDRESS, { packId: 'pack_50', quantity: 1 })).rejects.toMatchObject({
+      status: 403,
+      message: expect.stringMatching(/^Buying Credits by card is paused for now\./)
+    })
+  })
+
   it('names the pack, the quantity and this app as the surface, and returns the hosted checkout', async () => {
     mockedFetch.mockResolvedValue(jsonResponse({ orderId: 'order-1', url: 'https://checkout.example/cs_1' }))
     await expect(createCreditsCheckout(ADDRESS, { packId: 'pack_50', quantity: 2 })).resolves.toEqual({
@@ -170,26 +191,6 @@ describe('when choosing the credits server', () => {
       it("should be that node's credits, never a hosted credits service", () => {
         ;(window as Window & { __CATALYST_BASE__?: string }).__CATALYST_BASE__ = node
         expect(creditsUrl()).toBe(`${node.replace(/\/$/, '')}/credits`)
-      })
-    }
-  )
-})
-
-describe('creditsCanPayPublication', () => {
-  describe.each(['localhost:5212', 'dcl.dev', 'create.dcl.live', 'creators.example.org'])(
-    'when the page is on %s, where the node serving it also serves the builder',
-    host => {
-      it('should offer the credits of that node', () => {
-        expect(creditsCanPayPublication(host)).toBe(true)
-      })
-    }
-  )
-
-  describe.each(['decentraland.org', 'decentraland.today', 'decentraland.zone'])(
-    'when the page is on %s, where the drafts live in the environment\u2019s builder',
-    host => {
-      it('should leave the fee to MANA, since the node holds no draft to co-sign for', () => {
-        expect(creditsCanPayPublication(host)).toBe(false)
       })
     }
   )

@@ -9,7 +9,7 @@ use crate::shared::routing::{delete, erase, get, post, put};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
@@ -18,7 +18,7 @@ use crate::credits::admin::{
     FlagBody, RequireAdmin, normalize_address, paginate, refuse_studio_name, validate_currency,
     validate_idempotency_key, validate_positive_amount, validate_price_cents, validated_reason,
 };
-use crate::credits::admin_store::{GrantRequest, PackAdminRow, PackSpec};
+use crate::credits::admin_store::{GrantRequest, PackAdminRow, PackSpec, WalletDecision};
 use crate::credits::errors::ApiError;
 use crate::credits::packs::validate_sku;
 use crate::credits::receipts;
@@ -197,6 +197,27 @@ async fn block_user(
 #[derive(Debug, Serialize)]
 pub struct FlagOut {
     flagged: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replayed: Option<bool>,
+}
+
+/// An absent key preserves the operator's unkeyed command. Refuse ambiguous
+/// keys, including duplicate headers joined with a comma by a proxy.
+fn wallet_key(headers: &HeaderMap) -> Result<Option<&str>, ApiError> {
+    let mut values = headers.get_all("idempotency-key").iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_none()
+        && let Ok(key) = value.to_str()
+        && (1..=200).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    {
+        return Ok(Some(key));
+    }
+    Err(ApiError::bad_request("invalid Idempotency-Key"))
 }
 
 /// `POST /admin/flags`: an operator's flag by hand, the body the
@@ -205,24 +226,21 @@ pub struct FlagOut {
 async fn flag_wallets(
     admin: RequireAdmin,
     State(state): State<SharedState>,
+    headers: HeaderMap,
     body: Option<Json<FlagBody>>,
 ) -> Result<Json<FlagOut>, ApiError> {
     let Json(body) =
         body.ok_or_else(|| ApiError::bad_request("missing JSON body { addresses, source, ip? }"))?;
     let flag = body.validate()?;
     let actor = admin.audit_actor_description();
-    state
+    let key = wallet_key(&headers)?;
+    let outcome = state
         .credits
-        .admin_flag_wallets(
-            &flag.addresses,
-            &flag.source,
-            flag.ip.as_deref(),
-            &actor,
-            &flag.detail(),
-        )
+        .wallet_decision(WalletDecision::Flag(&flag), &actor, key, None)
         .await?;
     Ok(Json(FlagOut {
         flagged: flag.addresses,
+        replayed: key.map(|_| outcome.replayed),
     }))
 }
 
@@ -230,21 +248,28 @@ async fn flag_wallets(
 pub struct UnflagOut {
     address: String,
     deleted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replayed: Option<bool>,
 }
 
 async fn unflag_wallet(
     admin: RequireAdmin,
     State(state): State<SharedState>,
     Path(address): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<UnflagOut>, ApiError> {
     let address = normalize_address(&address)?;
     let actor = admin.audit_actor_description();
-    let detail = json!({ "address": address });
-    let deleted = state
+    let key = wallet_key(&headers)?;
+    let outcome = state
         .credits
-        .admin_unflag_wallet(&address, &actor, &detail)
+        .wallet_decision(WalletDecision::Unflag(&address), &actor, key, None)
         .await?;
-    Ok(Json(UnflagOut { address, deleted }))
+    Ok(Json(UnflagOut {
+        address,
+        deleted: outcome.deleted,
+        replayed: key.map(|_| outcome.replayed),
+    }))
 }
 
 #[derive(Debug, Deserialize)]

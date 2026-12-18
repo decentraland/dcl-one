@@ -6,6 +6,9 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
 
+/// PostgreSQL channel published by the client event trigger.
+pub const CLIENT_EVENTS_CHANNEL: &str = "social.client_events";
+
 #[derive(Debug, Clone)]
 pub struct ClientEventRow {
     pub key: String,
@@ -111,7 +114,10 @@ mod tests {
             return;
         };
         let mut listener = PgListener::connect_with(&pool).await.unwrap();
-        listener.listen("social.client_events").await.unwrap();
+        listener
+            .listen(crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL)
+            .await
+            .unwrap();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -123,7 +129,10 @@ mod tests {
                 .await
                 .expect("announced within 5 s")
                 .unwrap();
-            assert_eq!(notification.channel(), "social.client_events");
+            assert_eq!(
+                notification.channel(),
+                crate::segment_webhooks::store::CLIENT_EVENTS_CHANNEL
+            );
             let payload: serde_json::Value = serde_json::from_str(notification.payload()).unwrap();
             if payload["key"] == key {
                 break payload;

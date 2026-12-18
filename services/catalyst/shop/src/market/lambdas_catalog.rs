@@ -1,19 +1,14 @@
 //! The lambdas catalogue: `/lambdas/collections` (and `/lambdas/nfts/collections`),
 //! the global `/lambdas/collections/{wearables,emotes}` catalogue and
-//! `/lambdas/outfits/{address}`. The old handlers read the squid's `item`
-//! and `collection` tables; here the on-chain legs read the `items` and
-//! `collections` mirrors (the collections subgraphs, `mirrors`), the base
-//! wearables and every definition come from the content entities peer sync
-//! ingested, and the outfits' extra-slot names from the marketplace
-//! subgraph reader. Before the items mirror has a complete pass the on-chain
-//! leg's URNs come from the collections subgraphs themselves, one `items`
-//! document per network with the same filters (`subgraph_item_urns`); a
-//! catalogue query with no collections subgraph configured answers the
-//! unavailable envelope.
+//! `/lambdas/outfits/{address}`. Base wearables and definitions come from
+//! synced content entities. On-chain URNs use the published collections
+//! projection or a complete mirror pass. While waiting for that pass,
+//! a node can query the configured subgraphs if no network belongs to
+//! the index or is awaiting its first publication.
 //!
-//! `collectionType` on the wearables catalogue is the old node's deliberate
-//! divergence from upstream (2026-08-26): with no `collectionType` in the
-//! query the answer is upstream's, byte for byte.
+//! The wearables catalogue ignores `collectionType`, `category`, `rarity`,
+//! `name`, `orderBy` and `direction` unless `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`
+//! is set to true. Sorting requires exactly one `collectionType`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -380,7 +375,11 @@ fn parse_catalog_query(
             "You must use one of the filters: 'textSearch', 'collectionId' or '{id_param_name}'"
         ))));
     }
-    if text_search.as_ref().is_some_and(|t| t.chars().count() < 3) {
+    // The JavaScript catalogue checks String.length after lowercasing.
+    if text_search
+        .as_ref()
+        .is_some_and(|t| t.encode_utf16().take(3).count() < 3)
+    {
         return Err(Box::new(bad_request(
             "The text search must be at least 3 characters long",
         )));
@@ -975,46 +974,37 @@ async fn catalog_wearables_with_base(state: &MarketplaceState, query: CatalogQue
     } else {
         Vec::new()
     };
-    // The urn leg is fetched at limit+1 and cut to what the base leg leaves.
-    let mut source = if want_on_chain {
-        match urn_source(state).await {
-            Ok(s) => Some(s),
-            Err(envelope) => return envelope,
-        }
-    } else {
-        None
-    };
-    let urns = match source.as_mut() {
-        Some(source) => {
-            item_urns(
-                state,
-                source,
-                "wearable",
-                filters,
-                limit + 1,
-                &on_chain_cursor,
-            )
-            .await
-        }
-        None => Ok(Vec::new()),
-    };
-    let mut urns = match urns {
-        Ok(u) => u,
-        Err(resp) => return resp,
-    };
-    // The definitions are read through the pool: the catalogue read's
-    // connection goes back first.
-    drop(source);
+    // An extra base definition proves the next page exists even while the
+    // index is rebuilding. An exact fit still needs one on-chain result.
     let remaining = limit - crate::market::casts::len_i64(off_chain.len());
-    let mut on_chain_defs = Vec::new();
-    if want_on_chain && remaining >= 0 {
-        urns.truncate(crate::market::casts::page(remaining + 1));
-        let pointers = urns.iter().map(|u| u.to_lowercase()).collect();
-        on_chain_defs = match definitions_for(state, pointers, extract_wearable_definition).await {
+    let on_chain_defs = if want_on_chain && remaining >= 0 {
+        let mut source = match urn_source(state).await {
+            Ok(source) => source,
+            Err(envelope) => return envelope,
+        };
+        let urns = match item_urns(
+            state,
+            &mut source,
+            "wearable",
+            filters,
+            remaining,
+            &on_chain_cursor,
+        )
+        .await
+        {
+            Ok(urns) => urns,
+            Err(resp) => return resp,
+        };
+        // Release the snapshot before the definition read needs the pool.
+        drop(source);
+        let pointers = urns.into_iter().map(|u| u.to_lowercase()).collect();
+        match definitions_for(state, pointers, extract_wearable_definition).await {
             Ok(definitions) => definitions,
             Err(()) => return lambdas_internal_error(),
-        };
-    }
+        }
+    } else {
+        Vec::new()
+    };
     let (items, next_last_id) = paginate_merged(off_chain, on_chain_defs, limit);
     catalog_response(
         "wearables",
@@ -1928,6 +1918,18 @@ mod tests {
     }
 
     #[test]
+    fn catalogue_text_search_counts_utf16_code_units() {
+        assert!(wearables_query("textSearch=%F0%9F%91%92", false).is_err());
+        let q =
+            wearables_query("textSearch=%F0%9F%91%92A", false).unwrap_or_else(|_| panic!("parse"));
+        assert_eq!(q.filters.text_search.as_deref(), Some("👒a"));
+        assert_eq!(
+            build_next_query(&q.filters, 1, "urn:x", "wearableId"),
+            "textSearch=%F0%9F%91%92a&limit=1&lastId=urn%3Ax"
+        );
+    }
+
+    #[test]
     fn parse_rejects_short_text_search_and_lowercases_ids() {
         let p = CatalogParams {
             text_search: Some("ab".into()),
@@ -2009,6 +2011,29 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&e["metadata"]["outfits"]).unwrap(),
             r#"[{"slot":1},{"slot":2.5},{"slot":5}]"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_short_third_party_urn_drops_only_its_outfit() {
+        let state = super::super::tests::support::state_with_empty_readers(None).await;
+        let base = "urn:decentraland:off-chain:base-avatars:eyes_00";
+        let short = "urn:decentraland:matic:collections-thirdparty:tp:c1:hat";
+        let mut entity = json!({ "metadata": { "outfits": [
+            { "slot": 0, "outfit": { "wearables": [base, short] } },
+            { "slot": 1, "outfit": { "wearables": [base] } }
+        ] } });
+        sanitize_outfits(
+            &state,
+            "0x0000000000000000000000000000000000000001",
+            &mut entity,
+            Some(Default::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            entity["metadata"]["outfits"],
+            json!([{ "slot": 1, "outfit": { "wearables": [base] } }])
         );
     }
 

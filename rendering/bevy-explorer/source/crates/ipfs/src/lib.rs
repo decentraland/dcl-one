@@ -11,7 +11,7 @@ use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
 use download::{InFlightDownloads, RequestMetrics};
-pub use failed_remotes::{may_pass_on_retry, DownloadFailed};
+pub use failed_remotes::{may_pass_on_retry, DownloadFailed, RETRY_AFTER as DOWNLOAD_RETRY_AFTER};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
 pub use priority_gate::{PriorityGate, Ticket};
@@ -82,7 +82,7 @@ use common::{
     runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult},
     sets::RealmLifecycle,
     structs::{
-        server_mode, AppConfig, CommsConfig, CurrentRealm, PreviewMode, PrimaryUser,
+        server_mode, AppConfig, CommsConfig, CurrentRealm, PlayerBounds, PreviewMode, PrimaryUser,
         ServerConfiguration, WorldHold,
     },
     util::TaskCompat,
@@ -838,6 +838,23 @@ pub struct RealmChangeIds {
     was_banned: bool,
 }
 
+/// A launch's `--content-server` that waits with its realm. The launch's realm waits for the
+/// player's word (`DecentralandArguments::realm_awaits_consent`), so the engine booted on another
+/// one and the override, which is that realm's, was left out of the boot. The first change to
+/// `realm` that lands takes it, as the boot would have; until one lands it stays, so a change that
+/// fails is retried with it.
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub struct HeldRealmContentServer {
+    pub realm: String,
+    pub content_server: String,
+}
+
+impl HeldRealmContentServer {
+    fn is_for(&self, realm: &str) -> bool {
+        map_realm_name(realm) == map_realm_name(&self.realm)
+    }
+}
+
 /// A realm change being attempted, see [`change_realm`].
 pub struct InFlightRealmChange {
     id: u64,
@@ -876,16 +893,18 @@ pub fn change_realm(
     wallet: Option<Res<Wallet>>,
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
-    platform_ban: Option<Res<PlatformBanStatus>>,
-    (mut commands, players, mut loading): (
+    (platform_ban, bounds): (Option<Res<PlatformBanStatus>>, Option<Res<PlayerBounds>>),
+    (mut commands, players, mut loading, held_content_server): (
         Commands,
         Query<(Entity, &Transform), With<PrimaryUser>>,
         EventWriter<LoadingEvent>,
+        Option<Res<HeldRealmContentServer>>,
     ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
     // success seen here is applied below in this same run.
     let mut released = false;
+    let mut held_realm_entered = false;
     let latest = ids.latest_request;
     in_flight.retain_mut(|change| {
         let result = match change.result.poll_once() {
@@ -917,6 +936,10 @@ pub fn change_realm(
             });
         }
         released |= result.is_ok();
+        held_realm_entered |= result.is_ok()
+            && held_content_server
+                .as_deref()
+                .is_some_and(|held| held.is_for(&change.realm));
         if change.report {
             print.write(PrintConsoleLine::new(match result {
                 Ok(_) => format!("Realm set to `{}`", change.realm),
@@ -976,6 +999,11 @@ pub fn change_realm(
     if released && world_hold.is_some() {
         commands.remove_resource::<WorldHold>();
     }
+    // the launch's content server has reached its realm: a later change there carries its own
+    let held_content_server = held_content_server.filter(|_| !held_realm_entered);
+    if held_realm_entered {
+        commands.remove_resource::<HeldRealmContentServer>();
+    }
 
     let platform_ban = platform_ban.filter(|status| status.ban().is_some());
     let newly_banned = platform_ban.is_some() && !ids.was_banned;
@@ -992,13 +1020,22 @@ pub fn change_realm(
     }
 
     if !change_realm_requests.is_empty() {
-        if preview_mode.is_preview {
-            const DISABLED: &str = "Changing realm is disabled in preview mode.";
+        // a run held to its parcels (`--bounds`) stays in the realm it started in, whatever asks
+        // (a scene, the HUD's bridge scene, the console, a deep link): its parcels are that realm's,
+        // and its walls stand there. The realm it starts in comes with the app, not as a request.
+        let refused = if preview_mode.is_preview {
+            Some("Changing realm is disabled in preview mode.")
+        } else if bounds.is_some() {
+            Some(PlayerBounds::HELD)
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
             print.write(PrintConsoleLine {
-                line: DISABLED.to_owned(),
+                line: refused.to_owned(),
             });
             for request in change_realm_requests.read() {
-                request.response.send(Err(DISABLED.to_owned()));
+                request.response.send(Err(refused.to_owned()));
             }
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;
@@ -1013,7 +1050,12 @@ pub fn change_realm(
 
             let ipfs = ipfs.clone();
             let new_realm = map_realm_name(&request.new_realm);
-            let content_server_override = request.content_server_override.to_owned();
+            let content_server_override = request.content_server_override.clone().or_else(|| {
+                held_content_server
+                    .as_deref()
+                    .filter(|held| held.is_for(&request.new_realm))
+                    .map(|held| held.content_server.clone())
+            });
             let response = request.response.clone();
             let (sx, rx) = RpcResultSender::channel();
             ids.issued += 1;
@@ -1108,7 +1150,7 @@ pub fn change_realm(
 }
 
 pub fn map_realm_name(request: &str) -> String {
-    if request.ends_with(".dcl.eth") && !request.starts_with("https://") {
+    if common::trusted_realm::is_world_name(request) {
         common::base_domain::url(
             common::base_domain::Service::WorldsServer,
             &format!("/world/{request}"),
@@ -1130,6 +1172,7 @@ pub struct IpfsEntity {
 
 #[derive(Default)]
 pub struct IpfsContext {
+    require_content_map: bool,
     about_url: String,
     base_url: String,
     entities: HashMap<String, IpfsEntity>,
@@ -1381,6 +1424,12 @@ impl IpfsIo {
     /// The request slots themselves, for callers that queue their own tickets (tests).
     pub fn request_slots(&self) -> &Arc<PriorityGate> {
         &self.request_slots
+    }
+
+    /// Require deployed scene files even when the guest runs in client mode.
+    /// Call before starting any scene so a URL miss cannot reach the cache or network.
+    pub fn require_scene_content_map(&self) {
+        self.context.blocking_write().require_content_map = true;
     }
 
     pub fn set_concurrent_remote_count(&self, count: usize) {
@@ -1657,6 +1706,33 @@ impl IpfsIo {
         let mut buffer = Vec::default();
         reader.read_to_end(&mut buffer).await?;
         Ok(Some(buffer))
+    }
+
+    /// A registered export can supply the same immutable bytes to any scene.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn read_file_realm_cid(&self, hash: &str) -> Option<Vec<u8>> {
+        if !content_hash::is_content_hash_filename(hash) {
+            return None;
+        }
+        let roots = self.allowed_file_roots.read_ignore_poison().clone();
+        for root in roots {
+            let Ok(path) = async_fs::canonicalize(root.join_relative(hash)?).await else {
+                continue;
+            };
+            if !path.starts_with(&root)
+                || !async_fs::metadata(&path)
+                    .await
+                    .is_ok_and(|entry| entry.is_file())
+            {
+                continue;
+            }
+            if let Ok(bytes) = async_fs::read(path).await {
+                if content_hash::matches_content_hash(hash, &bytes) {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
     }
 
     /// Drops the native cache entry under `key` and returns whether it existed. Web eviction
@@ -2323,6 +2399,13 @@ impl IpfsIo {
                     ipfs_io_read_state.send_cached(cached.len());
                     return Ok(Box::new(VecReader::new(prefix(cached))));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let CacheKey::Content(hash) = key {
+                    if let Some(bytes) = self.read_file_realm_cid(hash).await {
+                        ipfs_io_read_state.send_cached(bytes.len());
+                        return Ok(Box::new(VecReader::new(prefix(bytes))));
+                    }
+                }
             }
 
             debug!(
@@ -2358,18 +2441,11 @@ impl IpfsIo {
             // file realm: a `file://` baseUrl (local static scene export, e.g. `--system-scene <dir>`)
             // reads straight from disk — no cache write, no request slot, no retries.
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(local) = remote.strip_prefix("file://") {
-                // url normalization writes windows paths as `file:///C:/...`; the path
-                // component's leading slash isn't part of the disk path, so strip it
-                // when a drive letter follows (unix absolute paths keep theirs)
-                let local = match local.as_bytes() {
-                    [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &local[1..],
-                    _ => local,
-                };
+            if remote.starts_with("file://") {
                 // canonicalize (resolving `..` and symlinks) and require a registered root, so
                 // urn-supplied baseUrls / content hashes can't address arbitrary disk paths
-                let local = std::fs::canonicalize(local)
-                    .ok()
+                let local = file_url_path(&remote)
+                    .and_then(|local| std::fs::canonicalize(local).ok())
                     .filter(|canonical| {
                         self.allowed_file_roots
                             .read_ignore_poison()
@@ -2739,6 +2815,19 @@ fn apply_max_downloads(config: Option<Res<common::structs::AppConfig>>, ipfs: Re
     }
 }
 
+/// The disk path a `file://` url names. `IpfsPath::to_url` serialises urls, so a space or `#` in a
+/// path arrives escaped and is decoded here.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_url_path(remote: &str) -> Option<PathBuf> {
+    // a host would become a network share on Windows, which the reader would connect to before
+    // checking the registered roots
+    url::Url::parse(remote)
+        .ok()
+        .filter(|url| url.scheme() == "file" && url.host().is_none())?
+        .to_file_path()
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2894,6 +2983,126 @@ mod tests {
             assert!(!app.world().contains_resource::<WorldHold>());
         }
         server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_bounded_run_refuses_every_realm_change_that_reaches_the_handler() {
+        use super::*;
+
+        // a change sent straight to the handler, past the scene API's and the teleport's own checks
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
+        *app.world_mut().resource_mut::<RealmInitialLocation>() = RealmInitialLocation::Parcel {
+            parcel: IVec2::new(5, 5),
+            spawn_point: None,
+        };
+        let (response, mut result) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: "https://realm.example".to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        app.update();
+        assert_eq!(
+            result.poll_once().expect("realm reply channel"),
+            Some(Err(PlayerBounds::HELD.to_owned()))
+        );
+        // the landing asked for is not kept, and the realm never changed
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        assert!(app
+            .world_mut()
+            .resource_mut::<Events<LoadingEvent>>()
+            .drain()
+            .all(|event| !matches!(event, LoadingEvent::RealmRequested { .. })));
+    }
+
+    /// Sends a change to `realm` and runs the app until it is answered and resolved.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn change_realm_and_wait(app: &mut bevy::prelude::App, realm: &str) -> Result<(), String> {
+        use super::*;
+
+        let (response, mut result) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: realm.to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        let start = std::time::Instant::now();
+        let mut resolved = false;
+        let mut reply = None;
+        while !(resolved && reply.is_some()) {
+            app.update();
+            resolved |= app
+                .world_mut()
+                .resource_mut::<Events<LoadingEvent>>()
+                .drain()
+                .any(|event| matches!(event, LoadingEvent::RealmResolved { .. }));
+            if reply.is_none() {
+                reply = result.poll_once().expect("realm reply channel");
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        reply.unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_held_launchs_content_server_goes_to_its_realm_once_a_change_there_lands() {
+        use super::*;
+
+        const ABOUT: &str = r#"{"configurations":{"map":{"sizes":[]}},"content":{"healthy":true,"publicUrl":"https://realm.example/content/"}}"#;
+        const NOT_FOUND: &str =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const UNAVAILABLE: &str =
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        // a landed change asks for the realm's about, then its scenes; a failed one stops at the
+        // about. The held realm: a change that fails, one that lands, and one after it.
+        let (realm, server) = scene_list_server(5, |i, _| match i {
+            0 => UNAVAILABLE.to_owned(),
+            1 | 3 => ok_with_tag(ABOUT),
+            _ => NOT_FOUND.to_owned(),
+        });
+        let (elsewhere, elsewhere_server) = scene_list_server(2, |i, _| match i {
+            0 => ok_with_tag(ABOUT),
+            _ => NOT_FOUND.to_owned(),
+        });
+        let held = HeldRealmContentServer {
+            realm: realm.clone(),
+            content_server: "http://127.0.0.1:5000".to_owned(),
+        };
+        let content_url = |app: &App| app.world().resource::<CurrentRealm>().public_url.clone();
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(held.clone());
+        // another realm does not take it
+        change_realm_and_wait(&mut app, &elsewhere).expect("the other realm");
+        assert_eq!(content_url(&app), "https://realm.example/content");
+        assert_eq!(
+            app.world().get_resource::<HeldRealmContentServer>(),
+            Some(&held)
+        );
+        // a change to the held realm that fails leaves it for the next one
+        change_realm_and_wait(&mut app, &realm).expect_err("the held realm answers 503");
+        assert_eq!(
+            app.world().get_resource::<HeldRealmContentServer>(),
+            Some(&held)
+        );
+        // the one that lands takes it
+        change_realm_and_wait(&mut app, &realm).expect("the held realm");
+        assert_eq!(content_url(&app), "http://127.0.0.1:5000/content");
+        assert!(!app.world().contains_resource::<HeldRealmContentServer>());
+        // and a later change there is a realm change like any other
+        change_realm_and_wait(&mut app, &realm).expect("the held realm again");
+        assert_eq!(content_url(&app), "https://realm.example/content");
+        server.join().unwrap();
+        elsewhere_server.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3414,6 +3623,76 @@ mod tests {
             ("b/z.png", "hash_bs"),
         ] {
             assert_eq!(map.hash(src).as_deref(), Some(expected), "{src}");
+        }
+    }
+
+    /// A content map of `file://` urls, as `item_render` registers an item's local files.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn local_item(files: &[(&str, &std::path::Path)]) -> IpfsContext {
+        let mut context = IpfsContext::default();
+        super::IpfsIo::insert_collection(
+            &mut context,
+            "item".to_owned(),
+            ContentMap::from_content(files.iter().map(|(key, path)| {
+                let url = url::Url::from_file_path(path).unwrap();
+                ((*key).to_owned(), url.to_string())
+            })),
+            Some(IpfsModifier {
+                base_url: Some(String::new()),
+            }),
+            None,
+        );
+        context
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn target(context: &IpfsContext, file: &str) -> anyhow::Result<String> {
+        use crate::ipfs_path::{IpfsPath, IpfsType};
+        IpfsPath::new(IpfsType::new_content_file(
+            "item".to_owned(),
+            file.to_owned(),
+        ))
+        .to_url(context)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_local_file_url_reads_back_the_path_it_names() {
+        let dir = std::env::temp_dir().join("an item #2? 100%");
+        let path = dir.join("My Shirt #1.glb");
+        let context = local_item(&[("male/shirt.glb", path.as_path())]);
+        let remote = target(&context, "male/shirt.glb").unwrap();
+        assert_eq!(super::file_url_path(&remote), Some(path));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_url_that_names_a_host_is_no_local_path() {
+        assert_eq!(super::file_url_path("file://evil.example/share/x"), None);
+        assert_eq!(super::file_url_path("file://10.0.0.1/share/x"), None);
+        // built from a real path: Windows accepts a local file url only with a drive letter
+        let path = std::env::temp_dir().join("x");
+        let local = url::Url::from_file_path(&path).unwrap().to_string();
+        assert_eq!(super::file_url_path(&local), Some(path.clone()));
+        let named = local.replacen("file:///", "file://localhost/", 1);
+        assert_eq!(super::file_url_path(&named), Some(path));
+    }
+
+    // a glTF names its buffers and images by uri: one the item's map lacks must not be fetched as
+    // itself, from the network or from another item's folder
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pinned_local_item_resolves_only_the_files_it_maps() {
+        let path = std::env::temp_dir().join("item").join("a.glb");
+        let mut context = local_item(&[("male/a.glb", path.as_path())]);
+        context.require_content_map = true;
+        assert!(target(&context, "male/a.glb").is_ok());
+        for uri in [
+            "https://example.com/probe.bin",
+            "file:///etc/passwd",
+            "file:///tmp/other-item/a.png",
+        ] {
+            assert!(target(&context, uri).is_err(), "{uri} resolved");
         }
     }
 }

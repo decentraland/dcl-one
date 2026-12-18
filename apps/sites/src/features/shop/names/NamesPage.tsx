@@ -18,6 +18,7 @@ import { useLandWallet } from "../land/useLandWallet";
 import { quoteNameCredits } from "@shop/names/api";
 import { readBannedNames } from "./reads";
 import NameBuyModal, { type NameBuyModalProps } from "./NameBuyModal";
+import NamesLiveAvatar from "./NamesLiveAvatar";
 import { NAME_CHECK_DEBOUNCE_MS, NAME_INVALID_TEXT, NAME_MAX_LENGTH, sanitizeNameInput, validateName } from "./names";
 import { NAME_TAKEN_TEXT, nameClaimLine } from "./claimLine";
 import { useOfferSource } from "../detail/offers";
@@ -26,7 +27,12 @@ import { takeNameResume } from "./resume";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import "./names.css";
 
-export type NamesNavState = { resumeName?: string };
+/**
+ * `resumeName`: a NAME to open the dialog on. `creditsAdded`: the credits page is back from a pack checkout the dialog
+ * started (its order, credited), with the Credits it added; the dialog reopens on Credits added for the NAME it saved.
+ * `creditsFor`: the account those Credits were added to; Credits added shows only while it is the one signed in.
+ */
+export type NamesNavState = { resumeName?: string; creditsAdded?: number; creditsFor?: string };
 
 type Status =
   | { kind: "idle" }
@@ -46,18 +52,30 @@ export type NamesPageProps = {
   resaleHref?: (name: string) => string;
   /** The visitor's full-body render, drawn under the nametag. */
   avatar?: string;
+  /**
+   * The signed-in visitor's address: with `avatar`, the hero draws their live avatar over it once the page is idle.
+   * Without either, the hero keeps the picture alone, so no preview loads for a visitor who isn't signed in.
+   */
+  account?: string;
 };
 
-export default function NamesPage({ client, offerSource, loadBanned, debounceMs = NAME_CHECK_DEBOUNCE_MS, modal, resaleHref = (n) => `/shop/names?section=resale&search=${encodeURIComponent(n)}`, avatar }: NamesPageProps) {
+export default function NamesPage({ client, offerSource, loadBanned, debounceMs = NAME_CHECK_DEBOUNCE_MS, modal, resaleHref = (n) => `/shop/names?section=resale&search=${encodeURIComponent(n)}`, avatar, account }: NamesPageProps) {
   const wallet = useLandWallet();
   const location = useLocation();
   const navigate = useNavigate();
-  const marketplace = useMarketplace();
+  // The resale link only for a visitor who can buy one: NAME resales settle on Ethereum, web3 only.
+  const marketplace = useMarketplace("web3");
   const navResume = (location.state as NamesNavState | null)?.resumeName;
+  const navAdded = (location.state as NamesNavState | null)?.creditsAdded;
+  const navAddedFor = (location.state as NamesNavState | null)?.creditsFor;
   const [value, setValue] = useState("");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [modalOpen, setModalOpen] = useState(false);
   const [pendingResume, setPendingResume] = useState("");
+  // The Credits a pack checkout for the resumed NAME added, and the account they were added to: the dialog that resume
+  // opens starts on Credits added, and one the buyer opens (Claim) on Confirm. Shown once: DONE or closing the dialog
+  // clears them, so a remount (a session change re-runs the check) opens on Confirm; never for another account.
+  const [addedCredits, setAddedCredits] = useState<{ credits: number; account: string } | null>(null);
   const [banned, setBanned] = useState<Set<string> | null>(null);
   const [retry, setRetry] = useState(0);
   const seam = useOfferSource();
@@ -83,11 +101,19 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
     const rest = params.toString();
     // A stashed top-up NAME is taken either way: one the link or the navigation supersedes must not reopen later.
     const stashed = takeNameResume();
-    const resume = typeof navResume === "string" && nameLabel(navResume) ? navResume : linked !== null && nameLabel(linked) ? linked : stashed;
-    if (navResume || linked !== null) navigate(`${location.pathname}${rest ? `?${rest}` : ""}`, { replace: true, state: null });
+    const named = typeof navResume === "string" && nameLabel(navResume) ? navResume : linked !== null && nameLabel(linked) ? linked : null;
+    const resume = named ?? stashed;
+    // Credits added only with the NAME their checkout saved: without it (a reload or a Back to this entry, once taken),
+    // nothing opens.
+    const added =
+      !named && stashed && typeof navAdded === "number" && navAdded > 0 && typeof navAddedFor === "string" && navAddedFor
+        ? { credits: navAdded, account: navAddedFor.toLowerCase() }
+        : null;
+    if (navResume || linked !== null || navAdded !== undefined) navigate(`${location.pathname}${rest ? `?${rest}` : ""}`, { replace: true, state: null });
     if (!resume) return;
     setValue(resume);
     setPendingResume(resume);
+    setAddedCredits(added);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -153,12 +179,19 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
     setModalOpen(true);
   }, [pendingResume, value, status, canClaim, wallet.session.kind]);
 
+  // Credits added for one account is dropped once another signs in, even if the first comes back.
+  const addedForAccount = addedCredits !== null && wallet.account?.toLowerCase() === addedCredits.account ? addedCredits.credits : null;
+  useEffect(() => {
+    if (addedCredits !== null && wallet.account && wallet.account.toLowerCase() !== addedCredits.account) setAddedCredits(null);
+  }, [addedCredits, wallet.account]);
+
   const claim = () => {
     if (!canClaim) return;
     if (wallet.session.kind === "signedOut") {
       wallet.host?.onSignIn?.();
       return;
     }
+    setAddedCredits(null);
     setModalOpen(true);
   };
 
@@ -171,6 +204,7 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
     <div className="shop-names__claim" data-testid="names-page">
       <ShopNamesHero
         avatar={avatar}
+        live={avatar && account ? (snapshot) => <NamesLiveAvatar account={account} snapshot={snapshot} /> : undefined}
         value={value}
         onChange={setValue}
         clean={sanitizeNameInput}
@@ -191,7 +225,20 @@ export default function NamesPage({ client, offerSource, loadBanned, debounceMs 
         }
       />
       <ShopNamesWhy />
-      {modalOpen && status.kind === "available" ? <NameBuyModal {...modal} client={modal?.client ?? client} name={value} offer={status.offer} onClose={() => setModalOpen(false)} /> : null}
+      {modalOpen && status.kind === "available" ? (
+        <NameBuyModal
+          {...modal}
+          client={modal?.client ?? client}
+          name={value}
+          offer={status.offer}
+          creditsAdded={addedForAccount ?? undefined}
+          onAddedSeen={() => setAddedCredits(null)}
+          onClose={() => {
+            setAddedCredits(null);
+            setModalOpen(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

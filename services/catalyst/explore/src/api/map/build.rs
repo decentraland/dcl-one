@@ -10,9 +10,9 @@
 //!
 //! - **LAND and estates** ([`read_land`]): every LAND token with its
 //!   coordinates and owner (`token_right`), its estate (`estate_land`), the
-//!   estate's owner and the name of its latest data document
-//!   (`estate_data_event`). A LAND in an estate takes the estate's owner
-//!   and name, as the atlas does. A pass that continues the last one's
+//!   estate's owner and its latest data document (`estate_data_event`).
+//!   A missing estate document can fall back to Shop at or before the
+//!   published LAND block. A pass that continues the last one's
 //!   rows reads only the tokens the log touched since ([`read_land_since`]).
 //! - **Listings, names and rentals** ([`LandMarket`], given the snapshot's
 //!   connection and the grid's chain): Shop's readers,
@@ -20,13 +20,13 @@
 //!   each LAND and Estate token (`shop.nft_order`), the open off-chain
 //!   `public_nft_order` trades that sell one (`shop.trades` under Shop's
 //!   open-trade rule, closed by the `shop.trade_chain_state` verdicts; not
-//!   ready while the trade-events index is not current), the LAND data names
-//!   (`shop.land_data`) and this node's open rental listings
+//!   ready while the trade-events index is not current), parcel names and
+//!   Estate documents (`shop.land_data`) and this node's open rental listings
 //!   (`signatures.*`). Shop decides whether its sources are ready. A pass
 //!   that continues the last one's rows asks Shop only for what changed
 //!   since ([`LandMarket::snapshot_since`], [`LandMarketSnapshot::patched`]).
 //!
-//! The rules ([`compose`]): a tile is every LAND token; its type is the
+//! The rules (`compose_grid`): a tile is every LAND token; its type is the
 //! road or plaza of `special_tiles.json` at its coordinates, else `owned` with
 //! an owner and `unowned` without one; a road or plaza no LAND row holds
 //! is added as the atlas's `addSpecialTiles` does. An owned estate tile
@@ -106,6 +106,9 @@ pub struct LandData {
     pub contract_address: String,
     pub token_id: String,
     pub name: Option<String>,
+    /// Only Estate descriptions are loaded into the grid.
+    pub estate_description: Option<String>,
+    pub updated_block: i64,
     /// Unix seconds of the document's log, when known.
     pub updated_at: Option<i64>,
 }
@@ -309,18 +312,24 @@ pub struct LandRow {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EstateRow {
     pub owner: Option<String>,
+    /// A present document can explicitly clear both fields.
+    pub has_document: bool,
     /// Its latest data document's name.
     pub name: Option<String>,
+    /// Its latest data document's description.
+    pub description: Option<String>,
     pub updated_at: Option<i64>,
 }
 
 /// An Estate row as [`ESTATES_SQL`] reads it.
 #[derive(sqlx::FromRow)]
 struct EstateRead {
+    has_document: bool,
     token_id: String,
     owner: Option<String>,
     updated_at: Option<i64>,
     name: Option<String>,
+    description: Option<String>,
 }
 
 /// What [`read_land`] read.
@@ -409,9 +418,7 @@ fn live<'a>(
     order.filter(|o| o.open && same_address(owner, &o.seller) && expires_secs(o) > now_s)
 }
 
-/// The grid: every LAND row as a tile, the roads and plazas no row holds,
-/// the estate joins, then the trades (see the module docs). Pure, so the
-/// rules are tested without a database. `now_ms` decides expiry.
+#[cfg(test)]
 pub fn compose(
     land_registry: &str,
     estate_registry: &str,
@@ -419,6 +426,28 @@ pub fn compose(
     market: &LandMarketSnapshot,
     now_ms: i64,
 ) -> HashMap<String, Tile> {
+    compose_grid(
+        land_registry,
+        estate_registry,
+        land,
+        market,
+        now_ms,
+        i64::MAX,
+    )
+    .0
+}
+
+/// The grid: every LAND row as a tile, the roads and plazas no row holds,
+/// the estate joins, then the trades (see the module docs). Pure, so the
+/// rules are tested without a database. `now_ms` decides expiry.
+pub(in crate::api) fn compose_grid(
+    land_registry: &str,
+    estate_registry: &str,
+    land: &LandSnapshot,
+    market: &LandMarketSnapshot,
+    now_ms: i64,
+    folded_block: i64,
+) -> (HashMap<String, Tile>, EstateDocuments) {
     let now_s = (now_ms + 500).div_euclid(1000);
     let key = |c: &str, t: &str| (c.to_ascii_lowercase(), t.to_string());
     let orders: HashMap<(String, String), &LandOrder> = market
@@ -431,6 +460,29 @@ pub fn compose(
         .iter()
         .map(|d| (key(&d.contract_address, &d.token_id), d))
         .collect();
+    // Resolve the document once per estate. A missing history on an upgraded
+    // index may use Shop's document, but never a future block or a parcel name.
+    let mut documents = EstateDocuments::default();
+    for (id, row) in &land.estates {
+        let (name, description) = if row.has_document {
+            (row.name.as_ref(), row.description.as_ref())
+        } else if let Some(d) = data.get(&key(estate_registry, id)) {
+            // Shop only retains the latest document. Do not cache a missing
+            // name while LAND is catching up to that document's block.
+            if d.updated_block > folded_block {
+                continue;
+            }
+            (d.name.as_ref(), d.estate_description.as_ref())
+        } else {
+            (None, None)
+        };
+        documents
+            .names
+            .insert(id.clone(), name.cloned().unwrap_or_default());
+        if let Some(description) = non_empty(description) {
+            documents.descriptions.insert(id.clone(), description);
+        }
+    }
     // One open listing per asset; should two arrive, the newest wins.
     let mut rentals: HashMap<(String, String), &LandRental> = HashMap::new();
     for r in &market.rentals {
@@ -459,7 +511,7 @@ pub fn compose(
         let parcel_data = data.get(&land_key(&row.token_id)).copied();
         let estate_data = estate.and_then(|(id, _)| data.get(&estate_key(id)).copied());
         let name = estate
-            .and_then(|(_, e)| non_empty(e.name.as_ref()))
+            .and_then(|(id, _)| non_empty(documents.names.get(id)))
             .or_else(|| parcel_data.and_then(|d| non_empty(d.name.as_ref())));
         let parcel_order = orders.get(&land_key(&row.token_id)).copied();
         let estate_order = estate.and_then(|(id, _)| orders.get(&estate_key(id)).copied());
@@ -600,7 +652,7 @@ pub fn compose(
         &mut tiles,
         &order_created,
     );
-    tiles
+    (tiles, documents)
 }
 
 /// The atlas's `applyTrades`: a trade selling an estate prices every tile
@@ -686,31 +738,80 @@ fn wei_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
-/// The grid's JSON body, `{ok, data}` with the tiles in key order, so an
-/// unchanged grid serializes to the same bytes.
+/// Private grid fields keyed by estate ID. Older grids only carried descriptions.
+/// A parcel label is never evidence of the estate's name.
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+pub struct EstateDocuments {
+    #[serde(
+        rename = "estateNames",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    // Missing means unresolved (a legacy grid or a future Shop document).
+    // An empty string is a resolved, unnamed estate, including explicit clears.
+    pub names: BTreeMap<String, String>,
+    #[serde(
+        rename = "estateDescriptions",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub descriptions: BTreeMap<String, String>,
+}
+
+/// The grid's JSON body, ordered so equal inputs produce the same digest.
 pub fn canonical_body(tiles: &HashMap<String, Tile>) -> Vec<u8> {
-    let sorted: BTreeMap<&String, &Tile> = tiles.iter().collect();
-    serde_json::to_vec(&serde_json::json!({ "ok": true, "data": sorted })).expect("tiles serialize")
+    canonical_body_with_estates(tiles, &EstateDocuments::default())
+}
+
+/// Persist the documents and tiles in one revision across replicas and restarts.
+pub fn canonical_body_with_estates(
+    tiles: &HashMap<String, Tile>,
+    documents: &EstateDocuments,
+) -> Vec<u8> {
+    #[derive(serde::Serialize)]
+    struct CanonicalGrid<'a> {
+        ok: bool,
+        data: BTreeMap<&'a String, &'a Tile>,
+        #[serde(flatten)]
+        estates: &'a EstateDocuments,
+    }
+    let doc = CanonicalGrid {
+        ok: true,
+        data: tiles.iter().collect(),
+        estates: documents,
+    };
+    serde_json::to_vec(&doc).expect("tiles serialize")
 }
 
 /// Every LAND token of registry `$1` with coordinates, its estate and the
-/// time of its last rights event.
+/// time of its last rights event. The time stored with the row is taken while
+/// it is its position's (`updated_time_block = updated_block`) and positive.
+/// Otherwise the event at the position is read by primary key
+/// (`land_authz.authz_event`): a row not filled yet, one an older binary
+/// folded, and one whose event had no time when it was folded (the
+/// block-time repair sets it on the event later). Either way the value is
+/// the event's time, 0 read as unknown.
 const LANDS_SQL: &str = "\
 SELECT p.token_id::text AS token_id, p.x, p.y, p.owner, el.estate_token_id::text AS estate_id,
-       NULLIF(pe.block_time, 0) AS updated_at
+       CASE WHEN p.updated_time_block = p.updated_block AND p.updated_time > 0 THEN p.updated_time
+            ELSE (SELECT NULLIF(pe.block_time, 0) FROM land_authz.authz_event pe
+                  WHERE pe.block_number = p.updated_block AND pe.log_index = p.updated_log) END AS updated_at
 FROM land_authz.token_right p
 LEFT JOIN land_authz.estate_land el ON el.land_token_id = p.token_id
-LEFT JOIN land_authz.authz_event pe ON pe.block_number = p.updated_block AND pe.log_index = p.updated_log
 WHERE p.token_address = $1 AND p.x IS NOT NULL AND p.y IS NOT NULL";
 
 /// Every estate of registry `$1` holding a LAND, with the time of its last
-/// rights event and the name of its newest document at or before block `$2`.
+/// rights event, read as [`LANDS_SQL`] reads it, and the name and description
+/// of its newest document at or before block `$2`.
 const ESTATES_SQL: &str = "\
-SELECT e.token_id::text AS token_id, e.owner, NULLIF(ee.block_time, 0) AS updated_at, d.name
+SELECT e.token_id::text AS token_id, e.owner,
+       CASE WHEN e.updated_time_block = e.updated_block AND e.updated_time > 0 THEN e.updated_time
+            ELSE (SELECT NULLIF(ee.block_time, 0) FROM land_authz.authz_event ee
+                  WHERE ee.block_number = e.updated_block AND ee.log_index = e.updated_log) END AS updated_at,
+       d.block_number IS NOT NULL AS has_document, d.name, d.description
 FROM land_authz.token_right e
-LEFT JOIN land_authz.authz_event ee ON ee.block_number = e.updated_block AND ee.log_index = e.updated_log
 LEFT JOIN LATERAL (
-    SELECT dd.name FROM land_authz.estate_data_event dd
+    SELECT dd.block_number, dd.name, dd.description FROM land_authz.estate_data_event dd
     WHERE dd.token_address = e.token_address AND dd.estate_id = e.token_id AND dd.block_number <= $2
     ORDER BY dd.block_number DESC, dd.log_index DESC LIMIT 1
 ) d ON true
@@ -769,7 +870,9 @@ impl EstateRead {
             self.token_id,
             EstateRow {
                 owner: self.owner,
+                has_document: self.has_document,
                 name: self.name,
+                description: self.description,
                 updated_at: self.updated_at,
             },
         )
@@ -994,7 +1097,9 @@ mod tests {
                 "7".to_string(),
                 EstateRow {
                     owner: Some("0xbbb".into()),
+                    has_document: true,
                     name: Some("Seven".into()),
+                    description: None,
                     updated_at: Some(1_700_000_050),
                 },
             )]
@@ -1069,12 +1174,16 @@ mod tests {
                     contract_address: LAND.into(),
                     token_id: "101".into(),
                     name: Some("Corner".into()),
+                    estate_description: None,
+                    updated_block: 1,
                     updated_at: Some(1_700_000_900),
                 },
                 LandData {
                     contract_address: LAND.into(),
                     token_id: "103".into(),
                     name: Some("Lone".into()),
+                    estate_description: None,
+                    updated_block: 1,
                     updated_at: None,
                 },
             ],
@@ -1318,7 +1427,9 @@ mod tests {
                 "1813".to_string(),
                 EstateRow {
                     owner: Some("0x9a6e".into()),
+                    has_document: true,
                     name: Some("Roads".into()),
+                    description: None,
                     updated_at: None,
                 },
             )]
@@ -1361,6 +1472,8 @@ mod tests {
             contract_address: contract.into(),
             token_id: token.into(),
             name: Some(name.into()),
+            estate_description: None,
+            updated_block: 1,
             updated_at: Some(1),
         };
         let rental = |token: &str| LandRental {
@@ -1419,5 +1532,41 @@ mod tests {
             patched.data,
             vec![name(ESTATE, "2", "Two, renamed"), name(LAND, "1", "One")]
         );
+    }
+
+    #[test]
+    fn estate_document_fallback_respects_the_fold_and_explicit_clears() {
+        let mut land = land();
+        let market = LandMarketSnapshot {
+            data: vec![LandData {
+                contract_address: ESTATE.into(),
+                token_id: "7".into(),
+                name: Some("Shop estate".into()),
+                estate_description: Some("Historical description".into()),
+                updated_block: 42,
+                updated_at: None,
+            }],
+            ..Default::default()
+        };
+        let build =
+            |land: &LandSnapshot, folded| compose_grid(LAND, ESTATE, land, &market, NOW_MS, folded);
+        let (_, docs) = build(&land, 42);
+        assert_eq!(docs.names["7"], "Seven");
+        assert!(docs.descriptions.is_empty());
+        let row = land.estates.get_mut("7").unwrap();
+        row.name = None;
+        row.description = Some(String::new());
+        let (_, docs) = build(&land, 42);
+        assert_eq!(docs.names["7"], "");
+        assert!(docs.descriptions.is_empty());
+
+        land.estates.get_mut("7").unwrap().has_document = false;
+        let (tiles, docs) = build(&land, 41);
+        assert_eq!(tiles["10,13"].name, None);
+        assert_eq!(docs, EstateDocuments::default());
+        let (tiles, docs) = build(&land, 42);
+        assert_eq!(tiles["10,13"].name.as_deref(), Some("Shop estate"));
+        assert_eq!(docs.names["7"], "Shop estate");
+        assert_eq!(docs.descriptions["7"], "Historical description");
     }
 }

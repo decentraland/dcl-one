@@ -190,7 +190,6 @@ async fn fenced(holder: &Wallet) -> Option<(Fixture, WorldName)> {
         pool,
         PersonalWorldsPolicy::disabled(),
         None,
-        None,
         test_settings(),
         "",
         Some(names),

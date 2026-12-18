@@ -174,14 +174,17 @@ impl CatalogFilters {
             && self.can_rank_page()
     }
 
+    fn can_rank_listings(&self) -> bool {
+        self.can_rank_page()
+            && self.first.is_some_and(|first| first > 0)
+            && !self.only_listing
+            && !self.only_minting
+            && self.min_price.is_none()
+            && self.max_price.is_none()
+    }
+
     fn listing_rank_sort(&self) -> Option<CatalogSortBy> {
-        if !self.can_rank_page()
-            || self.first.is_none_or(|first| first <= 0)
-            || self.only_listing
-            || self.only_minting
-            || self.min_price.is_some()
-            || self.max_price.is_some()
-        {
+        if !self.can_rank_listings() {
             return None;
         }
         match (self.sort_by?, self.is_on_sale) {
@@ -439,6 +442,7 @@ pub struct Cache {
     pages: TtlMap<CatalogPageKey, Page>,
     picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
     picks_revision: std::sync::atomic::AtomicI64,
+    next_pick_probe: tokio::sync::Mutex<tokio::time::Instant>,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -455,6 +459,7 @@ impl Cache {
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks_revision: std::sync::atomic::AtomicI64::new(0),
+            next_pick_probe: tokio::sync::Mutex::new(tokio::time::Instant::now()),
         }
     }
 
@@ -489,44 +494,65 @@ impl Cache {
         super::readers::shared_response_holding(&self.pages, key, held, fetch).await
     }
 
+    // All anonymous pages share one probe window. Only the probe holds
+    // the gate. A cancelled leader leaves the check due for its successor.
+    async fn check_pick_revision(&self, probe: impl Future<Output = sqlx::Result<i64>>) {
+        let mut next = self.next_pick_probe.lock().await;
+        let now = tokio::time::Instant::now();
+        if now < *next {
+            return;
+        }
+        match tokio::time::timeout(Duration::from_millis(2500), probe).await {
+            Ok(Ok(revision)) => self
+                .picks_revision
+                .store(revision, std::sync::atomic::Ordering::Release),
+            Ok(Err(error)) => tracing::warn!(%error, "catalogue pick revision unavailable"),
+            Err(_) => tracing::warn!("catalogue pick revision timed out"),
+        }
+        *next = now + Duration::from_secs(5);
+    }
+
     async fn picks_or_fetch<F, Fut>(
         &self,
         ids: Vec<String>,
+        probe: impl Future<Output = sqlx::Result<i64>>,
         fetch: F,
     ) -> Result<Arc<Vec<PickStats>>, ApiError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Arc<Vec<PickStats>>, ApiError>>,
     {
-        if !self.enabled {
+        if !self.enabled || ids.is_empty() {
             return fetch().await;
         }
-        if let Some((revision, hit)) = self.picks.get_fresh(&ids)
-            && revision
-                == self
-                    .picks_revision
-                    .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Ok(hit);
-        }
-        let refreshed = tokio::time::timeout(
-            Duration::from_secs(5),
-            self.picks.get_or_fetch_shared_if(
-                ids.clone(),
-                |(revision, _)| {
-                    *revision
-                        == self
-                            .picks_revision
-                            .load(std::sync::atomic::Ordering::Acquire)
-                },
-                || async {
-                    let revision = self
+        let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+            self.check_pick_revision(probe).await;
+            if let Some(hit) = self.picks.get_fresh(&ids)
+                && hit.0
+                    == self
                         .picks_revision
-                        .load(std::sync::atomic::Ordering::Acquire);
-                    fetch().await.map(|value| (revision, value))
-                },
-            ),
-        )
+                        .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Ok(hit);
+            }
+            self.picks
+                .get_or_fetch_shared_if(
+                    ids.clone(),
+                    |(revision, _)| {
+                        *revision
+                            == self
+                                .picks_revision
+                                .load(std::sync::atomic::Ordering::Acquire)
+                    },
+                    || async {
+                        let revision = self
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire);
+                        fetch().await.map(|value| (revision, value))
+                    },
+                )
+                .await
+        })
         .await
         .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")))
         .map(|(_, value)| value);
@@ -539,35 +565,6 @@ impl Cache {
                 .ok_or(error),
         }
     }
-
-    async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
-        let revision: i64 = tokio::time::timeout(
-            Duration::from_secs(5),
-            sqlx::query_scalar(
-                "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
-            )
-            .fetch_one(pool),
-        )
-        .await??;
-        self.picks_revision
-            .store(revision, std::sync::atomic::Ordering::Release);
-        Ok(())
-    }
-}
-
-pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "catalogue-picks-reload",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
-        move |_ctx| {
-            let state = state.clone();
-            async move { state.catalog_cache.reload_picks(&state.pool).await }
-        },
-    );
 }
 
 pub struct Builder {
@@ -931,9 +928,9 @@ pub fn unified_trades_cte(now_p: &str, since_p: &str) -> String {
     unified_trades_cte_of(now_p, since_p, None)
 }
 
-/// [`unified_trades_cte`]; with `contracts_p` (a bound `text[]`), only the
-/// trades that sell from those contracts, as a semi-join that stays hashed
-/// whatever the array's length.
+/// [`unified_trades_cte`]; with `contracts_p` (a `text[]` parameter or
+/// expression), only the trades that sell from those contracts, as a
+/// semi-join that stays hashed whatever the array's length.
 pub fn unified_trades_cte_of(now_p: &str, since_p: &str, contracts_p: Option<&str>) -> String {
     unified_trades_cte_for_listing(now_p, since_p, contracts_p, None, None)
 }
@@ -1366,8 +1363,9 @@ pub(super) fn unified_trades_cte_for_offer_keys(
     )
 }
 
-/// What `unified_trades` sells from: the contracts of a bound `text[]`, and
-/// the item keys of [`ItemKeysSql`]; each, when given, a restriction.
+/// What `unified_trades` sells from: the contracts of a `text[]` parameter
+/// or expression, and the item keys of [`ItemKeysSql`]; each, when given, a
+/// restriction.
 #[derive(Clone, Copy, Default)]
 struct TradeScope<'a> {
     contracts: Option<&'a str>,
@@ -1831,6 +1829,29 @@ fn listing_contracts(f: &CatalogFilters) -> Vec<String> {
         .collect()
 }
 
+/// The contracts that bound the order aggregation, as a `text[]` expression:
+/// [`listing_contracts`] bound as given, else, for a filter that names item
+/// URNs, the contracts of the items holding those URNs in any of their
+/// spellings ([`expand_urn_network_forms`]): an uncorrelated subquery on the
+/// `urn` key, evaluated once where it appears (once per trade leg and per
+/// legacy network branch). `None` leaves the aggregation unbounded. Every
+/// row the page can return is an item of one of these contracts, and an
+/// item's aggregated orders all sell from its own contract, so the bound
+/// changes no row the page returns.
+fn bind_listing_contracts(b: &mut Builder, f: &CatalogFilters) -> Option<String> {
+    let contracts = listing_contracts(f);
+    if !contracts.is_empty() {
+        return Some(b.bind_strings(&contracts));
+    }
+    if f.urns.is_empty() {
+        return None;
+    }
+    let urns = b.bind_strings(&expand_urn_network_forms(&f.urns));
+    Some(format!(
+        "ARRAY(SELECT DISTINCT i.contract_address::text FROM shop.items i WHERE i.urn = ANY({urns}::text[]))"
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LegacyRows {
     Book,
@@ -1849,8 +1870,11 @@ fn build_legacy_orders_cte(
     page_first: bool,
     rows: LegacyRows,
 ) {
-    let contracts = listing_contracts(f);
-    let contracts = (!page_first && !contracts.is_empty()).then(|| b.bind_strings(&contracts));
+    let contracts = if page_first {
+        None
+    } else {
+        bind_listing_contracts(b, f)
+    };
     let min = f.min_price.as_ref().map(|v| b.bind_string(v.clone()));
     let max = f.max_price.as_ref().map(|v| b.bind_string(v.clone()));
     // Ranking by resale inputs probes the whole Polygon book. Read the
@@ -2057,15 +2081,9 @@ fn build_projected_orders_cte(
         ProjectedRows::All => {
             let nets: Vec<String> = books.nets.iter().map(|n| n.db_name().to_owned()).collect();
             let nets = b.bind_strings(&nets);
-            let contracts = listing_contracts(f);
-            let contracts = if contracts.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " AND q.contract = ANY({}::text[])",
-                    b.bind_strings(&contracts)
-                )
-            };
+            let contracts = bind_listing_contracts(b, f)
+                .map(|contracts| format!(" AND q.contract = ANY({contracts}::text[])"))
+                .unwrap_or_default();
             format!("{select} WHERE q.network = ANY({nets}::text[]){contracts} AND {live}")
         }
         ProjectedRows::Candidates => books
@@ -2218,9 +2236,9 @@ fn build_polygon_listing_rank(
     let (priority, membership) = match sort {
         CatalogSortBy::RecentlyListed => (" ORDER BY o.created_at DESC", ""),
         CatalogSortBy::Cheapest => (" ORDER BY o.price", ""),
-        // Sold time lives on the item. An available store offer already
-        // proves membership without a resale.
-        _ => ("", " AND NOT ranked.has_store_offer"),
+        // The rank is independent of legacy orders. A mint or off-chain
+        // resale already proves membership.
+        _ => ("", " AND NOT ranked.sale_without_legacy"),
     };
     // nft_index::FOLD_NFT_SQL derives Polygon item_id from these token bits.
     // Each live order's item is computed once, behind an `OFFSET 0` fence,
@@ -2379,6 +2397,19 @@ pub(super) fn push_item_ids_filter(b: &mut Builder, clauses: &mut Vec<String>, i
 /// The item-level predicates every catalog shape applies (old `build_collections_where`).
 const STORE_OFFER_SQL: &str = "(items.search_is_store_minter = true AND items.available > 0)";
 
+fn mint_offer_sql(is_v2: bool) -> String {
+    let store = STORE_OFFER_SQL;
+    let trade_mint = if is_v2 {
+        format!(
+            "(COALESCE({}, false) AND COALESCE(offchain_orders.items_listings_count, 0) > 0 AND items.available > 0)",
+            v3_minter_expr()
+        )
+    } else {
+        "false".to_owned()
+    };
+    format!("({store} OR {trade_mint})")
+}
+
 fn build_where(
     b: &mut Builder,
     f: &CatalogFilters,
@@ -2432,16 +2463,7 @@ fn build_where(
     if f.is_sold_out {
         parts.push("items.available = 0".to_string());
     }
-    let store = STORE_OFFER_SQL;
-    let trade_mint = if is_v2 {
-        format!(
-            "(COALESCE({}, false) AND COALESCE(offchain_orders.items_listings_count, 0) > 0 AND items.available > 0)",
-            v3_minter_expr()
-        )
-    } else {
-        "false".to_owned()
-    };
-    let mint = format!("({store} OR {trade_mint})");
+    let mint = mint_offer_sql(is_v2);
     if let Some(on_sale) = f.is_on_sale {
         let sale = if f.only_minting {
             mint.clone()
@@ -2594,6 +2616,8 @@ pub fn expand_urn_network_forms(urns: &[String]) -> Vec<String> {
     out
 }
 
+const V2_NEWEST: &str = "GREATEST(COALESCE(ROUND(EXTRACT(EPOCH FROM offchain_orders.item_first_listed_at)), 0), items.first_listed_at)";
+
 fn build_order_by(b: &mut Builder, f: &CatalogFilters, is_v2: bool, listings: &ListingValues) {
     let sort_by = f.sort_by.unwrap_or(CatalogSortBy::Newest);
     if f.is_on_sale == Some(false) && sort_by != CatalogSortBy::Newest {
@@ -2613,7 +2637,7 @@ fn build_order_by(b: &mut Builder, f: &CatalogFilters, is_v2: bool, listings: &L
     );
     let clause = match (sort_by, is_v2) {
         (CatalogSortBy::Newest | CatalogSortBy::Suggested, true) => {
-            "GREATEST(COALESCE(ROUND(EXTRACT(EPOCH FROM offchain_orders.item_first_listed_at)), 0), items.first_listed_at) DESC NULLS LAST"
+            &format!("{V2_NEWEST} DESC NULLS LAST")
         }
         (CatalogSortBy::Newest | CatalogSortBy::Suggested, false) => {
             "items.first_listed_at DESC NULLS LAST"
@@ -2752,7 +2776,7 @@ fn build_catalog_listing_rank(
         "WITH listing_rank_items AS MATERIALIZED (
             SELECT items.network, items.contract_address, items.item_id,
                    items.first_listed_at, items.sold_at,
-                   {STORE_OFFER_SQL} AS has_store_offer, {mint_price} AS mint_price"
+                   {STORE_OFFER_SQL} AS sale_without_legacy, {mint_price} AS mint_price"
     ));
     catalog_item_joins(&mut b, false);
     let metadata = CatalogFilters {
@@ -2772,7 +2796,7 @@ fn build_catalog_listing_rank(
     );
     b.push(CATALOG_LEGACY_JOIN);
     if f.is_on_sale == Some(true) {
-        b.push(" WHERE items.has_store_offer OR legacy_orders.listings_count > 0 ");
+        b.push(" WHERE items.sale_without_legacy OR legacy_orders.listings_count > 0 ");
     }
     b.push(
         ") SELECT page.network, page.contract_address, page.item_id, total, true AS covered
@@ -2917,6 +2941,51 @@ impl RankedCatalogPage {
     }
 }
 
+/// V2 needs the off-chain mint timestamp even for a store offer. Share the
+/// off-chain aggregate with the final page. For these two sorts a legacy
+/// resale can only add membership, so one live order per item suffices.
+fn build_v2_sale_candidates(
+    b: &mut Builder,
+    f: &CatalogFilters,
+    scope: &CatalogScope,
+    now: &str,
+    sort: CatalogSortBy,
+) {
+    b.push(&format!(
+        "catalog_candidates AS MATERIALIZED (
+         WITH listing_rank_items AS MATERIALIZED (
+             SELECT items.network, items.chain_id, items.contract_address, items.item_id,
+                    {V2_NEWEST} AS first_listed_at, items.sold_at,
+                    ({} OR COALESCE(offchain_orders.nfts_listings_count, 0) > 0) AS sale_without_legacy",
+        mint_offer_sql(true)
+    ));
+    catalog_item_joins(b, true);
+    let metadata = CatalogFilters {
+        is_on_sale: None,
+        ..f.clone()
+    };
+    build_where(
+        b,
+        &metadata,
+        true,
+        &ListingValues::new(false, true),
+        Some(scope),
+    );
+    b.push("), ");
+    build_legacy_orders_cte(b, f, scope, now, false, LegacyRows::ListingRank(sort));
+    b.push(
+        "SELECT items.network, items.chain_id, items.contract_address, items.item_id,
+                   COUNT(*) OVER()::int8 AS total
+            FROM listing_rank_items items ",
+    );
+    b.push(CATALOG_LEGACY_JOIN);
+    b.push(" WHERE items.sale_without_legacy OR legacy_orders.listings_count > 0 ");
+    // first_listed_at already contains the V2 sort key.
+    build_order_by(b, f, false, &ListingValues::new(false, false));
+    catalog_limit(b, f);
+    b.push("), ");
+}
+
 fn catalog_limit(b: &mut Builder, f: &CatalogFilters) {
     if f.first.is_some() || f.skip.is_some() {
         let li = b.bind_i64(clamp_first(f.first, MAX_PAGE_LIMIT));
@@ -2935,7 +3004,22 @@ fn build_catalog_page_query(
     ranked: Option<&RankedCatalogPage>,
 ) -> (String, PgArguments) {
     let mut b = Builder::new();
+    let sale_rank = scope
+        .filter(|s| {
+            is_v2
+                && !count
+                && s.reads_book
+                && s.nets.contains(&ChainNet::Matic)
+                && f.is_on_sale == Some(true)
+                && f.can_rank_listings()
+                && f.urns.is_empty()
+        })
+        .and_then(|s| match f.sort_by {
+            Some(sort @ (CatalogSortBy::Newest | CatalogSortBy::RecentlySold)) => Some((s, sort)),
+            _ => None,
+        });
     let page_first = ranked.is_some()
+        || sale_rank.is_some()
         || !count
             && scope.is_some_and(|s| s.reads_book)
             && !f.needs_resales()
@@ -2947,8 +3031,7 @@ fn build_catalog_page_query(
     if is_v2 {
         let now_p = b.bind_time(now);
         let since_p = b.bind_opt_time(since);
-        let contracts = listing_contracts(f);
-        let contracts_p = (!contracts.is_empty()).then(|| b.bind_strings(&contracts));
+        let contracts_p = bind_listing_contracts(&mut b, f);
         b.push(&unified_trades_cte_of(
             &now_p,
             &since_p,
@@ -2959,6 +3042,9 @@ fn build_catalog_page_query(
     }
     if let Some(ranked) = ranked {
         ranked.bind_candidates(&mut b);
+    } else if let Some((scope, sort)) = sale_rank {
+        let now = b.bind_i64(now.and_utc().timestamp_millis());
+        build_v2_sale_candidates(&mut b, f, scope, &now, sort);
     } else if page_first {
         let listings = ListingValues::new(false, is_v2);
         b.push(
@@ -2985,7 +3071,7 @@ fn build_catalog_page_query(
             build_projected_orders_cte(&mut b, f, books, &now, rows);
         } else {
             let now = b.bind_i64(now.and_utc().timestamp_millis());
-            let rows = if ranked.is_some() {
+            let rows = if ranked.is_some() || sale_rank.is_some() {
                 LegacyRows::RankedPage
             } else {
                 LegacyRows::Book
@@ -3314,19 +3400,23 @@ async fn fetch_page_answering(
         return Ok((Vec::new(), page.total));
     }
     let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, ranked.as_ref());
-    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-        .fetch_all(&mut *read.tx)
-        .await
-        .map_err(page_error)?;
+    let rows = crate::db::read_scope::named(
+        "catalog.page",
+        sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_all(&mut *read.tx),
+    )
+    .await
+    .map_err(page_error)?;
     let total: i64 = match rows.first() {
         Some(r) => r.get("total"),
         None if clamp_skip(f.skip) > 0 => {
             let (sql, args) = build_catalog_page_query(f, is_v2, now, since, true, books, None);
-            sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-                .fetch_one(&mut *read.tx)
-                .await
-                .map_err(super::readers::index_read_error)?
-                .get("total")
+            crate::db::read_scope::named(
+                "catalog.total",
+                sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_one(&mut *read.tx),
+            )
+            .await
+            .map_err(super::readers::index_read_error)?
+            .get("total")
         }
         None => 0,
     };
@@ -3383,7 +3473,11 @@ async fn catalog_scope(
                     .is_none_or(|network| network.db_name() == net.db_name())
         })
         .collect();
-    if !f.contract_addresses.is_empty() || !f.ids.is_empty() || f.item_id.is_some() {
+    if !f.contract_addresses.is_empty()
+        || !f.ids.is_empty()
+        || f.item_id.is_some()
+        || !f.urns.is_empty()
+    {
         let mut b = Builder::new();
         b.push("SELECT DISTINCT items.network");
         catalog_item_joins(&mut b, false);
@@ -3728,9 +3822,11 @@ async fn catalog_inner(
         },
         None => match state
             .catalog_cache
-            .picks_or_fetch(ids.clone(), || async {
-                picks_stats(&state.pool, &ids, None).await.map(Arc::new)
-            })
+            .picks_or_fetch(
+                ids.clone(),
+                super::lists::picks_revision(&state.pool),
+                || async { picks_stats(&state.pool, &ids, None).await.map(Arc::new) },
+            )
             .await
         {
             Ok(s) => s.as_ref().clone(),
@@ -3779,9 +3875,169 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A page that names items by URN bounds both order aggregates, the
+    /// off-chain trades and the legacy book (or its projected rows), to the
+    /// contracts of the URNs' items. A contract filter, when given too, is
+    /// the bound instead.
+    #[test]
+    fn a_page_by_urn_bounds_its_order_aggregates_to_the_urns_contracts() {
+        let build = |is_v2: bool, projected: bool, query: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let f = parse_catalog_filters(&pairs).unwrap();
+            let mut scope = CatalogScope::new(Catalogue::Mainnet, vec![ChainNet::Matic]);
+            scope.reads_book = true;
+            scope.projected = projected;
+            scope.v3_mints = scope.nets.clone();
+            scope.v3_resales = scope.nets.clone();
+            let now = chrono::Utc::now().naive_utc();
+            build_catalog_page_query(&f, is_v2, now, None, false, Some(&scope), None).0
+        };
+        let page = |query: &[(&str, &str)]| build(true, false, query);
+        let contract = "0x0000000000000000000000000000000000000001";
+        let urn = format!("urn:decentraland:matic:collections-v2:{contract}:0");
+        let of_urns =
+            "ARRAY(SELECT DISTINCT i.contract_address::text FROM shop.items i WHERE i.urn = ANY(";
+        let sql = page(&[
+            ("urn", urn.as_str()),
+            ("network", "MATIC"),
+            ("isOnSale", "true"),
+            ("first", "1"),
+        ]);
+        let book = sql.split("legacy_orders AS (").nth(1).unwrap();
+        assert!(
+            book.contains(&format!("o.contract_address = ANY({of_urns}")),
+            "{sql}"
+        );
+        // Every trade leg the same page by ID bounds, and only those.
+        let id = format!("{contract}-0");
+        let by_id = page(&[("id", id.as_str()), ("isOnSale", "true"), ("first", "1")]);
+        let legs = by_id.matches("IN (SELECT unnest($").count();
+        assert!(legs > 0, "{by_id}");
+        assert_eq!(
+            sql.matches(&format!("IN (SELECT unnest({of_urns}")).count(),
+            legs,
+            "{sql}"
+        );
+        assert_eq!(sql.matches("IN (SELECT unnest(").count(), legs, "{sql}");
+        let sql = build(false, true, &[("urn", urn.as_str()), ("isOnSale", "true")]);
+        assert!(
+            sql.contains(&format!("q.contract = ANY({of_urns}")),
+            "projected rows: {sql}"
+        );
+        let sql = page(&[
+            ("urn", urn.as_str()),
+            ("contractAddress", contract),
+            ("isOnSale", "true"),
+        ]);
+        assert!(!sql.contains(of_urns), "{sql}");
+        assert!(sql.contains("o.contract_address = ANY($"), "{sql}");
+        let sql = page(&[("network", "MATIC"), ("isOnSale", "true")]);
+        assert!(!sql.contains("o.contract_address = ANY("), "{sql}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pick_probe_is_shared_across_pages_and_idle_time_does_no_work() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        let read = |key: usize| {
+            cache.picks_or_fetch(
+                vec![key.to_string()],
+                async {
+                    probes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                    Ok(7)
+                },
+                || async { Ok(Arc::new(Vec::new())) },
+            )
+        };
+        let pages = futures::future::try_join_all((0..32).map(read))
+            .await
+            .unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let hits = futures::future::try_join_all((0..32).map(read))
+            .await
+            .unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(pages.iter().zip(hits).all(|(a, b)| Arc::ptr_eq(a, &b)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pick_probe_failure_keeps_the_last_generation_and_retries_next_window() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["fixture".into()];
+        let old = cache
+            .picks_or_fetch(ids.clone(), async { Ok(7) }, || async {
+                Ok(Arc::new(Vec::new()))
+            })
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let fallback = cache
+            .picks_or_fetch(ids.clone(), std::future::pending(), || async {
+                panic!("probe timeout must retain the last generation")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let hit = cache
+            .picks_or_fetch(ids.clone(), async { panic!("retry too soon") }, || async {
+                panic!("hot hit")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &hit));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let new = cache
+            .picks_or_fetch(ids, async { Ok(8) }, || async { Ok(Arc::new(Vec::new())) })
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&old, &new));
+    }
+
     #[tokio::test]
+    async fn pick_remote_commit_reaches_the_next_due_read_and_uncached_reads_immediately() {
+        let Some(db) = super::super::tests::support::OwnDb::create("pick_demand").await else {
+            return;
+        };
+        let cache = Cache::new(Duration::from_secs(300));
+        let off = Cache::new(Duration::ZERO);
+        let ids = vec!["fixture".to_owned()];
+        let fetch = || async { picks_stats(&db.pool, &ids, None).await.map(Arc::new) };
+        let cached = || {
+            cache.picks_or_fetch(
+                ids.clone(),
+                super::super::lists::picks_revision(&db.pool),
+                fetch,
+            )
+        };
+        let direct = || off.picks_or_fetch(ids.clone(), async { panic!("cache disabled") }, fetch);
+        assert_eq!(cached().await.unwrap()[0].count, 0);
+        assert_eq!(direct().await.unwrap()[0].count, 0);
+        sqlx::query(
+            "INSERT INTO shop.picks (item_id, user_address, list_id) VALUES ($1, $2, $3::uuid)",
+        )
+        .bind(&ids[0])
+        .bind("0x0000000000000000000000000000000000000001")
+        .bind(super::super::lists::DEFAULT_LIST_ID)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(direct().await.unwrap()[0].count, 1);
+        *cache.next_pick_probe.lock().await = tokio::time::Instant::now();
+        assert_eq!(cached().await.unwrap()[0].count, 1);
+        db.drop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {
         let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        cache.check_pick_revision(async { Ok(0) }).await;
+        tokio::time::advance(Duration::from_secs(4)).await;
         let ids = vec!["urn:fixture".to_owned()];
         let old = Arc::new(Vec::new());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -3792,7 +4048,7 @@ mod tests {
             let old = old.clone();
             tokio::spawn(async move {
                 cache
-                    .picks_or_fetch(ids, || async {
+                    .picks_or_fetch(ids, async { Ok(0) }, || async {
                         started_tx.send(()).unwrap();
                         release_rx.await.unwrap();
                         Ok(old)
@@ -3802,13 +4058,12 @@ mod tests {
             })
         };
         started_rx.await.unwrap();
-        cache
-            .picks_revision
-            .store(1, std::sync::atomic::Ordering::Release);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        cache.check_pick_revision(async { Ok(1) }).await;
         release_tx.send(()).unwrap();
         filling.await.unwrap();
         let fallback = cache
-            .picks_or_fetch(ids.clone(), || async {
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async {
                 Err(ApiError::bad_request("database unavailable"))
             })
             .await
@@ -3816,12 +4071,12 @@ mod tests {
         assert!(Arc::ptr_eq(&old, &fallback));
         let new = Arc::new(Vec::new());
         let current = cache
-            .picks_or_fetch(ids.clone(), || async { Ok(new.clone()) })
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async { Ok(new.clone()) })
             .await
             .unwrap();
         assert!(Arc::ptr_eq(&new, &current));
         let hit = cache
-            .picks_or_fetch(ids, || async {
+            .picks_or_fetch(ids, async { Ok(0) }, || async {
                 panic!("hot display hit must not query SQL")
             })
             .await
@@ -3834,7 +4089,7 @@ mod tests {
         let cache = Cache::new(Duration::from_secs(300));
         let ids = vec!["urn:fixture".to_owned()];
         cache
-            .picks_or_fetch(ids.clone(), || async {
+            .picks_or_fetch(ids.clone(), async { Ok(0) }, || async {
                 cache.invalidate();
                 Ok(Arc::new(Vec::new()))
             })
@@ -3851,7 +4106,7 @@ mod tests {
             let cache = cache.clone();
             tokio::spawn(async move {
                 cache
-                    .picks_or_fetch(vec!["slow".into()], || async {
+                    .picks_or_fetch(vec!["slow".into()], async { Ok(0) }, || async {
                         started_tx.send(()).unwrap();
                         std::future::pending().await
                     })
@@ -3861,7 +4116,9 @@ mod tests {
         started_rx.await.unwrap();
         tokio::time::timeout(
             Duration::from_millis(100),
-            cache.picks_or_fetch(vec!["cold".into()], || async { Ok(Arc::new(Vec::new())) }),
+            cache.picks_or_fetch(vec!["cold".into()], async { Ok(0) }, || async {
+                Ok(Arc::new(Vec::new()))
+            }),
         )
         .await
         .expect("unrelated keys fill concurrently")
@@ -3869,7 +4126,9 @@ mod tests {
         slow.abort();
         let _ = slow.await;
         cache
-            .picks_or_fetch(vec!["slow".into()], || async { Ok(Arc::new(Vec::new())) })
+            .picks_or_fetch(vec!["slow".into()], async { Ok(0) }, || async {
+                Ok(Arc::new(Vec::new()))
+            })
             .await
             .expect("cancelled leader releases its key");
     }
@@ -4015,6 +4274,50 @@ mod tests {
         .await;
         let mut scope = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
         scope.reads_book = true;
+        // All matching items share one contract. Naming it forces the full
+        // aggregation for the same items, including both networks.
+        let mut v2 = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
+        v2.reads_book = true;
+        v2.v3_mints = v2.nets.clone();
+        v2.v3_resales = v2.nets.clone();
+        let mut read = catalogue::begin_unchecked(&state).await;
+        read.now = chrono::DateTime::from_timestamp_millis(2000).unwrap();
+        for sort in ["newest", "recently_sold"] {
+            for (first, skip) in [(24, 0), (1, 1), (1, 7)] {
+                let f = parse_catalog_filters(&pairs(&[
+                    ("first", &first.to_string()),
+                    ("skip", &skip.to_string()),
+                    ("isOnSale", "true"),
+                    ("sortBy", sort),
+                ]))
+                .unwrap();
+                let sql = build_catalog_page_query(
+                    &f,
+                    true,
+                    read.now.naive_utc(),
+                    None,
+                    false,
+                    Some(&v2),
+                    None,
+                )
+                .0;
+                assert!(sql.contains("listing_rank_items AS MATERIALIZED"));
+                assert!(sql.contains("o.token_id >= candidate.item_id"));
+                let full = CatalogFilters {
+                    contract_addresses: vec![contract.to_owned()],
+                    ..f.clone()
+                };
+                let expected = fetch_page(&state, &mut read, &full, true, Some(&v2))
+                    .await
+                    .unwrap();
+                let actual = fetch_page(&state, &mut read, &f, true, Some(&v2))
+                    .await
+                    .unwrap();
+                assert_eq!(actual.1, 3);
+                assert_eq!(actual, expected, "{sort}, offset {skip}");
+            }
+        }
+        drop(read);
         for ties in [false, true] {
             if ties {
                 sqlx::raw_sql(
@@ -5085,7 +5388,39 @@ mod tests {
                 .await
                 .unwrap()
         };
-        assert_eq!(open_item_orders().await, Some((cheap, "5".to_string())));
+        assert_eq!(
+            open_item_orders().await,
+            Some((cheap.clone(), "5".to_string()))
+        );
+
+        // Only the off-chain mint puts this item on sale. A unique name
+        // scopes the fixture without forcing a contract lookup.
+        sqlx::query(
+            "UPDATE shop.items SET search_is_collection_approved = true, name = $1
+             WHERE network = 'matic' AND contract_address = $1",
+        )
+        .bind(&contract)
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut scope = CatalogScope::new(Catalogue::Mainnet, vec![ChainNet::Matic]);
+        scope.reads_book = true;
+        scope.v3_mints = scope.nets.clone();
+        let filters = CatalogFilters {
+            search: Some(contract.clone()),
+            first: Some(24),
+            sort_by: Some(CatalogSortBy::Newest),
+            is_on_sale: Some(true),
+            ..Default::default()
+        };
+        let mut read = catalogue::begin_unchecked(&state).await;
+        let (page, total) = fetch_page(&state, &mut read, &filters, true, Some(&scope))
+            .await
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(page[0].trade_id.as_ref(), Some(&cheap));
+        assert_eq!(page[0].price, "5");
+        drop(read);
 
         // A marketplace the collection does not list as a minter cannot sell its items.
         sqlx::query(

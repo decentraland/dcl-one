@@ -517,6 +517,63 @@ async fn the_signer_owns_the_subscription_and_the_wire_is_upstreams() {
 }
 
 #[tokio::test]
+async fn notification_dispatch_sends_a_queued_waitlist_email_before_the_next_poll() {
+    let Some(r) = rig(true).await else { return };
+    let c = contract();
+    subscribe(&r, &r.buyer, &c, "1", "dispatch@example.com").await;
+    let state = Arc::new(State::new(
+        r.pool.clone(),
+        r.mailer.clone(),
+        Settings {
+            watch_interval: Duration::from_secs(600),
+            delivery_interval: Duration::from_secs(600),
+            ..Default::default()
+        },
+        None,
+    ));
+    let jobs = Jobs::new()
+        .with_wake_pool(r.pool.clone())
+        .with_first_pass_now(true);
+    state.spawn_jobs(&jobs);
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let reports = jobs.report();
+            if reports
+                .iter()
+                .any(|j| j.name == "notification-dispatch" && j.passes >= 2)
+                && reports
+                    .iter()
+                    .any(|j| j.name == "job-wakes" && j.progress.as_deref() == Some("listening"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let item = OnSaleItem {
+            contract_address: c.clone(),
+            item_id: "1".into(),
+            item_name: Some("Dispatch Hat".into()),
+        };
+        assert_eq!(item_on_sale(&r.pool, &item, "test").await.unwrap(), 1);
+        while outbox_rows(&r.pool, &c).await != [("sent".to_owned(), 1)] {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(item_on_sale(&r.pool, &item, "duplicate").await.unwrap(), 0);
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    let sent = r.mailer.sent.lock();
+    assert_eq!(
+        sent.iter()
+            .filter(|row| row.0 == "dispatch@example.com")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_on_sale_signal_enqueues_once_and_the_worker_notifies_each_subscriber_exactly_once() {
     let Some(r) = rig(true).await else { return };
     let c = contract();
@@ -825,13 +882,22 @@ async fn the_watcher_runs_on_every_replica_and_only_eligible_replicas_register_f
         ));
         let jobs = Jobs::new();
         state.spawn_jobs(&jobs);
-        let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
-        jobs.shutdown(Duration::from_secs(1)).await;
-        assert!(names.iter().any(|name| name == "shop-notify-availability"));
+        let handlers = jobs.delivery_names();
+        assert!(
+            handlers
+                .iter()
+                .any(|name| name == "shop-notify-availability")
+        );
         assert_eq!(
-            names.iter().any(|name| name == "shop-notify-deliveries"),
+            handlers.iter().any(|name| name == "shop-notify-deliveries"),
             eligible
         );
+        assert!(
+            jobs.report()
+                .iter()
+                .all(|job| !job.name.starts_with("shop-notify-"))
+        );
+        jobs.shutdown(Duration::from_secs(1)).await;
     }
 }
 

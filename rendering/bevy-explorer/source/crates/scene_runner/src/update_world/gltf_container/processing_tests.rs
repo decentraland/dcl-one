@@ -6,7 +6,7 @@ use bevy::{
     },
     render::mesh::PrimitiveTopology,
     scene::{scene_spawner_system, InstanceId, ScenePlugin, SceneSpawner},
-    transform::components::TransformTreeChanged,
+    transform::components::{TransformTreeChanged, ZeroScaled},
 };
 use common::structs::AppConfig;
 use dcl_component::{proto_components::sdk::components::PbGltfContainer, SceneEntityId};
@@ -29,11 +29,13 @@ fn app() -> App {
         .init_resource::<AppConfig>()
         .init_resource::<GltfNameCache>()
         .init_resource::<SharedMeshes>()
+        .init_resource::<ColliderShapes>()
         .init_resource::<ProcessingDeadline>()
         .init_resource::<SlowestProcessing>()
         .register_type::<Transform>()
         .register_type::<GlobalTransform>()
         .register_type::<TransformTreeChanged>()
+        .register_type::<ZeroScaled>()
         .register_type::<Visibility>()
         .register_type::<InheritedVisibility>()
         .register_type::<ViewVisibility>()
@@ -315,6 +317,45 @@ fn triangle() -> Mesh {
         Mesh::ATTRIBUTE_POSITION,
         vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
     )
+}
+
+#[test]
+fn collider_triangles_keep_valid_faces_between_invalid_and_incomplete_indices() {
+    for indices in [
+        Indices::U16(vec![0, 1, 3, 0, 1, 2, 0, 1, u16::MAX, 2, 1]),
+        Indices::U32(vec![0, 1, 3, 0, 1, 2, 0, 1, u32::MAX, 2, 1]),
+    ] {
+        let mut mesh = triangle();
+        mesh.insert_indices(indices);
+        let shape = mesh_to_parry_shape(&mesh).unwrap();
+        assert_eq!(shape.as_trimesh().unwrap().num_triangles(), 1);
+    }
+}
+
+#[test]
+fn collider_triangles_ignore_incomplete_nonindexed_faces() {
+    let mut mesh = triangle();
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ],
+    );
+    let shape = mesh_to_parry_shape(&mesh).unwrap();
+    assert_eq!(shape.as_trimesh().unwrap().num_triangles(), 2);
+}
+
+#[test]
+fn collider_triangles_use_the_placeholder_when_every_indexed_face_is_invalid() {
+    let mut mesh = triangle();
+    mesh.insert_indices(Indices::U32(vec![3, 4, 5]));
+    assert!(mesh_to_parry_shape(&mesh).unwrap().as_ball().is_some());
 }
 
 #[test]
@@ -968,7 +1009,6 @@ fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<Pro
                     mesh,
                     false,
                     true,
-                    false,
                     &mut lookup,
                     false,
                     &mut meshes,
@@ -1055,6 +1095,163 @@ fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
 
     assert_drawable_without_joints(&app, drawn.handle().id());
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+/// Whether something besides this call holds the unscaled shape of `mesh`.
+fn shape_held(app: &mut App, mesh: AssetId<Mesh>) -> bool {
+    app.world_mut()
+        .resource_scope(|world, mut shapes: Mut<ColliderShapes>| {
+            shapes
+                .unscaled_shape(mesh, world.resource::<Assets<Mesh>>())
+                .is_some_and(|shape| std::sync::Arc::strong_count(&shape.0) > 1)
+        })
+}
+
+/// The mesh of the collider the node `name` got.
+fn collider_mesh<T: ColliderType>(app: &mut App, name: &str) -> Handle<Mesh> {
+    let node = node(app, name);
+    match app.world().get::<MeshCollider<T>>(node).map(|c| &c.shape) {
+        Some(MeshColliderShape::Shape(_, h_mesh)) => h_mesh.clone(),
+        other => panic!("the node's collider is {other:?}"),
+    }
+}
+
+// a visible mesh with mask 0 builds no shape
+#[test]
+fn a_visible_mesh_without_a_collider_builds_no_shape() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "wall", triangle());
+
+    assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
+    let mesh = drawn_mesh(&mut app, PRIMITIVE);
+    assert!(!shape_held(&mut app, mesh));
+}
+
+// a collider node gets its shape, keyed by its mesh, and its default mask
+#[test]
+fn a_collider_node_builds_its_shape() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(ColliderLayer::ClPhysics as u32 | ColliderLayer::ClPointer as u32)
+    );
+    let mesh = collider_mesh::<CtCollider>(&mut app, PRIMITIVE);
+    assert!(shape_held(&mut app, mesh.id()));
+}
+
+// a mesh processed without a shape gets one once a later model makes a collider from it
+#[test]
+fn a_mesh_builds_its_shape_when_a_later_model_needs_a_collider() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let first = spawn_mesh_node(&mut app, root, "wall", triangle());
+    give_context(&mut app, root);
+    app.update();
+    assert!(is_processed(&app, first));
+    let primitive = node(&mut app, PRIMITIVE);
+    assert!(app
+        .world()
+        .get::<MeshCollider<CtCollider>>(primitive)
+        .is_none());
+    let shared = app.world().get::<Mesh3d>(primitive).unwrap().0.clone();
+    assert!(!shape_held(&mut app, shared.id()));
+
+    // hold the second model back until its node has the same mesh
+    let context = app
+        .world_mut()
+        .entity_mut(root)
+        .take::<RendererSceneContext>()
+        .expect("the context");
+    let (second, _) = spawn_container(&mut app, root, &["wall2", "mesh2"]);
+    app.update();
+    let primitive2 = node(&mut app, "mesh2");
+    app.world_mut()
+        .entity_mut(primitive2)
+        .insert(Mesh3d(shared.clone()));
+    let pointer_only = ColliderLayer::ClPointer as u32;
+    set_container_masks(&mut app, second, Some(pointer_only), None);
+    app.world_mut().entity_mut(root).insert(context);
+    app.update();
+
+    assert!(is_processed(&app, second));
+    assert_eq!(
+        app.world()
+            .get::<MeshCollider<CtCollider>>(primitive2)
+            .map(|collider| collider.collision_mask),
+        Some(pointer_only)
+    );
+    assert!(shape_held(&mut app, shared.id()));
+}
+
+// a node that only makes a trigger builds the shape its trigger needs
+#[test]
+fn a_trigger_node_builds_its_shape() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "zone_trigger", triangle());
+
+    assert_eq!(
+        processed_collider_mask::<CtTrigger>(&mut app, root),
+        Some(ColliderLayer::ClPlayer as u32)
+    );
+    let primitive = node(&mut app, PRIMITIVE);
+    assert!(app
+        .world()
+        .get::<MeshCollider<CtCollider>>(primitive)
+        .is_none());
+    let mesh = collider_mesh::<CtTrigger>(&mut app, PRIMITIVE);
+    assert!(shape_held(&mut app, mesh.id()));
+}
+
+// the mesh cache keeps no shape: the collider node holds it, and it goes with the node's collider
+#[test]
+fn a_collider_node_is_the_only_holder_of_its_shape() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+
+    assert!(processed_collider_mask::<CtCollider>(&mut app, root).is_some());
+    let h_mesh = collider_mesh::<CtCollider>(&mut app, PRIMITIVE);
+    assert!(shape_held(&mut app, h_mesh.id()));
+
+    let primitive = node(&mut app, PRIMITIVE);
+    app.world_mut()
+        .entity_mut(primitive)
+        .remove::<MeshCollider<CtCollider>>();
+    assert!(!shape_held(&mut app, h_mesh.id()));
+}
+
+// a skinned mesh's collider is built from the skinned mesh the node draws and keyed by it: no
+// other mesh is made for it, and the mesh keeps the main-world data a rebuild reads
+#[test]
+fn a_skinned_collider_is_built_and_keyed_from_the_skinned_mesh() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "arm", loaded_jointed_triangle());
+    let primitive = node(&mut app, PRIMITIVE);
+    app.world_mut().entity_mut(primitive).insert(SkinnedMesh {
+        inverse_bindposes: Handle::default(),
+        joints: Vec::new(),
+    });
+    let pointer_only = ColliderLayer::ClPointer as u32;
+    set_container_masks(&mut app, container, Some(pointer_only), None);
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(pointer_only)
+    );
+    let h_mesh = collider_mesh::<CtCollider>(&mut app, PRIMITIVE);
+    assert_eq!(h_mesh.id(), drawn_mesh(&mut app, PRIMITIVE));
+    assert!(shape_held(&mut app, h_mesh.id()));
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    assert_eq!(meshes.len(), 1);
+    let mesh = meshes.get(&h_mesh).expect("the skinned mesh");
+    assert!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some());
 }
 
 /// [`app`] with the systems that follow a scene's writes, in the plugin's order.
@@ -1481,4 +1678,148 @@ fn a_stand_ins_part_does_not_follow_its_masks() {
     write_masks(&mut app, root, container, None, Some(512));
 
     assert_loaded_again(&mut app, root, container, Some((PHYSICS | POINTER, 1)));
+}
+
+/// A model whose node `middle` holds `gem`, which holds a mesh node, with a scene entity linked to
+/// `gem` as `GltfNode` links it.
+struct LinkedGem {
+    app: App,
+    container: Entity,
+    root: Entity,
+    middle: Entity,
+    gem: Entity,
+    gem_mesh: Entity,
+    scene_gem: Entity,
+}
+
+impl LinkedGem {
+    fn new(container_scale: f32, middle_scale: f32) -> Self {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .add_systems(Update, update_gltf_linked_transforms);
+        let root = scene_root(&mut app);
+        give_context(&mut app, root);
+        let world = app.world_mut();
+        world.entity_mut(root).insert(Transform::default());
+        let scaled = |scale| Transform::from_scale(Vec3::splat(scale));
+        let container = world.spawn((scaled(container_scale), ChildOf(root))).id();
+        let mut node = |transform: Transform, parent| {
+            world
+                .spawn((
+                    transform,
+                    ChildOf(parent),
+                    ContainerEntity {
+                        container,
+                        root,
+                        container_id: SceneEntityId::ROOT,
+                    },
+                ))
+                .id()
+        };
+        let middle = node(scaled(middle_scale), container);
+        let gem = node(Transform::default(), middle);
+        let gem_mesh = node(Transform::default(), gem);
+        let mut this = Self {
+            app,
+            container,
+            root,
+            middle,
+            gem,
+            gem_mesh,
+            scene_gem: Entity::PLACEHOLDER,
+        };
+        this.scene_gem = this.link(gem, 513);
+        this.app.update();
+        this
+    }
+
+    fn link(&mut self, node: Entity, id: u16) -> Entity {
+        let (container, root) = (self.container, self.root);
+        let world = self.app.world_mut();
+        let linked = world
+            .spawn((
+                SceneEntity {
+                    root,
+                    scene_id: SceneId(root),
+                    id: SceneEntityId { id, generation: 0 },
+                },
+                Transform::default(),
+                ChildOf(container),
+                SceneNodeLink {
+                    gltf_entity: node,
+                    gltf_parent: container,
+                    scene_parent: (container, SceneEntityId::ROOT),
+                },
+            ))
+            .id();
+        world.entity_mut(node).insert(RendererNodeLink(linked));
+        linked
+    }
+
+    /// The scene writes `transform` to one of its linked entities.
+    fn write(&mut self, linked: Entity, transform: Transform) {
+        self.app.world_mut().entity_mut(linked).insert(transform);
+        self.app.update();
+    }
+
+    /// Whether `entity` is below a scale of zero, and its size.
+    fn size(&self, entity: Entity) -> (bool, f32) {
+        let entity = self.app.world().entity(entity);
+        (
+            entity.get::<ZeroScaled>().unwrap().get(),
+            entity.get::<GlobalTransform>().unwrap().scale().x,
+        )
+    }
+
+    fn assert_shown(&self, entity: Entity) {
+        let (zero, size) = self.size(entity);
+        assert!(!zero && (size - 1.0).abs() < 1.0e-4, "{zero} {size}");
+    }
+
+    fn assert_hidden(&self, entity: Entity) {
+        let (zero, size) = self.size(entity);
+        assert!(zero && size < 1.0e-6, "{zero} {size}");
+    }
+}
+
+#[test]
+fn a_node_the_scene_moves_takes_no_scale_from_the_nodes_above_it() {
+    let mut model = LinkedGem::new(1.0, 0.001);
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_shown(model.gem_mesh);
+}
+
+/// As `gltf_node.proto` says: a zero scale between the model's root and a node the scene moves
+/// hides what stays below it in the model, but not the scene's own entity.
+#[test]
+fn a_zero_scale_inside_the_model_hides_the_children_of_a_moved_node() {
+    let mut model = LinkedGem::new(1.0, 0.0);
+    model.assert_hidden(model.scene_gem);
+    model.assert_hidden(model.gem_mesh);
+
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_hidden(model.gem);
+    model.assert_hidden(model.gem_mesh);
+}
+
+#[test]
+fn linking_the_zero_scaled_node_lets_the_scene_show_the_nodes_below_it() {
+    let mut model = LinkedGem::new(1.0, 0.0);
+    let scene_middle = model.link(model.middle, 514);
+    model.app.update();
+
+    model.write(scene_middle, Transform::default());
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_shown(model.scene_gem);
+    model.assert_shown(model.gem_mesh);
+}
+
+#[test]
+fn a_zero_scale_on_the_model_hides_a_moved_node() {
+    let mut model = LinkedGem::new(0.0, 1.0);
+    model.write(model.scene_gem, Transform::from_xyz(0.0, 1.0, 0.0));
+    model.assert_hidden(model.scene_gem);
+    model.assert_hidden(model.gem_mesh);
 }

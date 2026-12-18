@@ -39,14 +39,54 @@ export type HeldCredits = {
   purchases: { credits: number; releasesAtSeconds: number | null; contractAddress: string | null; itemId: string | null }[];
 };
 
-export type UsdBalance = { balanceCents: UsdCents; credits: number; held?: HeldCredits };
+/**
+ * Whether Credits can be bought by card now, as the node answers it (`dapps-shop-credits-card`, read by the node, never
+ * from the flags file here): only `open` offers a pack purchase; `paused` is the switch off.
+ */
+export type CardPurchases = "open" | "paused";
+
+/** The `usd` block of a credits read. */
+export type UsdBlock = { balanceCents: UsdCents; credits: number; held?: HeldCredits };
+
+/**
+ * The `usd` block with the read's own `cardPurchases`, decoded: a node that has no card switch sends none, and card
+ * purchases stay as they were there (open).
+ */
+export type UsdBalance = UsdBlock & { cardPurchases: CardPurchases };
 
 export type UserCreditsResponse = {
   credits: ServerCredit[];
   totalCredits: number;
   totals: { expiring: number; nonExpiring: number };
-  usd?: UsdBalance;
+  usd?: UsdBlock;
+  cardPurchases: CardPurchases;
 };
+
+/** The node's `cardPurchases`: absent is a node without the switch (open); a value this page does not know closes it. */
+export function decodeCardPurchases(v: unknown): CardPurchases {
+  return v === undefined || v === "open" ? "open" : "paused";
+}
+
+/** What a page says where it would offer a pack while the card is paused. */
+export const CARD_CLOSED: Record<Exclude<CardPurchases, "open">, string> = {
+  paused: "Buying Credits by card is paused for now. The Credits you have still work everywhere in the Shop.",
+};
+
+/** A pack order the node refused by its card switch (403 `CARD_PURCHASES_PAUSED`), as the state it stands for; else null. */
+export function cardRefusal(e: unknown): Exclude<CardPurchases, "open"> | null {
+  return (e as { code?: unknown } | null)?.code === "CARD_PURCHASES_PAUSED" ? "paused" : null;
+}
+
+/**
+ * How long the Shop's Buy waits for the card switch's read before it lets a pack be bought anyway: a read that is slow
+ * answers `open`, as a failed one does, and the node refuses a payment itself while the switch is off.
+ */
+export const CARD_READ_BOUND_MS = 5_000;
+
+/** Whether a pack may be offered for this balance's wallet: unknown until its read lands, then `open` only. */
+export function cardPurchasesOf(balance: UsdBalance | undefined): CardPurchases | undefined {
+  return balance?.cardPurchases;
+}
 
 type Json = Record<string, unknown>;
 
@@ -88,7 +128,7 @@ function decodeHeld(v: unknown): HeldCredits | undefined {
 }
 
 /** The `usd` block: whole credits are the balance's floor; `held` only when something is held. */
-export function decodeUsdBalance(v: unknown): UsdBalance {
+export function decodeUsdBalance(v: unknown): UsdBlock {
   const u = obj(v);
   if (!u) return { balanceCents: ZERO_CENTS, credits: 0 };
   const balanceCents = cents(u.balanceCents);
@@ -104,6 +144,7 @@ export function decodeUserCredits(v: unknown): UserCreditsResponse {
     totalCredits: num(r.totalCredits),
     totals: { expiring: num(totals.expiring), nonExpiring: num(totals.nonExpiring) },
     ...(r.usd !== undefined ? { usd: decodeUsdBalance(r.usd) } : {}),
+    cardPurchases: decodeCardPurchases(r.cardPurchases),
   };
 }
 
@@ -112,10 +153,10 @@ export async function getUserCredits(address: string, client: ShopClient, signal
   return decodeUserCredits(await client.credits.balance<unknown>(address, { signal }));
 }
 
-/** The spendable USD balance; zero when the feature is off or nothing was bought yet. */
+/** The spendable USD balance (zero when the feature is off or nothing was bought yet), with the wallet's `cardPurchases`. */
 export async function getUsdBalance(address: string, client: ShopClient, signal?: AbortSignal): Promise<UsdBalance> {
-  const { usd } = await getUserCredits(address, client, signal);
-  return usd ?? { balanceCents: ZERO_CENTS, credits: 0 };
+  const { usd, cardPurchases } = await getUserCredits(address, client, signal);
+  return { ...(usd ?? { balanceCents: ZERO_CENTS, credits: 0 }), cardPurchases };
 }
 
 /** One checkout line: what is bought and what it is quoted at. The credit that pays for it is shared. */
@@ -123,6 +164,15 @@ export type CheckoutLine = CreditLineRequest;
 
 /** The session a Credits part is judged on, signed with its request as the quote's was (`walletKind`). */
 export type SignedSession = { walletKind: "web3" | "web2" };
+
+/** Keep the existing source on the wire for nodes that predate the optional surface detail. */
+export type CreditSurface = "website" | "client" | "mobile" | "in_world";
+
+export function creditOrigin(surface: CreditSurface) {
+  if (surface === "mobile") return { source: "website", shopSurface: surface } as const;
+  if (surface === "in_world") return { source: "client", shopSurface: surface } as const;
+  return { source: surface } as const;
+}
 
 /**
  * ONE credit for ONE settlement group (POST /shop-api/v1/credit-authorizations/batch). useCredits
@@ -134,7 +184,7 @@ export type SignedSession = { walletKind: "web3" | "web2" };
  */
 export async function authorizeUsdCreditGroup(
   lines: CheckoutLine[],
-  source: "website" | "client",
+  source: CreditSurface,
   client: ShopClient,
   /** The buyer's confirmation these credits are for: read right before the node is asked; ended, nothing is reserved. */
   review: ReviewToken,
@@ -150,7 +200,7 @@ export async function authorizeUsdCreditGroup(
   if (named) assertOperationId(named.operationId);
   const beforeSend = named ? lastCheck(named, review) : undefined;
   return client.authorizations.authorizeGroup(
-    { items: lines, source, ...(named ? { operationId: named.operationId } : {}) },
+    { items: lines, ...creditOrigin(source), ...(named ? { operationId: named.operationId } : {}) },
     { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}), review },
   );
 }
@@ -190,7 +240,7 @@ export async function authorizeUsdCredit(
     registeredName?: string;
     creditsCents?: number;
     session?: SignedSession;
-    source?: "website" | "client";
+    source?: CreditSurface;
     /** The purchase the request names, and the caller's last check before it is sent (authorizeUsdCreditGroup's `named`). */
     named?: NamedAuthorization;
   } = {},
@@ -208,7 +258,7 @@ export async function authorizeUsdCredit(
     ...(opts.item ?? {}),
     ...(opts.registeredName ? { name: opts.registeredName } : {}),
     ...(opts.creditsCents !== undefined ? { creditsCents: opts.creditsCents } : {}),
-    source: opts.source ?? "website",
+    ...creditOrigin(opts.source ?? "website"),
     ...(opts.named ? { operationId: opts.named.operationId } : {}),
   }, signed);
 }
@@ -317,27 +367,23 @@ export function creditOrderPill(status: CreditOrderStatus): "SETTLED" | "PENDING
   return "PENDING";
 }
 
-/** The buyer's pack orders, newest first. Never throws: an unavailable endpoint reads as no orders. */
+/** The buyer's pack orders, newest first. Throws when they can't be read: that is not the same as having none. */
 export async function fetchUserCreditOrders(
   address: string,
   opts: { first?: number; skip?: number } = {},
   client: ShopClient,
 ): Promise<{ items: CreditOrder[]; total: number; payouts: Payout[] }> {
-  try {
-    const json =
-      obj(
-        await client.credits.creditOrders<unknown>(address, {
-          ...(opts.first != null ? { limit: opts.first } : {}),
-          ...(opts.skip != null ? { offset: opts.skip } : {}),
-        }),
-      ) ?? {};
-    const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
-    const earnings = obj(json.earnings);
-    const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
-    return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
-  } catch {
-    return { items: [], total: 0, payouts: [] };
-  }
+  const json =
+    obj(
+      await client.credits.creditOrders<unknown>(address, {
+        ...(opts.first != null ? { limit: opts.first } : {}),
+        ...(opts.skip != null ? { offset: opts.skip } : {}),
+      }),
+    ) ?? {};
+  const items = (Array.isArray(json.orders) ? json.orders : []).map(decodeCreditOrder).filter((o): o is CreditOrder => o !== null);
+  const earnings = obj(json.earnings);
+  const payouts = (Array.isArray(earnings?.items) ? earnings.items : []) as Payout[];
+  return { items, total: pageTotal(json, opts.skip ?? 0, opts.first, items.length), payouts };
 }
 
 /** The buyer walked away from a pack checkout. Best-effort and silent: the server expires it anyway. */

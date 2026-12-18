@@ -258,6 +258,10 @@ enum Outcome {
     RefusedLocalPublish {
         retired: u64,
     },
+    RetiredNonPublic {
+        why: &'static str,
+        retired: u64,
+    },
     NothingUpstream(&'static str),
 }
 
@@ -312,7 +316,8 @@ async fn scenes_pass(
         }
     };
 
-    let total: i64 = due_total(pool, settings).await?;
+    let remaining = crate::shared::casts::index_usize(due_total(pool, settings, &cursor).await?);
+    let total = out.processed + remaining;
     loop {
         if ctx.is_cancelled() {
             out.interrupted = true;
@@ -397,6 +402,12 @@ async fn scenes_pass(
                 Ok(Outcome::NothingUpstream(why)) => {
                     out.skipped += 1;
                     tracing::info!(world = %name, why, "skipped");
+                    mark_world(pool, ctx.fence(), &name, Some(why)).await?;
+                }
+                Ok(Outcome::RetiredNonPublic { why, retired }) => {
+                    out.skipped += 1;
+                    out.retired_scenes += retired;
+                    tracing::info!(world = %name, why, retired, "retired non-public mirrored scenes");
                     mark_world(pool, ctx.fence(), &name, Some(why)).await?;
                 }
                 // Another process took the lease: this pass is stale. It
@@ -658,7 +669,6 @@ mod tests {
             source,
         ])
         .unwrap();
-        assert!(!read_through.scheduled);
         assert!(!read_through.trust_upstream_grants);
         assert_eq!(read_through.source, source);
         let trusting = mirror(&[
@@ -671,14 +681,15 @@ mod tests {
         ])
         .unwrap();
         assert!(trusting.trust_upstream_grants);
-        let scheduled = mirror(&[
-            "--worlds-content-mirror-enabled",
-            "true",
-            "--worlds-content-mirror-source",
-            source,
-        ])
-        .unwrap();
-        assert!(scheduled.scheduled);
+        assert!(
+            mirror(&[
+                "--worlds-content-mirror-enabled",
+                "true",
+                "--worlds-content-mirror-source",
+                source,
+            ])
+            .is_none()
+        );
         let config = crate::config::Config::parse_for_tests(&[
             "x",
             "--database-url",

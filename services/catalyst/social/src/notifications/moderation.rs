@@ -1,6 +1,6 @@
 //! Social-owned projection and persistence of comms moderation notices.
 
-use super::store::{NewNotification, insert_notifications};
+use super::store::{NewNotification, insert_notifications_without_wake};
 use crate::comms::interfaces::{ModerationNotification, ModerationNotificationKind as Kind};
 use serde_json::json;
 use uuid::Uuid;
@@ -61,7 +61,8 @@ pub(crate) async fn insert(
 ) -> Result<(), sqlx::Error> {
     // The shared path writes the email delivery row once; a retry on the v5 id
     // refreshes payload and time and keeps the read state, as upstream's upsert.
-    insert_notifications(transaction, std::slice::from_ref(&project(notification))).await?;
+    insert_notifications_without_wake(transaction, std::slice::from_ref(&project(notification)))
+        .await?;
     Ok(())
 }
 

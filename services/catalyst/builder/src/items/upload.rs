@@ -10,7 +10,8 @@
 //! bytes go to the blob store, with no connection or lock held. In one
 //! transaction with the item locked, the decision and the names are checked
 //! again, and each file gets a record of who uploaded it (`builder.uploaded_contents`, one
-//! row per hash and uploader) under the store's shared lock
+//! row per hash and uploader), and each name of it in the item whose wallet
+//! never sent the bytes passes to the uploader, under the store's shared lock
 //! ([`lock_store_shared`], 503 past its wait), only once it is still stored
 //! (503 otherwise, as content's deployer answers a file collected in
 //! between). A file no item names is never stored; a stored file no record
@@ -51,7 +52,7 @@ pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 /// The store lock's shared side for a blob writer (`gc::lock_store_shared`), waited for at most
 /// `gc::SHARED_LOCK_WAIT`: past it the request answers 503 instead of holding its connection and
 /// row locks while unlink batches run.
-pub(super) async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+pub(crate) async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(), ApiError> {
     gc::lock_store_shared_within(conn, gc::SHARED_LOCK_WAIT)
         .await
         .map_err(|e| match e {
@@ -61,7 +62,16 @@ pub(super) async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(
         })
 }
 
-pub(super) fn store_collected() -> ApiError {
+/// A failed store of `hash`: a stored blob that could not be kept is retried later
+/// ([`ApiError::from`]), any other failure is a 500.
+pub(crate) fn stored_failed(hash: &str, error: crate::storage::StorageError) -> ApiError {
+    match error {
+        crate::storage::StorageError::NotRefreshed(_) => ApiError::from(error),
+        other => ApiError::internal(format!("storing {hash}: {other}")),
+    }
+}
+
+pub(crate) fn store_collected() -> ApiError {
     ApiError::service_unavailable("The content store is being collected; retry shortly")
 }
 
@@ -148,7 +158,7 @@ impl ItemsComponent {
                 self.blobs
                     .store(&hash, bytes)
                     .await
-                    .map_err(|e| ApiError::internal(format!("storing {hash}: {e}")))?;
+                    .map_err(|e| stored_failed(&hash, e))?;
             }
         }
         let mut tx = self.pool.begin().await?;
@@ -172,6 +182,19 @@ impl ItemsComponent {
         .bind(&sizes)
         .bind(change.signer())
         .fetch_all(&mut *tx)
+        .await?;
+        // A name another wallet wrote without its bytes passes to the wallet that brought them.
+        sqlx::query(
+            "UPDATE builder.item_contents ic SET named_by = $3 \
+             WHERE ic.item_id = $1 AND ic.hash = ANY($2) AND ic.file <> $4 \
+               AND NOT EXISTS (SELECT 1 FROM builder.uploaded_contents u \
+                 WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by)",
+        )
+        .bind(id)
+        .bind(&hashes)
+        .bind(change.signer())
+        .bind(VIDEO_FILE)
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         let bytes = added.iter().map(|size| size.unsigned_abs()).sum();

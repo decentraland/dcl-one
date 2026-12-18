@@ -298,13 +298,21 @@ pub(super) fn build_routes(
             "/cast-presenter-service",
             component(
                 if primary {
-                    comms::cast_presenter::router(comms::cast_presenter::presenter(
-                        gatekeeper.clone(),
-                        config.social.cast_bot_bin.clone(),
-                        comms::cast_presenter::LiveKitTarget::from_livekit(&gatekeeper.livekit),
-                        config.social.max_concurrent_presentations,
-                        Config::non_empty(&config.social.cast_presenter_public_url),
-                    ))
+                    comms::cast_presenter::router_with_drive(
+                        comms::cast_presenter::presenter(
+                            gatekeeper.clone(),
+                            config.social.cast_bot_bin.clone(),
+                            comms::cast_presenter::LiveKitTarget::from_livekit(&gatekeeper.livekit),
+                            config.social.max_concurrent_presentations,
+                            Config::non_empty(&config.social.cast_presenter_public_url),
+                        ),
+                        config
+                            .social
+                            .drive_video_allowed_file_ids
+                            .as_deref()
+                            .unwrap_or_default(),
+                        config.social.drive_video_cors_origin.as_deref(),
+                    )
                 } else {
                     axum::Router::new()
                 },

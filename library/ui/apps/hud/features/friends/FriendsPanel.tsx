@@ -27,6 +27,8 @@ import { getHudScale } from '@explorer-core/lib/hudScale'
 
 /** The bar's Friends button (Sidebar marks it), whose own press toggles the panel. */
 const FRIENDS_BUTTON = '[data-rail-friends]'
+// The bar's Chat button closes this panel itself and shows the chat it hid (toggleChat).
+const CHAT_BUTTON = '[data-rail-chat]'
 
 type Tab = 'friends' | 'requests' | 'blocked'
 /** Open the user menu for `address` above the element that was clicked. */
@@ -157,7 +159,7 @@ function FriendRow({
           <Tooltip appearance="hud" label="Chat" side="top" variant="rail">
             <button
               type="button"
-              className={styles.menuBtn}
+              className={styles.iconBtn}
               aria-label={`Chat with ${actionLabel}`}
               onClick={() => onMessage(friend.address)}
             >
@@ -168,7 +170,7 @@ function FriendRow({
             <Tooltip appearance="hud" label="Jump to Location" side="top" variant="rail">
               <button
                 type="button"
-                className={styles.menuBtn}
+                className={styles.iconBtn}
                 aria-label={`Jump to ${actionLabel}'s location`}
                 onClick={() => onJump(friend.address)}
               >
@@ -322,14 +324,15 @@ export function FriendsPanel({
 
   // A press anywhere outside it (and outside popups opened from here) closes it, the bar's other
   // buttons included, so it leaves the place beside the bar to the panel they open. Its own button
-  // is the exception: that button toggles it.
+  // and the Chat button are the exceptions: its own toggles it, and Chat closes it and shows the
+  // chat it hid, which a close on the press would leave toggleChat unable to tell.
   const close = friends.close
   useEffect(() => {
     if (!friends.open) return
     const onDown = (e: PointerEvent): void => {
       const t = e.target as Node | null
       if (t == null || rootRef.current?.contains(t) || hasOpenPopup()) return
-      if (t instanceof Element && t.closest(FRIENDS_BUTTON)) return
+      if (t instanceof Element && t.closest(`${FRIENDS_BUTTON}, ${CHAT_BUTTON}`)) return
       close()
     }
     document.addEventListener('pointerdown', onDown, true)

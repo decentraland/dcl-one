@@ -3,7 +3,7 @@
 use clap::Args;
 
 /// Price: the MANA spot archive.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct PriceConfig {
     // price (src/price, the old catalyrst-price): the MANA spot archive.
     /// Poll CoinGecko into economy.price_snapshots from this process.

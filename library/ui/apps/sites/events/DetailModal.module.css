@@ -33,6 +33,7 @@
 }
 
 .heroContent {
+  box-sizing: border-box;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -177,6 +178,11 @@ a.location:hover {
     position: static;
     display: block;
     height: 220px;
+  }
+
+  .page .hero,
+  .page .body {
+    background: transparent;
   }
 
   .heroShade {

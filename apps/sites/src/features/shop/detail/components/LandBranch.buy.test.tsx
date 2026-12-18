@@ -2,15 +2,20 @@
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useLocation } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
+import { landNetwork } from "@shop/land/contracts";
+import { readEstateAsShown } from "@shop/land/estate";
 import type { EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness } from "../../discovery/fixtures";
 import { invalidateShopQueries, peekShopQuery } from "@shop/discovery/queryCache";
 import { APPROVAL_STILL_PENDING, TxPendingError } from "../../market/lib/tx";
 import type { Trade } from "../../market/lib/trades";
 import { buyTradeWithMana, executeLegacyOrder } from "../../market/purchase/executeOrder";
+import { purchaseKey } from "../../market/ethereum/venue";
+import { markOfferCancelled, resetCancelledOffersForTests } from "../../market/store/cancelledOffers";
 import { fakeWallet } from "../../market/testing";
 import LandBranch from "./LandBranch";
 
@@ -19,6 +24,15 @@ vi.mock("@/features/shop/market/purchase/executeOrder", async (importOriginal) =
   ...(await importOriginal<typeof import("../../market/purchase/executeOrder")>()),
   buyTradeWithMana: vi.fn(async () => `0x${"e".repeat(64)}`),
   executeLegacyOrder: vi.fn(async () => `0x${"e".repeat(64)}`),
+}));
+
+vi.mock("@shop/land/estate", async (original) => ({ ...(await original<typeof import("@shop/land/estate")>()), readEstateAsShown: vi.fn() }));
+
+const capability = vi.hoisted(() => ({ on: false }));
+vi.mock("@/features/shop/market/ethereum/capability", () => ({ useEthereumByEmail: () => capability.on, ethereumByEmailNow: () => capability.on }));
+vi.mock("@/features/shop/detail/components/EthereumPay", () => ({
+  default: ({ open, subject, item, listing, kept }: { open: boolean; subject: string; item: { kind: string }; listing: { tokenId: string; price: bigint; orderId: string | null; parcels?: object[] } | null; kept: { key: string } | null }) =>
+    !open ? null : !listing ? <div data-testid="ethereum-pay">kept {kept?.key}</div> : <div data-testid="ethereum-pay">{`${listing.tokenId} for ${listing.price} | ${subject} | ${item.kind} | ${listing.orderId} | ${JSON.stringify(listing.parcels)}`}</div>,
 }));
 
 const { PRICE } = vi.hoisted(() => ({ PRICE: "4000000000000000000000" }));
@@ -45,6 +59,9 @@ const parcel = (tokenId: string) => ({
   rental: null,
 });
 
+/** The open rental of that parcel. */
+const rentalOf = (tokenId: string) => ({ id: "rental-1", nftId: `${BOOK.land}-${tokenId}`, category: "parcel", searchText: "", network: "ETHEREUM", chainId: 1, expiration: 1_990_000_000_000, signature: "0x", nonces: ["0", "0", "0"], tokenId, contractAddress: BOOK.land, rentalContractAddress: landNetwork(1).rentals, lessor: RESELLER, tenant: null, status: "open", createdAt: 0, updatedAt: 0, startedAt: null, periods: [{ minDays: 1, maxDays: 30, pricePerDay: "1000000000000000000" }], target: `0x${"0".repeat(40)}`, rentedDays: null });
+
 /** Every read of one LAND (its token and open order, `/v1/nfts?tokenId=`), counted per parcel. */
 let reads: Record<string, number> = {};
 
@@ -58,6 +75,14 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+/** Where the page is: what the dialog's My items navigates to. */
+let here = "";
+function LocationProbe() {
+  const location = useLocation();
+  here = location.pathname + location.search;
+  return null;
+}
 
 /** The bought parcel's page and its neighbour's, side by side; the buyer opens Buy on the first. */
 async function openBuy(opts: { press?: boolean } = {}) {
@@ -74,6 +99,7 @@ async function openBuy(opts: { press?: boolean } = {}) {
     <ShopHarness session="web3" host={host} client={client}>
       {/* The detail page's query client, which the dialog's balances live in. */}
       <QueryClientProvider client={new QueryClient()}>
+        <LocationProbe />
         <div data-testid="bought">
           <LandBranch contractAddress={BOOK.land} tokenId={BOUGHT} viewer={wallet.address} />
         </div>
@@ -102,6 +128,47 @@ function purchaseEnds(how: (opts: { onSubmitted?: (hash: string) => void }) => P
   else vi.mocked(executeLegacyOrder).mockImplementationOnce(how);
 }
 
+describe("an Estate bought from its page with a wallet", () => {
+  const estate = landNetwork(1).estate;
+  const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
+
+  it.each<[Listing, string, boolean]>([
+    ["legacy order", "is sold with the parcels the page shows", true],
+    ["legacy order", "isn't sold when the registry holds others", false],
+    ["trade", "is sold with the parcels the page shows", true],
+    ["trade", "isn't sold when the registry holds others", false],
+  ])("through a %s, %s", async (kind, _what, asShown) => {
+    listing = kind;
+    const executor = vi.mocked(kind === "trade" ? buyTradeWithMana : executeLegacyOrder);
+    executor.mockClear();
+    const fingerprint = `0x${"ab".repeat(32)}` as const;
+    vi.mocked(readEstateAsShown).mockReset().mockResolvedValue({ fingerprint, asShown });
+    const { nft, order } = parcel(BOUGHT);
+    const row = { nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 2, parcels, description: null } } }, order: { ...order, contractAddress: estate }, rental: null };
+    const wallet = fakeWallet({ chainId: 1 });
+    const client = catalogClient("ok", { "/v1/nfts": { data: [row], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+    render(
+      <ShopHarness session="web3" host={fixtureHost("web3", wallet.address as EvmAddress, { provider: () => wallet })} client={client}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandBranch contractAddress={estate} tokenId={BOUGHT} viewer={wallet.address} />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+    fireEvent.click(await screen.findByTestId("land-buy"));
+    await waitFor(() => expect(readEstateAsShown).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chainId: 1 }), estate, BOUGHT, parcels, expect.anything()));
+    if (asShown) {
+      await waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
+      await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
+      // A trade carries the fingerprint its seller signed.
+      expect(executor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(kind === "trade" ? { trade: expect.anything() } : { fingerprint }));
+    } else {
+      expect(await screen.findByText(/This Estate's parcels changed/)).toBeInTheDocument();
+      expect(screen.queryByTestId("order-buy")).toBeNull();
+      expect(executor).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page through a %s", (kind) => {
   beforeEach(() => {
     listing = kind;
@@ -121,13 +188,22 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(executor.mock.calls.length).toBe(calls);
   });
 
+  it("My items after the purchase opens the LAND shelf, where the parcel bought is", async () => {
+    await openBuy();
+    await screen.findByTestId("order-complete");
+    fireEvent.click(screen.getByRole("button", { name: "Go to my items" }));
+    expect(here).toBe("/shop/my-items?section=land");
+  });
+
   it("keeps its success up, then reads that LAND again once it closes, and not its neighbour", async () => {
     const before = await openBuy();
-    expect(await screen.findByText(/Purchase complete/)).toBeTruthy();
+    // The success screen (its title and the status region both say so).
+    expect(await screen.findByTestId("order-complete")).toBeTruthy();
     // Not read under the success: a read empties the page until it answers, and would take the dialog with it.
     expect(reads).toEqual(before);
 
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    // Both dialogs, on the checkout dialogs' shell, close with Continue shopping.
+    fireEvent.click(screen.getByRole("button", { name: "Continue shopping" }));
     await waitFor(() => expect(reads[BOUGHT]).toBe(before[BOUGHT]! + 1));
     expect(reads[NEIGHBOUR]).toBe(before[NEIGHBOUR]);
   });
@@ -138,7 +214,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       throw new TxPendingError(SALE, "The purchase");
     });
     const before = await openBuy();
-    expect(await screen.findByText(/The purchase was sent and is still confirming/)).toBeTruthy();
+    expect(await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/)).toBeTruthy();
     // Not read under the notice: a read empties the page until it answers, and would take the dialog with it.
     expect(reads).toEqual(before);
 
@@ -189,7 +265,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       throw new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval");
     });
     const before = await openBuy();
-    expect(await screen.findByText(APPROVAL_STILL_PENDING)).toBeTruthy();
+    expect(await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING, { exact: false })).toBeTruthy();
 
     close();
     // A read would empty the page until it answers: its Buy is still there at once, and nothing was asked for.
@@ -197,5 +273,99 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
     expect(within(screen.getByTestId("bought")).getByTestId("land-buy")).toBeTruthy();
     await act(async () => {});
     expect(reads).toEqual(before);
+  });
+});
+
+describe("an email account on a LAND for sale", () => {
+  const page = (row: object = parcel(BOUGHT), contractAddress: string = BOOK.land, bids: object[] = []) => {
+    const client = catalogClient("ok", { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [row], total: 1 } : { data: [], total: 0 }), "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: bids, total: bids.length } });
+    render(
+      <ShopHarness session="web2" client={client}>
+        <QueryClientProvider client={new QueryClient()}>
+          <LandBranch contractAddress={contractAddress} tokenId={BOUGHT} viewer={BOOK.buyer} />
+        </QueryClientProvider>
+      </ShopHarness>,
+    );
+  };
+
+  afterEach(() => {
+    capability.on = false;
+  });
+
+  it("sees the price and no way to buy it while it can't send on Ethereum", async () => {
+    page();
+    expect(await screen.findByTestId("land-price")).toBeTruthy();
+    for (const id of ["land-buy", "make-offer"]) expect(screen.queryByTestId(id)).toBeNull();
+  });
+
+  it("buys it from its own address where it can, and makes an offer, but still sees no rent nor manage", async () => {
+    capability.on = true;
+    listing = "trade";
+    page();
+    fireEvent.click(await screen.findByTestId("land-buy"));
+    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This LAND | LAND | null | undefined`);
+    expect(screen.queryByTestId("order-buy")).toBeNull();
+    expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/${BOUGHT}/bid`);
+    for (const id of ["land-rent", "land-manage"]) expect(screen.queryByTestId(id)).toBeNull();
+  });
+
+  it.each([
+    ["its own offer", BOOK.buyer, true, 1],
+    ["its own offer while it can't send on Ethereum", BOOK.buyer, false, 0],
+    ["somebody else's offer", BOOK.reseller, true, 0],
+  ])("cancels %s from its page: %s, %s", async (_whose, bidder, sends, buttons) => {
+    capability.on = sends;
+    const now = vi.getRealSystemTime();
+    page(undefined, undefined, [{ id: "bid-1", tradeId: "trade-1", tradeContractAddress: `0x${"0f".repeat(20)}`, bidder, seller: BOOK.creator, price: "120000000000000000000", status: "open", createdAt: now - 1_000, expiresAt: now + 86_400_000, chainId: 1, network: "ETHEREUM", contractAddress: BOOK.land, tokenId: BOUGHT }]);
+    expect(await screen.findByText("Time Left")).toBeInTheDocument();
+    const cancel = screen.queryAllByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveLength(buttons);
+    if (!cancel[0]) return;
+    fireEvent.click(cancel[0]);
+    expect(await screen.findByTestId("cancel-offer")).toHaveTextContent("120");
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    onTestFinished(resetCancelledOffersForTests);
+    act(() => markOfferCancelled("trade-1"));
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  it("calls an Estate an Estate, and hands the purchase its order and the parcels on the page", async () => {
+    capability.on = true;
+    listing = "legacy order";
+    const { nft, order } = parcel(BOUGHT);
+    const estate = landNetwork(1).estate;
+    const parcels = [{ x: 12, y: -4 }, { x: 13, y: -4 }];
+    page({ nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 2, parcels, description: null } } }, order: { ...order, contractAddress: estate }, rental: null }, estate);
+    fireEvent.click(await screen.findByTestId("land-buy"));
+    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This Estate | Estate | order-${BOUGHT} | ${JSON.stringify(parcels)}`);
+  });
+
+  it("sells no Estate with no parcels and takes no offer on it, as the registry doesn't transfer one", async () => {
+    capability.on = true;
+    listing = "legacy order";
+    const { nft, order } = parcel(BOUGHT);
+    const estate = landNetwork(1).estate;
+    page({ nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 0, parcels: [], description: null } } }, order: { ...order, contractAddress: estate }, rental: null }, estate);
+    expect(await screen.findByTestId("land-price")).toBeTruthy();
+    expect(screen.queryByTestId("land-buy")).toBeNull();
+    expect(screen.getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true");
+    const why = "This Estate has no parcels, so it can't be bought or receive offers.";
+    expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(why);
+    expect(screen.getByText(why, { selector: ".shop-landpdp__note" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["nothing else", null],
+    ["a rental, which the page would otherwise start on", true],
+  ])("still shows what the account sent for a LAND that isn't listed any more, with %s on it", async (_what, forRent) => {
+    capability.on = true;
+    const purchase = purchaseKey({ kind: "legacy", order: { contractAddress: BOOK.land, tokenId: BOUGHT, price: "1", chainId: 1 }, item: { name: "", kind: "" } }, 1);
+    localStorage.setItem(`dcl:shop:eth-sends:v1:${BOOK.buyer.toLowerCase()}`, JSON.stringify([{ purchase, step: "buy", attempt: "a", hash: `0x${"1".repeat(64)}`, nonce: 1, maxFee: "1", sentAt: vi.getRealSystemTime() }]));
+    onTestFinished(() => localStorage.clear());
+    const { nft } = parcel(BOUGHT);
+    page({ nft: { ...nft, activeOrderId: null }, order: null, rental: forRent && rentalOf(BOUGHT) });
+    fireEvent.click(await screen.findByRole("button", { name: "View purchase" }));
+    expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`kept ${purchase}`);
   });
 });

@@ -2,8 +2,24 @@
 
 use clap::Args;
 
+use crate::storage::StorageConfig;
+
+/// Capabilities an operator can require on every fleet contender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum FleetRequirement {
+    WorldNames,
+    WorldEns,
+    NotificationMail,
+    PurchaseReceipts,
+    CreditsAlerts,
+    ShopActivity,
+    CreditsRevocation,
+    CreditsUsageFold,
+    CreditsUsageCollect,
+}
+
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
-#[derive(Args, Clone, Debug)]
+#[derive(Args, Clone)]
 pub struct NodeConfig {
     /// mirror, island or journey: the defaults of every sync, mirror, index,
     /// upstream, cache and write variable this one name expands into before
@@ -62,7 +78,7 @@ pub struct NodeConfig {
     pub index_metrics_bind: String,
 
     /// The standalone profile-images process's listener: `/metrics` and its
-    /// health checks (`/health`, `/health/live`, `/health/ready`). Loopback by
+    /// health check, `/health` (also `/health/live`, `/health/ready`). Loopback by
     /// default; it also accepts another address, for a cluster that probes or
     /// scrapes the worker from outside its pod and restricts access to it.
     #[arg(
@@ -72,12 +88,12 @@ pub struct NodeConfig {
     )]
     pub profile_images_metrics_bind: String,
 
-    #[arg(
-        long,
-        env = "STORAGE_ROOT_FOLDER",
-        default_value = "/var/lib/catalyst/content"
-    )]
-    pub storage_root_folder: String,
+    #[command(flatten)]
+    pub storage: StorageConfig,
+
+    /// Require Linux Landlock and separate block work volumes for enabled generators.
+    #[arg(long, env = "GENERATOR_CONFINEMENT", default_value = "off", value_parser = ["off", "strict"])]
+    pub generator_confinement: String,
 
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     pub rust_log: String,
@@ -112,11 +128,6 @@ pub struct NodeConfig {
     #[arg(long, env = "MAP_SATELLITE_BASE_URL", default_value = "")]
     pub map_satellite_base_url: String,
 
-    /// The bearer of `/onboarding/{checkpoint,pending-nudges}` (or
-    /// ONBOARDING_API_KEY_FILE); unset, both answer 401.
-    #[arg(long, env = "ONBOARDING_API_KEY", hide_env_values = true)]
-    pub onboarding_api_key: Option<String>,
-
     /// Magic application audience for account deletion.
     #[arg(long, env = "MAGIC_CLIENT_ID")]
     pub magic_client_id: Option<String>,
@@ -143,8 +154,7 @@ pub struct NodeConfig {
 
     /// The map service `/lambdas/users/{address}/lands` points its parcel and
     /// estate images at (`<base>/v1/parcels/{x}/{y}/map.png`); empty is this
-    /// node's own `<PUBLIC_URL>/api`. `NODE_POSTURE=mirror` sets
-    /// `https://api.decentraland.org`, the base of the subgraph's images.
+    /// node's own `<PUBLIC_URL>/api`.
     #[arg(long, env = "LAND_IMAGE_BASE_URL", default_value = "")]
     pub land_image_base_url: String,
 
@@ -199,9 +209,35 @@ pub struct NodeConfig {
     /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
     /// socket-reading connector routes and runs the island subscriber, which
     /// mints every cluster change. False, the process runs only the
-    /// per-process jobs and explicitly enabled Comms cleanup leases.
+    /// per-process jobs, the fleet-wide jobs if FLEET_JOBS_STANDBY is set, and
+    /// explicitly enabled Comms cleanup leases.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
+
+    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for eligible
+    /// fleet-wide job leases, so those jobs can resume here when the primary
+    /// stops. It serves no /ws and runs no island subscriber. Those
+    /// stay with the primary. Needs job leases and NATS, and the settings,
+    /// keys and storage mounts of the primary: a job that takes its lease
+    /// here runs with this process's configuration.
+    #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub fleet_jobs_standby: bool,
+    /// Comma-separated capabilities required on each serve that runs fleet jobs.
+    /// Use the same list on primary and standby. Leased standbys and nodes
+    /// with multiple API processes must declare a single world source or a
+    /// read-only usage index. Explicit requirements apply on every contender.
+    #[arg(long, env = "FLEET_JOBS_REQUIRE", value_delimiter = ',')]
+    pub fleet_jobs_require: Vec<FleetRequirement>,
+
+    /// Hold the connector role of the primary under a job lease
+    /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
+    /// and runs the island subscriber only while it holds the lease. When it
+    /// loses the lease session it closes its sockets with 1012, answers 503 to
+    /// upgrades and admits again once it has the lease back. Off, the primary
+    /// admits sockets from startup to shutdown whatever happens to its lease
+    /// session. Needs FLEET_JOBS_ENABLED=true, job leases and NATS.
+    #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub connector_role_leased: bool,
 
     /// Allow this serve to take the durable Comms cleanup leases even when
     /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
@@ -269,11 +305,86 @@ pub struct NodeConfig {
 /// closes) and the lock session of one index build.
 pub const PG_CONNECTIONS_BESIDE_POOLS: u32 = 4;
 
+/// Budget for one shared LISTEN session per serve process. This is an
+/// upper bound. An API-only process opens it only with a cache subscriber.
+const SERVE_CONNECTIONS_BESIDE_POOLS: u32 = PG_CONNECTIONS_BESIDE_POOLS + 1;
+
 impl NodeConfig {
+    /// Whether this process contends for the fleet-wide jobs: the primary, and
+    /// an API replica that stands by for them.
+    pub fn runs_fleet_jobs(&self) -> bool {
+        self.fleet_jobs_enabled || self.fleet_jobs_standby
+    }
+
+    /// Check the constructed provider before registering its job. API-only
+    /// replicas never hold these leases and need no provider credentials.
+    pub fn check_fleet_requirement(
+        &self,
+        capability: FleetRequirement,
+        ready: bool,
+    ) -> anyhow::Result<()> {
+        if self.runs_fleet_jobs() && !ready && self.fleet_jobs_require.contains(&capability) {
+            anyhow::bail!(
+                "FLEET_JOBS_REQUIRE requires {} on every fleet job contender",
+                clap::ValueEnum::to_possible_value(&capability)
+                    .expect("every fleet requirement is a CLI value")
+                    .get_name()
+            );
+        }
+        Ok(())
+    }
+
+    // A lone primary keeps its configured providers regardless of posture.
+    // Explicit capabilities are always checked separately, including during
+    // a rolling replacement where both processes may report a count of one.
+    fn requires_explicit_modes(&self) -> bool {
+        self.runs_fleet_jobs()
+            && self.job_leases_enabled
+            && (self.fleet_jobs_standby || self.fleet_api_processes > 1)
+    }
+
+    pub fn check_world_owner_sources(&self, names: bool, ens: bool) -> anyhow::Result<()> {
+        use FleetRequirement::{WorldEns, WorldNames};
+        self.check_fleet_requirement(WorldNames, names)?;
+        self.check_fleet_requirement(WorldEns, ens)?;
+        if self.requires_explicit_modes()
+            && names != ens
+            && !self.fleet_jobs_require.contains(&WorldNames)
+            && !self.fleet_jobs_require.contains(&WorldEns)
+        {
+            anyhow::bail!(
+                "partial world owner reconciliation requires an explicit world-names or world-ens in FLEET_JOBS_REQUIRE on every contender"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn check_usage_mode(&self, configured: bool, writer: bool) -> anyhow::Result<()> {
+        use FleetRequirement::{CreditsUsageCollect, CreditsUsageFold};
+        self.check_fleet_requirement(CreditsUsageFold, configured && writer)?;
+        self.check_fleet_requirement(CreditsUsageCollect, configured && !writer)?;
+        if self.requires_explicit_modes()
+            && configured
+            && !writer
+            && !self.fleet_jobs_require.contains(&CreditsUsageCollect)
+        {
+            anyhow::bail!(
+                "a collection-only Credits fleet requires credits-usage-collect in FLEET_JOBS_REQUIRE on every contender"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether this `serve` is the one process that holds the connector
+    /// sockets and runs the island subscriber. A fleet-jobs standby is not.
+    pub fn connector_primary(&self) -> bool {
+        self.fleet_jobs_enabled
+    }
+
     /// Whether this `serve` opens the sync pool: only a process that can hold
-    /// the `sync` lease runs the worker, so an API replica never uses one.
+    /// the `sync` lease runs the worker, so a plain API replica never uses one.
     pub fn opens_sync_pool(&self) -> bool {
-        self.sync_enabled && self.fleet_jobs_enabled
+        self.sync_enabled && self.runs_fleet_jobs()
     }
 
     /// The most PostgreSQL connections this `serve` holds at once.
@@ -283,7 +394,7 @@ impl NodeConfig {
         } else {
             0
         };
-        self.pg_pool_size + sync + PG_CONNECTIONS_BESIDE_POOLS
+        self.pg_pool_size + sync + SERVE_CONNECTIONS_BESIDE_POOLS
     }
 
     /// The most PostgreSQL connections a `catalyst index` holds at once.
@@ -296,7 +407,7 @@ impl NodeConfig {
     /// share for each of the other `FLEET_API_PROCESSES`, which are taken to
     /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
     pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
-        let replica = self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS;
+        let replica = self.pg_pool_size + SERVE_CONNECTIONS_BESIDE_POOLS;
         let others = self.fleet_api_processes.saturating_sub(1);
         let needed = u64::from(own) + u64::from(others) * u64::from(replica);
         (needed > u64::from(admitted)).then(|| {
@@ -340,11 +451,8 @@ impl NodeConfig {
     }
 }
 
-/// The local-authority switches of the social and content planes and of the data plane's
-/// market half, and the upstream local content deploys are forwarded to (with both forwarding
-/// lanes' retry schedule); the creator, worlds and operator planes keep theirs beside their
-/// settings.
-#[derive(Args, Clone, Debug)]
+/// Local write switches for social, content and market data.
+#[derive(Args, Clone)]
 pub struct WritesConfig {
     // social: the first slice where this node is the authority for user
     // writes (communities, friendships, blocks, settings, moderation,
@@ -369,38 +477,26 @@ pub struct WritesConfig {
     #[arg(long, env = "READ_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
     pub read_only: bool,
 
-    /// A catalyst base URL every local deploy is sent on to, unchanged, at
-    /// `<url>/content/entities` once it committed here (src/content/forward.rs;
-    /// local authority is unchanged). Unset forwards nothing. A public http(s)
-    /// origin with no path (not the `/content` URL) that is not this node,
-    /// checked at startup.
-    #[arg(long, env = "CONTENT_FORWARD_UPSTREAM_URL")]
-    pub content_forward_upstream_url: Option<String>,
-
-    /// Sends a forwarded deployment gets before it is `failed`: a 5xx, 404,
-    /// 405, 408, 425, 429 or a transport error is retried, any other status
-    /// is the upstream's verdict. Both forwarding lanes (content, worlds).
-    /// The retries end sooner, unsent, once the entity is older than the
-    /// upstream takes (a catalyst 20 minutes from its signature, a worlds
-    /// server 5); the default schedule (about 30 minutes) outlasts both.
-    #[arg(long, env = "FORWARD_MAX_ATTEMPTS", default_value_t = 12)]
-    pub forward_max_attempts: u32,
-
-    /// The first retry's delay, seconds; each retry doubles it, up to five
-    /// minutes (both forwarding lanes).
-    #[arg(long, env = "FORWARD_RETRY_BASE_SECS", default_value_t = 5)]
-    pub forward_retry_base_secs: u64,
-
-    /// Bearer of the content operator routes (`GET /content/forwarding`,
-    /// `/content/forwarding/{entityId}` and its `POST .../retry`; or
-    /// CATALYRST_CONTENT_ADMIN_TOKEN_FILE); unset refuses them.
+    /// Bearer for historical content forwarding records.
     #[arg(long, env = "CATALYRST_CONTENT_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_content_admin_token: Option<String>,
 
-    // data plane, market half: the economy relay and broker ledgers, the
-    // signatures (rentals) store, the presence archive and the marketplace's
-    // local lists, cancellations and moderation are local authority too, so
-    // they sit behind the social switch's twin (`marketplace::DataWrites`).
+    /// The data plane's write switch, the one list of what it gates. Off by
+    /// default: each write route below answers 503 with `Retry-After` and
+    /// each job below does not run, while the reads keep answering. Places:
+    /// favorites, likes and reports. Events: creating, editing and deleting
+    /// events, RSVPs, poster uploads, event profile settings and
+    /// subscriptions. Marketplace: signed trades, local lists and picks,
+    /// cancellations, federated bids, orders and trades, moderation and
+    /// disputes, coupons and the coupon-sync job, campaign images. Shop: MANA
+    /// actions and executions, NAME custody, outfits and notify
+    /// subscriptions. Also the economy relay's transactions
+    /// (OPS_WRITES_ENABLED decides them in trial mode), the price override
+    /// console, rentals, and the presence archive unless
+    /// PRESENCE_COLLECTOR_ENABLED is set. Open while off: the MANA quote,
+    /// `POST /v1/payments/verify`, the relayer controls, the Wert and Transak
+    /// on-ramp routes, the historical holdings reads and the profile faces
+    /// read.
     #[arg(long, env = "DATA_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub data_writes_enabled: bool,
 }
@@ -419,6 +515,94 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn fleet_requirements_apply_to_primaries_and_standbys_only() {
+        use super::FleetRequirement::*;
+        let node = |list: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--fleet-jobs-require",
+                list,
+            ])
+        };
+        assert!(node("missing-capability").is_err());
+        let mut cfg = node("credits-usage-fold,notification-mail").unwrap().node;
+        for (primary, standby) in [(true, false), (false, true), (false, false)] {
+            cfg.fleet_jobs_enabled = primary;
+            cfg.fleet_jobs_standby = standby;
+            for requirement in [CreditsUsageFold, NotificationMail] {
+                assert_eq!(
+                    cfg.check_fleet_requirement(requirement, false).is_err(),
+                    primary || standby
+                );
+                cfg.check_fleet_requirement(requirement, true).unwrap();
+            }
+            cfg.check_fleet_requirement(CreditsRevocation, false)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn fleet_requirements_disambiguate_partial_lease_holders() {
+        use super::FleetRequirement::*;
+        let mut cfg = parse(&["x", "--database-url", "postgres:///catalyst"])
+            .unwrap()
+            .node;
+        cfg.fleet_jobs_require.clear();
+        cfg.node_posture = None;
+        cfg.job_leases_enabled = false;
+        cfg.fleet_jobs_enabled = true;
+        cfg.fleet_jobs_standby = false;
+        cfg.check_usage_mode(true, false).unwrap();
+        cfg.check_world_owner_sources(true, false).unwrap();
+        cfg.job_leases_enabled = true;
+        for (standby, processes) in [(false, 1), (false, 2), (true, 1)] {
+            cfg.fleet_jobs_enabled = !standby;
+            cfg.fleet_jobs_standby = standby;
+            cfg.fleet_api_processes = processes;
+            cfg.fleet_jobs_require.clear();
+            let needs_mode = standby || processes > 1;
+            assert_eq!(
+                cfg.check_world_owner_sources(false, true).is_err(),
+                needs_mode
+            );
+            assert_eq!(
+                cfg.check_world_owner_sources(true, false).is_err(),
+                needs_mode
+            );
+            cfg.check_world_owner_sources(true, true).unwrap();
+            cfg.check_world_owner_sources(false, false).unwrap();
+            assert_eq!(cfg.check_usage_mode(true, false).is_err(), needs_mode);
+            cfg.check_usage_mode(true, true).unwrap();
+            cfg.fleet_jobs_require = vec![NotificationMail];
+            assert!(
+                cfg.check_fleet_requirement(NotificationMail, false)
+                    .is_err()
+            );
+            assert_eq!(
+                cfg.check_world_owner_sources(true, false).is_err(),
+                needs_mode
+            );
+            assert_eq!(cfg.check_usage_mode(true, false).is_err(), needs_mode);
+            cfg.check_usage_mode(false, false).unwrap();
+            cfg.fleet_jobs_require = vec![WorldNames, CreditsUsageCollect];
+            cfg.check_world_owner_sources(true, false).unwrap();
+            assert!(cfg.check_world_owner_sources(false, true).is_err());
+            cfg.check_usage_mode(true, false).unwrap();
+            assert!(cfg.check_usage_mode(true, true).is_err());
+            cfg.fleet_jobs_require = vec![WorldNames, WorldEns, CreditsUsageFold];
+            assert!(cfg.check_world_owner_sources(true, false).is_err());
+            assert!(cfg.check_usage_mode(true, false).is_err());
+        }
+        cfg.fleet_jobs_standby = false;
+        cfg.check_world_owner_sources(true, false).unwrap();
+        cfg.check_usage_mode(true, false).unwrap();
+        cfg.check_world_owner_sources(false, false).unwrap();
+        cfg.check_usage_mode(false, false).unwrap();
     }
 
     #[test]
@@ -447,7 +631,10 @@ mod tests {
         assert_eq!(cli.node.http_server_port, 5210);
         assert_eq!(cli.node.bind_addr(), "127.0.0.1:5210");
         assert_eq!(cli.node.serve_metrics_bind, "127.0.0.1:5006");
-        assert_eq!(cli.node.storage_root_folder, "/var/lib/catalyst/content");
+        assert_eq!(
+            cli.node.storage.storage_root_folder,
+            "/var/lib/catalyst/content"
+        );
         assert_eq!(cli.node.rust_log, "info");
         assert_eq!(cli.node.pg_pool_size, 60);
         assert_eq!(cli.node.sync_pool_size(), 16);
@@ -474,20 +661,30 @@ mod tests {
             fleet_api_processes: 4,
             ..primary.clone()
         };
-        assert_eq!(cli.node.serve_pg_connections(), 64);
-        assert_eq!(primary.serve_pg_connections(), 80);
+        assert_eq!(cli.node.serve_pg_connections(), 65);
+        assert_eq!(primary.serve_pg_connections(), 81);
         assert!(!replica.opens_sync_pool());
-        assert_eq!(replica.serve_pg_connections(), 64);
+        assert_eq!(replica.serve_pg_connections(), 65);
+        // A fleet-jobs standby can hold the sync lease, so it opens the pool,
+        // but it is never the connector primary.
+        let standby = super::NodeConfig {
+            fleet_jobs_standby: true,
+            ..replica.clone()
+        };
+        assert!(standby.runs_fleet_jobs() && !standby.connector_primary());
+        assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
+        assert!(primary.runs_fleet_jobs() && primary.connector_primary());
+        assert_eq!(standby.serve_pg_connections(), 81);
         assert_eq!(replica.index_pg_connections(), 64);
-        // One primary and three replicas: 80 + 3 * 64.
+        // One primary and three replicas: 81 + 3 * 65.
         let primary = super::NodeConfig {
             fleet_api_processes: 4,
             ..primary
         };
-        assert_eq!(primary.pg_budget_warning(80, 272), None);
-        let warning = primary.pg_budget_warning(80, 97).unwrap();
-        assert!(warning.contains("can open 272") && warning.contains("admits 97"));
-        assert_eq!(cli.node.pg_budget_warning(64, 97), None);
+        assert_eq!(primary.pg_budget_warning(81, 276), None);
+        let warning = primary.pg_budget_warning(81, 97).unwrap();
+        assert!(warning.contains("can open 276") && warning.contains("admits 97"));
+        assert_eq!(cli.node.pg_budget_warning(65, 97), None);
         assert_eq!(cli.node.job_lease_namespace, "catalyst");
         assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
         assert_eq!(cli.node.job_lease_poll_ms, 15000);
@@ -567,18 +764,7 @@ mod tests {
         assert!(!c.writes.social_writes_enabled, "social writes are opt-in");
         assert!(!c.writes.content_writes_enabled, "local deploys are opt-in");
         assert!(!c.writes.read_only && !c.writes.content_writes());
-        assert!(
-            c.writes.content_forward_upstream_url.is_none()
-                && c.writes.catalyrst_content_admin_token.is_none(),
-            "nothing is forwarded until an operator names an upstream"
-        );
-        assert_eq!(
-            (
-                c.writes.forward_max_attempts,
-                c.writes.forward_retry_base_secs
-            ),
-            (12, 5)
-        );
+        assert!(c.writes.catalyrst_content_admin_token.is_none());
         assert!(
             !c.writes.data_writes_enabled,
             "data-plane writes are opt-in, the social switch's twin"
@@ -616,5 +802,30 @@ mod tests {
             .is_err(),
             "only true or false"
         );
+    }
+
+    /// Refusals name `DATA_WRITES_ENABLED` in `--help` as the list of what
+    /// the switch gates, so the list has to be there.
+    #[test]
+    fn help_lists_what_data_writes_gate() {
+        let help = match parse(&["x", "--help"]) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("--help must not parse"),
+        };
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        let start = help
+            .find("--data-writes-enabled")
+            .expect("--data-writes-enabled in --help");
+        let rest = &help[start + 2..];
+        let entry = &rest[..rest.find(" --").unwrap_or(rest.len())];
+        for gated in [
+            "Places: favorites",
+            "RSVPs",
+            "signed trades",
+            "rentals",
+            "Open while off",
+        ] {
+            assert!(entry.contains(gated), "--help lacks {gated:?}: {entry}");
+        }
     }
 }

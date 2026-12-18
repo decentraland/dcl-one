@@ -39,6 +39,15 @@ def docker(*args, check=True):
     return result
 
 
+def pull(image):
+    hub = docker('pull', image, check=False)
+    if hub.returncode:
+        print(f'Docker Hub refused {image}, trying ECR Public: {hub.stderr.strip()}', flush=True)
+        image = 'public.ecr.aws/docker/library/' + image
+        docker('pull', image)
+    return image
+
+
 def wait_until(check, description, timeout=90):
     deadline = time.monotonic() + timeout
     delay = .1
@@ -131,7 +140,7 @@ def main():
         args.worker, content, args.cpus, args.logs.resolve(), entity, avatar))
     (asked, asked_pointer, asked_metadata), (deployed, deployed_pointer, deployed_metadata) = picked
     print(f'Profiles: asked {asked}, deployed {deployed}', flush=True)
-    docker('pull', POSTGRES)
+    postgres = pull(POSTGRES)
     try:
         docker('network', 'create', name)
         for volume in volumes:
@@ -139,7 +148,7 @@ def main():
         docker('run', '-d', '--name', db, '--network', name, '--network-alias', 'db',
                '-e', 'POSTGRES_USER=foundation', '-e', f'POSTGRES_PASSWORD={password}',
                '-e', 'POSTGRES_DB=catalyst', '-e', 'POSTGRES_INITDB_ARGS=--locale=en_US.utf8',
-               '-v', f'{volumes[0]}:/var/lib/postgresql', POSTGRES)
+               '-v', f'{volumes[0]}:/var/lib/postgresql', postgres)
 
         def sql(query, *values):
             # psql substitutes :'vN' (quoted as a literal) in what it reads from stdin, not in -c.
@@ -211,9 +220,9 @@ def main():
         def worker_processes():
             # Every renderer run, drawn or not, leaves its script sidecar an orphan of the container's
             # process 1, which has to reap it: no process of the worker may be a zombie after its runs.
-            states = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', POSTGRES, '-c',
+            states = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', postgres, '-c',
                             'cat /proc/[0-9]*/status 2>/dev/null | grep "^State:"').stdout.splitlines()
-            first = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'cat', POSTGRES,
+            first = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'cat', postgres,
                            '/proc/1/comm').stdout.strip()
             return sum('Z' in state.split()[1] for state in states), first
 
@@ -254,19 +263,19 @@ def main():
                    "FROM social.profile_images").split()
         assert len(rows) == 4 and all(row.split(':')[2] == 'render' for row in rows), f'Stored images: {rows}'
         cids = sorted({row.split(':')[3] for row in rows})
-        found = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', POSTGRES, '-c',
+        found = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', postgres, '-c',
                        'for cid in "$@"; do find /data/content -name "$cid" -type f | grep -q . || echo "$cid"; done',
                        'sh', *cids).stdout.split()
         assert not found, f'Blobs missing from the shared volume: {found}'
         # The worker's home directory is the shared volume and Mesa's shader cache defaults to a
         # folder under it: the image points that cache at the worker's own /tmp.
-        strays = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', POSTGRES, '-c',
+        strays = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', postgres, '-c',
                         'find /data -maxdepth 3 -iname "*mesa*"').stdout.split()
         assert not strays, f'A Mesa cache on the shared volume: {strays}'
         # Evidence, not a check: the worker's /tmp is its own, read through its process's root. The
         # worker runs as another user, so the helper needs SYS_PTRACE to enter that root.
         listing = docker('run', '--rm', '--pid', f'container:{worker}', '--cap-add', 'SYS_PTRACE',
-                         '--entrypoint', 'sh', POSTGRES, '-c',
+                         '--entrypoint', 'sh', postgres, '-c',
                          'ls -A /proc/1/root/tmp && '
                          'find /proc/1/root/tmp/mesa-shader-cache -type f 2>/dev/null | wc -l',
                          check=False)

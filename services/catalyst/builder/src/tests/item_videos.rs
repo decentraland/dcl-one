@@ -1535,22 +1535,37 @@ async fn the_node_reads_at_most_its_places_of_videos_and_refuses_the_next_at_onc
     collections.push(collection);
 }
 
+/// The first upload after a crash removes the spool file the crashed upload
+/// left once it has aged; a live upload's spool file stays however old it
+/// grows, and so do a young leftover and entries no upload named.
 #[tokio::test]
 async fn a_spool_left_by_a_crash_is_removed_by_the_first_upload_after_it_ages() {
+    use crate::storage::upload_spool::{ClaimKind, ScratchClaim};
     let Some(node) = node().await else { return };
     let root = video::spool_root(&node.storage);
     std::fs::create_dir_all(&root).unwrap();
-    let (old, fresh) = (root.join("old-crash"), root.join("live-upload"));
-    std::fs::write(&old, b"left over").unwrap();
-    std::fs::write(&fresh, b"in flight").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&old)
-        .unwrap()
-        .set_modified(
-            std::time::SystemTime::now() - video::SPOOL_ORPHAN_AGE - Duration::from_secs(1),
-        )
+    let crashed = |n: u32| root.join(format!("{n}-{}", Uuid::new_v4().simple()));
+    let (old, fresh) = (crashed(1), crashed(2));
+    let (unknown, unknown_dir) = (root.join("old-crash"), root.join("operator-files"));
+    for file in [&old, &fresh, &unknown] {
+        std::fs::write(file, b"left over").unwrap();
+    }
+    std::fs::create_dir_all(&unknown_dir).unwrap();
+    // An upload paused past the orphan age, still holding its spool file.
+    let live = ScratchClaim::create(&root, "", ClaimKind::File, "test")
+        .await
         .unwrap();
+    let age = |path: &std::path::Path| {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() - video::SPOOL_ORPHAN_AGE - Duration::from_secs(1),
+            )
+            .unwrap();
+    };
+    for path in [&old, &unknown, &unknown_dir, &live.path().to_path_buf()] {
+        age(path);
+    }
     let video = mp4("sweep");
     let (collection, item) = smart_wearable(&node, &video).await;
     assert_eq!(
@@ -1560,17 +1575,18 @@ async fn a_spool_left_by_a_crash_is_removed_by_the_first_upload_after_it_ages() 
         200
     );
     assert!(!old.exists(), "the orphan stays");
-    assert!(fresh.exists(), "a live upload's spool was removed");
+    assert!(fresh.exists(), "a young leftover was removed");
+    assert!(
+        live.path().exists(),
+        "a live upload's aged spool was removed"
+    );
+    assert!(
+        unknown.exists() && unknown_dir.exists(),
+        "an unknown entry was removed"
+    );
     assert!(node.state.videos.deadline < video::SPOOL_ORPHAN_AGE);
 
-    std::fs::File::options()
-        .write(true)
-        .open(&fresh)
-        .unwrap()
-        .set_modified(
-            std::time::SystemTime::now() - video::SPOOL_ORPHAN_AGE - Duration::from_secs(1),
-        )
-        .unwrap();
+    age(&fresh);
     let later = mp4("a later upload");
     name_video(&node, collection, item, &later).await;
     assert_eq!(
@@ -1583,6 +1599,8 @@ async fn a_spool_left_by_a_crash_is_removed_by_the_first_upload_after_it_ages() 
         !fresh.exists(),
         "a leftover too young at the first sweep stays once it has aged"
     );
+    assert!(live.path().exists() && unknown.exists() && unknown_dir.exists());
+    drop(live);
 }
 
 #[tokio::test]
@@ -2091,6 +2109,46 @@ async fn only_a_video_the_videos_route_took_is_the_items_video() {
         404,
         "a published item's video opens unsigned only when the videos route wrote it"
     );
+    super::support::off_chain(&node.pool, &contract).await;
+}
+
+/// A video another wallet named, whose bytes it never sent through the
+/// videos route, passes to the wallet that does.
+#[tokio::test]
+async fn a_video_upload_by_another_role_takes_over_the_name_nobody_backed() {
+    let Some(node) = node().await else { return };
+    let video = mp4("sent by another role");
+    let (collection, item) = smart_wearable(&node, &video).await;
+    sqlx::query("UPDATE builder.item_contents SET named_by = $2 WHERE item_id = $1")
+        .bind(item)
+        .bind(address(OTHER_KEY))
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE builder.items SET video_named_by = $2 WHERE id = $1")
+        .bind(item)
+        .bind(address(OTHER_KEY))
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    let sent = upload(&node, Some(OWNER_KEY), item, video_form(&video)).await;
+    assert_eq!(sent.0, 200);
+    let named: (String, String, String) = sqlx::query_as(
+        "SELECT v.named_by, m.named_by, i.video_named_by FROM builder.items i \
+         JOIN builder.item_contents v ON v.item_id = i.id AND v.file = 'video.mp4' \
+         JOIN builder.item_contents m ON m.item_id = i.id AND m.file = 'model.glb' WHERE i.id = $1",
+    )
+    .bind(item)
+    .fetch_one(&node.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        named,
+        (address(OWNER_KEY), address(OTHER_KEY), address(OWNER_KEY)),
+        "only the names of the video move"
+    );
+    let contract = on_chain(&node.pool, collection, true).await;
+    assert_eq!(read(&node, None, &hash(&video), None).await.0, 200);
     super::support::off_chain(&node.pool, &contract).await;
 }
 
