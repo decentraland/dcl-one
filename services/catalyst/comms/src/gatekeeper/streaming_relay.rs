@@ -522,7 +522,7 @@ async fn supervise(
                         && tokio::select! {
                             _ = cancel.cancelled() => false,
                             Some(false) = sweeps.next(), if !sweeps.is_empty() => false,
-                            ready = lease::registered(&launch, async || {
+                            ready = lease::registered(&launch, || async {
                                 service.get_participant(room, PUBLISHER).await.ok().flatten()
                             }) => ready,
                         };

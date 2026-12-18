@@ -54,9 +54,9 @@ pub(super) async fn claim(
 }
 
 // The fixed publisher identity alone could refer to a previous launch.
-pub(super) async fn registered(
+pub(super) async fn registered<Fut: Future<Output = Option<ParticipantInfo>> + Send>(
     launch: &str,
-    mut lookup: impl AsyncFnMut() -> Option<ParticipantInfo>,
+    mut lookup: impl FnMut() -> Fut,
 ) -> bool {
     timeout(Duration::from_secs(5), async {
         loop {
@@ -81,22 +81,22 @@ mod tests {
     async fn waits_for_this_launch_and_bounds_missing_registration() {
         let mut attempts = 0;
         assert!(
-            registered("new", async || {
+            registered("new", || {
                 attempts += 1;
                 let launch = if attempts < 16 { "old" } else { "new" };
-                Some(ParticipantInfo {
+                std::future::ready(Some(ParticipantInfo {
                     identity: PUBLISHER.into(),
                     sid: launch.into(),
                     metadata: None,
                     attributes: [(LAUNCH_ID.into(), launch.into())].into(),
                     joined_at: None,
                     can_update_metadata: Some(true),
-                })
+                }))
             })
             .await
         );
         assert_eq!(attempts, 16);
-        assert!(!registered("new", async || None).await);
+        assert!(!registered("new", || std::future::ready(None)).await);
     }
 
     #[tokio::test]
