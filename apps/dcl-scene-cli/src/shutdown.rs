@@ -21,10 +21,11 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// The teardown after a signal is bounded by construction: two process-group kills that
-/// each wait `KILL_GRACE` for SIGTERM before SIGKILL, and drops that kill without waiting.
-/// Anything past that is a hang, not slowness, so this is those two waits plus slack.
-pub const GRACE: Duration = Duration::from_secs(2 * crate::asset_bundles::KILL_GRACE.as_secs() + 1);
+/// The teardown after a signal is bounded by construction: three process-group kills (the
+/// scene's server engine, abgen, livekit-server) that each wait `KILL_GRACE` for SIGTERM
+/// before SIGKILL, and drops that kill without waiting. Anything past that is a hang, not
+/// slowness, so this is those three waits plus slack.
+pub const GRACE: Duration = Duration::from_secs(3 * crate::asset_bundles::KILL_GRACE.as_secs() + 1);
 pub const EXIT_CODE: i32 = 130;
 
 static ARMED: AtomicUsize = AtomicUsize::new(0);
@@ -101,6 +102,7 @@ pub fn signalled() -> bool {
 /// Kill what would otherwise outlive us, then exit.
 pub fn exit_now(reason: &str) -> ! {
     crate::ux::note_stderr(format!("stopping now: {reason}"));
+    crate::host::kill_engine_group();
     crate::asset_bundles::kill_sidecar_group();
     crate::livekit_server::kill_group();
     std::process::exit(EXIT_CODE)

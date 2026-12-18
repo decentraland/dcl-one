@@ -475,8 +475,33 @@ external server takes the `--livekit-*` flags or `LIVEKIT_URL`, `LIVEKIT_API_KEY
 dcl-scene-cli host [--dir D] [--preview http://127.0.0.1:8000] [--room room-1]
 ```
 
-With `"authoritativeMultiplayer": true`, `start` also runs the bundle headless as the server (voice
-off); `--no-host` skips it; `host` runs only the server.
+With `"authoritativeMultiplayer": true`, `start` also runs the scene's server; `--no-host` skips it.
+
+The server is the Explorer's headless engine, the one that runs a deployed scene's server, and it
+needs a LiveKit server (the embedded one, or `--livekit-url`). It joins the scene's LiveKit room as
+`authoritative-server`, so voice stays on; the preview hands it that room's token in its
+environment when it starts it, and serves that identity to nobody. The Bevy links of the banner and
+of the preview's page carry `--preview-gatekeeper` / `previewGatekeeper`, which is how a Bevy
+explorer asks this preview, not the hosted gatekeeper, for that room: open the scene from those
+links. An engine that stops is reported and started again, three times in a row at most; the next
+build of the scene tries once more. `RUST_LOG` shows the engine's own log unfiltered.
+
+Nothing stands in for the engine, and a scene that declares a server is not previewed without it.
+`start` stops with an error that says why and how to go on when the preview has no LiveKit server
+(`--no-livekit`, `--offline-comms`, `--tunnel` or an https `--public-url` without `--livekit-url`,
+or a built-in one that did not start), on a target the engine is not published for (Linux arm64,
+the Nix package), and when the engine does not start or says it cannot run on this machine. The
+LiveKit server is checked first, so the engine is not unpacked only to refuse. The /scene page's
+Multiplayer switch is refused the same way, with nothing written, in a preview that could not run
+the server; a hand edit that turns the flag on there stops the preview. `--no-host` is the one way
+to preview such a scene without its server. `DCL_SCENE_CLI_SERVER_BIN` names another engine (the
+`headless` executable, with `dcl_deno_ipc` beside it). `host` is a separate command: it runs the built scene's server under node against a
+running preview that is on the ws-room.
+
+`Storage` and `EnvVar` of `@dcl/sdk/server` read and write this preview's storage (below) under
+both. The embedded engine is unpacked the first time a scene needs a server, into a folder of the
+temporary folder that only this user can write to; it adds about 90 MB to the binary. Behind an
+http proxy the engine runs without it when the LiveKit server is on this machine.
 
 ### Storage
 
@@ -726,9 +751,12 @@ Environment: `DCL_SCENE_CLI_CATALYST` (default `https://interconnected.online`),
 `DCL_SCENE_CLI_CATALYST_ROTATION`, `DCL_SCENE_CLI_WORLD_BASE`, `DCL_SCENE_CLI_SOCIAL_API`,
 `DCL_SCENE_CLI_FEATURE_FLAGS`, `DCL_SCENE_CLI_CONTENT_CACHE_MAX`, `DCL_SCENE_CLI_WEB_EXPLORER`,
 `DCL_SCENE_CLI_ALLOWED_ORIGINS`, `DCL_SCENE_CLI_PUBLIC_URL`, `DCL_SCENE_CLI_LINKER_HOST`,
-`DCL_PRIVATE_KEY`, `ABGEN_BIN`; build time `PLAY_EMBED_DIR`, `DCL_SCENE_CLI_SITE` (the
-operator's site origin, no default) and `BASISU_EMBED_WASM` (a downloaded copy of the pinned
-encoder, for offline builds; still sha256-checked).
+`DCL_SCENE_CLI_SERVER_BIN`, `DCL_PRIVATE_KEY`, `ABGEN_BIN`; build time `PLAY_EMBED_DIR`,
+`DCL_SCENE_CLI_SITE` (the operator's site origin, no default), `BASISU_EMBED_WASM` (a downloaded
+copy of the pinned encoder, for offline builds; still sha256-checked) and `SERVER_ENGINE_EMBED_BIN`
+(a local `headless` to embed in place of the one pinned in `server-engine-release.lock`, or `none`
+for a binary without the engine; `SERVER_ENGINE_EMBED_CACHE` names where the pinned download is
+kept).
 
 `--json` anywhere on the line prints the command's result as one JSON document on stdout and
 nothing else there; the other commands have no result document. Errors, and the
