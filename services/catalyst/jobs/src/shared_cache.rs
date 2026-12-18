@@ -86,6 +86,29 @@ pub async fn refresh_if_changed(
     refresh.await
 }
 
+/// Preserve the existing worker series when moving a refresh onto demand.
+pub async fn measured_refresh(
+    name: &'static str,
+    deadline: Duration,
+    work: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    let metrics = PeriodicJob::new(name);
+    let pass = metrics.begin();
+    let start = Instant::now();
+    let result = catch_panic(tokio::time::timeout(deadline, work)).await;
+    pass.finish(
+        match &result {
+            Ok(Ok(Ok(()))) => "success",
+            Ok(Ok(Err(e))) if e.is::<tokio::time::error::Elapsed>() => "timeout",
+            Ok(Ok(Err(_))) => "error",
+            Ok(Err(_)) => "timeout",
+            Err(_) => "panic",
+        },
+        start.elapsed(),
+    );
+    result.map_err(anyhow::Error::msg)??
+}
+
 /// A display cache which only checks its source when requested. The listener
 /// stores one pending permit per topic, including after a reconnect.
 #[derive(Default)]
@@ -531,6 +554,17 @@ mod tests {
     use super::*;
     use sqlx::postgres::PgPoolOptions;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn expired_refresh_deadlines_reach_the_backoff_handler() {
+        let result = measured_refresh(
+            "test-refresh-deadline",
+            Duration::from_millis(10),
+            std::future::pending(),
+        )
+        .await;
+        assert!(result.unwrap_err().is::<tokio::time::error::Elapsed>());
+    }
 
     #[tokio::test]
     async fn matching_scalar_markers_skip_only_the_authoritative_reload() {

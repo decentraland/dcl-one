@@ -14286,6 +14286,22 @@ Invariants:
   NULL), updates and stored rows are untouched. Drop the trigger before
   rolling back to an older binary.
 
+## Disposable email domain cache
+
+Workload: Email validation reads `social.disposable_email_domains` on first use and when
+the local list reaches one hour. One primary key lookup per source and policy
+loads a validated download of at most 4 MiB. The key is a SHA-256 digest of the
+minimum count and URL. Only Social accesses the table. No importer reads or
+writes it. The additive schema pass creates the table before rollout.
+
+Invariants: A conditional upsert claims a fixed 45-second download slot.
+Cold requests wait up to two seconds for a usable list before returning 503.
+A detached follower can reclaim an expired download slot. No transaction or
+connection spans HTTP. Publication and failure match the owner's UUID.
+A failed download retains the prior body and timestamp. Only responses less
+than 24 hours old are usable. Normal reads use process memory. The worker
+emits a best-effort hint after publication and readers recover on demand.
+
 ## Stream key notifications
 
 A Cast stream key (`social.scene_stream_access`) is stale when the scene of its
