@@ -26,8 +26,9 @@
 //! refused an avatar, ran out of time or crashed; alone, a job is retried
 //! with a growing delay and then ends `failed`. A renderer that could not
 //! start, a guarded store that went away or a worker that is stopped gives
-//! its jobs back uncounted. A read or store failure specific to one job
-//! still fails that job alone.
+//! its jobs back uncounted. A picture still waiting for a storage read view
+//! delays only its job, also uncounted. A read or store failure specific
+//! to one job still fails that job alone.
 //!
 //! Several workers on one database are safe: a claim is a lease
 //! (`FOR UPDATE SKIP LOCKED`), and a worker that dies gives its jobs back
@@ -81,8 +82,8 @@ const PEER_WAIT: Duration = if cfg!(test) {
 const GIVE_BACK_LIMIT: Duration = Duration::from_secs(5);
 /// What a job given back by a stopping worker carries as its last error.
 const STOPPED: &str = "the worker stopped during the run";
-/// Jobs of a renderer that could not start, or of a batch whose deployments
-/// could not be read, are due again after this long.
+/// Jobs waiting for the renderer to start, a deployment read or a picture
+/// to reach every read view are due again after this long.
 const FAULT_DELAY: Duration = Duration::from_secs(60);
 /// How often the worker records that it serves the database.
 const SEEN_EVERY: Duration = Duration::from_secs(600);
@@ -503,33 +504,44 @@ impl Worker {
         available
     }
 
-    /// A read or write can lose the store after the claim. Only a failed
-    /// probe turns an I/O error into a pause for the whole batch. The claim
-    /// condition leaves finished and reassigned jobs alone.
-    async fn give_back_on_outage(
+    /// Settle a failed profile lookup or picture write. Only a failed local
+    /// store probe ends the whole batch. The claim condition leaves finished
+    /// and reassigned jobs alone.
+    async fn handle_job_error(
         &self,
-        error: &anyhow::Error,
+        entity: &str,
+        error: anyhow::Error,
         ids: &[String],
         claim: uuid::Uuid,
     ) -> bool {
-        let storage_io = error.chain().any(|cause| {
-            matches!(
-                cause.downcast_ref::<StorageError>(),
-                Some(StorageError::Io(_))
-            )
-        });
-        if !storage_io || self.storage_available().await {
-            return false;
+        let storage_error = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<StorageError>());
+        match storage_error {
+            Some(StorageError::NotVisible(_)) => {
+                self.give_back(
+                    &[entity.to_owned()],
+                    claim,
+                    false,
+                    FAULT_DELAY,
+                    "waiting for profile pictures to reach every storage read view",
+                )
+                .await;
+            }
+            Some(StorageError::Io(_)) if !self.storage_available().await => {
+                self.give_back(
+                    ids,
+                    claim,
+                    false,
+                    Duration::ZERO,
+                    Readiness::StorageUnavailable.label(),
+                )
+                .await;
+                return true;
+            }
+            _ => self.failed(entity, claim, &format!("{error:#}")).await,
         }
-        self.give_back(
-            ids,
-            claim,
-            false,
-            Duration::ZERO,
-            Readiness::StorageUnavailable.label(),
-        )
-        .await;
-        true
+        false
     }
 
     /// Works one claim off; answers how the renderer failed, if it did.
@@ -645,15 +657,17 @@ impl Worker {
                     });
                 }
                 Err(e) => {
-                    if self.give_back_on_outage(&e, &ids, claim).await {
+                    if self
+                        .handle_job_error(
+                            &job.entity_id,
+                            e.context("looking at the profile failed"),
+                            &ids,
+                            claim,
+                        )
+                        .await
+                    {
                         return None;
                     }
-                    self.failed(
-                        &job.entity_id,
-                        claim,
-                        &format!("looking at the profile failed: {e}"),
-                    )
-                    .await;
                 }
             }
         }
@@ -692,15 +706,17 @@ impl Worker {
             {
                 Ok(()) => finished(Closed::Done.label()),
                 Err(e) => {
-                    if self.give_back_on_outage(&e, &ids, claim).await {
+                    if self
+                        .handle_job_error(
+                            &entry.entity,
+                            e.context("storing the pictures failed"),
+                            &ids,
+                            claim,
+                        )
+                        .await
+                    {
                         return run.fault;
                     }
-                    self.failed(
-                        &entry.entity,
-                        claim,
-                        &format!("storing the pictures failed: {e}"),
-                    )
-                    .await;
                 }
             }
         }

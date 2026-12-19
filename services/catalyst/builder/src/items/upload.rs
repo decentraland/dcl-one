@@ -66,7 +66,7 @@ pub(crate) async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(
 /// ([`ApiError::from`]), any other failure is a 500.
 pub(crate) fn stored_failed(hash: &str, error: crate::storage::StorageError) -> ApiError {
     match error {
-        crate::storage::StorageError::NotRefreshed(_) => ApiError::from(error),
+        error if error.retryable_write() => ApiError::from(error),
         other => ApiError::internal(format!("storing {hash}: {other}")),
     }
 }
@@ -154,7 +154,7 @@ impl ItemsComponent {
                 i64::try_from(bytes.len())
                     .map_err(|_| ApiError::internal(format!("{hash} is too large to record")))?,
             );
-            if !self.exists(&hash).await? {
+            if !self.blobs.exist(&hash).await? {
                 self.blobs
                     .store(&hash, bytes)
                     .await
@@ -168,7 +168,7 @@ impl ItemsComponent {
         lock_store_shared(&mut tx).await?;
         named(&mut tx, id, &hashes).await?;
         for hash in &hashes {
-            if !self.exists(hash).await? {
+            if !self.blobs.published(hash).await? {
                 return Err(store_collected());
             }
         }
@@ -199,13 +199,6 @@ impl ItemsComponent {
         tx.commit().await?;
         let bytes = added.iter().map(|size| size.unsigned_abs()).sum();
         Ok((bytes, added.len() as u64))
-    }
-
-    async fn exists(&self, hash: &str) -> Result<bool, ApiError> {
-        self.blobs
-            .exist(hash)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))
     }
 }
 

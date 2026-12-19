@@ -15191,8 +15191,11 @@ complete evidence; the reason is one of the form's five values and the texts
 keep the form's 500-character limits; a slot takes one body: the claim sets
 `content_hash` only while it is empty and only the claiming `PUT` writes to
 the store, the same bytes again answer `200` (`409` until the first write
-ends), other bytes answer `409`, and a store that fails clears the claim, so
-the slot takes a `PUT` again in its 15 minutes. Slots whose client never files are deleted by the sweep
+ends), other bytes answer `409`. A failure before publication clears the
+claim and the slot accepts another `PUT` during its 15 minutes. When
+the local file is already written but a configured read view has yet to
+match, the claim stays bound to that hash. Retry the same bytes after
+the view catches up. Slots whose client never files are deleted by the sweep
 above; the queue reads filed reports only. The
 bytes are content-addressed and rooted by `content_hash`
 (`services/catalyst/storage/src/gc.rs`), so two reports attaching the same

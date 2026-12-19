@@ -243,7 +243,7 @@ async fn pass_body(state: &Shared, ctx: &JobContext) -> anyhow::Result<Counts> {
             let counts = counts.with_context(|| mirror::shown(&url))?;
             let storage = &state.content.storage;
             if !storage
-                .exist(&cid)
+                .published(&cid)
                 .await
                 .context("probing the manifest blob")?
             {

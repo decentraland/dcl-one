@@ -955,7 +955,7 @@ async fn flush_batch(
         named.sort_unstable();
         named.dedup();
         let mut stored = storage
-            .exist_multiple(&named)
+            .published_multiple(&named)
             .await
             .map_err(|e| SyncError::Storage(e.to_string()))?;
         // An entity file another process removed (a refused read-through, a corrupt-file

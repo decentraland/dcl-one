@@ -1225,6 +1225,7 @@ async fn commit(
     let receipts: Vec<Receipt> = receipts.into_values().collect();
     if let Err(refusal) = reserve(
         pool,
+        storage,
         limits,
         entity_id,
         &deployer_address,
@@ -1529,6 +1530,7 @@ struct Totals {
 )]
 async fn reserve(
     pool: &PgPool,
+    storage: &Storage,
     limits: &Limits,
     entity_id: &str,
     deployer_address: &str,
@@ -1580,6 +1582,26 @@ async fn reserve(
     }
 
     let mut tx = pool.begin().await?;
+    if storage.has_read_views() && receipts.iter().any(|r| r.stored) {
+        // The inventory predates the receipt. Keep collectors out between
+        // verifying a cached file and recording its first pending reference.
+        // Do this before taking the fleet-wide upload budget lock.
+        gc::lock_store_shared_within(&mut tx, gc::SHARED_LOCK_WAIT)
+            .await
+            .map_err(|error| store_unreadable(entity_id, &error))?;
+        let cached: Vec<_> = receipts
+            .iter()
+            .filter(|r| r.stored)
+            .map(|r| &r.hash)
+            .collect();
+        let visible = storage
+            .published_multiple(&cached)
+            .await
+            .map_err(|error| store_unreadable(entity_id, &error))?;
+        if visible.values().any(|present| !present) {
+            return Err(store_unreadable(entity_id, &"cached content was collected"));
+        }
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('partial-upload-budget', 0))")
         .execute(&mut *tx)
         .await?;

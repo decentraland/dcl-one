@@ -727,7 +727,7 @@ async fn upload_thumbnail(
         )
         .await
         .map_err(|e| match e {
-            crate::storage::gc::GcError::LockTimeout => {
+            error if error.retryable_write() => {
                 ApiError::labelled(StatusCode::SERVICE_UNAVAILABLE, "store_busy")
             }
             e => ApiError::Internal(format!("blob store: {e}")),

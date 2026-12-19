@@ -547,6 +547,9 @@ fn every_command_opening_the_store_reads_the_same_variables() {
             "STORAGE_CONTENT_DIR",
             "STORAGE_ITEM_FILES_DIR",
             "STORAGE_REPORT_EVIDENCE_DIR",
+            "STORAGE_CONTENT_READ_VIEWS",
+            "STORAGE_ITEM_FILES_READ_VIEWS",
+            "STORAGE_REPORT_EVIDENCE_READ_VIEWS",
             "STORAGE_SCRATCH_DIR",
         ];
         for path in [

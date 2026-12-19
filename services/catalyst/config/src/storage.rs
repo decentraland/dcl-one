@@ -44,6 +44,18 @@ pub struct StorageConfig {
     #[arg(long, env = "STORAGE_REPORT_EVIDENCE_DIR", value_parser = absolute_dir)]
     pub storage_report_evidence_dir: Option<PathBuf>,
 
+    /// Additional content trees that must match before publication, as comma-separated absolute paths.
+    #[arg(long, env = "STORAGE_CONTENT_READ_VIEWS", value_delimiter = ',', value_parser = absolute_dir)]
+    pub storage_content_read_views: Vec<PathBuf>,
+
+    /// Additional private item-files trees to verify before publication.
+    #[arg(long, env = "STORAGE_ITEM_FILES_READ_VIEWS", value_delimiter = ',', value_parser = absolute_dir)]
+    pub storage_item_files_read_views: Vec<PathBuf>,
+
+    /// Additional restricted evidence trees to verify. Requires STORAGE_REPORT_EVIDENCE_DIR.
+    #[arg(long, env = "STORAGE_REPORT_EVIDENCE_READ_VIEWS", value_delimiter = ',', value_parser = absolute_dir)]
+    pub storage_report_evidence_read_views: Vec<PathBuf>,
+
     /// The upload scratch root in place of `<STORAGE_ROOT_FOLDER>/tmp`; absolute. Its spools
     /// keep their names (`content-uploads`, `worlds-uploads`, `item-videos`). On another
     /// filesystem than a blob tree, storing a spooled part copies it instead of linking.
@@ -72,6 +84,28 @@ impl StorageConfig {
         ] {
             if let Some(dir) = dir {
                 out.push_str(&format!(" {name}={}", dir.display()));
+            }
+        }
+        for (name, views) in [
+            (
+                "STORAGE_CONTENT_READ_VIEWS",
+                &self.storage_content_read_views,
+            ),
+            (
+                "STORAGE_ITEM_FILES_READ_VIEWS",
+                &self.storage_item_files_read_views,
+            ),
+            (
+                "STORAGE_REPORT_EVIDENCE_READ_VIEWS",
+                &self.storage_report_evidence_read_views,
+            ),
+        ] {
+            if !views.is_empty() {
+                let paths = views
+                    .iter()
+                    .map(|path| path.to_string_lossy())
+                    .collect::<Vec<_>>();
+                out.push_str(&format!(" {name}={}", paths.join(",")));
             }
         }
         out
@@ -109,10 +143,53 @@ mod tests {
         assert!(storage.storage_item_files_dir.is_none());
         assert!(storage.storage_report_evidence_dir.is_none());
         assert!(storage.storage_scratch_dir.is_none());
+        assert!(storage.storage_content_read_views.is_empty());
+        assert!(storage.storage_item_files_read_views.is_empty());
+        assert!(storage.storage_report_evidence_read_views.is_empty());
         assert_eq!(
             storage.describe(),
             "STORAGE_ROOT_FOLDER=/var/lib/catalyst/content"
         );
+    }
+
+    #[test]
+    fn publication_views_are_lists_of_absolute_tree_roots() {
+        let storage = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (
+                "STORAGE_CONTENT_READ_VIEWS",
+                "/peer/content,/gateway/content",
+            ),
+            ("STORAGE_ITEM_FILES_READ_VIEWS", "/peer/items"),
+            ("STORAGE_REPORT_EVIDENCE_DIR", "/writer/evidence"),
+            ("STORAGE_REPORT_EVIDENCE_READ_VIEWS", "/peer/evidence"),
+        ])
+        .unwrap()
+        .node
+        .storage;
+        assert_eq!(
+            storage.storage_content_read_views,
+            [Path::new("/peer/content"), Path::new("/gateway/content")]
+        );
+        assert_eq!(
+            storage.storage_item_files_read_views,
+            [Path::new("/peer/items")]
+        );
+        assert_eq!(
+            storage.storage_report_evidence_read_views,
+            [Path::new("/peer/evidence")]
+        );
+        assert!(
+            storage
+                .describe()
+                .contains("STORAGE_CONTENT_READ_VIEWS=/peer/content,/gateway/content")
+        );
+        for value in ["", "peer/content", "/valid,relative", "/valid,"] {
+            assert!(
+                parse(&["--storage-content-read-views", value]).is_err(),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

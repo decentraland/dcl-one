@@ -429,11 +429,10 @@ impl BlobSpend {
 }
 
 /// Stores the bytes under their CID for a row the caller writes and commits
-/// on `tx` (under the store lock's shared side, [`gc::store_for_row`]),
-/// marking `spend` when this call created the blob. A failed store refunds
-/// `spend` (unless an earlier blob was created), so a retry is not charged twice.
+/// on `tx` under the shared store lock. A failure refunds the request's
+/// budget only if none of its blobs landed locally.
 async fn store_blob(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
     spend: &mut BlobSpend,
@@ -446,7 +445,7 @@ async fn store_blob(
 }
 
 async fn store_blob_bytes(
-    tx: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
     wrote: &mut bool,
@@ -459,19 +458,31 @@ async fn store_blob_bytes(
             .await
             .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?
     };
-    match gc::store_for_row(tx, storage, &cid, bytes).await {
-        Ok(created) => *wrote |= created,
-        Err(gc::GcError::LockTimeout) => {
-            return Err(service_unavailable(
-                "The message store is being collected; retry shortly",
-            ));
+    // Follow gc::store_for_row, keeping the two visibility checks separate.
+    // A lagging view of an existing blob costs no new bytes on a failed retry.
+    let stored = async {
+        gc::lock_store_shared_within(tx, gc::SHARED_LOCK_WAIT).await?;
+        if storage.published(&cid).await? {
+            return Ok(());
         }
+        let result = storage.store(&cid, bytes).await;
+        *wrote |= matches!(
+            result,
+            Ok(()) | Err(crate::storage::StorageError::NotVisible(_))
+        );
+        result.map_err(gc::GcError::Store)
+    }
+    .await;
+    match stored {
+        Ok(()) => Ok(cid),
+        Err(gc::GcError::LockTimeout) => Err(service_unavailable(
+            "The message store is being collected; retry shortly",
+        )),
         Err(e) => {
             tracing::error!(error = %e, "mls blob store failed");
-            return Err(service_unavailable("The message store is unavailable"));
+            Err(service_unavailable("The message store is unavailable"))
         }
     }
-    Ok(cid)
 }
 
 async fn load_blob(state: &MessagingState, cid: &str) -> Result<Bytes, ApiError> {
@@ -1891,6 +1902,57 @@ mod tests {
         drop(spend(heavy.clone()).await.unwrap());
         assert_eq!(spend(heavy.clone()).await.unwrap_err().code, 429);
         drop(spend(light).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_lagging_mls_view_charges_the_write_and_refunds_an_unwritten_retry() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("mls-lag-{}", uuid::Uuid::new_v4().simple()));
+        let view = dir.join("reader");
+        let layout = crate::storage::StorageLayout::legacy(&dir)
+            .with_read_views(vec![view.clone()], vec![], vec![])
+            .unwrap();
+        let storage = Arc::new(crate::storage::Storage::from_layout(layout).await.unwrap());
+        let state = MessagingState::new(pool.clone(), storage, None, Settings::default());
+        let signer = address_of(&random_key());
+        let bytes = vec![7; MAX_OPAQUE_BYTES];
+        let cid = crate::auth::hash::hash_bytes_v1(&bytes);
+        let copy = crate::storage::resolve_file_path(&view, &cid).unwrap();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, b"stale").unwrap();
+
+        for first_write in [true, false] {
+            let mut spend = BlobSpend {
+                receipt: Some(
+                    spend_blob_budget(&pool, &signer, bytes.len())
+                        .await
+                        .unwrap(),
+                ),
+                wrote: false,
+            };
+            let mut tx = pool.begin().await.unwrap();
+            let error = store_blob(&mut tx, &state, bytes.clone(), &mut spend)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, 503);
+            tx.rollback().await.unwrap();
+            assert!(state.storage.exist(&cid).await.unwrap());
+            assert_eq!(spend.receipt.is_some(), first_write);
+        }
+        std::fs::write(copy, &bytes).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let mut wrote = false;
+        assert_eq!(
+            store_blob_bytes(&mut tx, &state, bytes, &mut wrote)
+                .await
+                .unwrap(),
+            cid
+        );
+        assert!(!wrote);
+        tx.rollback().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A store refused on the store lock (the collector holds it) answers

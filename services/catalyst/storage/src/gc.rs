@@ -122,7 +122,7 @@ pub async fn store_for_row(
     bytes: bytes::Bytes,
 ) -> Result<bool, GcError> {
     lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
-    if storage.exist(key).await? {
+    if storage.published(key).await? {
         return Ok(false);
     }
     storage.store(key, bytes).await?;
@@ -819,6 +819,14 @@ pub enum GcError {
     EmptyReferenceSet,
     #[error("publishes kept the store lock busy; retry later")]
     LockTimeout,
+}
+
+impl GcError {
+    /// Transient failures while storing a blob for a row.
+    pub fn retryable_write(&self) -> bool {
+        matches!(self, Self::LockTimeout)
+            || matches!(self, Self::Store(error) if error.retryable_write())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

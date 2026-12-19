@@ -37,7 +37,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use catalyst_storage::namespace::EvidencePlacement;
-use catalyst_storage::{Namespace, Storage};
+use catalyst_storage::{Namespace, Storage, StorageError};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -751,69 +751,106 @@ async fn claim_slot(
     Ok((true, tree.name().to_owned()))
 }
 
-/// Stores `body` in the slot once. Only the call that claimed the slot
-/// writes to the store, in a task of its own, so a client that goes away
-/// does not leave a claim without its bytes; when the store fails the claim
-/// is cleared, with the tree it recorded (an older writer that reuses the
-/// slot does not set one), and the slot takes a `PUT` again. So the store holds at most
-/// one body for a slot, of the size the node's bound counted. The bytes go
-/// to the tree the slot records, never to another.
+fn evidence_store_busy() -> ApiError {
+    ApiError::retry_later(
+        "The evidence store is busy; retry shortly",
+        catalyst_storage::REFRESH_RETRY_AFTER_SECS,
+    )
+}
+
+fn evidence_read_error(error: StorageError) -> ApiError {
+    tracing::error!(%error, "reading report evidence");
+    if error.retryable_write() {
+        evidence_store_busy()
+    } else {
+        ApiError::internal("Internal Server Error")
+    }
+}
+
+enum EvidencePublication {
+    Visible,
+    Pending,
+}
+
+/// A concurrent filing can find a pre-existing copy even if this writer
+/// failed to refresh it. Lock the slot first so the next statement sees
+/// every report filed while the cleanup waited for that lock.
+async fn clear_unfiled_claim(
+    pool: &PgPool,
+    id: Uuid,
+    key: &str,
+    hash: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT 1 FROM social.player_report_evidence \
+         WHERE report_id = $1 AND evidence_key = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(key)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE social.player_report_evidence \
+         SET content_hash = NULL, uploaded_at = NULL, storage_namespace = DEFAULT \
+         WHERE report_id = $1 AND evidence_key = $2 AND content_hash = $3 \
+           AND NOT EXISTS (SELECT 1 FROM social.player_reports WHERE id = $1)",
+    )
+    .bind(id)
+    .bind(key)
+    .bind(hash)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Only the caller that claimed the slot writes its body, in a task that
+/// survives a client disconnect. A failure before local storage frees the
+/// unfiled slot. Once stored, the claim and byte spend stand even if a reader lags.
+/// Another request may already have filed the report using those bytes.
 async fn store_once(
     state: Shared,
     id: Uuid,
     key: String,
     hash: String,
     body: Bytes,
-) -> Result<(), ApiError> {
+) -> Result<EvidencePublication, ApiError> {
     let internal = || ApiError::internal("Internal Server Error");
     let write_tree = state.write_tree()?;
     let (claimed, slot_tree) = claim_slot(&state.comms.pool, id, &key, &hash, write_tree).await?;
     if !claimed {
-        return match state.tree_of(&slot_tree)?.exist(&hash).await {
-            Ok(true) => Ok(()),
+        return match state.tree_of(&slot_tree)?.published(&hash).await {
+            Ok(true) => Ok(EvidencePublication::Visible),
             Ok(false) => Err(ApiError::http(
                 409,
                 "The evidence file is still being uploaded",
             )),
-            Err(error) => {
-                tracing::error!(%error, "reading report evidence");
-                Err(internal())
-            }
+            Err(error) => Err(evidence_read_error(error)),
         };
     }
     crate::shared::task::spawn_with(async move {
-        let stored = match state.tree_of(&slot_tree) {
-            Ok(tree) => tree.store(&hash, body).await.map_err(|e| {
-                let retry = matches!(e, catalyst_storage::StorageError::NotRefreshed(_));
-                (e.to_string(), retry)
-            }),
-            Err(_) => Err((format!("the {slot_tree} tree is not bound"), false)),
+        let refused = match state.tree_of(&slot_tree) {
+            Ok(tree) => match tree.store(&hash, body).await {
+                Ok(()) => return Ok(EvidencePublication::Visible),
+                Err(StorageError::NotVisible(error)) => {
+                    tracing::warn!(%error, "report evidence is awaiting publication");
+                    return Ok(EvidencePublication::Pending);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "storing report evidence");
+                    if error.retryable_write() {
+                        evidence_store_busy()
+                    } else {
+                        internal()
+                    }
+                }
+            },
+            Err(error) => error,
         };
-        let Err((error, retry)) = stored else {
-            return Ok(());
-        };
-        tracing::error!(%error, "storing report evidence");
-        let cleared = sqlx::query(
-            "UPDATE social.player_report_evidence \
-             SET content_hash = NULL, uploaded_at = NULL, storage_namespace = DEFAULT \
-             WHERE report_id = $1 AND evidence_key = $2 AND content_hash = $3",
-        )
-        .bind(id)
-        .bind(&key)
-        .bind(&hash)
-        .execute(&state.comms.pool)
-        .await;
-        if let Err(error) = cleared {
+        if let Err(error) = clear_unfiled_claim(&state.comms.pool, id, &key, &hash).await {
             tracing::error!(%error, "clearing the claim of a report evidence slot");
         }
-        Err(if retry {
-            ApiError::retry_later(
-                "The evidence store is busy; retry shortly",
-                catalyst_storage::REFRESH_RETRY_AFTER_SECS,
-            )
-        } else {
-            internal()
-        })
+        Err(refused)
     })
     .await
     .unwrap_or_else(|_| Err(internal()))
@@ -892,14 +929,16 @@ async fn upload(
     )
     .await?;
     let hash = crate::auth::hash_bytes_v1(&body);
-    if let Err(refused) = store_once(state.clone(), id, key.clone(), hash, body).await {
-        // A failure of the node gives the bytes back; a refusal keeps the spend.
-        if refused.code >= 500 {
-            spend.refund(&state.comms.pool).await;
+    match store_once(state.clone(), id, key.clone(), hash, body).await {
+        Ok(EvidencePublication::Visible) => Ok(Json(json!({ "ok": true, "key": key }))),
+        Ok(EvidencePublication::Pending) => Err(evidence_store_busy()),
+        Err(refused) => {
+            if refused.code >= 500 {
+                spend.refund(&state.comms.pool).await;
+            }
+            Err(refused)
         }
-        return Err(refused);
     }
-    Ok(Json(json!({ "ok": true, "key": key })))
 }
 
 #[derive(Deserialize)]
@@ -993,12 +1032,9 @@ async fn create(
         let uploaded = match row.get::<Option<String>, _>("content_hash") {
             Some(hash) => state
                 .tree_of(row.get("storage_namespace"))?
-                .exist(&hash)
+                .published(&hash)
                 .await
-                .map_err(|error| {
-                    tracing::error!(%error, "reading report evidence");
-                    ApiError::internal("Internal Server Error")
-                })?,
+                .map_err(evidence_read_error)?,
             None => false,
         };
         if !uploaded {
@@ -1324,7 +1360,7 @@ pub async fn migrate_legacy_evidence(
             catalyst_storage::gc::SHARED_LOCK_WAIT,
         )
         .await?;
-        if !restricted.exist(&hash).await? {
+        if !restricted.published(&hash).await? {
             tracing::warn!(
                 hash,
                 "the restricted copy went before the switch; left in place"
@@ -1710,6 +1746,83 @@ mod tests {
         let (status, _) =
             moderator_get(&app_on(pool.clone(), legacy), &report_id, "0-shot_one.png").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_lagging_evidence_view_keeps_the_claim_until_the_same_body_is_visible() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let dir = scratch_dir("evidence-lag");
+        let view = dir.join("reader");
+        let layout = catalyst_storage::StorageLayout::legacy(&dir)
+            .with_report_evidence(Some(catalyst_storage::TreeBinding::any(
+                dir.join("private"),
+            )))
+            .with_read_views(vec![], vec![], vec![view.clone()])
+            .unwrap();
+        let storage = Arc::new(Storage::from_layout(layout).await.unwrap());
+        let restricted = storage.report_evidence().unwrap();
+        let hash = crate::auth::hash_bytes_v1(PNG);
+        let copy = catalyst_storage::resolve_file_path(&view, &hash).unwrap();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, other_png()).unwrap();
+
+        let mut state = state_on(
+            pool.clone(),
+            Settings::for_tests().report_evidence_daily_bytes,
+            storage.clone(),
+        );
+        state.source_kib =
+            FleetLimiter::new(KIB_SCOPE, 1, SOURCE_WINDOW).with_store_deadline(STORE_WAIT);
+        let app = Router::new().nest(MOUNT, state.routes());
+        let key = random_key();
+        let (report_id, slot, path) = presign_one(&app, &key).await;
+        let put =
+            async |address: &str, bytes: &[u8]| put_from(&app, &key, &path, address, bytes).await;
+        assert_eq!(
+            put("203.0.113.1", PNG).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(restricted.exist(&hash).await.unwrap());
+        assert_eq!(content_hash_of(&pool, &report_id).await, Some(hash.clone()));
+        assert_eq!(tree_of_report(&pool, &report_id).await, "report-evidence");
+        assert_eq!(put("203.0.113.1", PNG).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(put("203.0.113.2", &other_png()).await, StatusCode::CONFLICT);
+        assert_eq!(
+            put("203.0.113.3", PNG).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let reported = fresh_wallet();
+        let file = async || {
+            let headers = signed_at_mount(&key, "post", CREATE).await;
+            call(
+                &app,
+                "post",
+                CREATE,
+                headers,
+                "application/json",
+                create_body(&report_id, &reported, &[&slot]),
+            )
+            .await
+            .0
+        };
+        assert_eq!(file().await, StatusCode::SERVICE_UNAVAILABLE);
+        std::fs::write(copy, PNG).unwrap();
+        age(&pool, &report_id, RESERVATION_MINUTES + 1).await;
+        assert_eq!(put("203.0.113.4", PNG).await, StatusCode::OK);
+        assert_eq!(file().await, StatusCode::OK);
+        // Even cleanup from a delayed failed writer must leave the filed evidence intact.
+        clear_unfiled_claim(&pool, Uuid::parse_str(&report_id).unwrap(), &slot, &hash)
+            .await
+            .unwrap();
+        assert_eq!(
+            moderator_get(&app, &report_id, &slot).await,
+            (StatusCode::OK, PNG.to_vec())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

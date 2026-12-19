@@ -853,15 +853,12 @@ async fn stage_batch_on(
         return Err(expired());
     }
 
-    for file in &to_store {
-        if let Err(e) = state.storage.store_file(&file.hash, &file.path).await {
-            return Err(super::deploy::store_failed(
-                "partial upload: failed to persist deployment content",
-                &file.hash,
-                e,
-            ));
-        }
-    }
+    deploy::store_uploads(
+        &state.storage,
+        &to_store,
+        "partial upload: failed to persist deployment content",
+    )
+    .await?;
     let hashes: Vec<String> = to_store.iter().map(|f| f.hash.clone()).collect();
     let Some((batches, progress)) = record_stored(&mut *conn, entity_id, &hashes)
         .await
@@ -1265,9 +1262,9 @@ async fn reserve(
         .collect();
     let present = state
         .storage
-        .exist_multiple(&found)
+        .published_multiple(&found)
         .await
-        .map_err(db_error)?;
+        .map_err(|error| deploy::store_failed("checking stored content for", entity_id, error))?;
     let receipts: Vec<Receipt> = receipts
         .iter()
         .map(|r| Receipt {

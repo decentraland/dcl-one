@@ -274,13 +274,18 @@ async fn store_deployment_files(
     let mut writes = stream::iter(files.into_iter().map(|(hash, file)| async move {
         store_uploaded(storage, &hash, file)
             .await
-            .map_err(|e| format!("failed to store deployment file {hash}: {e}"))
+            .map_err(|e| (hash, e))
     }))
     .buffer_unordered(8);
     let mut first_error = None;
     while let Some(result) = writes.next().await {
-        if let Err(error) = result {
-            first_error.get_or_insert(error);
+        if let Err((hash, error)) = result {
+            let message = format!("failed to store deployment file {hash}: {error}");
+            if matches!(error, crate::storage::StorageError::NotVisible(_)) {
+                // Avoid a full replica wait for every subsequent group of files.
+                return Err(message);
+            }
+            first_error.get_or_insert(message);
         }
     }
     match first_error {
@@ -1966,12 +1971,14 @@ impl WriteDeployer {
         let named: Vec<&str> = hashes
             .iter()
             .map(String::as_str)
+            // A local refresh cannot reset the age on a different collector's mount.
+            .chain(self.storage.has_read_views().then_some(entity.id.as_str()))
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
         let stored = self
             .storage
-            .exist_multiple(&named)
+            .published_multiple(&named)
             .await
             .map_err(|e| unavailable(format!("checking stored content: {e}")))?;
         let mut gone: Vec<&str> = named

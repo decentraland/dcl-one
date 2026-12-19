@@ -7,6 +7,7 @@ use bytes::Bytes;
 use tracing::{debug, warn};
 
 use super::Denylist;
+use super::visibility::Source;
 use crate::namespace::{
     MountRequirement, Namespace, StorageLayout, TreeBinding, require_mount_point,
 };
@@ -50,6 +51,7 @@ pub struct Storage {
     namespace: Namespace,
     layout: Arc<StorageLayout>,
     availability: Option<Arc<crate::availability::Availability>>,
+    read_views: Option<crate::visibility::ReadViews>,
     denylist: Arc<Denylist>,
     staging: StagingNames,
     /// `std::fs::hard_link`; a test swaps it to reach the copy fallback on a filesystem that
@@ -115,10 +117,10 @@ impl Storage {
         layout: StorageLayout,
         require_available: bool,
     ) -> Result<Self, StorageError> {
-        if require_available {
+        if require_available || layout.has_read_views() {
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                Self::open_trees(layout, Some(Arc::default())),
+                Self::open_trees(layout, require_available.then(Arc::default)),
             )
             .await
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "opening blob trees"))?
@@ -220,6 +222,7 @@ impl Storage {
             namespace,
             layout,
             availability,
+            read_views: crate::visibility::ReadViews::new(&binding.read_views),
             denylist,
             staging: StagingNames::new(),
             hard_link: |src, dst| std::fs::hard_link(src, dst),
@@ -446,7 +449,12 @@ impl Storage {
     /// The staging file is claimed before it exists and held through the rename that publishes
     /// it ([`StagingGuard`](crate::StagingGuard)).
     pub async fn store(&self, hash: &str, data: Bytes) -> Result<(), StorageError> {
-        self.store_with(hash, data, no_staging_hook()).await
+        let Some(views) = &self.read_views else {
+            return self.store_with(hash, data, no_staging_hook()).await;
+        };
+        self.store_with(hash, data.clone(), no_staging_hook())
+            .await?;
+        views.verify(&self.root, hash, Source::Bytes(data)).await
     }
 
     /// [`store`](Self::store), running `after` at each [`StagingStep`].
@@ -514,7 +522,13 @@ impl Storage {
     /// before the link or copy makes it and held through the publication; the claim never locks
     /// `src`'s inode, which its own owner may hold locked.
     pub async fn store_file(&self, hash: &str, src: &Path) -> Result<(), StorageError> {
-        self.store_file_with(hash, src, no_staging_hook()).await
+        self.store_file_with(hash, src, no_staging_hook()).await?;
+        if let Some(views) = &self.read_views {
+            views
+                .verify(&self.root, hash, Source::File(src.to_owned()))
+                .await?;
+        }
+        Ok(())
     }
 
     /// [`store_file`](Self::store_file), running `after` at each [`StagingStep`].
@@ -663,6 +677,28 @@ impl Storage {
         Ok(stat_for_read(&self.known_shards, &path).await?.is_some())
     }
 
+    /// Whether a publication must also account for independently replicated files.
+    pub fn has_read_views(&self) -> bool {
+        self.read_views.is_some()
+    }
+
+    /// Check visibility before a writer reuses bytes already found in this tree.
+    pub async fn verify_publication(&self, hash: &str) -> Result<(), StorageError> {
+        if let Some(views) = &self.read_views {
+            views.verify(&self.root, hash, Source::Stored).await?;
+        }
+        Ok(())
+    }
+
+    /// A writer may reuse a local hit only once all configured readers can see it.
+    pub async fn published(&self, hash: &str) -> Result<bool, StorageError> {
+        let present = self.exist(hash).await?;
+        if present {
+            self.verify_publication(hash).await?;
+        }
+        Ok(present)
+    }
+
     /// Sets a present blob's modified time to now, so the collector's age floor counts from this
     /// call: a writer that names a blob it did not store in a row it commits later touches it
     /// first. `Ok(false)` when the blob is absent, under the same miss-vs-fault rules as
@@ -679,7 +715,10 @@ impl Storage {
             .await
             .map_err(std::io::Error::other)?;
         match touched {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.verify_publication(hash).await?;
+                Ok(true)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
@@ -691,6 +730,22 @@ impl Storage {
         &self,
         hashes: &[S],
     ) -> Result<HashMap<String, bool>, StorageError> {
+        self.probe_multiple(hashes, false).await
+    }
+
+    /// Presence for a deployment committing references to previously stored files.
+    pub async fn published_multiple<S: AsRef<str>>(
+        &self,
+        hashes: &[S],
+    ) -> Result<HashMap<String, bool>, StorageError> {
+        self.probe_multiple(hashes, self.read_views.is_some()).await
+    }
+
+    async fn probe_multiple<S: AsRef<str>>(
+        &self,
+        hashes: &[S],
+        publication: bool,
+    ) -> Result<HashMap<String, bool>, StorageError> {
         use futures::future::BoxFuture;
         use futures::stream::{self, StreamExt};
 
@@ -698,7 +753,14 @@ impl Storage {
             .iter()
             .map(|hash| {
                 let hash = hash.as_ref();
-                Box::pin(async move { (hash, self.exist(hash).await) }) as _
+                Box::pin(async move {
+                    let present = if publication {
+                        self.published(hash).await
+                    } else {
+                        self.exist(hash).await
+                    };
+                    (hash, present)
+                }) as _
             })
             .collect();
         let mut st = stream::iter(futs).buffered(32);
@@ -1026,6 +1088,7 @@ impl Storage {
         {
             let _ = dir.sync_all().await;
         }
+        self.verify_publication(to).await?;
         debug!(kind = self.kind, from, to, "re-keyed");
         Ok(true)
     }

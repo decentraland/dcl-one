@@ -171,6 +171,9 @@ pub async fn update_world_settings(
                 catalyst_storage::gc::GcError::LockTimeout => ApiError::service_unavailable(
                     "The content store is being collected; retry shortly",
                 ),
+                error if error.retryable_write() => {
+                    ApiError::service_unavailable("The content store is busy, retry shortly")
+                }
                 e => ApiError::internal(format!("failed to store thumbnail: {e}")),
             })?;
     }

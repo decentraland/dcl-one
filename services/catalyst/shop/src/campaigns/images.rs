@@ -165,7 +165,7 @@ async fn upload(State(state): State<Arc<ImageState>>, request: Request) -> Respo
             Json(json!({ "ok": true, "data": { "hash": image.hash, "contentType": image.content_type, "size": image.size } })),
         )
             .into_response(),
-        Err(crate::storage::gc::GcError::LockTimeout) => {
+        Err(error) if error.retryable_write() => {
             ApiError::http(503, "the blob store is busy; retry").into_response()
         }
         Err(e) => ApiError::internal(format!("blob store: {e}")).into_response(),

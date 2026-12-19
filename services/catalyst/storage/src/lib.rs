@@ -58,6 +58,7 @@ mod file_ids;
 pub mod gc;
 pub mod namespace;
 pub mod upload_spool;
+mod visibility;
 
 pub use content::{
     CheckedContent, FileInfo, OpenedContent, Restored, SetAside, Storage, store_file_copy_fallbacks,
@@ -88,6 +89,10 @@ pub enum StorageError {
     #[error("a stored blob's age was not restarted, so it was not stored again: {0}")]
     NotRefreshed(std::io::Error),
 
+    /// The writer may already hold the blob. A retry must check all views again.
+    #[error("blob publication is not visible on every read view: {0}")]
+    NotVisible(std::io::Error),
+
     #[error("path traversal detected: file id {0:?} would escape the storage root")]
     PathTraversal(String),
 
@@ -95,7 +100,13 @@ pub enum StorageError {
     InvalidId(String),
 }
 
-/// The `Retry-After` (seconds) of a store refused with [`StorageError::NotRefreshed`].
+impl StorageError {
+    pub fn retryable_write(&self) -> bool {
+        matches!(self, Self::NotRefreshed(_) | Self::NotVisible(_))
+    }
+}
+
+/// The `Retry-After` (seconds) of a [retryable write](StorageError::retryable_write).
 pub const REFRESH_RETRY_AFTER_SECS: u64 = 5;
 
 pub fn hex_prefix(id: &str) -> String {

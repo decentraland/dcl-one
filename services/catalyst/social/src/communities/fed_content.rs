@@ -186,6 +186,12 @@ async fn register_upload(
                 "the content store is being collected; retry shortly",
             )));
         }
+        Err(error) if error.retryable_write() => {
+            return Ok(Some(err_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the content store is busy, retry shortly",
+            )));
+        }
         Err(e) => return Err(e.into()),
     }
     sqlx::query(

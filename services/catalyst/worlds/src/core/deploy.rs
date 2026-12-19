@@ -119,8 +119,8 @@ pub(super) fn store_failed(
     hash: &str,
     error: catalyst_storage::StorageError,
 ) -> Response {
-    if let catalyst_storage::StorageError::NotRefreshed(error) = &error {
-        tracing::warn!(hash, %error, "deploy: a stored file could not be kept");
+    if error.retryable_write() {
+        tracing::warn!(hash, %error, "deploy: a stored file could not be published");
         let mut response = rejection(
             StatusCode::SERVICE_UNAVAILABLE,
             "The content store is busy; retry shortly",
@@ -1393,10 +1393,15 @@ async fn deploy_entity_inner(
     }
 
     // Every upload is referenced and named by its own hash, as validation checked.
-    for blob in uploads.by_name.values() {
-        if let Err(e) = state.storage.store_file(&blob.hash, &blob.path).await {
-            return store_failed("Failed to persist deployment content", &blob.hash, e);
-        }
+    let uploads: Vec<_> = uploads.by_name.values().collect();
+    if let Err(resp) = store_uploads(
+        &state.storage,
+        &uploads,
+        "Failed to persist deployment content",
+    )
+    .await
+    {
+        return resp;
     }
 
     let created_ms = match publish(
@@ -1428,6 +1433,25 @@ async fn deploy_entity_inner(
         }),
     )
         .into_response()
+}
+
+/// Let independent copies catch up in parallel. Stop before the next group
+/// if a view is unavailable, and keep single-tree stores sequential.
+pub(super) async fn store_uploads(
+    storage: &catalyst_storage::Storage,
+    files: &[&SpooledFile],
+    context: &str,
+) -> Result<(), Response> {
+    let width = if storage.has_read_views() { 8 } else { 1 };
+    for group in files.chunks(width) {
+        let writes = group
+            .iter()
+            .map(|file| storage.store_file(&file.hash, &file.path));
+        for (file, result) in group.iter().zip(futures::future::join_all(writes).await) {
+            result.map_err(|error| store_failed(context, &file.hash, error))?;
+        }
+    }
+    Ok(())
 }
 
 /// The entity JSON of an uploaded or stored entity file, at most [`MAX_ENTITY_FILE_SIZE_BYTES`].

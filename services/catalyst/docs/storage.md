@@ -122,6 +122,96 @@ meanwhile; where they do not (`EMLINK` on these claims) the path is probed
 again right before the rename. A window read that ends before the
 file's size is an error, never a short answer.
 
+## Verifying replicated storage
+
+Use the same configuration on every replica behind one load balancer.
+The operator chooses and maintains the storage topology. Scratch and upload
+spools can stay local on each process. Keep the PostgreSQL database shared.
+
+- For a shared filesystem with immediate cross-node visibility, leave the
+  read views unset. Verify publication and failover on the actual mounts.
+- For asynchronously replicated trees, mount each additional serving copy
+  read-only on every writer and name its path below. A read view is a
+  directory of sharded files, just like the corresponding writable tree.
+  Include a gateway copy when the gateway serves files from a separate
+  mount. Only name copies of that same namespace.
+
+| Writable tree | Optional comma-separated read views |
+| --- | --- |
+| Content | `STORAGE_CONTENT_READ_VIEWS` |
+| Private Builder files | `STORAGE_ITEM_FILES_READ_VIEWS` |
+| Restricted report evidence | `STORAGE_REPORT_EVIDENCE_READ_VIEWS` |
+
+For example, two replicas can both use the settings below. On each one
+the operator mounts the local writable copy at `/data/content` and the
+other replica's read-only copy at `/views/peer`. A gateway with its own
+read path gets a separate content view.
+
+```sh
+FLEET_API_PROCESSES=2
+STORAGE_ROOT_FOLDER=/data/content
+STORAGE_CONTENT_READ_VIEWS=/views/peer/contents,/views/gateway/contents
+STORAGE_ITEM_FILES_READ_VIEWS=/views/peer/item-files
+STORAGE_REPORT_EVIDENCE_DIR=/data/evidence
+STORAGE_REPORT_EVIDENCE_READ_VIEWS=/views/peer/evidence
+```
+
+Each setting accepts up to eight absolute paths. Keep them disjoint from
+each other, scratch, all writer trees and any directory served as static
+files. Evidence views require a restricted evidence directory. Give the
+gateway access only to public content. Each writer needs the same view
+policy, including workers and maintenance commands. The corresponding
+CLI options are `--storage-content-read-views`,
+`--storage-item-files-read-views` and `--storage-report-evidence-read-views`.
+
+Before a store returns success, Catalyst reads the local file and compares
+its bytes with the supplied data and each configured copy. Reusing an
+existing CID also checks visibility before publication. The check gives
+missing paths up to 750 ms to appear across all views. A different file,
+a read error or the five-second deadline per CID fails publication.
+HTTP writers return a retryable error. Honor `Retry-After` and retry the
+same upload. The local file may already exist. Ordinary downloads still
+use the local tree.
+
+Allow for a full read from every configured tree on each check. Each
+process runs up to eight comparisons per tree with two 64 KiB buffers
+per comparison. Queueing counts toward the deadline. A blocked filesystem
+call holds its slot until it returns. Test the largest supported upload
+under load before enabling this policy. Losing one required read view can
+block writes even while existing content and HTTP readiness remain healthy.
+
+The check witnesses bytes at publication time. Replication, atomic file
+replacement, durability, deletion ordering, protection against stale
+copies returning, and mount selection remain the operator's responsibility.
+Replicate immutable files independently of database publication so a
+writer never waits on a copy that requires its own transaction to commit.
+Reconcile existing data before enabling new readers. Where the writer
+cannot observe the other serving trees, use synchronous storage or keep
+those copies out of the serving pool until they have caught up.
+
+### Exercising two paths
+
+From `services/catalyst`, point `CATALYST_TEST_DATABASE_URL` at a disposable
+PostgreSQL cluster with database creation privileges. Use two distinct
+absolute paths to the same empty writable test directory through independent
+mounts. The suite creates a fresh child directory per test and deletes it
+afterward. Keep production trees out of these tests.
+
+```sh
+CATALYST_TEST_STORAGE_A=/test/mount-a \
+CATALYST_TEST_STORAGE_B=/test/mount-b \
+cargo test --locked -p catalyst --test node_3 -- storage_two_processes:: --test-threads=1
+```
+
+Omit both paths for a local temporary-directory run. The suite alternates
+signed upload batches between processes, kills the final writer, verifies
+downloads through the survivor, resumes an interrupted download, exercises
+collection and tests retry after delayed or incorrect copies. On Unix one
+test removes one process's path to check independent withdrawal. Separately
+repeat the exercise across actual hosts. Check the bytes immediately
+through each serving endpoint, including every file-serving gateway,
+and confirm that a real mount outage withdraws only the affected replica.
+
 ## Commands that open the store
 
 `serve`, `profile-images`, `storage gc`, `storage migrate-report-evidence`,

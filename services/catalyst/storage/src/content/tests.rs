@@ -28,6 +28,158 @@ fn strings(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|s| s.to_string()).collect()
 }
 
+#[tokio::test]
+async fn publication_requires_identical_bytes_in_every_view_even_on_retry() {
+    let (tmp, _) = fresh("read-views").await;
+    let a = tmp.join("reader");
+    let b = tmp.join("gateway");
+    let layout = StorageLayout::legacy(&tmp)
+        .with_read_views(vec![a.clone(), b.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let data = Bytes::from(vec![1; 131_073]);
+    let pending = storage.store(HASH, data.clone()).await.unwrap_err();
+    assert!(matches!(pending, StorageError::NotVisible(_)));
+    assert!(pending.retryable_write());
+    assert!(!a.exists() && !b.exists());
+    assert!(storage.exist(HASH).await.unwrap());
+    assert_eq!(storage.retrieve(HASH).await.unwrap().unwrap(), data);
+
+    let a = resolve_file_path(&a, HASH).unwrap();
+    let b = resolve_file_path(&b, HASH).unwrap();
+    for path in [&a, &b] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &data).unwrap();
+    }
+    let mut stale = data.to_vec();
+    *stale.last_mut().unwrap() = 2;
+    std::fs::write(&b, &stale).unwrap();
+    assert!(
+        storage
+            .store(HASH, data.clone())
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert!(storage.touch(HASH).await.unwrap_err().retryable_write());
+    assert!(
+        storage
+            .published_multiple(&[HASH])
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert_eq!(std::fs::read(&b).unwrap(), stale);
+    std::fs::write(&b, &data).unwrap();
+    storage.store(HASH, data.clone()).await.unwrap();
+    assert!(storage.touch(HASH).await.unwrap());
+    let batch = storage
+        .published_multiple(&[HASH, OTHER, "../bad"])
+        .await
+        .unwrap();
+    assert!(batch[HASH] && !batch[OTHER] && !batch["../bad"]);
+
+    // Equal lengths alone cannot prove that an earlier write stored these bytes.
+    assert!(
+        storage
+            .store(HASH, stale.into())
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert!(matches!(
+        storage.store("../bad", data).await,
+        Err(StorageError::InvalidId(_))
+    ));
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
+async fn spooled_files_check_their_own_namespace_and_recover_during_publication() {
+    let (tmp, _) = fresh("private-views").await;
+    let items = tmp.join("item-replica");
+    let evidence = tmp.join("evidence-replica");
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("evidence"))))
+        .with_read_views(vec![], vec![items.clone()], vec![evidence.clone()])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let src = tmp.join("upload");
+    std::fs::write(&src, b"item").unwrap();
+    storage
+        .store(HASH, Bytes::from_static(b"public"))
+        .await
+        .unwrap();
+    let private = storage.item_files().unwrap();
+    let path = resolve_file_path(&items, HASH).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for bytes in [b"ite".as_slice(), b"items", b"ITEM"] {
+        std::fs::write(&path, bytes).unwrap();
+        assert!(
+            private
+                .store_file(HASH, &src)
+                .await
+                .unwrap_err()
+                .retryable_write()
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
+    let publish = private.store_file(HASH, &src);
+    let copy = async {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        std::fs::write(&path, b"item").unwrap();
+    };
+    tokio::join!(publish, copy).0.unwrap();
+    let other = tmp.join("different");
+    std::fs::write(&other, b"ITEM").unwrap();
+    assert!(
+        private
+            .store_file(HASH, &other)
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    assert!(!evidence.exists());
+    let path = resolve_file_path(&evidence, HASH).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    storage
+        .report_evidence()
+        .unwrap()
+        .store(HASH, Bytes::new())
+        .await
+        .unwrap();
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_view_cannot_follow_blob_or_shard_symlinks() {
+    let (tmp, _) = fresh("view-links").await;
+    let view = tmp.join("view");
+    let layout = StorageLayout::legacy(&tmp)
+        .with_read_views(vec![view.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let path = resolve_file_path(&view, HASH).unwrap();
+    let original = resolve_file_path(storage.root(), HASH).unwrap();
+    let shard = path.parent().unwrap();
+    std::fs::create_dir_all(&view).unwrap();
+    std::os::unix::fs::symlink(original.parent().unwrap(), shard).unwrap();
+    assert!(
+        storage
+            .store(HASH, Bytes::new())
+            .await
+            .unwrap_err()
+            .retryable_write()
+    );
+    std::fs::remove_file(shard).unwrap();
+    std::fs::create_dir(shard).unwrap();
+    std::os::unix::fs::symlink(original, &path).unwrap();
+    assert!(storage.published(HASH).await.unwrap_err().retryable_write());
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
 #[cfg(unix)]
 #[allow(unsafe_code, reason = "reads the effective uid through libc")]
 fn running_as_root() -> bool {

@@ -79,10 +79,13 @@ async fn missing_stored_file(
     // Only a canonical CID can be a stored (and so collectable) key.
     named.retain(|(_, hash)| crate::auth::is_canonical_cid(hash));
     let hashes: Vec<&str> = named.iter().map(|(_, h)| h.as_str()).collect();
-    let present = storage
-        .exist_multiple(&hashes)
-        .await
-        .map_err(|e| ApiError::internal(format!("checking stored content: {e}")))?;
+    let present = storage.published_multiple(&hashes).await.map_err(|e| {
+        if e.retryable_write() {
+            ApiError::service_unavailable("The content store is busy, retry shortly")
+        } else {
+            ApiError::internal(format!("checking stored content: {e}"))
+        }
+    })?;
     Ok(named
         .iter()
         .find(|(_, hash)| !present.get(hash).copied().unwrap_or(false))

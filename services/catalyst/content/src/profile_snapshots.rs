@@ -165,7 +165,7 @@ pub async fn repair(
         let mut tx = pool.begin().await?;
         crate::storage::gc::lock_store_shared(&mut tx).await?;
         let stored = storage
-            .exist_multiple(&held.keys().map(String::as_str).collect::<Vec<_>>())
+            .published_multiple(&held.keys().map(String::as_str).collect::<Vec<_>>())
             .await?;
         let (mut deployments, mut keys, mut hashes) = (Vec::new(), Vec::new(), Vec::new());
         for (deployment, key, hash) in missing {

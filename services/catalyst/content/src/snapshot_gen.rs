@@ -506,7 +506,7 @@ impl SnapshotGenerator {
         }
     }
 
-    /// Whether every saved window names a file the store holds. The store writes a staging
+    /// Whether every saved window names a file visible on all read views. The store writes a staging
     /// file and renames it onto its final name, so a file at its name is complete; whether its
     /// bytes still hash to the name is checked by the next pass, as for every reused window.
     /// No saved row, a row without a hash, or a storage error answers no: the pass runs now.
@@ -525,7 +525,7 @@ impl SnapshotGenerator {
             let Some(hash) = row.hash.as_deref() else {
                 return false;
             };
-            match self.content.storage.exist(hash).await {
+            match self.content.storage.published(hash).await {
                 Ok(true) => {}
                 Ok(false) => {
                     info!(
@@ -535,7 +535,7 @@ impl SnapshotGenerator {
                     return false;
                 }
                 Err(e) => {
-                    warn!(hash, error = %e, "could not stat a saved snapshot file; passing now");
+                    warn!(hash, error = %e, "could not verify a saved snapshot file, passing now");
                     return false;
                 }
             }
@@ -618,6 +618,11 @@ impl SnapshotGenerator {
                 if !why.outdated && !why.inactive {
                     match self.reusable(candidate).await {
                         Reuse::Verified => {
+                            // The cached CID check covers the immutable bytes. Reader
+                            // mounts can lose visibility between passes.
+                            if let Some(hash) = candidate.hash.as_deref() {
+                                self.content.storage.verify_publication(hash).await?;
+                            }
                             summary.reused += 1;
                             continue;
                         }
@@ -1566,6 +1571,48 @@ mod tests {
             node.state.storage.exist(&hash).await.unwrap(),
             "the file is back"
         );
+    }
+
+    #[tokio::test]
+    async fn a_verified_snapshot_cannot_mask_a_stale_reader_on_the_next_pass() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-reader").await else {
+            return;
+        };
+        let writer = &node.state.storage;
+        let view = writer.root().with_file_name("peer");
+        let windows = all_snapshots(&pool).await.unwrap();
+        for window in &windows {
+            let file = crate::storage::resolve_file_path(&view, &window.hash).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::copy(writer.file_path(&window.hash).await.unwrap().unwrap(), file).unwrap();
+        }
+        let layout = writer
+            .layout()
+            .clone()
+            .with_read_views(vec![view.clone()], vec![], vec![])
+            .unwrap();
+        let storage = crate::storage::Storage::from_layout(layout).await.unwrap();
+        let content = ContentState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            Arc::new(storage),
+        );
+        let generator =
+            SnapshotGenerator::new(Arc::new(content), false, Settings::from_hours(6).unwrap());
+        let end = windows.last().unwrap().time_range.end_timestamp;
+        let (_, summary) = generator.generate(end).await.unwrap();
+        assert!(summary.reused > 0);
+        let completed = mark(&pool).await;
+        let file = crate::storage::resolve_file_path(&view, &windows[0].hash).unwrap();
+        std::fs::write(file, b"stale").unwrap();
+        assert!(!generator.saved_files_present().await);
+        assert!(matches!(
+            generator.generate(end).await,
+            Err(GenerationError::Storage(
+                crate::storage::StorageError::NotVisible(_)
+            ))
+        ));
+        assert_eq!(mark(&pool).await, completed);
     }
 
     /// A pass over an empty `content.deployments` saw no window, so it is not the interval's

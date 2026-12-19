@@ -435,8 +435,8 @@ async fn finalize_upload(
     ] {
         match state.storage.store(hash, bytes).await {
             Ok(()) => {}
-            Err(crate::storage::StorageError::NotRefreshed(error)) => {
-                tracing::warn!(%error, "a stored {what} could not be kept");
+            Err(error) if error.retryable_write() => {
+                tracing::warn!(%error, "a stored {what} could not be published");
                 return Err(ApiError::RetryLater {
                     message: "the image store is busy; retry later".to_owned(),
                     after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,

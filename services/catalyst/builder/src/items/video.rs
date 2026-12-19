@@ -511,7 +511,7 @@ impl ItemsComponent {
             access::confirm_item_change(&mut conn, &view, change).await?;
             named_video(&mut conn, id, &video.hash).await?;
         }
-        if !self.held(&video.hash).await? {
+        if !self.blobs.exist(&video.hash).await? {
             self.blobs
                 .store_file(&video.hash, video.claim.path())
                 .await
@@ -523,7 +523,7 @@ impl ItemsComponent {
         access::confirm_item_change(&mut tx, &view, change).await?;
         named_video(&mut tx, id, &video.hash).await?;
         lock_store_shared(&mut tx).await?;
-        if !self.held(&video.hash).await? {
+        if !self.blobs.published(&video.hash).await? {
             return Err(store_collected());
         }
         let added: bool = sqlx::query_scalar(
@@ -561,13 +561,6 @@ impl ItemsComponent {
         .await?;
         tx.commit().await?;
         Ok(added)
-    }
-
-    async fn held(&self, hash: &str) -> Result<bool, ApiError> {
-        self.blobs
-            .exist(hash)
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))
     }
 
     /// Whether item `id` names a video at [`VIDEO_FILE`].
