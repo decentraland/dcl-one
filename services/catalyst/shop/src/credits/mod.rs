@@ -397,8 +397,6 @@ pub struct Settings {
     pub goal_flags_source: goals::flags::Source,
     pub writes_enabled: bool,
     pub admin_token: Option<String>,
-    /// Legacy setting. When true, require an admin token on writers.
-    pub wallet_flags_api_only: bool,
     /// Lowercased `CREDITS_READ_ADMIN_ADDRESSES`: the wallets that may read
     /// the credits reports with a signed request (`admin::require_read_admin`).
     pub read_admin_addresses: Vec<String>,
@@ -520,6 +518,11 @@ impl Settings {
             !raw.wallet_flags_api_only || !raw.writes_enabled || admin_token.is_some(),
             "CREDITS_WALLET_FLAGS_API_ONLY on a writer requires CATALYRST_CREDITS_ADMIN_TOKEN"
         );
+        if raw.writes_enabled && admin_token.is_none() {
+            tracing::warn!(
+                "credits writer has no CATALYRST_CREDITS_ADMIN_TOKEN. Wallet flag changes via the admin API are unavailable"
+            );
+        }
         let mut goal_flags_source = raw.goal_flags_source;
         goal_flags_source.refresh = goal_flags_source
             .refresh
@@ -757,7 +760,6 @@ impl Settings {
             goal_flags_source,
             writes_enabled: raw.writes_enabled,
             admin_token,
-            wallet_flags_api_only: raw.wallet_flags_api_only,
             read_admin_addresses: parse_read_admin_addresses(&raw.read_admin_addresses)?,
             admin_writes_require_bound_body: raw.admin_writes_require_bound_body,
             write_admin_addresses: parse_admin_addresses(
@@ -1669,11 +1671,7 @@ mod schema_tests {
                 ..Default::default()
             })
         };
-        assert!(
-            !Settings::parse(RawSettings::default())
-                .unwrap()
-                .wallet_flags_api_only
-        );
+        assert!(Settings::parse(RawSettings::default()).is_ok());
         assert!(parse(true, None).is_err());
         assert!(parse(true, Some(" ")).is_err());
         assert!(parse(true, Some("test-admin")).is_ok());

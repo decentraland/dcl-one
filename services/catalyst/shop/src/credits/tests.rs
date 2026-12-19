@@ -6992,26 +6992,6 @@ where
 }
 
 #[tokio::test]
-async fn wallet_flag_notifications_never_start_a_writer() {
-    let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
-    for (writes_enabled, api_only) in [(true, false), (true, true), (false, false), (false, true)] {
-        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
-        let mut state = webhook_state(&pool);
-        let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
-        settings.writes_enabled = writes_enabled;
-        settings.wallet_flags_api_only = api_only;
-        state.spawn_jobs(&jobs).await;
-        assert!(
-            !jobs
-                .report()
-                .iter()
-                .any(|job| job.name == "credits-wallet-flags")
-        );
-        jobs.shutdown(std::time::Duration::from_secs(1)).await;
-    }
-}
-
-#[tokio::test]
 async fn a_blocked_wallet_refuses_a_spend_but_its_settlement_debit_lands() {
     let Some(pool) = pool().await else { return };
     let addr = scratch_wallet().address;

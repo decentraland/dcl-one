@@ -101,8 +101,8 @@ consumers the notifier fed over SNS read it next.
   per command. The writer commits the receipt together with the audit and
   the wallet changes. An operator unblock (`user.unblock`) deletes the flag
   and retains the receipt so a delayed HTTP retry cannot restore the flag.
-  [Switch every producer to HTTP](../../infra/containers/README.md#switching-wallet-flags-to-the-admin-api)
-  before deploying this version. The shared listener observes
+  Producers follow the [admin API requirements](../../infra/containers/README.md#switching-wallet-flags-to-the-admin-api).
+  The shared listener observes
   `credits.wallet_flags` without applying messages. The separate
   `social.client_events` stream still requires trusted database roles
   because connected listeners can receive the identity columns.

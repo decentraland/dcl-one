@@ -297,11 +297,9 @@ its trigger before changing it.
 
 ## Periodic job wake-ups
 
-A `serve` process with eligible subscribers opens one extra PostgreSQL
-session for `job-wakes`. It shares that session across jobs, including on
-standbys. The connection budget reserves this slot on every server.
-Plain API replicas open it only when a local subscriber such as the
-shared feature flag cache is installed.
+Every `serve` process reserves one PostgreSQL session for `job-wakes`.
+The observer for stray `credits.wallet_flags` messages opens it on API
+replicas and standbys too. All job subscribers share that session.
 Fleet runners also listen to `new_deployment`, and with badge processing
 enabled, `social.client_events`. The listener recognizes the `profile:`
 prefix and discards the payloads. It never logs client event data.
@@ -6811,11 +6809,10 @@ or operator unblock so replaying an acknowledged decision cannot undo a
 later one. Distinct keys convey no ordering. Coordinate commands per wallet
 as described in [the cutover procedure](infra/containers/README.md#switching-wallet-flags-to-the-admin-api).
 
-Before deploying this version, verify every producer has switched to HTTP
-and all previous writers have disabled notification writes. The shared
-listener counts stray messages without applying them. The legacy
-`CREDITS_WALLET_FLAGS_API_ONLY` switch still requires the admin bearer on
-writers when true. False cannot restore the retired listener.
+The shared listener counts stray messages without applying them. Setting
+`CREDITS_WALLET_FLAGS_API_ONLY=true` requires the admin bearer on writers.
+With the setting off, a writer without a bearer warns at startup and
+cannot accept wallet flag changes through the admin API.
 
 `POST /credits/admin/flags` upserts the flags and writes one
 `ops.admin_audit` row per wallet in the same transaction. A flag is removed

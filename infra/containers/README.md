@@ -414,12 +414,10 @@ A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Switching wallet flags to the admin API
 
-**Deployment gate.** Complete the following migration on a release that
-still supports both transports. Keep this release out of rotation until
-every producer is verified. Older writers with the switch off can still
-apply notifications during a rolling upgrade. On this version neither
-value reactivates the listener. Set the switch to true to continue requiring
-an admin bearer on writers.
+**Deployment gate.** Keep the HTTP-only release out of rotation until
+every producer sends wallet decisions through the admin API and the checks
+below pass. Complete the cutover on a release that supports both transports.
+`CREDITS_WALLET_FLAGS_API_ONLY=true` requires the admin bearer on writers.
 
 Before switching, inspect the multi-accounting detector as well as manual
 scripts. Its PostgreSQL transport sends both flags and unflags in the
@@ -428,21 +426,13 @@ and its key atomically with that transaction, then send after commit. Give
 each batch of up to 100 addresses a separate key. Retain pending decisions
 across restarts until acknowledged and preserve order for overlapping wallets.
 
-Monitor `credits_wallet_flags_received_total` on all older writers before cutover.
-An increase on any replica means the channel was still in use. The leased
-listener counts each received message before validation, once across internal
-retries. This measures traffic, including malformed messages. Use the audit
-history to verify applied decisions. A quiet period alone cannot establish
-that producers have switched, particularly during listener downtime.
-
 1. Inventory all producers, including manual scripts. Keep detection policy,
    exemptions and enrollment checks upstream. A raw `addressesLinked`
    report may require no action. Send only a final decision through an
    authorized admin service. Keep `CATALYRST_CREDITS_ADMIN_TOKEN` inside that
    trusted service and send it as the bearer to a writer.
-2. Run `catalyst schema migrate` and upgrade every writer before relying on
-   retries. An older writer ignores the header and can apply a command again.
-   Verify that proxies forward `Idempotency-Key` on POST and DELETE. Test a
+2. Run `catalyst schema migrate` and verify every writer honors
+   `Idempotency-Key` on POST and DELETE. Verify proxies forward it. Test a
    duplicate on a second replica in staging and check the audit history.
 3. Send `POST /credits/admin/flags` with `{"addresses":["<wallet>"],"source":"<source>"}`
    and an optional `ip`, or `DELETE /credits/admin/flags/{address}`. POST
@@ -480,13 +470,12 @@ that producers have switched, particularly during listener downtime.
    on missing acknowledgements or any unverified producer.
 
 For rollback, pause producers and reconcile unconfirmed decisions first.
-Keep the receipt table. Restore a compatible older binary first. Enable the
-leased writer there and verify its subscription
-before resuming notifications. Messages sent without a subscribed writer
-cannot be replayed. Disable automated HTTP retries before restoring an
-older binary.
+Keep the receipt table. Disable automated HTTP retries before restoring a
+release with a notification writer. Enable the leased writer there and
+verify its subscription before resuming notifications. Messages sent
+without a subscribed writer cannot be replayed.
 
-On this version the shared `job-wakes` listener warns once per process and
+The shared `job-wakes` listener warns once per process and
 increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
 the same notifications. A quiet counter during a disconnect is inconclusive.

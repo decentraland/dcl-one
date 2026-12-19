@@ -113,10 +113,7 @@ CREATE TABLE credits.wallets (
     CONSTRAINT wallets_earned_bound_check CHECK (earned_available >= 0 AND earned_available <= available)
 );
 
--- The multi-accounting flag notified on the `credits.wallet_flags` channel
--- (`{action: "flag", addresses, source, ip}`, the shape the events-notifier
--- posted to the credits server's `/flag`) or posted through the admin's
--- `POST /credits/admin/flags` (the same body): one row per
+-- The audited admin API (POST /credits/admin/flags) stores one row per
 -- flagged wallet with the source that raised it, the IP it reported and the
 -- wallets it was linked with. The claim reads it as part of its block
 -- (shop/src/credits/store.rs `is_blocked_for_claiming`): a flagged wallet
