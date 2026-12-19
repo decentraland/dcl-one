@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
-use super::super::replay::{Previous, SignedCall};
+use super::super::replay::{Admission, Previous, SignedCall};
 use super::super::transaction::TransactionData;
 
 #[tokio::test]
@@ -58,31 +58,69 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         from: user,
         params: vec![COLLECTION.to_owned(), split_sig_calldata(sender.as_str())],
     };
-    let key = SignedCall::new(137, &tx).unwrap();
-    let reserve = |id| tc.reserve(10, None, &sender, id, 137, COLLECTION, now(), Some(&key));
-    reserve("first").await.unwrap();
-    assert!(reserve("duplicate").await.is_err());
-    assert!(matches!(
-        key.lookup(&pool).await.unwrap(),
-        Some(Previous::Unknown)
-    ));
+    let begin = || SignedCall::begin(&pool, 137, &tx, true);
+    let Admission::Validate(key) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "first",
+        137,
+        COLLECTION,
+        now(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
     assert!(
-        SignedCall::new(80002, &tx)
-            .unwrap()
-            .lookup(&pool)
-            .await
-            .unwrap()
-            .is_none()
+        tc.reserve(
+            10,
+            None,
+            &sender,
+            "duplicate",
+            137,
+            COLLECTION,
+            now(),
+            Some(&key)
+        )
+        .await
+        .is_err()
     );
-    tc.release_reservation("first").await.unwrap();
-    reserve("second").await.unwrap();
+    assert!(matches!(
+        begin().await.unwrap(),
+        Admission::Replay(Previous::Unknown)
+    ));
+    let Admission::Validate(other_chain) =
+        SignedCall::begin(&pool, 80002, &tx, true).await.unwrap()
+    else {
+        panic!()
+    };
+    assert!(other_chain.refused(&pool).await.unwrap().is_none());
+    assert!(tc.release_reservation("first").await.unwrap());
+    let Admission::Validate(key) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "second",
+        137,
+        COLLECTION,
+        now(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
     let hash = format!("0x{:064x}", 42);
     tc.confirm_reservation("second", &hash, false)
         .await
         .unwrap();
     assert!(matches!(
-        key.lookup(&pool).await.unwrap(),
-        Some(Previous::Unknown)
+        begin().await.unwrap(),
+        Admission::Replay(Previous::Unknown)
     ));
     sqlx::query(
         "UPDATE economy.relay_requests SET expires_at=timezone('UTC',now()) - interval '1 second'",
@@ -90,11 +128,24 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
     .execute(&pool)
     .await
     .unwrap();
-    assert!(key.lookup(&pool).await.unwrap().is_none());
-    reserve("third").await.unwrap();
+    let Admission::Validate(key) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "third",
+        137,
+        COLLECTION,
+        now(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
-        key.lookup(&pool).await.unwrap(),
-        Some(Previous::Unknown)
+        begin().await.unwrap(),
+        Admission::Replay(Previous::Unknown)
     ));
     assert_eq!(row_count(&pool, sender.as_str()).await, 2);
     sqlx::query(

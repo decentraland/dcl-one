@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::evm::SharedState;
 use crate::evm::errors::ApiError;
-use crate::evm::replay::{Previous, SignedCall};
+use crate::evm::replay::{Admission, Previous, SignedCall};
 use crate::evm::transaction::{
     MetaTxSender, ReservationDisposition, TransactionData, TransactionRow, VerifiedSignature,
     confirm_reservation_with, is_paid_call, meta_tx_inner_call, parse_send_transaction_request,
@@ -104,22 +104,26 @@ async fn relay(
 
     let sender = match state.transaction.check_envelope(&tx) {
         Ok(sender) => sender,
-        Err(err) if named.is_some() => return reconciled(state, named.as_deref(), &tx, err).await,
+        Err(err) if named.is_some() => {
+            return reconciled(state, named.as_deref(), &tx, None, err).await;
+        }
         Err(err) => return Err(NotSent(err)),
     };
     // Checkout or an intermediary can retry a signed execution.
     // Recover it before mutable checks, including the chain nonce and quota.
     let replay = if named.is_none() {
-        let call = SignedCall::new(state.settings.collections_chain_id, &tx)
-            .map_err(|e| Failure::MaybeSent(e.into()))?;
-        if let Some(previous) = call
-            .lookup(&state.pool)
-            .await
-            .map_err(|e| Failure::MaybeSent(e.into()))?
+        match SignedCall::begin(
+            &state.pool,
+            state.settings.collections_chain_id,
+            &tx,
+            state.transaction.has_chain(),
+        )
+        .await
+        .map_err(|e| Failure::MaybeSent(e.into()))?
         {
-            return previous_answer(previous);
+            Admission::Replay(previous) => return previous_answer(previous),
+            Admission::Validate(call) => Some(call),
         }
-        Some(call)
     } else {
         None
     };
@@ -129,7 +133,7 @@ async fn relay(
         .await
     {
         Ok(verified) => verified,
-        Err(err) => return reconciled(state, named.as_deref(), &tx, err).await,
+        Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
     };
 
     if let Err(err) = crate::guards::relay::guard_meta_transaction(
@@ -141,16 +145,16 @@ async fn relay(
     )
     .await
     {
-        return reconciled(state, named.as_deref(), &tx, err).await;
+        return reconciled(state, named.as_deref(), &tx, replay, err).await;
     }
 
     let authorized = match state.transaction.authorize_relay().await {
         Ok(authorized) => authorized,
-        Err(err) => return reconciled(state, named.as_deref(), &tx, err).await,
+        Err(err) => return reconciled(state, named.as_deref(), &tx, replay, err).await,
     };
     if let Err(err) = state.transaction.check_transaction(&tx, &authorized).await {
         super::super::metrics::validation("simulation");
-        return reconciled(state, named.as_deref(), &tx, err).await;
+        return reconciled(state, named.as_deref(), &tx, replay, err).await;
     }
 
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -186,7 +190,7 @@ async fn relay(
         .await
     {
         if claim.is_none() {
-            return reconciled(state, None, &tx, err).await;
+            return reconciled(state, None, &tx, replay, err).await;
         }
         settle_claim(state, claim, Settled::Released).await;
         return Err(NotSent(err));
@@ -308,19 +312,18 @@ async fn reconciled(
     state: &SharedState,
     named: Option<&str>,
     tx: &TransactionData,
+    replay: Option<SignedCall>,
     err: ApiError,
 ) -> Result<Response, Failure> {
-    let Some(request_id) = named else {
-        // Another replica may have committed the same call while this one
-        // was validating it or waiting for the quota lock.
-        let call = SignedCall::new(state.settings.collections_chain_id, tx)
-            .map_err(|e| Failure::MaybeSent(e.into()))?;
-        return match call.settled(&state.pool, &tx.from).await {
+    if let Some(call) = replay {
+        return match call.refused(&state.pool).await {
             Ok(Some(previous)) => previous_answer(previous),
-            Ok(None) if matches!(err, ApiError::RelayUnknown(_)) => Err(Failure::MaybeSent(err)),
             Ok(None) => Err(Failure::NotSent(err)),
             Err(unread) => Err(Failure::MaybeSent(unread.into())),
         };
+    }
+    let Some(request_id) = named else {
+        return Err(Failure::MaybeSent(err));
     };
     match recovered(state, request_id, tx, ClaimRead::Settled).await {
         Ok(Recovered::Answer(answer)) => answer,
@@ -440,7 +443,7 @@ async fn claim_request(
              for an approval request."
                 .into(),
         );
-        return reconciled(state, Some(&request_id), tx, refused)
+        return reconciled(state, Some(&request_id), tx, None, refused)
             .await
             .map(Claimed::Answer);
     };
@@ -886,9 +889,13 @@ async fn failed_send(
     }
     match reservation_disposition(&err) {
         ReservationDisposition::Release => {
-            release_quota_slot(state, session_id, sender).await;
+            let first = release_quota_slot(state, session_id, sender).await;
             settle_claim(state, claim, Settled::Released).await;
-            Failure::NotSent(err)
+            if claim.is_some() || first {
+                Failure::NotSent(err)
+            } else {
+                Failure::MaybeSent(err)
+            }
         }
         ReservationDisposition::Keep => {
             settle_claim(state, claim, Settled::Unknown).await;
@@ -983,14 +990,18 @@ fn refunds_quota_slot(status: u16) -> bool {
     (400..500).contains(&status) && !crate::evm::relayer::a_hop_gave_up(status)
 }
 
-async fn release_quota_slot(state: &SharedState, session_id: &str, sender: &MetaTxSender) {
-    if let Err(release_err) = state.transaction.release_reservation(session_id).await {
-        tracing::error!(
-            session_id = %session_id,
-            user_address = %sender.as_str(),
-            error = %release_err,
-            "failed to release reservation after a pre-broadcast failure"
-        );
+async fn release_quota_slot(state: &SharedState, session_id: &str, sender: &MetaTxSender) -> bool {
+    match state.transaction.release_reservation(session_id).await {
+        Ok(first) => first,
+        Err(release_err) => {
+            tracing::error!(
+                session_id = %session_id,
+                user_address = %sender.as_str(),
+                error = %release_err,
+                "failed to release reservation after a pre-broadcast failure"
+            );
+            false
+        }
     }
 }
 

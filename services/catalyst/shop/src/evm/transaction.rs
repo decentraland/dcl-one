@@ -667,12 +667,21 @@ impl TransactionComponent {
         Ok(())
     }
 
-    pub async fn release_reservation(&self, session_id: &str) -> Result<(), ApiError> {
-        sqlx::query("DELETE FROM economy.transactions WHERE session_id = $1")
-            .bind(session_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Only a first attempt still within its hold proves nothing went out.
+    /// A retry can be refunded without erasing a previous ambiguous send.
+    pub async fn release_reservation(&self, session_id: &str) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar(
+            "WITH released AS (
+                DELETE FROM economy.transactions WHERE session_id=$1 RETURNING id
+             )
+             SELECT EXISTS (
+                SELECT FROM economy.relay_requests r JOIN released ON r.transaction_id=released.id
+                WHERE NOT r.retry AND COALESCE(r.retry_after,r.expires_at) > timezone('UTC',clock_timestamp())
+             )",
+        )
+        .bind(session_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn get_by_user_address(
