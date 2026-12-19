@@ -14874,7 +14874,12 @@ reads and discards them through the join. The claim reads `abgen_conversion_due_
 `queued` and `sending` rows, and the open-row gauges read the same rows;
 `abgen_conversion_verify_idx` holds only `sent` rows, in check order, and serves
 the verification pass, the awaiting count and the send gate; the failed count
-reads `abgen_conversion_failed_idx`. Verification adds, for a row awaiting its
+reads `abgen_conversion_failed_idx`. On an unpaused tick the first capacity
+check also probes the due index for queued work or expired send claims. When
+neither is due and no row awaits verification the worker skips both queue
+passes and still samples the gauges. A later enqueue remains for the next
+tick. A pause or a failed capacity check leaves verification enabled.
+Verification adds, for a row awaiting its
 result, one CDN request (two once the first platform's manifest is there) every
 five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
 a pass each five-second tick and at most two requests for a row, so the CDN sees

@@ -457,6 +457,12 @@ struct Claimed {
 }
 
 #[derive(Debug, Eq, PartialEq)]
+enum Verification {
+    CheckDue,
+    NothingPending,
+}
+
+#[derive(Debug, Eq, PartialEq)]
 enum ReconcilePass {
     CatchUp,
     Early,
@@ -545,11 +551,17 @@ impl Worker {
                 }
             }
             if ticked {
-                if let Err(e) = self.send_due(&ctx.cancel).await {
-                    tracing::error!(job = JOB, error = %e, "sending failed");
-                    ctx.error(format!("send: {e}"));
-                }
-                if let Err(e) = self.verify_due(&ctx.cancel).await {
+                let verification = match self.send_due(&ctx.cancel).await {
+                    Ok(next) => next,
+                    Err(e) => {
+                        tracing::error!(job = JOB, error = %e, "sending failed");
+                        ctx.error(format!("send: {e}"));
+                        Verification::CheckDue
+                    }
+                };
+                if verification == Verification::CheckDue
+                    && let Err(e) = self.verify_due(&ctx.cancel).await
+                {
                     tracing::error!(job = JOB, error = %e, "verifying failed");
                     ctx.error(format!("verify: {e}"));
                 }
@@ -567,17 +579,33 @@ impl Worker {
     /// all sending pauses ([`Worker::pause_sending`]). A send is bounded by the
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
-    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
+    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<Verification> {
         if self
             .pause
             .lock()
             .until
             .is_some_and(|until| until > Instant::now())
         {
-            return Ok(());
+            return Ok(Verification::CheckDue);
         }
-        for _ in 0..PASS_LIMIT {
-            if self.awaiting().await? >= MAX_AWAITING {
+        // Read both queues in the first capacity check. A later enqueue remains
+        // durable for the next tick. Only the claim below can authorize a send.
+        let (awaiting, due): (i64, bool) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
+                    EXISTS (SELECT FROM ops.abgen_conversion \
+                            WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1)",
+        )
+        .bind(now())
+        .fetch_one(&self.pool)
+        .await?;
+        if !due && awaiting == 0 {
+            return Ok(Verification::NothingPending);
+        }
+        if !due || awaiting >= MAX_AWAITING {
+            return Ok(Verification::CheckDue);
+        }
+        for index in 0..PASS_LIMIT {
+            if index > 0 && self.awaiting().await? >= MAX_AWAITING {
                 break;
             }
             self.wait_for_gap(cancel).await;
@@ -636,7 +664,7 @@ impl Worker {
             SENDS.handle([label]).increment(1);
             tracing::info!(job = JOB, entity_id = %row.entity_id, kind = %row.kind, attempts = row.attempts, state, "asset-bundle function invoked");
         }
-        Ok(())
+        Ok(Verification::CheckDue)
     }
 
     /// Waits out what is left of [`Worker::send_gap`] since the last send, or

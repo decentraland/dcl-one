@@ -358,6 +358,65 @@ async fn an_expired_claim_is_claimed_again_and_a_stale_finish_writes_nothing() {
 }
 
 #[tokio::test]
+async fn an_idle_tick_skips_empty_queues_and_reclaims_an_expired_send_on_the_next_tick() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let cancel = CancellationToken::new();
+    assert_eq!(
+        worker.send_due(&cancel).await.unwrap(),
+        Verification::NothingPending
+    );
+
+    let entity = id("bafyrecover");
+    queue_active(&pool, &entity).await;
+    worker.claim().await.unwrap().unwrap();
+    assert_eq!(
+        worker.send_due(&cancel).await.unwrap(),
+        Verification::NothingPending
+    );
+    assert_eq!(fake.hits(), 0);
+
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) - interval '1 second'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(
+        worker.send_due(&cancel).await.unwrap(),
+        Verification::CheckDue
+    );
+    assert_eq!(row(&pool, &entity).await, ("sent".into(), 2, None));
+    assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_future_retry_does_not_hide_a_due_verification_even_during_a_pause() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let worker = worker(&pool, "http://127.0.0.1:1");
+    let cancel = CancellationToken::new();
+    queue_active(&pool, &id("bafyfuture")).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(
+        worker.send_due(&cancel).await.unwrap(),
+        Verification::NothingPending
+    );
+
+    sent(&pool, &id("bafyverify"), 1, 10).await;
+    assert_eq!(
+        worker.send_due(&cancel).await.unwrap(),
+        Verification::CheckDue
+    );
+    worker.pause.lock().until = Some(Instant::now() + PAUSE_BASE);
+    assert_eq!(
+        worker.send_due(&cancel).await.unwrap(),
+        Verification::CheckDue
+    );
+}
+
+#[tokio::test]
 async fn a_202_ends_sent_and_resets_the_pause() {
     let Some(pool) = scratch_pool(2).await else {
         return;
