@@ -84,6 +84,8 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_DOMAIN` | `localhost` | Base domain |
 | `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations. Requests are spread over them, except `/auth-api/socket.io` and `/social-rpc`, which reach one of them by client address |
+| `GATEWAY_ACTIVE_READINESS` | `false` | Probe individually addressable Catalyst processes and use only admitted addresses in the full gateway |
+| `GATEWAY_WORKER_DRAIN_SECONDS` | `600` | Maximum time for old nginx workers to finish requests after an active membership change |
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
 | `GATEWAY_PRIMARY_UPSTREAMS` | empty | One API process serving Cast presentations. Also handles connector sockets unless overridden. Falls back to the API pool when unset, so set it when running multiple API processes |
 | `GATEWAY_CONNECTOR_UPSTREAMS` | empty | One filtered service or two stable connector candidates (`host:port`). Requires a separate primary setting. Available on the full gateway only |
@@ -100,6 +102,64 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_CONTENT_DIR` | `<GATEWAY_STORAGE_ROOT>/contents` when set | Content tree mounted read-only; API sets `STORAGE_X_ACCEL_BASE=/__protected_storage` |
 | `GATEWAY_MODE` | empty | Empty renders the full gateway; `scene-storage` renders only [scene storage](#scene-storage-mode). Any other value fails at startup |
 
+### Active readiness
+
+Keep the default when service discovery already filters by readiness. For
+two individually addressable replicas, configure each gateway identically.
+Choose one Cast primary. Both connector candidates must support the leased
+role described below.
+
+```sh
+GATEWAY_ACTIVE_READINESS=true
+GATEWAY_APIS_UPSTREAMS=api-a:5210,api-b:5210
+GATEWAY_PRIMARY_UPSTREAMS=api-a:5210
+GATEWAY_CONNECTOR_UPSTREAMS=api-a:5210,api-b:5210
+```
+
+Use a literal IP or a stable name resolving to one address per process.
+A load-balanced service address could send a probe and a request to
+different processes. The supervisor uses the container's system resolver,
+rejects ambiguous answers and pins traffic to the address it probed.
+Use at most 32 distinct destinations across these three settings.
+Sites and scene insights continue to use nginx DNS and passive failover.
+
+- Use `/_gateway/healthz` for gateway liveness and `/_gateway/ready` for
+  ordinary API traffic. The latter returns 503 until an API qualifies.
+  Keep the gateway reachable for socket admission independently. Removing
+  it from a shared listener on API readiness loss also removes that path
+  to the connector.
+- The API and Cast pools require `/health/ready`. Socket.IO and Social RPC
+  keep their client affinity across the eligible API addresses. The three
+  connector paths use only `/health/connector`. Without an explicit connector
+  list the gateway probes the primary or, for a single API, that process.
+  A failed check removes the address for that role. Admission takes two
+  consecutive passes. A route without an eligible process returns 503.
+- The gateway also reads `/health`. After two consecutive diagnostic failures
+  it prefers API peers with working PostgreSQL and, when configured, NATS.
+  Two consecutive passes end that preference. If every ready replica has
+  failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
+  on its single primary. These probes never trigger process restarts.
+- Sampling starts at most once per second. DNS gets one second and concurrent
+  HTTP checks get 2.5 seconds. A membership change triggers a graceful nginx
+  reload. Existing upgraded connections can finish on the old workers. The
+  supervisor verifies each new revision over a private socket and stops a
+  gateway that cannot apply the revision. To bound old worker lifetimes,
+  nginx closes remaining connections after `GATEWAY_WORKER_DRAIN_SECONDS`.
+  Allow enough time for the longest expected upload. Clients with longer
+  sessions should reconnect. Monitor worker count when endpoints flap.
+
+During rollout, send continuous reads and uniquely identifiable writes
+through each gateway. Withdraw A, confirm new requests go to B, then
+restore A and repeat in reverse. Measure the interval from withdrawal to
+the last new assignment under peak load and set `SERVE_DRAIN_DELAY_MS`
+above it on every replica. Its default of zero provides no propagation
+time. Repeat with a stopped process and a lost mount. A hard failure can
+interrupt an in-flight request. Active mode sends each Catalyst request
+to at most one destination, including buffered PUTs and DELETEs. Clients
+can retry reads and should reconnect and re-establish
+their subscriptions. Reconcile a write whose result is unknown before
+resubmitting it.
+
 ### Connector handoff
 
 Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
@@ -111,22 +171,22 @@ serve API traffic. Never use the address of a pool containing API-only replicas.
 
 Choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
 
-- With role discovery, name one service that publishes only the candidate
+- With passive routing and role discovery, name one service that publishes only the candidate
   passing `GET /health/connector` with HTTP 200. Probe each process directly.
   Keep ordinary API readiness (`/health/ready`) independent of connector
   readiness. A pod readiness probe shared by two Services cannot express both.
 - Without role discovery, name two candidates, for example
   `connector-a:5210,connector-b:5210`. Each must resolve to a single stable,
-  distinct peer. The gateway validates address syntax but cannot detect
-  DNS aliases or multiple records. Both must mount the socket routes and
+  distinct peer. In passive mode the gateway validates address syntax but
+  cannot detect DNS aliases or multiple records. Both must mount the socket routes and
   compete for the same lease. A standby must answer 503 to an upgrade.
-  A plain API replica returning 404 prevents retry. Standby responses never
+  With passive routing a plain API replica returning 404 prevents retry. Standby responses never
   quarantine the peer, so a new owner is eligible immediately. With two
   healthy peers, round robin sends roughly half of new handshakes to the
   standby first, adding a round trip to those requests.
 
 The connector pool receives `/ws`, `/archipelago-ea-ws-connector/ws`,
-`/archipelago-ea-stats/ws` and their subpaths. A new handshake can try one
+`/archipelago-ea-stats/ws` and their subpaths. With passive routing a new handshake can try one
 other resolved peer after a connection error, timeout or 503. The 2 second
 connect timeout only covers TCP establishment. A peer that accepts TCP and
 stalls before sending headers can delay retry for the full 600 second
@@ -155,6 +215,16 @@ read-only and keep `STORAGE_X_ACCEL_BASE=/__protected_storage` on the API.
 The application authorizes delivery before redirecting to that internal
 location; the gateway does not probe other trees. Do not mount private item
 files or report evidence beneath the content tree.
+
+After authorization Catalyst sends the file's cache policy in
+`X-Storage-Cache-Control`. The gateway applies it to a successful transfer.
+If the gateway cannot open the file, it returns 503 with `Retry-After: 5`
+and `Cache-Control: no-store`. Direct requests to the internal location
+still receive 404. Upgrade gateways first to preserve caching during the
+transition. Check the bytes through each gateway after publication. If a
+gateway reads a separately replicated copy, include that copy in the
+[storage checks](../../services/catalyst/docs/storage.md)
+or turn off file handoff by unsetting `STORAGE_X_ACCEL_BASE`.
 
 - Publish only port 8080; keep APIs and Sites private; terminate TLS before it.
 - Operator paths (`/admin`, `/server`, `/metabase`, telemetry admin, and an `admin` segment directly under an API mount or its `/v1` or `/api`, such as `/rpc/admin` or `/shop-api/v1/admin`, and the worlds `/worlds-content-server/gc` and `/reprocess-ab`) are gated on the normalized path; an allowed network does not authenticate.

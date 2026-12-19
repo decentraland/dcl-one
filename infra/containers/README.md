@@ -280,6 +280,10 @@ continue during this gap. See the [connector lease decision](../../docs/adr/2026
    healthy. Shared database and NATS failures can leave HTTP readiness green.
    Exercise a representative read and write on the new replica before retiring
    the old one.
+   When using individual process addresses, the full gateway can
+   [probe API and connector readiness independently](../gateway/README.md#active-readiness).
+   Include [cross-replica publication and failover](../../services/catalyst/docs/storage.md)
+   in the rollout checks.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
    convergence. During that delay the listener still serves requests. Allow additional
