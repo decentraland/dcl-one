@@ -73,7 +73,8 @@ with TemporaryDirectory() as tmp:
         ("checkpoint", "matches", "7", ("mismatched checkpoint", "&& same_hash", "&& true")),
         ("coverage", "fits", "7", ("unsigned-only prefix", "&& storable", "&& true")),
     ]:
-        exercise(work, (SHOP / (module + ".rs")).read_text(), f"""
+        directory = SHOP if module == "checkpoint" else ROOT / "services/catalyst/chain-index/src/runtime"
+        exercise(work, (directory / (module + ".rs")).read_text(), f"""
             for i in 0..8 {{
                 let bit = |n: i32| i & (1 << n) != 0;
                 assert_eq!({name}(bit(0), bit(1), bit(2)), matches!(i, {accepted}));

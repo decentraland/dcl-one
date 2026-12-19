@@ -20,8 +20,8 @@ UNITS = {
     "land": (HERE, LAND / "publication.rs", "may_read", "land_publication"),
     "shop": (HERE / "shop", MARKET / "publication.rs", "eligible", "shop_publication"),
     "checkpoint": (HERE / "checkpoint", MARKET / "checkpoint.rs", "matches", "checkpoint_decision"),
-    "ordered": (HERE / "ordered", MARKET / "ordered.rs", "follows", "ordered_decision"),
-    "coverage": (HERE / "coverage", MARKET / "coverage.rs", "fits", "coverage_decision"),
+    "ordered": (HERE / "ordered", CHAIN / "runtime/ordered.rs", "follows", "ordered_decision"),
+    "coverage": (HERE / "coverage", CHAIN / "runtime/coverage.rs", "fits", "coverage_decision"),
 }
 BASELINE = HERE / "sources.sha256"
 ALLOWED = {"propext", "Quot.sound", "Classical.choice"}

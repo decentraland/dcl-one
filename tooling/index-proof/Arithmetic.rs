@@ -1,9 +1,9 @@
 //! Standalone, loop-free Kani harnesses against the production modules.
 #[path = "../../services/catalyst/shop/src/market/checkpoint.rs"]
 mod checkpoint;
-#[path = "../../services/catalyst/shop/src/market/coverage.rs"]
+#[path = "../../services/catalyst/chain-index/src/runtime/coverage.rs"]
 mod coverage;
-#[path = "../../services/catalyst/shop/src/market/ordered.rs"]
+#[path = "../../services/catalyst/chain-index/src/runtime/ordered.rs"]
 mod ordered;
 #[path = "../../services/catalyst/chain-index/src/runtime/range.rs"]
 mod range;

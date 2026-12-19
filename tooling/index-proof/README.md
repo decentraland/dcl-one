@@ -67,12 +67,12 @@ for all 32 combinations. It requires full history, a fold within the walk,
 a matching chain, no quarantine and a timely publication. The caller derives
 these facts. Materialized readers also need projection acknowledgements.
 
-The remaining requests check three Shop decisions on all eight Boolean
+The remaining requests check two shared walker decisions and one Shop decision on all eight Boolean
 input combinations each. [Coverage](coverage/Spec.lean) requires an
 inclusive prefix whose end fits the signed database cursor.
 [Ordering](ordered/Spec.lean) requires a later block or a later index in
 the same block. [Checkpoint selection](checkpoint/Spec.lean) requires a
-matching hash inside the indexed history below the divergent tip. The
+matching hash (ignoring hex case) inside the indexed history below the divergent tip. The
 caller validates header height, iterates candidates newest first and
 stops on the first match.
 

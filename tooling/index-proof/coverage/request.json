@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "compilation": {
-    "source_root": "../../../services/catalyst/shop/src/market",
+    "source_root": "../../../services/catalyst/chain-index/src/runtime",
     "crate_root": "coverage.rs",
     "crate_name": "coverage_decision",
     "source_files": ["coverage.rs"]
