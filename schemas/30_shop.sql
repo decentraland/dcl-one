@@ -1378,6 +1378,11 @@ CREATE INDEX legacy_order_open_price_idx ON shop.legacy_order (price) WHERE stat
 CREATE INDEX legacy_order_open_price_expiry_idx ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 -- The next expiry in the catalogue's memo key, read on its publication snapshot.
 CREATE INDEX legacy_order_open_expiry_idx ON shop.legacy_order (network, expires_at) WHERE status = 'open';
+-- V2 sale eligibility probes one Polygon item at a time. Match the NFT
+-- fold's high 40 bits and skip expired orders even if status is still open.
+CREATE INDEX legacy_order_polygon_item_expiry_idx ON shop.legacy_order
+    (contract_address, div(token_id, 105312291668557186697918027683670432318895095400549111254310977536::numeric), expires_at)
+    WHERE network = 'matic' AND status = 'open';
 -- Unscoped token ID sorts walk this index in either direction.
 -- PostgreSQL sorts the equal-token ties by order ID.
 CREATE INDEX legacy_order_issued_idx ON shop.legacy_order (token_id);
