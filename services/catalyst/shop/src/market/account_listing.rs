@@ -125,7 +125,7 @@ async fn mode_and_shape(
                 (SELECT coalesce(array_agg(format('%s|%s|%s|%s|%s', v.network, v.chain_id, v.address, v.requires_digest::text, v.bit)
                                  ORDER BY v.bit), '{}') FROM shop.account_listing_venue v) AS venues,
                 (SELECT p.before FROM shop.account_listing_pruned p WHERE p.singleton) AS pruned_before,
-                (SELECT coalesce(bool_or(n.dirty > n.clean), false) FROM shop.account_listing_network n) AS dirty
+                (SELECT count(*) <> 2 OR bool_or(n.dirty > n.clean) FROM shop.account_listing_network n) AS dirty
          FROM shop.account_listing_state s WHERE s.singleton",
     )
     .fetch_optional(&mut *conn)
@@ -150,7 +150,7 @@ async fn mode_and_shape(
     }
     // A source transaction past the commit phase's bounds left a network's
     // rows stale until the recompute job's pass ends. The page merges both
-    // networks, so either one sends it to the exact reader.
+    // networks, so either a dirty or a missing network requires exact reads.
     if row.get::<bool, _>("dirty") {
         return exact("network_recompute");
     }
@@ -1528,7 +1528,7 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
     // While a network is dirty the reader falls back anyway, and the rows may
     // differ from the exact reader until the recompute job's pass ends.
     let dirty: bool = sqlx::query_scalar(
-        "SELECT coalesce(bool_or(dirty > clean), false) FROM shop.account_listing_network",
+        "SELECT count(*) <> 2 OR bool_or(dirty > clean) FROM shop.account_listing_network",
     )
     .fetch_one(pool)
     .await?;

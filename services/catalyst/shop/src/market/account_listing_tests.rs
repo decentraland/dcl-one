@@ -256,6 +256,22 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     ));
     activate(pool, epoch).await.unwrap();
     assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    // A partial restore can leave a clean surviving network.
+    exec(
+        &mut *conn,
+        "BEGIN; DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "DELETE FROM shop.account_listing_network").await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "ROLLBACK").await;
     // Constants that are not this binary's turn the reader off.
     exec(
         &mut *conn,
