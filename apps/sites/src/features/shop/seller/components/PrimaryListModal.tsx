@@ -10,6 +10,7 @@ import { useId, useState } from "react";
 import { useLinkClickHandler } from "react-router";
 
 import { Button, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
+import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
@@ -19,6 +20,7 @@ import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { postListingWithRetry } from "../lib/import";
+import { settleMoving } from "../lib/movingListings";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { t } from "@shop/discovery/intl";
 import styles from "./SellerForms.module.css";
@@ -132,6 +134,8 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
             });
             progress("Publishing your item…");
             const created = await postListingWithRetry(trade, { review });
+            // What an import left unlisted is for sale again.
+            if (account) settleMoving(account, (m) => sameAddress(m.contractAddress, item.contractAddress) && m.itemId === item.blockchainItemId);
             await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
             await qc.invalidateQueries({ queryKey: ["collection-sale-state"] });
             return created.id;

@@ -187,3 +187,40 @@ a.row:focus-visible {
   background: var(--dcl-action-primary);
   content: '';
 }
+
+.action {
+  padding: var(--dcl-space-8);
+  font-size: var(--dcl-font-size-button-sm);
+  font-weight: 600;
+}
+.action [data-button-label] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.list li:has(.read) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  align-items: center;
+}
+.list li:has(.read) .row::after {
+  content: none;
+}
+.readIndicator {
+  display: block;
+  border-radius: 50%;
+  width: var(--dcl-space-8);
+  height: var(--dcl-space-8);
+  background: var(--dcl-action-primary);
+}
+.readCheck,
+.read:is(:hover, :focus-visible) .readIndicator {
+  display: none;
+}
+.read:is(:hover, :focus-visible) .readCheck {
+  display: block;
+}
+.limit {
+  text-align: center;
+  font-size: var(--dcl-font-size-button-sm);
+  margin: var(--dcl-space-16) 0 0;
+}

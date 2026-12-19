@@ -1,4 +1,4 @@
-import type { AnchorHTMLAttributes, ComponentType, HTMLAttributes, ReactNode } from 'react'
+import type { AnchorHTMLAttributes, ComponentType, HTMLAttributes, MouseEvent, ReactNode } from 'react'
 import { assertNavigationEntries, isPlainLinkClick, linkHref } from '../../link.helpers'
 import { hasRenderableContent } from '../../content.helpers'
 import styles from './TitleBar.module.css'
@@ -9,6 +9,11 @@ export type TitleBarSection = Readonly<{
   icon: ReactNode
   /** A route destination (http(s), relative or fragment); the section then renders as a page link. */
   href?: string
+  /** Forwarded to the section's button or link, for a host that sounds its controls by this attribute. */
+  'data-ui-sound'?: string
+  /** Called with the section's click before `onSelect`, for a host that handles the press itself (such as one that
+   * drops the focus a pointer click leaves); preventing the event's default skips `onSelect`. */
+  onClick?: (event: MouseEvent<HTMLElement>) => void
 }>
 /** Render one anchor and forward native attributes, children and events. Call the supplied onClick before
  * router cancellation; an earlier cancellation deliberately suppresses onSelect. Consume prefetch in the adapter. */
@@ -16,6 +21,7 @@ export type TitleBarLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   href: string
   prefetch?: 'intent'
   'data-active'?: boolean
+  'data-ui-sound'?: string
 }
 type SharedProps = Omit<
   HTMLAttributes<HTMLDivElement>,
@@ -29,10 +35,10 @@ type SharedProps = Omit<
   /** Accessible name of the sections group, or of their navigation landmark when any section is a route. */
   sectionsLabel?: string
   /** Invalid entries (missing or repeated IDs, empty labels, unsafe destinations) throw; validate remote
-   * configuration at the app boundary. */
-  sections: readonly TitleBarSection[]
-  /** The current view or destination, not an independent on/off toggle. */
-  activeId: string
+   * configuration at the app boundary. Omitted or empty, the bar draws no sections group (the Explorer's Events). */
+  sections?: readonly TitleBarSection[]
+  /** The current view or destination, not an independent on/off toggle. Required with sections. */
+  activeId?: string
   /** Controlled view-selection callback, also called on plain route clicks before app routing. Required when any
    * section is a view button (no href), and rendering throws without it; optional for route-only sections. */
   onSelect?: (id: string) => void
@@ -54,20 +60,23 @@ export type TitleBarProps = SharedProps &
         variant: 'shop'
         controls: { filters: ReactNode; sort: ReactNode; search: ReactNode; cart: ReactNode }
       }
+    | { variant: 'communities'; controls: { filters: ReactNode; search: ReactNode } }
   )
 const titles = {
   backpack: 'Backpack',
   settings: 'Settings',
   events: 'Events',
   places: 'Places',
-  shop: 'Shop'
+  shop: 'Shop',
+  communities: 'Communities'
 } as const
 const controlOrder = {
   backpack: ['filters', 'search'],
   settings: [],
   events: ['date', 'create'],
   places: ['filters', 'search'],
-  shop: ['filters', 'sort', 'search', 'cart']
+  shop: ['filters', 'sort', 'search', 'cart'],
+  communities: ['filters', 'search']
 } as const satisfies {
   [V in TitleBarProps['variant']]: readonly (keyof NonNullable<
     Extract<TitleBarProps, { variant: V }>['controls']
@@ -80,7 +89,7 @@ export function TitleBar({
   headingLevel = 2,
   label,
   sectionsLabel,
-  sections,
+  sections = [],
   activeId,
   onSelect,
   LinkComponent,
@@ -122,6 +131,7 @@ export function TitleBar({
     >
       <div className={styles.primary} data-region="primary">
         <Heading className={styles.title}>{heading}</Heading>
+        {sections.length > 0 && (
         <Sections
           className={styles.sections}
           role={routed ? undefined : 'group'}
@@ -142,8 +152,10 @@ export function TitleBar({
                 href: section.href,
                 className: styles.section,
                 'data-active': active || undefined,
+                'data-ui-sound': section['data-ui-sound'],
                 'aria-current': active ? 'page' : undefined,
                 onClick: (event) => {
+                  section.onClick?.(event)
                   if (isPlainLinkClick(event)) onSelect?.(section.id)
                 }
               }
@@ -164,7 +176,9 @@ export function TitleBar({
                 className={styles.section}
                 aria-current={active ? 'true' : undefined}
                 data-active={active || undefined}
+                data-ui-sound={section['data-ui-sound']}
                 onClick={(event) => {
+                  section.onClick?.(event)
                   if (!event.defaultPrevented) onSelect?.(section.id)
                 }}
               >
@@ -173,10 +187,12 @@ export function TitleBar({
             )
           })}
         </Sections>
+        )}
       </div>
       {variant !== 'settings' ? (
         <div className={styles.controls} data-region="controls">
-          {controlOrder[variant].map((field) => (
+          {/* a control left empty (a host that offers no create, say) draws no slot */}
+          {controlOrder[variant].filter((field) => hasRenderableContent(fields[field])).map((field) => (
             <div key={field} className={styles.slot} data-control={field}>
               {fields[field]}
               {field === 'filters' &&

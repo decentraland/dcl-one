@@ -16,6 +16,7 @@ import { typedDataSnapshot } from "@shop/market/lib/intentProvider";
 import { ADDRESS, isRecord, lower } from "@shop/market/lib/intentParts";
 import { readManaAllowance } from "../lib/mana";
 import { bounded, chainSalt, READ_TIMEOUT_MS } from "../lib/tx";
+import { isOfferCancelled } from "../store/cancelledOffers";
 
 const MAX_UINT256 = (1n << 256n) - 1n;
 
@@ -100,6 +101,8 @@ function takes(bid: Bid, { account, chainId, spender }: Pick<OfferTerms, "accoun
   }
   if (typeof bid.tradeId !== "string" || bid.tradeId.trim() === "" || !isAddress(bid.tradeContractAddress) || bid.bidAddress !== undefined) throw new Error("Not a trade.");
   if (bid.chainId !== chainId || lower(bid.tradeContractAddress) !== spender.toLowerCase()) return 0n;
+  // Cancelled on the chain, and the server doesn't know yet.
+  if (isOfferCancelled(bid.tradeId)) return 0n;
   const price = parseManaWei(bid.price);
   if (price === null || price <= 0n) throw new Error("A bid without its price.");
   if (!Number.isSafeInteger(bid.expiresAt) || bid.expiresAt <= 0 || bid.expiresAt > MAX_DATE_MS) throw new Error("A bid without its date.");

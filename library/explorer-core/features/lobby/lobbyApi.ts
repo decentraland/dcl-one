@@ -2,6 +2,7 @@
 
 import { serviceUrl } from '@hud-host'
 import type { DiscoverPlace } from '../places/placesApi'
+import { populationState, withKnownCounts } from '../places/population'
 import { getPref, PREF, setPref } from '../../lib/prefs'
 import { PARCEL_METERS } from '../map/atlas'
 import { fetchConnectedWorld, fetchPeers } from '../map/mapApi'
@@ -37,15 +38,17 @@ async function placesData(url: string, init?: RequestInit): Promise<LobbyPlace[]
   }
   const json = (await res.json()) as { ok?: boolean; data?: LobbyPlace[] }
   if (json.ok === false || !Array.isArray(json.data)) throw new Error('places API returned not-ok')
-  return json.data
+  // an unavailable population leaves each row's live count unknown, never 0
+  return withKnownCounts(json.data, populationState(res.headers))
 }
 
-/** How many people a place shows: the larger of the wallets in its room and its presence count. They are
- *  read apart (the room from LiveKit, the count from the presence snapshot) and either can miss players
- *  the other has: players can be present with an empty room roster, so an empty room beside a count of
- *  three is three, never zero. The service raises `user_count` to the room's size, so this is its figure. */
-export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number }): number {
-  return Math.max(p.connected_addresses?.length ?? 0, p.user_count ?? 0)
+/** How many people a place shows: the server's `user_count`, the live count of its population. The wallet list
+ *  (`connected_addresses`) only draws avatars and never changes the number. A `null` count (the response said the
+ *  population is unavailable) or a `null` wallet list means the server could not count: the figure is unknown
+ *  (`null`), never zero. */
+export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number | null }): number | null {
+  if (p.connected_addresses === null || p.user_count === null) return null
+  return p.user_count ?? 0
 }
 
 /** `fresh` skips the cached read, for a count that is being refreshed. */

@@ -34,12 +34,14 @@ pub async fn notify(pool: &PgPool, topic: &str) {
 
 type Observers = mpsc::UnboundedSender<BoxFuture<'static, ()>>;
 
+type ChannelObserver = (&'static str, fn());
 type Routes = &'static [(&'static str, &'static str, &'static str)];
 
 #[derive(Default)]
 pub(super) struct Wakes {
     pool: Option<PgPool>,
     routes: Routes,
+    channel_observer: Option<ChannelObserver>,
     observers: OnceLock<Observers>,
     subscribers: Arc<Subscribers>,
 }
@@ -90,9 +92,19 @@ impl Subscribers {
 }
 
 impl Jobs {
+    // The listener captures its configuration once. Reject late builder calls
+    // instead of accepting settings that the running listener cannot see.
+    fn assert_wake_setup_open(&self) {
+        assert!(
+            self.wakes.observers.get().is_none(),
+            "wake listener already started"
+        );
+    }
+
     /// Supply the database for wake-ups in a single-process registry.
     /// [`Jobs::with_leases`] already uses its lease database.
     pub fn with_wake_pool(mut self, pool: PgPool) -> Self {
+        self.assert_wake_setup_open();
         self.wakes.pool = Some(pool);
         self
     }
@@ -100,7 +112,22 @@ impl Jobs {
     /// Map existing PostgreSQL channels to job topics. Each entry is a
     /// (channel, payload prefix, topic) tuple. Payloads stay in the listener.
     pub fn with_wake_channels(mut self, routes: Routes) -> Self {
+        self.assert_wake_setup_open();
         self.wakes.routes = routes;
+        self
+    }
+
+    /// Observe real messages on one additional channel using the shared listener.
+    /// Configure after the pool and wake routes and before registering jobs.
+    /// The callback runs inline, receives no payload and must never block.
+    pub fn with_channel_observer(mut self, channel: &'static str, observe: fn()) -> Self {
+        self.assert_wake_setup_open();
+        assert!(
+            self.wakes.pool.is_some(),
+            "configure the wake pool before observing a channel"
+        );
+        self.wakes.channel_observer = Some((channel, observe));
+        self.start_listener();
         self
     }
 
@@ -118,29 +145,100 @@ impl Jobs {
     /// Refresh a local cache on registration, on changes, and after missed
     /// signals. The shared listener polls these callbacks alongside LISTEN.
     /// No additional job, connection or Tokio task is started per cache.
-    pub fn on_wake<F, Fut>(&self, topic: &'static str, recovery: Duration, mut refresh: F)
+    pub fn on_wake<F, Fut>(&self, topic: &'static str, recovery: Duration, refresh: F)
     where
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let signal = self.wakes.subscribers.subscribe(&[topic]);
+        let observer = self.wake_observer(topic, recovery, refresh, None);
         let cancel = self.root_token();
-        let observer = async move {
-            loop {
+        self.observe(topic, async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = observer => {}
+            }
+        });
+    }
+
+    /// As on_wake, but allow a pass with side effects to finish up to the
+    /// registry shutdown deadline. A pending signal cannot start another pass.
+    pub fn on_wake_draining<F, Fut>(&self, topic: &'static str, recovery: Duration, refresh: F)
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let report = self.reader_report(topic);
+        self.observe(
+            topic,
+            self.wake_observer(topic, recovery, refresh, Some(report)),
+        );
+    }
+
+    fn wake_observer<F, Fut>(
+        &self,
+        topic: &'static str,
+        recovery: Duration,
+        mut refresh: F,
+        report: Option<crate::shared_cache::ReaderLifetime>,
+    ) -> impl Future<Output = ()> + Send + 'static + use<F, Fut>
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let signal = self.cache_signal(topic);
+        let cancel = self.root_token();
+        async move {
+            while !cancel.is_cancelled() {
                 // Every signal received through the start of this read is covered.
                 let _ = signal.notified().now_or_never();
-                match crate::catch_panic(async { refresh().await }).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(topic, %error, "cache refresh failed"),
-                    Err(error) => tracing::error!(topic, %error, "cache refresh panicked"),
+                if let Some(report) = &report {
+                    report.run(async { refresh().await.map(|()| None) }).await;
+                } else {
+                    match crate::catch_panic(async { refresh().await }).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(topic, %error, "wake observer failed"),
+                        Err(error) => tracing::error!(topic, %error, "wake observer panicked"),
+                    }
                 }
-                if !wait(&cancel, recovery, Some(&signal)).await {
+                if !wait(&cancel, recovery, Some(&signal), Duration::from_secs(1)).await {
                     return;
                 }
             }
-        };
-        // Only startup registrations use this channel. Signals always coalesce
-        // into the subscriber's single pending permit, even during a slow read.
+        }
+    }
+
+    pub(super) fn cache_signal(&self, topic: &'static str) -> Arc<Notify> {
+        self.wakes.subscribers.subscribe(&[topic])
+    }
+
+    pub fn owns_cache_signal(&self, topic: &str, signal: &Arc<Notify>) -> bool {
+        self.wakes
+            .subscribers
+            .0
+            .lock()
+            .get(topic)
+            .is_some_and(|subscribers| {
+                subscribers
+                    .iter()
+                    .any(|subscriber| std::ptr::eq(subscriber.as_ptr(), Arc::as_ptr(signal)))
+            })
+    }
+
+    /// A request consumes the pending permit. No observer or timer is needed.
+    pub fn lazy_signal(&self, topic: &'static str) -> Arc<Notify> {
+        let signal = self.cache_signal(topic);
+        if self.wakes.pool.is_some() {
+            self.start_listener();
+        }
+        signal
+    }
+
+    pub(super) fn observe(
+        &self,
+        topic: &'static str,
+        observer: impl Future<Output = ()> + Send + 'static,
+    ) {
         if self
             .start_listener()
             .unbounded_send(observer.boxed())
@@ -154,6 +252,7 @@ impl Jobs {
         self.wakes.observers.get_or_init(|| {
             let subscribers = self.wakes.subscribers.clone();
             let routes = self.wakes.routes;
+            let observer = self.wakes.channel_observer;
             // LISTEN belongs to a session. A separate one-slot pool
             // bounds reconnects and leaves the serving pool available.
             let listener_pool = self.wakes.pool.as_ref().map(|pool| {
@@ -165,11 +264,13 @@ impl Jobs {
             self.spawn("job-wakes", move |ctx| async move {
                 tokio::select! {
                     biased;
-                    _ = ctx.cancel.cancelled() => {}
-                    _ = readers.for_each_concurrent(None, std::convert::identity) => {}
+                    // Stop admitting readers, then drain their in-flight passes.
+                    // The registry's shutdown deadline still bounds the whole job.
+                    _ = readers.take_until(ctx.cancel.cancelled())
+                        .for_each_concurrent(None, std::convert::identity) => {}
                     _ = async {
                         if let Some(pool) = listener_pool {
-                            listen(&ctx, &pool, routes, &subscribers).await;
+                            listen(&ctx, &pool, routes, &subscribers, observer).await;
                         } else {
                             std::future::pending::<()>().await;
                         }
@@ -182,8 +283,19 @@ impl Jobs {
     }
 }
 
-async fn listen(ctx: &JobContext, pool: &PgPool, routes: Routes, subscribers: &Subscribers) {
+async fn listen(
+    ctx: &JobContext,
+    pool: &PgPool,
+    routes: Routes,
+    subscribers: &Subscribers,
+    observer: Option<ChannelObserver>,
+) {
     let mut channels = vec![CHANNEL];
+    if let Some((channel, _)) = observer
+        && channel != CHANNEL
+    {
+        channels.push(channel);
+    }
     for &(source, _, _) in routes {
         if !channels.contains(&source) {
             channels.push(source);
@@ -206,6 +318,11 @@ async fn listen(ctx: &JobContext, pool: &PgPool, routes: Routes, subscribers: &S
             loop {
                 match tokio::time::timeout(Duration::from_secs(30), listener.try_recv()).await {
                     Ok(Ok(Some(message))) => {
+                        if let Some((channel, observe)) = observer
+                            && message.channel() == channel
+                        {
+                            observe();
+                        }
                         subscribers.dispatch(routes, message.channel(), message.payload());
                     }
                     Ok(Ok(None)) => subscribers.catch_up(),
@@ -236,6 +353,7 @@ pub(super) async fn wait(
     cancel: &CancellationToken,
     delay: Duration,
     wake: Option<&Notify>,
+    min_gap: Duration,
 ) -> bool {
     let Some(wake) = wake else {
         return crate::sleep_or_cancel(cancel, delay).await;
@@ -246,7 +364,7 @@ pub(super) async fn wait(
         _ = tokio::time::sleep(delay) => true,
         _ = async {
             // Bound the rate of extra passes under a continuous event stream.
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(min_gap).await;
             wake.notified().await;
         } => true,
     }
@@ -256,6 +374,278 @@ pub(super) async fn wait(
 mod tests {
     use super::*;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test]
+    async fn repeated_lazy_watch_reuses_the_same_subscription() {
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let jobs = Jobs::new();
+        let revision = crate::shared_cache::LazyRevision::default();
+        revision.watch(&jobs, &pool, "lazy", "42::bigint");
+        revision.watch(&jobs, &pool.clone(), "lazy", "42::bigint");
+        assert_eq!(jobs.wakes.subscribers.0.lock()["lazy"].len(), 1);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a display cache must have one revision source")]
+    async fn lazy_watch_rejects_a_different_jobs_registry() {
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let revision = crate::shared_cache::LazyRevision::default();
+        let first = Jobs::new();
+        revision.watch(&first, &pool, "lazy", "42::bigint");
+        revision.watch(&Jobs::new(), &pool, "lazy", "42::bigint");
+    }
+
+    #[tokio::test]
+    async fn lazy_notifications_and_recovery_only_read_on_demand() {
+        use crate::shared_cache::{LazyRevision, RECOVERY};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let Some(db) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let count = Arc::new(AtomicUsize::new(0));
+        let tracked = count.clone();
+        let pool = PgPoolOptions::new()
+            .min_connections(1)
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                tracked.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        let jobs = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let revision = LazyRevision::default();
+        revision.watch(&jobs, &pool, "lazy", "42::bigint");
+        assert!(jobs.report().is_empty());
+        assert!(jobs.cache_reports().is_empty());
+        let before = count.load(Ordering::Relaxed);
+        for _ in 0..10 {
+            jobs.wakes.subscribers.signal("lazy");
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(count.load(Ordering::Relaxed), before);
+        futures::future::join_all((0..20).map(|_| revision.check())).await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 1);
+        let installed = revision.generation();
+
+        jobs.wakes.subscribers.signal("other");
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 1);
+        jobs.wakes.subscribers.catch_up();
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 2);
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "same marker keeps pages valid"
+        );
+
+        jobs.wakes.subscribers.signal("lazy");
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 2);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 3);
+        tokio::time::pause();
+        tokio::time::advance(RECOVERY * 3).await;
+        tokio::time::resume();
+        assert_eq!(count.load(Ordering::Relaxed) - before, 3);
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before, 4);
+
+        // Cancellation after consuming the permit must not delay the retry.
+        let held = pool.acquire().await.unwrap();
+        jobs.wakes.subscribers.signal("lazy");
+        assert!(revision.check().now_or_never().is_none());
+        let interrupted = count.load(Ordering::Relaxed);
+        drop(held);
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - interrupted, 1);
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "cancelled check kept the marker"
+        );
+
+        let held = pool.acquire().await.unwrap();
+        jobs.wakes.subscribers.signal("lazy");
+        tokio::time::pause();
+        {
+            let mut leader = std::pin::pin!(revision.check());
+            assert!(leader.as_mut().now_or_never().is_none());
+            assert_eq!(
+                revision.check_or_hit(Some).now_or_never(),
+                Some(Some(installed)),
+                "a hot hit must not queue behind the probe"
+            );
+            assert!(
+                revision.check().now_or_never().is_none(),
+                "cold readers wait"
+            );
+            leader.await;
+        }
+        assert_eq!(
+            revision.generation(),
+            installed,
+            "timeout kept current pages"
+        );
+        assert!(
+            revision.check().now_or_never().is_some(),
+            "failure backs off"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let before_retry = count.load(Ordering::Relaxed);
+        drop(held);
+        revision.check().await;
+        assert_eq!(count.load(Ordering::Relaxed) - before_retry, 1);
+        assert_eq!(revision.generation(), installed);
+        let body = recorder.handle().render();
+        assert!(
+            body.contains(
+                r#"dcl_job_runs_total{worker="lazy-cache-probe-lazy",outcome="success"} 6"#
+            )
+        );
+        assert!(
+            body.contains(
+                r#"dcl_job_runs_total{worker="lazy-cache-probe-lazy",outcome="timeout"} 1"#
+            )
+        );
+        assert!(
+            body.contains(r#"dcl_job_duration_seconds_count{worker="lazy-cache-probe-lazy"} 7"#)
+        );
+        assert!(body.contains(r#"dcl_job_in_progress{worker="lazy-cache-probe-lazy"} 0"#));
+        pool.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shared_cache_keeps_one_signal_during_a_read_and_drains_on_shutdown() {
+        let jobs = Jobs::new();
+        let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
+        let (tx, mut passes) = unbounded_channel();
+        let finish = Arc::new(Notify::new());
+        let release = finish.clone();
+        jobs.watch_cache(
+            &pool,
+            "reader",
+            "1",
+            Duration::from_secs(60),
+            move |_: Option<i32>| {
+                let release = release.clone();
+                tx.send(tokio::time::Instant::now()).unwrap();
+                async move {
+                    release.notified().await;
+                    Ok(())
+                }
+            },
+        );
+        jobs.wakes.subscribers.signal("reader");
+        let started = passes.recv().await.unwrap();
+        for _ in 0..100 {
+            jobs.wakes.subscribers.signal("reader");
+        }
+        tokio::time::advance(Duration::from_secs(2)).await;
+        finish.notify_one();
+        assert_eq!(
+            passes.recv().await.unwrap() - started,
+            Duration::from_secs(3)
+        );
+        jobs.wakes.subscribers.signal("reader");
+        let drain = async {
+            jobs.root_token().cancelled().await;
+            tokio::task::yield_now().await;
+            finish.notify_one();
+        };
+        let (aborted, ()) = tokio::join!(jobs.shutdown(Duration::from_secs(2)), drain);
+        assert!(aborted.is_empty());
+        assert_eq!(jobs.cache_reports()[0].passes, 2);
+        assert!(passes.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn draining_observer_finishes_the_active_pass_and_discards_pending_wakes() {
+        let jobs = Jobs::new();
+        let (tx, mut events) = unbounded_channel();
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        jobs.on_wake_draining("effects", Duration::from_secs(30), move || {
+            let gate = gate.clone();
+            let tx = tx.clone();
+            async move {
+                tx.send("start").unwrap();
+                gate.notified().await;
+                tx.send("finish").unwrap();
+                Ok(())
+            }
+        });
+        assert_eq!(events.recv().await, Some("start"));
+        for _ in 0..100 {
+            jobs.wakes.subscribers.signal("effects");
+        }
+        release.notify_one();
+        assert_eq!(events.recv().await, Some("finish"));
+        assert_eq!(events.recv().await, Some("start"));
+        jobs.wakes.subscribers.signal("effects");
+        let drain = async {
+            jobs.root_token().cancelled().await;
+            tokio::task::yield_now().await;
+            release.notify_one();
+        };
+        let (aborted, ()) = tokio::join!(jobs.shutdown(Duration::from_secs(2)), drain);
+        assert!(aborted.is_empty());
+        assert_eq!(events.recv().await, Some("finish"));
+        assert_eq!(events.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn draining_observer_reports_failure_and_recovery() {
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        let mut fail = true;
+        jobs.on_wake_draining("policy", Duration::from_secs(30), move || {
+            tx.send(()).unwrap();
+            std::future::ready(if std::mem::take(&mut fail) {
+                Err(anyhow::anyhow!("policy unavailable"))
+            } else {
+                Ok(())
+            })
+        });
+        passes.recv().await.unwrap();
+        let first = &jobs.cache_reports()[0];
+        assert_eq!(first.name, "policy");
+        assert_eq!(first.last_error.as_deref(), Some("policy unavailable"));
+        assert_eq!(first.passes, 1);
+        passes.recv().await.unwrap();
+        let next = &jobs.cache_reports()[0];
+        assert!(next.last_error.is_none());
+        assert_eq!(next.passes, 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stuck_draining_observer_respects_shutdown_deadline() {
+        let jobs = Jobs::new();
+        let (tx, mut starts) = unbounded_channel();
+        jobs.on_wake_draining("stuck", Duration::from_secs(60), move || {
+            tx.send(()).unwrap();
+            std::future::pending()
+        });
+        starts.recv().await.unwrap();
+        assert_eq!(
+            jobs.shutdown(Duration::from_secs(1)).await,
+            vec!["job-wakes"]
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn local_observers_share_the_listener_and_recover_without_signals() {
@@ -279,6 +669,32 @@ mod tests {
         jobs.wakes.subscribers.signal("busy");
         assert_eq!(passes.recv().await, Some(Duration::from_secs(6)));
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "configure the wake pool")]
+    async fn channel_observer_requires_a_pool() {
+        Jobs::new().with_channel_observer("observed", || {});
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "wake listener already started")]
+    async fn wake_routes_cannot_change_after_listener_start() {
+        let jobs = Jobs::new();
+        jobs.start_listener();
+        jobs.with_wake_channels(&[("late", "", "late")]);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "wake listener already started")]
+    async fn channel_observer_cannot_be_added_after_a_subscription() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let jobs = Jobs::new().with_wake_pool(pool);
+        let _subscription =
+            jobs.subscribe(&PeriodicCfg::every(Duration::from_secs(60)).with_wake("first"));
+        jobs.with_channel_observer("late", || {});
     }
 
     #[tokio::test(start_paused = true)]
@@ -395,9 +811,14 @@ mod tests {
         let Some(pool) = catalyst_db::scratch::pool(1).await else {
             return;
         };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OBSERVED: AtomicUsize = AtomicUsize::new(0);
         let jobs = Jobs::new()
             .with_wake_pool(pool.clone())
-            .with_wake_channels(&[("test_native_job", "changed:", "native")]);
+            .with_wake_channels(&[("test_native_job", "changed:", "native")])
+            .with_channel_observer("test.observed", || {
+                OBSERVED.fetch_add(1, Ordering::Relaxed);
+            });
         let cfg = PeriodicCfg::every(Duration::from_secs(600));
         let a = jobs.subscribe(&cfg.clone().with_wake("test_hint")).unwrap();
         let b = jobs.subscribe(&cfg.with_wake("native")).unwrap();
@@ -432,11 +853,17 @@ mod tests {
             .await
             .unwrap();
         tx.rollback().await.unwrap();
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 0);
+        sqlx::query("SELECT pg_notify('test.observed', 'one'), pg_notify('test.observed', 'two')")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("SELECT pg_notify('test_native_job', 'changed:1')")
             .execute(&pool)
             .await
             .unwrap();
         receive(b).await;
+        assert_eq!(OBSERVED.load(Ordering::Relaxed), 2);
         assert!(a.notified().now_or_never().is_none());
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }

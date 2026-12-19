@@ -101,6 +101,9 @@ pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
 
 pub use crate::chain_index::catalogue::READY_WINDOW;
 
+/// Bound idle fold age well inside the reader's READY_WINDOW.
+const PUBLICATION_REUSE: ChronoDuration = ChronoDuration::minutes(1);
+
 /// The two chains the marketplace indexes walk; the `network` column's spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChainNet {
@@ -1266,7 +1269,8 @@ pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Re
 }
 
 /// On a missed update distinguish a moved or ineligible cursor from a
-/// lost claim. A successful conditional write already checked this fence.
+/// lost claim. Propagate a lost generation so the supervisor discards its
+/// cached claim. A successful conditional write already checked this fence.
 async fn cursor_after_miss(pool: &PgPool, owner: &Owner) -> anyhow::Result<i64> {
     let mut conn = pool.acquire().await?;
     owner.verify(&mut conn, true).await
@@ -1302,11 +1306,11 @@ pub async fn mark_folded(
         // fence on the UPDATE itself after any concurrent row lock wait.
         // A legacy order rebuild keeps legacy_order pending while applying,
         // so NFT publication still renews every pass during that phase.
-        let published: bool = sqlx::query_scalar(concat!(
+        let (standing, renewed): (bool, bool) = sqlx::query_as(concat!(
             "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
             publication_eligible!(),
             " AND folded_block = $5
-              AND folded_at > timezone('UTC', now()) - interval '1 minute'
+              AND folded_at > timezone('UTC', now()) - make_interval(secs => $6)
               AND folded_at <= timezone('UTC', now())
               AND NOT EXISTS (SELECT FROM shop.projection_write
                               WHERE indexer = $1 AND network = $2 AND pending)
@@ -1317,19 +1321,22 @@ pub async fn mark_folded(
                 WHERE NOT EXISTS (SELECT FROM standing) AND ",
             publication_eligible!(),
             " RETURNING 1)
-             SELECT EXISTS (SELECT FROM standing) OR EXISTS (SELECT FROM renewed)"
+             SELECT EXISTS (SELECT FROM standing), EXISTS (SELECT FROM renewed)"
         ))
         .bind(owner.indexer)
         .bind(owner.net.db_name())
         .bind(owner.generation)
         .bind(owner.chain_id)
         .bind(block)
+        .bind(PUBLICATION_REUSE.as_seconds_f64())
         .fetch_one(pool)
         .await?;
-        if !published {
+        if renewed {
+            wake_publication(pool, owner).await;
+        } else if !standing {
             cursor_after_miss(pool, owner).await?;
         }
-        return Ok(published);
+        return Ok(standing || renewed);
     }
     let update = sqlx::query(concat!(
         "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) WHERE ",
@@ -1364,12 +1371,18 @@ pub async fn mark_folded(
         owner.check(&mut tx).await?;
     }
     tx.commit().await?;
-    // An empty range can advance evidence another projection was waiting
-    // for, or the published clock used by rentals and tip expiry.
-    if published && let Some(topic) = publication_topic(owner.indexer, owner.net) {
-        crate::jobs::notify(pool, topic).await;
+    if published {
+        wake_publication(pool, owner).await;
     }
     Ok(published)
+}
+
+async fn wake_publication(pool: &PgPool, owner: &Owner) {
+    // An empty range can advance evidence another projection was waiting
+    // for, or the published clock used by rentals and tip expiry.
+    if let Some(topic) = publication_topic(owner.indexer, owner.net) {
+        crate::jobs::notify(pool, topic).await;
+    }
 }
 
 fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
@@ -1883,6 +1896,7 @@ pub trait ChainIndex: Send + Sync {
     /// Opt in to publishing with a single fenced cursor update. This skips
     /// [`Self::publish`], so implementations that override that hook must keep
     /// the default here. Post-commit hooks still run on either path.
+    /// Only a newly written publication wakes subscribers.
     fn cursor_only_publication(&self) -> bool {
         false
     }

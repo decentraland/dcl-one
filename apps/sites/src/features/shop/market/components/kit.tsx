@@ -121,10 +121,12 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-export function ManaAmount({ wei, network = "polygon", className, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
+      valueClassName={valueClassName}
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}

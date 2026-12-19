@@ -228,7 +228,7 @@ pub async fn put_set_email(
         Some(e) if email::is_valid_email(e) => e,
         _ => return Err(ApiError::bad_request(email::INVALID_EMAIL).into()),
     };
-    let blacklisted = !email.is_empty() && state.email.is_domain_blacklisted(email);
+    let blacklisted = !email.is_empty() && state.email.check_domain(email).await?;
     match state
         .store
         .set_email(&signer, email, body.is_credits_workflow, blacklisted)
@@ -284,6 +284,8 @@ pub async fn put_confirm_email(
         .filter(|c| c.len() == CODE_LEN)
         .ok_or_else(|| ApiError::bad_request("Missing code"))?;
     let is_credits = body.source.as_deref() == Some("credits");
+    // Ensure a usable list before consuming a one-time challenge token.
+    state.email.ensure_domains().await?;
     let (verified, error_codes) = email::verify_turnstile(
         &state.http,
         state.email.turnstile_secret(),

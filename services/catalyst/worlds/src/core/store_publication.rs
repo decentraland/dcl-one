@@ -120,7 +120,10 @@ pub async fn deploy_scene_with(
     completion: Option<&PartialCompletion<'_>>,
 ) -> Result<Deployed, ApiError> {
     let mut conn = pool.acquire().await?;
-    deploy_scene_with_on(&mut conn, storage, deployment, completion).await
+    let deployed = deploy_scene_with_on(&mut conn, storage, deployment, completion).await?;
+    drop(conn);
+    crate::jobs::hint(pool, "world-index-reload");
+    Ok(deployed)
 }
 
 pub async fn deploy_scene_with_on(
@@ -139,7 +142,6 @@ pub async fn deploy_scene_with_on(
         parcels,
         size,
         replacement,
-        forward_to,
         quota,
         name_check,
     } = deployment;
@@ -372,24 +374,6 @@ pub async fn deploy_scene_with_on(
         )));
     }
 
-    if let Some(target) = forward_to {
-        // A re-publish of the same entity replaces its record: the new id
-        // keeps a send still in flight for the old one from finishing it.
-        // The world row's lock above serializes publishes of one world.
-        sqlx::query("DELETE FROM worlds.forward_outbox WHERE entity_id = $1")
-            .bind(entity_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO worlds.forward_outbox (entity_id, world_name, target) VALUES ($1, $2, $3)",
-        )
-        .bind(entity_id)
-        .bind(world.key())
-        .bind(target)
-        .execute(&mut *tx)
-        .await?;
-    }
-
     // Any publish of the entity supersedes its partial upload; only the completing one keeps a receipt.
     let pending_live: Option<bool> = sqlx::query_scalar(
         "DELETE FROM worlds.pending_scenes WHERE entity_id = $1 \
@@ -534,6 +518,7 @@ async fn delete_scenes_locked(
         crate::explore::places::derive::mark_world_dirty(&mut tx, world.key()).await?;
     }
     tx.commit().await?;
+    crate::jobs::hint(pool, "world-index-reload");
     Ok(affected)
 }
 
@@ -595,7 +580,9 @@ fn spawn_within(current: Option<&str>, rect: Option<(i32, i32, i32, i32)>) -> Op
     Some(format!("{},{}", mid(min_x, max_x), mid(min_y, max_y)))
 }
 
-/// Deletes the retired scenes older than `ttl` (`SCENE_EVICTION_TTL_MS`);
+pub const EVICTION_BATCH: i64 = 1000;
+
+/// Deletes a batch of retired scenes older than `ttl` (`SCENE_EVICTION_TTL_MS`);
 /// their content becomes collectable. Returns the rows evicted.
 pub async fn evict_retired_scenes(
     pool: &PgPool,
@@ -606,13 +593,17 @@ pub async fn evict_retired_scenes(
         .naive_utc()
         .checked_sub_signed(ttl)
         .unwrap_or(NaiveDateTime::MIN);
-    Ok(
-        sqlx::query("DELETE FROM worlds.retired_world_scenes WHERE retired_at < $1")
-            .bind(cutoff)
-            .execute(pool)
-            .await?
-            .rows_affected(),
+    Ok(sqlx::query(
+        "DELETE FROM worlds.retired_world_scenes WHERE (world_name, entity_id) IN (
+                SELECT world_name, entity_id FROM worlds.retired_world_scenes WHERE retired_at < $1
+                ORDER BY retired_at LIMIT $2 FOR UPDATE SKIP LOCKED
+            )",
     )
+    .bind(cutoff)
+    .bind(EVICTION_BATCH)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 /// Undeploy every scene standing on `parcel`. `authorized` scopes the delete

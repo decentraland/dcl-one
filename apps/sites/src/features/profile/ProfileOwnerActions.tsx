@@ -1,4 +1,4 @@
-import { ProfileInviteButton } from "@dcl/one-ui";
+import { ProfileInviteButton, ProfileShareMenu } from "@dcl/one-ui";
 
 import { useAuth } from "@/data/lib/auth/index";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
@@ -8,6 +8,7 @@ import { signsFor } from "@/data/lib/profile/queries";
 import { useFriendsCount } from "../friends/hooks";
 import { useProfileFlags } from "./hooks";
 import { ProfileFriendsAction } from "./ProfileFriendsList";
+import { profileShareUrl } from "./tabs";
 
 export function ProfileFriendsCount({ address }: { address: string }) {
   const { identity } = useAuth();
@@ -24,4 +25,11 @@ export function ProfileInviteFriends({ profile }: { profile: ProfileVM }) {
   if (!own || flags.data?.referral !== true) return null;
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   return <ProfileInviteButton href={referralInviteUrl(origin, profileReferralHandle(profile))} />;
+}
+
+/** The owner's three-dot menu, after Invite Friends: Share profile copies the profile's link. */
+export function ProfileShareOwn({ address }: { address: string }) {
+  const { identity } = useAuth();
+  if (!signsFor(identity, address)) return null;
+  return <ProfileShareMenu href={profileShareUrl(address)} />;
 }

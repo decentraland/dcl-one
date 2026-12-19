@@ -74,7 +74,7 @@ describe("a cart line's heart", () => {
   const PICKED: Reply = { body: { ok: true, data: { pickedByUser: true } } };
   const saved = (...ids: string[]): Reply => ({ body: { ok: true, data: { results: ids.map((itemId) => ({ itemId })), total: ids.length } } });
   /** The catalogue's answer for the item, the favorites service's for the press and for the saved list. */
-  function heart(catalogue: () => Reply | Promise<Reply>, pick: () => Reply = () => PICKED, list: () => Reply | Promise<Reply> = () => saved()) {
+  function heart(catalogue: () => Reply | Promise<Reply>, pick: () => Reply | Promise<Reply> = () => PICKED, list: () => Reply | Promise<Reply> = () => saved()) {
     const routes: FakeRoute[] = [
       { method: "GET", path: /^\/v1\/lists\/[^/]+\/picks$/, reply: list },
       { method: "GET", path: /^\/v3\/catalog\/items$/, reply: catalogue },
@@ -93,20 +93,20 @@ describe("a cart line's heart", () => {
     return { id: `${row.contractAddress.toLowerCase()}-${row.itemId}`, picks, found: { body: { data: [row], total: 1 } } as Reply, press: () => act(async () => fireEvent.click(screen.getByRole("button", { name: /favorites$/ }))) };
   }
 
-  it.each<[string, Reply]>([
-    ["can't be looked up", { status: 503, body: { ok: false } }],
-    ["isn't in the catalogue", { body: { data: [], total: 0 } }],
-  ])("says so when the item %s, and saves it on the next press", async (_, first) => {
+  it.each<[string, Reply, string]>([
+    ["can't be looked up", { status: 503, body: { ok: false } }, FAILED],
+    ["isn't in the catalogue", { body: { data: [], total: 0 } }, "This item can't be added to your favorites right now."],
+  ])("says so when the item %s, and saves it on a later press that finds it", async (_, first, message) => {
     let answer = first;
     const { found, press } = heart(() => answer);
     await walletSettled();
     await press();
-    expect(await screen.findByText(FAILED)).toHaveAttribute("role", "alert");
+    expect(await screen.findByText(message)).toHaveAttribute("role", "alert");
     expect(screen.getByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
     answer = found;
     await press();
     expect(await screen.findByRole("button", { name: "Remove Rainbow Hat from favorites" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(screen.queryByText(message)).toBeNull();
   });
 
   it("saves what it offered: a list that arrives meanwhile with the item in it is left alone, not undone", async () => {
@@ -148,6 +148,23 @@ describe("a cart line's heart", () => {
     expect(await screen.findByRole("button", { name: "Add Rainbow Hat to favorites" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByText(FAILED)).toBeNull();
     expect(h.picks()).toHaveLength(2);
+  });
+
+  it("says nothing of a refused save when a list read meanwhile has the item saved", async () => {
+    let listed = saved();
+    let refuse: (reply: Reply) => void = () => {};
+    let found: Reply = { body: { data: [], total: 0 } };
+    const h = heart(() => found, () => new Promise<Reply>((resolve) => (refuse = resolve)), () => listed);
+    found = h.found;
+    await walletSettled();
+    await h.press();
+    await waitFor(() => expect(h.picks()).toHaveLength(1));
+    listed = saved(h.id);
+    await act(async () => shopFavorites.retry());
+    await waitFor(() => expect(shopFavorites.getState().status).toBe("ready"));
+    await act(async () => refuse({ status: 503, body: { ok: false } }));
+    expect(screen.getByRole("button", { name: "Remove Rainbow Hat from favorites" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(FAILED)).toBeNull();
   });
 
   it("says so when the favorites service refuses it, and shows it unsaved again", async () => {

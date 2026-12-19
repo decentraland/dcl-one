@@ -1,5 +1,6 @@
 // The web shell's side of Buy Credits (shell/credits/topUp): who may buy, the packs, the payment tab, and what the
 // watch of an order comes to. The node (packs, balance, checkout, order status) is a fake here.
+import { act, fireEvent, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ShopApiError } from '@shop/api/client'
 import type { ShopClient } from '@shop/api/shop'
@@ -8,8 +9,9 @@ import { isShellError } from '@explorer-core/lib/shellReply'
 import { CREDITS_BUSY, CREDITS_EVENT, CREDITS_UNAVAILABLE } from '@dcl/one-ui/apps/shop/creditsProtocol'
 import type { CreditsTopUpHandlers, CreditsTopUpView } from '@hud/features/credits/topUpTypes'
 import type { OrderStatus } from '@dcl/one-ui/apps/shop/credits/payments'
+import { createTopUpOverlay } from '../shell/credits/overlay'
 import { createShellTopUp, payable, type ShellTopUpServices } from '../shell/credits/topUp'
-import { CARD_CLOSED, CARD_READ_BOUND_MS, type CardPurchases, type UsdBalance } from '@shop/credits/credits'
+import { CARD_CLOSED, type CardPurchases, type UsdBalance } from '@shop/credits/credits'
 import type { UsdCents } from '@shop/model/money'
 
 const BUYER = '0x' + 'aa'.repeat(20)
@@ -98,69 +100,48 @@ describe('who may buy Credits here', () => {
     expect(await setup({}, { login: null }).topUp.request('credits.capabilities', undefined)).toMatchObject({ available: false, reason: 'signedOut' })
   })
 
-  it("the node's card switch off: Buy Credits is unavailable, saying why; a read that fails leaves it to the node", async () => {
-    const asked = vi.fn(async () => account(12, 'paused'))
-    expect(await setup({ account: asked }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: false, reason: 'paused' })
-    expect(asked).toHaveBeenCalledWith(BUYER, CLIENT, expect.any(AbortSignal))
-    expect(await setup({ account: async () => Promise.reject(new Error('down')) }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
-    // Signed out or a guest, the node is not asked.
-    const unasked = vi.fn(async () => account(12))
-    await setup({ account: unasked }, { login: null }).topUp.request('credits.capabilities', undefined)
-    await setup({ account: unasked }, { login: { ...LOGIN, guest: true } as StoredLogin }).topUp.request('credits.capabilities', undefined)
-    expect(unasked).not.toHaveBeenCalled()
-  })
-
-  it('a card switch read that does not answer leaves it to the node once the bound passes, well before the app gives up', async () => {
-    expect(CARD_READ_BOUND_MS).toBeLessThan(10_000)
-    vi.useFakeTimers()
-    try {
-      let signal: AbortSignal | undefined
-      const t = setup({ account: (_a, _c, s) => ((signal = s), new Promise<UsdBalance>(() => {})) })
-      let answer: unknown
-      void t.topUp.request('credits.capabilities', undefined).then((a) => (answer = a))
-      await vi.advanceTimersByTimeAsync(CARD_READ_BOUND_MS - 1)
-      expect(answer).toBeUndefined()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(answer).toEqual({ v: 1, available: true })
-      // The read itself is called off.
-      expect(signal?.aborted).toBe(true)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('a card switch read that answers before the bound is the answer, and the bound passing then changes nothing', async () => {
-    vi.useFakeTimers()
-    try {
-      let signal: AbortSignal | undefined
-      const late = (s?: AbortSignal) => (
-        (signal = s),
-        new Promise<UsdBalance>((resolve) => setTimeout(() => resolve(account(12, 'paused')), CARD_READ_BOUND_MS - 1))
-      )
-      const t = setup({ account: (_a, _c, s) => late(s) })
-      let answer: unknown
-      void t.topUp.request('credits.capabilities', undefined).then((a) => (answer = a))
-      await vi.advanceTimersByTimeAsync(CARD_READ_BOUND_MS - 1)
-      expect(answer).toEqual({ v: 1, available: false, reason: 'paused' })
-      // The bound's timer is cleared with the answer: nothing is left to fire or to call the read off.
-      expect(vi.getTimerCount()).toBe(0)
-      await vi.advanceTimersByTimeAsync(CARD_READ_BOUND_MS)
-      expect(signal?.aborted).toBe(false)
-      expect(answer).toEqual({ v: 1, available: false, reason: 'paused' })
-    } finally {
-      vi.useRealTimers()
-    }
+  it("the node's card switch is not asked: while it is off the dialog still opens, and says so", async () => {
+    const read = vi.fn(async () => account(12, 'paused'))
+    expect(await setup({ account: read }).topUp.request('credits.capabilities', undefined)).toEqual({ v: 1, available: true })
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('a dialog opened while the switch is off says why, with no packs, no retry and no payment tab', async () => {
     const t = setup({ account: async () => account(12, 'paused') })
     await t.open()
-    expect(t.steps()).toEqual(['loading', 'failed'])
-    expect(t.views.at(-1)).toEqual({ step: 'failed', message: CARD_CLOSED.paused, retry: false })
+    expect(t.steps()).toEqual(['loading', 'paused'])
+    expect(t.views.at(-1)).toEqual({ step: 'paused', message: CARD_CLOSED.paused })
     expect(t.handlers().onBuy).toBeUndefined()
     expect(t.handlers().onRetry).toBeUndefined()
     expect(t.tabs).toHaveLength(0)
     expect(t.services.checkout).not.toHaveBeenCalled()
+  })
+
+  it("in the shell's dialog, the pause takes the loading step's place with the focus on CLOSE, which its message describes", async () => {
+    let answer!: (a: UsdBalance) => void
+    const restoreFocus = vi.fn()
+    const openPayment = vi.fn()
+    const topUp = createShellTopUp({
+      login: () => LOGIN,
+      ui: createTopUpOverlay(restoreFocus),
+      post: vi.fn(),
+      openPayment,
+      otherDialogOpen: () => false,
+      services: { client: () => CLIENT, packs: async () => PACKS, account: () => new Promise((resolve) => (answer = resolve)) }
+    })
+    await act(async () => void (await topUp.request('credits.open', { v: 1 })))
+    expect(screen.getByRole('status', { name: 'Loading the Credits packs' })).toBeTruthy()
+    await act(async () => answer(account(12, 'paused')))
+    expect(screen.queryByRole('status', { name: 'Loading the Credits packs' })).toBeNull()
+    const close = screen.getByText('CLOSE').closest('button')!
+    expect(document.activeElement).toBe(close)
+    expect(close).toHaveAccessibleName('CLOSE')
+    expect(close).toHaveAccessibleDescription(CARD_CLOSED.paused)
+    expect(openPayment).not.toHaveBeenCalled()
+    act(() => void fireEvent.keyDown(close, { key: 'Escape' }))
+    expect(topUp.dialogOpen()).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(restoreFocus).toHaveBeenCalledOnce()
   })
 
   it('reads the account once per opening, for both its balance and the card switch', async () => {

@@ -1,6 +1,14 @@
 import type { ReactNode, RefObject } from 'react'
-import { Button, CopyFeedback, FriendCTA, Toast, type FriendCTAStatus } from '../../../index'
-import { GeneralCheck, GeneralForbidden, MenusShare } from '../../../foundations/icons'
+import {
+  Button,
+  CopyFeedback,
+  FriendCTA,
+  Toast,
+  useMediaQuery,
+  type FriendCTAStatus
+} from '../../../index'
+import { GeneralCheck, MenusBlock } from '../../../foundations/icons'
+import { GeneralShareOutline } from '../../../foundations/icon-additions'
 
 import styles from './ProfileMemberActionControls.module.css'
 import { ProfileMoreActions, type MoreAction } from './ProfileMoreActions'
@@ -51,6 +59,7 @@ export function ProfileMemberActionControls({
   onSignIn,
   onDismissNotice
 }: ProfileMemberActionProps) {
+  const viewport = useMediaQuery('(max-width: 767px)') ? 'mobile' : 'desktop'
   const blocked = state === 'blocked'
   const busy = pendingAction !== undefined || blockingPending
   const tryAgain = (
@@ -63,6 +72,7 @@ export function ProfileMemberActionControls({
   const running = (run: FriendshipAction) => pendingAction === run
   const cta = (status: FriendCTAStatus, run: FriendshipAction, name?: string) => (
     <FriendCTA
+      viewport={viewport}
       status={status}
       aria-label={name}
       loading={running(run)}
@@ -73,7 +83,7 @@ export function ProfileMemberActionControls({
 
   let friend: ReactNode
   if (!signedIn) {
-    friend = <FriendCTA status="add" onClick={onSignIn} />
+    friend = <FriendCTA viewport={viewport} status="add" onClick={onSignIn} />
   } else if (state === undefined) {
     friend = friendshipFailed ? (
       <>
@@ -81,7 +91,7 @@ export function ProfileMemberActionControls({
         {tryAgain}
       </>
     ) : (
-      <FriendCTA status="add" loading aria-label="Loading friendship" />
+      <FriendCTA viewport={viewport} status="add" loading aria-label="Loading friendship" />
     )
   } else if (state === 'request_sent') {
     friend = cta('sent', 'cancel')
@@ -108,6 +118,7 @@ export function ProfileMemberActionControls({
     // Unblock is the action of the blocked state; without the block lists it cannot run.
     friend = (
       <FriendCTA
+        viewport={viewport}
         status="blocked"
         loading={blockingPending}
         disabled={pendingAction !== undefined || !blockListReady}
@@ -126,8 +137,9 @@ export function ProfileMemberActionControls({
     ...(signedIn && !blockingFailed
       ? [
           {
-            label: blocked ? 'Unblock' : 'Block',
-            icon: <GeneralForbidden {...ICON} />,
+            label: blocked ? 'Unblock user' : 'Block user',
+            icon: <MenusBlock {...ICON} />,
+            danger: !blocked,
             disabled: busy || !blockListReady,
             onSelect: () => setBlock(!blocked)
           }
@@ -156,16 +168,17 @@ export function ProfileMemberActionControls({
           {(copy) => (
             <ProfileMoreActions
               triggerRef={moreActionsRef}
+              // Figma's order: Share profile, then the destructive Block user.
               actions={[
-                ...more,
                 {
-                  label: 'Share',
-                  icon: <MenusShare {...ICON} />,
+                  label: 'Share profile',
+                  icon: <GeneralShareOutline {...ICON} />,
                   onSelect: () => {
                     onDismissNotice()
                     copy()
                   }
-                }
+                },
+                ...more
               ]}
             />
           )}
