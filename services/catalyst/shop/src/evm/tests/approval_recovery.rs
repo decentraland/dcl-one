@@ -31,6 +31,35 @@ async fn recover(state: &SharedState) {
     assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }
 
+#[tokio::test]
+async fn expired_unnamed_evidence_leaves_the_due_queue_without_settling() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    sqlx::query(
+        "WITH reservation AS (
+            INSERT INTO economy.transactions
+                (session_id,user_address,chain_id,contract_address,created_at)
+            VALUES ('expired','buyer',137,'contract',timezone('UTC',now()) - interval '25 hours')
+            RETURNING id
+        ) INSERT INTO economy.relay_recovery (transaction_id,next_attempt,accepted_hash)
+          SELECT id,timezone('UTC',now()),'0x' || repeat('a',64) FROM reservation",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    recover(&state(pool.clone(), Settings::for_tests())).await;
+    let parked: bool = sqlx::query_scalar(
+        "SELECT next_attempt='infinity'::timestamp AND attempts=0 AND tx_hash IS NULL
+         FROM economy.relay_recovery r JOIN economy.transactions t ON t.id=r.transaction_id
+         WHERE t.session_id='expired'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(parked);
+}
+
 async fn untouched_due_row(pool: &PgPool, id: &str) {
     let untouched: bool = sqlx::query_scalar(
         "SELECT attempts=0 AND next_attempt <= timezone('UTC',now())

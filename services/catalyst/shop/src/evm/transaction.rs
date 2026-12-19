@@ -654,16 +654,7 @@ impl TransactionComponent {
         session_id: &str,
         tx_hash: &str,
     ) -> Result<(), ApiError> {
-        sqlx::query(
-            "WITH settled AS (
-                UPDATE economy.transactions SET tx_hash=$1, session_id=NULL
-                WHERE session_id=$2 RETURNING id
-            ) DELETE FROM economy.relay_recovery WHERE transaction_id IN (SELECT id FROM settled)",
-        )
-        .bind(tx_hash)
-        .bind(session_id)
-        .execute(&self.pool)
-        .await?;
+        confirm_reservation_with(&self.pool, session_id, tx_hash).await?;
         Ok(())
     }
 
@@ -1220,14 +1211,18 @@ pub(crate) async fn confirm_reservation_with<'e>(
     session_id: &str,
     tx_hash: &str,
 ) -> sqlx::Result<bool> {
-    sqlx::query(
-        "UPDATE economy.transactions SET tx_hash = $1, session_id = NULL WHERE session_id = $2",
+    sqlx::query_scalar(
+        "WITH settled AS (
+            UPDATE economy.transactions SET tx_hash=$1, session_id=NULL
+            WHERE session_id=$2 RETURNING id
+        ), cleared AS (
+            DELETE FROM economy.relay_recovery WHERE transaction_id IN (SELECT id FROM settled)
+        ) SELECT EXISTS (SELECT FROM settled)",
     )
     .bind(tx_hash)
     .bind(session_id)
-    .execute(executor)
+    .fetch_one(executor)
     .await
-    .map(|result| result.rows_affected() == 1)
 }
 
 /// What a meta-transaction's signature was verified against: the account's nonce on the target

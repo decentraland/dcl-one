@@ -143,7 +143,7 @@ async fn reconcile(state: &SharedState, item: &Pending) -> sqlx::Result<bool> {
     let deleted = sqlx::query(
         "DELETE FROM economy.relay_recovery WHERE transaction_id=$1
         AND accepted_hash IS NOT DISTINCT FROM $2 AND signed_hash IS NOT DISTINCT FROM $3
-        AND oz_id IS NOT DISTINCT FROM $4 AND oz_provider IS NOT DISTINCT FROM $5 AND attempts=$6",
+        AND oz_id IS NOT DISTINCT FROM $4 AND oz_provider IS NOT DISTINCT FROM $5 AND attempts=$6 AND isfinite(next_attempt)",
     )
     .bind(id)
     .bind(&item.accepted_hash)
@@ -169,16 +169,22 @@ pub(super) async fn recover(
         .recovery_providers(state.settings.collections_chain_id);
     let items: Vec<Pending> = sqlx::query_as(
         "WITH due AS (
-        SELECT q.transaction_id,t.created_at,t.session_id FROM economy.relay_recovery q
-        JOIN economy.transactions t ON t.id=q.transaction_id
-        WHERE q.next_attempt <= timezone('UTC',now()) AND t.session_id IS NOT NULL
-          AND t.created_at >= timezone('UTC',now()) - interval '1 day'
-          AND (q.accepted_hash IS NOT NULL OR q.chain_id=$2 OR q.oz_provider=$3)
+        SELECT q.transaction_id,t.created_at,t.session_id,
+            t.session_id IS NULL OR t.created_at < timezone('UTC',now()) - interval '1 day' AS expired
+        FROM economy.relay_recovery q JOIN economy.transactions t ON t.id=q.transaction_id
+        WHERE q.next_attempt <= timezone('UTC',now())
+          AND (t.session_id IS NULL OR t.created_at < timezone('UTC',now()) - interval '1 day'
+               OR q.accepted_hash IS NOT NULL OR q.chain_id=$2 OR q.oz_provider=$3)
         ORDER BY q.next_attempt,q.transaction_id LIMIT $1 FOR UPDATE OF q SKIP LOCKED
-        )
-        UPDATE economy.relay_recovery q SET next_attempt=timezone('UTC',now())+interval '1 minute', attempts=attempts+1
+        ), claimed AS (
+        UPDATE economy.relay_recovery q
+        SET next_attempt=CASE WHEN due.expired THEN 'infinity'::timestamp
+                              ELSE timezone('UTC',now())+interval '1 minute' END,
+            attempts=CASE WHEN due.expired THEN attempts ELSE attempts+1 END
         FROM due WHERE q.transaction_id=due.transaction_id
-        RETURNING q.*,q.transaction_id::text AS request_id,due.session_id AS token,due.created_at AS claimed_at",
+        RETURNING q.*,q.transaction_id::text AS request_id,due.session_id AS token,
+                  due.created_at AS claimed_at,due.expired
+        ) SELECT * FROM claimed WHERE NOT expired",
     )
     .bind(i64::try_from(LIMIT).expect("small page"))
     .bind(providers.direct_chain)
