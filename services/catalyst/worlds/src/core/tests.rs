@@ -9773,3 +9773,65 @@ async fn deploy_form_and_auth_chain_refusals_answer_upstreams_texts() {
         refused("Deployment failed: must be equal to one of the allowed values".into())
     );
 }
+
+#[tokio::test]
+async fn owner_reconcile_shares_only_matching_lookups_and_recovers_after_cancellation() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let live = Wallet::random().address;
+    let shared = Wallet::random().address;
+    f.names.set(&live, world.label());
+    let key = (world.key().to_owned(), None);
+    let candidates = [(world.clone(), None)];
+    for cancel in [false, true] {
+        f.state.owner_lookups.lock().insert(key.clone(), vec![]);
+        let pending = super::owners::resolve(&f.state, &candidates);
+        tokio::pin!(pending);
+        assert!(futures::poll!(&mut pending).is_pending());
+        let other =
+            super::owners::resolve(&f.state, &[(world.clone(), Some(shared.clone()))]).await;
+        assert_eq!(other[world.key()], Ok(Some(live.clone())));
+        let mut waiters = f.state.owner_lookups.lock().remove(&key).unwrap();
+        assert_eq!(waiters.len(), 1);
+        if !cancel {
+            waiters
+                .pop()
+                .unwrap()
+                .send(Some(Ok(Some(shared.clone()))))
+                .unwrap();
+        }
+        drop(waiters);
+        let expected = if cancel { &live } else { &shared };
+        assert_eq!(pending.await[world.key()], Ok(Some(expected.clone())));
+        assert!(f.state.owner_lookups.lock().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn owner_reconcile_pages_preserve_quota_and_local_scene_filters() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds (name, mirror_source)
+        SELECT 'w'||i::text||'.dcl.eth', CASE WHEN i=258 THEN 'remote' END FROM generate_series(1,259) i")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size,mirror_source)
+        SELECT name,name,'[]','{}','deployer',ARRAY['0,0'],1,CASE WHEN name='w259.dcl.eth' THEN 'remote' END FROM worlds.worlds")
+        .execute(&pool).await.unwrap();
+    for quota in [false, true] {
+        let mut after = String::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = 0;
+        while let Some(rows) = super::owners::page(&pool, &mut after, quota).await.unwrap() {
+            pages += 1;
+            assert!(pages <= 2);
+            for (world, _) in rows {
+                assert!(seen.insert(world.key().to_owned()));
+            }
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(seen.len(), if quota { 257 } else { 258 });
+        assert_eq!(seen.contains("w258.dcl.eth"), !quota);
+        assert!(!seen.contains("w259.dcl.eth"));
+    }
+}
