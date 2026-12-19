@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import styles from './ProfileBadges.module.css'
 
@@ -63,6 +64,8 @@ function Badge({ badge }: { badge: ProfileBadgeItem }) {
   )
 }
 
+const LOADING_BADGES = 5
+
 /** The member's badges, each with its name, tier, blurb and unlock date on hover or focus. */
 export function ProfileBadges({ badges, loading, emptyText, errorText }: ProfileBadgesProps) {
   const listed = !loading && !errorText && badges.length > 0
@@ -70,7 +73,7 @@ export function ProfileBadges({ badges, loading, emptyText, errorText }: Profile
     <div className={styles.root}>
       <h2 className={styles.title}>Badges</h2>
       {/* One live region, always mounted, so a screen reader hears how the loading ended. */}
-      <p className={listed ? styles.loaded : loading ? styles.status : styles.empty} role="status">
+      <p className={listed || loading ? styles.loaded : styles.empty} role="status">
         {loading
           ? 'Loading badges…'
           : errorText
@@ -79,6 +82,16 @@ export function ProfileBadges({ badges, loading, emptyText, errorText }: Profile
               ? `${badges.length} ${badges.length === 1 ? 'badge' : 'badges'}`
               : emptyText}
       </p>
+      {loading ? (
+        // Figma's loading Overview: five badge slots, as the badges will fill them.
+        <ul className={styles.row} aria-hidden="true">
+          {Array.from({ length: LOADING_BADGES }, (_, index) => (
+            <li key={index} className={styles.slot}>
+              <Skeleton className={styles.badgeSkeleton} data-testid="profile-badge-skeleton" />
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {listed ? (
         <ul className={styles.row}>
           {badges.map((badge) => (

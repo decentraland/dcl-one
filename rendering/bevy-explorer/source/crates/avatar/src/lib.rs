@@ -36,7 +36,7 @@ use collectibles::{
 };
 #[cfg(feature = "explorer")]
 use console::DoAddConsoleCommand;
-use hover_glow::{can_glow, set_hover_glows};
+use hover_glow::set_hover_glows;
 use scene_material::{
     SceneBound, SceneBounds, SceneMaterial, SCENE_MATERIAL_FACIAL_FEATURE_MESH_TAG,
     SCENE_MATERIAL_NO_DITHERING_MESH_TAG, SCENE_MATERIAL_OUTLINE_MESH_TAG,
@@ -91,12 +91,31 @@ mod pose_lod;
 mod processing_timing;
 #[cfg(feature = "explorer")]
 mod reaction;
-#[cfg(feature = "explorer")]
-mod remote_distance;
+mod remote_ik;
 #[cfg(feature = "explorer")]
 pub(crate) mod remote_timeline;
 pub mod spring_bones;
 mod two_bone_ik;
+
+/// IK integrates all time since the last sampled pose. A held pose already includes IK.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct PoseClock<'w, 's> {
+    time: Res<'w, Time>,
+    #[cfg(feature = "explorer")]
+    poses: Query<'w, 's, &'static pose_lod::PoseCadence>,
+    #[cfg(not(feature = "explorer"))]
+    _marker: std::marker::PhantomData<&'s ()>,
+}
+
+impl PoseClock<'_, '_> {
+    fn delta(&self, _root: Entity) -> Option<f32> {
+        #[cfg(feature = "explorer")]
+        if let Ok(pose) = self.poses.get(_root) {
+            return pose.delta;
+        }
+        Some(self.time.delta_secs())
+    }
+}
 
 #[cfg(test)]
 mod outline_emission;
@@ -264,7 +283,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(reaction::ReactionPlugin);
         app.add_plugins(JumpMarkerPlugin);
         app.add_plugins(GhostAvatarPlugin);
-        app.add_plugins(remote_distance::RemoteDistancePlugin);
+        app.add_plugins(remote_ik::RemoteIkPlugin);
         app.add_plugins(FootIkPlugin);
         app.add_plugins(HeadIkPlugin);
         app.add_plugins(ik_debug::IkDebugPlugin);
@@ -799,6 +818,13 @@ pub struct AvatarLoadFailures {
 /// A body or wearable the avatar failed to build from, and whether its failure may pass on a
 /// retry.
 type FailedUrn = (WearableUrn, bool);
+
+fn drawn_opaque(alpha_mode: AlphaMode) -> bool {
+    matches!(
+        alpha_mode,
+        AlphaMode::Opaque | AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
+    )
+}
 
 /// Whether a mesh of `model` glows while its avatar is hovered: a wearable opts out with
 /// `outlineCompatible: false`, whatever the outline setting.
@@ -1548,10 +1574,8 @@ fn material_and_mirrored(
     std::iter::once(material.clone_weak()).chain(mirrored.map(|handle| handle.clone_weak()))
 }
 
-/// Divides the KHR_materials_emissive_strength out of a loaded wearable glTF's materials: the glTF
-/// loader multiplies the emissive by it, and avatars do not take that extension. The strengths
-/// come from the glTF's source, the document and binary chunk the loader kept for this, which is
-/// then dropped: a glTF already divided has no source left.
+/// Avatars ignore KHR_materials_emissive_strength, so undo the loader's multiplier.
+/// Drop the source document afterward so a shared asset is adjusted only once.
 fn drop_emissive_strengths(
     gltfs: &mut Assets<Gltf>,
     id: AssetId<Gltf>,
@@ -2036,7 +2060,7 @@ fn process_avatar(
                     ));
                     set_hover_glows(
                         &mut mesh,
-                        hover_glows(def.body.model.as_ref()) && can_glow(mat.alpha_mode),
+                        hover_glows(def.body.model.as_ref()) && drawn_opaque(mat.alpha_mode),
                     );
                 }
             }
@@ -2419,7 +2443,7 @@ fn process_avatar(
                         ));
                         set_hover_glows(
                             &mut mesh,
-                            hover_glows(Some(model)) && can_glow(mat.alpha_mode),
+                            hover_glows(Some(model)) && drawn_opaque(mat.alpha_mode),
                         );
                     }
                 }

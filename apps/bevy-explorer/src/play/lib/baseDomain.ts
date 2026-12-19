@@ -137,6 +137,17 @@ function configuredPulseServer(): string | null {
   return host
 }
 
+// abgen's CDN behind the gateway: a deployment whose converter publishes under its own base (a
+// sub-path of the bucket) names that base; unset, it is Decentraland's, as NOT_THROUGH_GATEWAY says.
+const ABGEN_CDN = BASE_DOMAIN === ONE_GATEWAY_HOST ? configuredAbgenCdn() : null
+
+function configuredAbgenCdn(): string | null {
+  const raw = window.__DCL_PUBLIC__?.abgenCdn || null
+  const url = normaliseServiceUrl(service('abgenCdn'), raw)
+  if (raw != null && url == null) console.warn('[play] PUBLIC_ABGEN_CDN is not an http(s) base url, ignored:', raw)
+  return url
+}
+
 declare global {
   interface Window {
     __defaultBaseDomain?: () => string
@@ -217,6 +228,7 @@ export function derivedServiceUrl(name: string): string {
   const s = service(name)
   const routed = GATEWAY == null ? null : gatewayServiceUrl(GATEWAY, s)
   if (routed != null) return routed
+  if (s.name === 'abgenCdn' && ABGEN_CDN != null) return ABGEN_CDN
   if (BASE_DOMAIN === ONE_GATEWAY_HOST && !NOT_THROUGH_GATEWAY.has(s.sub)) {
     const prefix = GATEWAY_PREFIXES[s.sub]
     if (prefix == null) throw new Error(`serviceUrl: '${name}' (${s.sub}) has no gateway prefix`)

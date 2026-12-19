@@ -25,6 +25,7 @@ import type { ProfileCommunity } from "@/data/lib/catalyst/social/profile-commun
 import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile";
 import { profileKeys } from "@/data/lib/profile/queries";
 
+import { ProfileShell } from "./ProfileShell";
 import { ProfileCommunitiesScreen } from "./ProfileCommunitiesScreen";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -49,7 +50,9 @@ const page = (communities: ProfileCommunity[], total = communities.length) => ({
 function show({ own = false, vm = { ...emptyProfile(A), name: "Alice" } as ProfileVM } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
-    [{ path: "*", element: <ProfileCommunitiesScreen profile={vm} own={own} tabs={tabs} onTab={vi.fn()} sid="sid-1" /> }],
+    [{ path: "*", element: <ProfileShell profile={vm} own={own} tabs={tabs} active="communities" onTab={vi.fn()}>
+      <ProfileCommunitiesScreen profile={vm} own={own} sid="sid-1" />
+    </ProfileShell> }],
     { initialEntries: [`/profile/${A}/communities`] },
   );
   render(

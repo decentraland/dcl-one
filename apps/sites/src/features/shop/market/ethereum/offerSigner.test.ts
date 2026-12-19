@@ -1,0 +1,130 @@
+// The whole way of an offer's signature: the offer's own builder, the confirmed intent's wrapper, the in-app wallet and
+// this signer, with a key made per test run.
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { landNetwork } from "@shop/land/contracts";
+import { CHAIN } from "@shop/model/chain";
+import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
+import type { BidIntent } from "@shop/market/lib/signingIntent";
+import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
+import { createBidTrade } from "../lib/trades";
+import { createOfferSigner } from "./offerSigner";
+
+const { land, estate } = landNetwork(CHAIN.ETHEREUM);
+const FINGERPRINT = `0x${"f0".repeat(32)}` as const;
+const PRICE = 5n * 10n ** 18n;
+/** A confirmation that stays live. */
+const REVIEW = { live: () => true };
+const WEEK = 7 * 86_400_000;
+
+describe("an email account's offer on Ethereum", () => {
+  const key = privateKeyToAccount(generatePrivateKey());
+  const account = key.address.toLowerCase();
+  let expiresAtMs: number;
+  let capable: boolean;
+  let live: boolean;
+  const asked = vi.fn();
+  const sign = vi.fn(async (typed: unknown): Promise<string | null> => key.signTypedData(typed as never));
+  const everyday = vi.fn(async () => {
+    throw new Error("Polygon only");
+  });
+
+  beforeEach(() => {
+    expiresAtMs = Math.floor(Date.now() / 1000) * 1000 + WEEK;
+    capable = true;
+    live = true;
+    vi.clearAllMocks();
+    sign.mockImplementation(async (typed) => key.signTypedData(typed as never));
+  });
+
+  const bid = (over: Partial<BidIntent> = {}): BidIntent => ({ kind: "bid", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, priceWei: PRICE, expiresAtMs, ...over });
+  const wallet = (signOffer = createOfferSigner({ buildChainId: () => CHAIN.ETHEREUM, capable: () => capable, sign })) => managedShopProvider(account, asked, everyday, undefined, signOffer);
+  /** Signs the trade the offer dialog builds, through the wallet bound to `intent`. */
+  const make = (intent: BidIntent, over: { priceWei?: bigint; fingerprint?: string; contractAddress?: string; tokenId?: string } = {}, from = wallet()) =>
+    createBidTrade(
+      {
+        provider: intentProvider(from, confirmIntent(intent), () => live),
+        review: REVIEW,
+        asset: { contractAddress: over.contractAddress ?? land, chainId: CHAIN.ETHEREUM, tokenId: over.tokenId ?? "7" },
+        priceWei: over.priceWei ?? PRICE,
+        expiresAtMs,
+        fingerprint: over.fingerprint,
+      },
+      { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
+    );
+
+  it("should be signed as the offer's builder makes it, by the account", async () => {
+    const trade = await make(bid());
+    expect(trade).toMatchObject({ signer: account, type: "bid", chainId: CHAIN.ETHEREUM, network: "ETHEREUM", signature: expect.stringMatching(/^0x[0-9a-f]{130}$/) });
+    expect(sign).toHaveBeenCalledOnce();
+    // Nothing of it goes through the everyday check or signer, which take Polygon alone.
+    expect(everyday).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("should be signed for an Estate with its fingerprint", async () => {
+    const asset = { kind: "token" as const, contract: estate, tokenId: 3n, extra: FINGERPRINT };
+    await expect(make(bid({ asset }), { contractAddress: estate, tokenId: "3", fingerprint: FINGERPRINT })).resolves.toMatchObject({ type: "bid" });
+  });
+
+  it("should not be signed when it isn't what was confirmed", async () => {
+    await expect(make(bid(), { priceWei: PRICE + 1n })).rejects.toMatchObject({ code: 4100 });
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("should not be signed for a token that can't be offered for", async () => {
+    const asset = { kind: "token" as const, contract: estate, tokenId: 3n };
+    await expect(make(bid({ asset }), { contractAddress: estate, tokenId: "3" })).rejects.toThrow();
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("should not be signed with the switch off or the session gone", async () => {
+    capable = false;
+    await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("should not be handed back when that changed while it was signed", async () => {
+    sign.mockImplementation(async (typed) => {
+      capable = false;
+      return key.signTypedData(typed as never);
+    });
+    await expect(make(bid())).rejects.toMatchObject({ reason: "capability" });
+  });
+
+  it.each<[string, () => Promise<string | null>]>([
+    ["another key signed it", async () => privateKeyToAccount(generatePrivateKey()).signTypedData({ domain: {}, types: { A: [{ name: "a", type: "uint256" }] }, primaryType: "A", message: { a: 1n } })],
+    ["there is no session to sign with", async () => null],
+    ["the wallet fails", async () => Promise.reject(new Error("down"))],
+    ["what it answers is no signature", async () => "0x1234"],
+  ])("should not be handed back when %s", async (_, answer) => {
+    sign.mockImplementation(answer);
+    await expect(make(bid())).rejects.toMatchObject({ reason: "signer" });
+  });
+
+  it("should be refused where no host handed the wallet a signer of offers", async () => {
+    await expect(make(bid(), {}, managedShopProvider(account, asked, everyday))).rejects.toMatchObject({ code: 4200 });
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("should be refused on a plain request", async () => {
+    let typed: unknown;
+    await make(bid(), {}, managedShopProvider(account, asked, everyday, undefined, async (_account, data) => ((typed = data), "0x"))).catch(() => {});
+    await expect(wallet().request({ method: "eth_signTypedData_v4", params: [account, JSON.stringify(typed)] })).rejects.toMatchObject({ code: 4100 });
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("should leave a listing on Ethereum to the everyday check, which refuses it", async () => {
+    const signOffer = vi.fn();
+    const provider = managedShopProvider(account, asked, everyday, undefined, signOffer);
+    const { createManaListing } = await import("../lib/trades");
+    const listing = confirmIntent({ kind: "listing" as const, account, chainId: CHAIN.ETHEREUM, asset: { kind: "token" as const, contract: land, tokenId: 7n }, price: { kind: "mana" as const, wei: PRICE }, beneficiary: account, uses: 1, expiresAtMs });
+    const deps = { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) };
+    await expect(
+      createManaListing({ provider: intentProvider(provider, listing, () => true), review: REVIEW, nft: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" }, priceWei: PRICE, expiresAtMs }, deps),
+    ).rejects.toThrow("Polygon only");
+    expect(signOffer).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
+  });
+});

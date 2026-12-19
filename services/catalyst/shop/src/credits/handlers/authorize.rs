@@ -145,6 +145,19 @@ pub(super) fn refuse(e: AuthorizeError, single: bool) -> Response {
     response
 }
 
+// Optional detail refines an existing source. It never changes eligibility,
+// the amount, or the operation's identity on retry.
+fn checkout_source(body: &Value) -> Result<Option<&'static str>, String> {
+    let source = batch::parse_source(body.get("source"))?;
+    Ok(
+        match (source, body.get("shopSurface").and_then(Value::as_str)) {
+            (Some("client"), Some("in_world")) => Some("in_world"),
+            (Some("website"), Some("mobile")) => Some("mobile"),
+            _ => source,
+        },
+    )
+}
+
 async fn run(
     state: &SharedState,
     headers: &HeaderMap,
@@ -152,7 +165,7 @@ async fn run(
     body: Value,
     single: bool,
 ) -> Response {
-    let source = match batch::parse_source(body.get("source")) {
+    let source = match checkout_source(&body) {
         Ok(source) => source,
         Err(message) => return refuse(AuthorizeError::Line { index: 0, message }, true),
     };
@@ -449,6 +462,31 @@ mod tests {
             credits_cents: Some(leg),
             ..line(cents, trade)
         }
+    }
+
+    #[test]
+    fn checkout_origin_only_refines_the_declared_source() {
+        for (source, detail, expected) in [
+            ("website", "mobile", "mobile"),
+            ("client", "in_world", "in_world"),
+            ("website", "in_world", "website"),
+            ("client", "mobile", "client"),
+            ("client", "<!channel>", "client"),
+        ] {
+            assert_eq!(
+                checkout_source(&json!({"source":source,"shopSurface":detail})).unwrap(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            checkout_source(&json!({"source":"client"})).unwrap(),
+            Some("client")
+        );
+        assert_eq!(
+            checkout_source(&json!({"shopSurface":"mobile"})).unwrap(),
+            None
+        );
+        assert!(checkout_source(&json!({"source":"unsupported"})).is_err());
     }
 
     #[test]

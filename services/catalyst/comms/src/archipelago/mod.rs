@@ -1,9 +1,9 @@
 //! Authenticated `/ws` adapter beside Gatekeeper in the primary `serve` process.
 //! Socket admission, assignment delivery, moderation room bookkeeping and bounded
-//! ownership-controlled positions stay local. Every decoded authenticated position
-//! and disconnect separately enters the statistics observation queue. Pulse alone
-//! owns statistics; read-only HTTP views use its complete snapshots on the same bus.
-//! Social retains the independent topology subscription. Gatekeeper alone holds
+//! ownership-controlled positions stay local. Heartbeats only place the socket's wallet on
+//! an island: Pulse alone owns statistics, counting native sessions only, and read-only
+//! HTTP views use its complete snapshots on the same bus.
+//! Social reads online status from the population view. Gatekeeper alone holds
 //! LiveKit credentials and validates room authority at every credential boundary.
 
 pub mod auth;
@@ -15,7 +15,6 @@ pub mod feed;
 pub mod handlers;
 pub mod logins;
 pub mod metrics;
-pub mod observations;
 mod reconciliation;
 pub mod registry;
 pub mod session;
@@ -45,12 +44,8 @@ pub fn hash_dynamic(bytes: &[u8]) -> [u8; 32] {
     alloy_primitives::keccak256(bytes).0
 }
 
-/// Wires the connector over the gatekeeper's NATS link: registers the feed's subscriptions on
-/// it, dials it and spawns the feed job (`archipelago-feed`) on `jobs`, so shutdown stops it
-/// with the rest. A test hands in a gatekeeper over an in-process bus and drives the feed
-/// through it. The gatekeeper's island subscriber starts afterwards, with the returned state
-/// as its sockets (`CommsState::start_island_feed`).
-/// `logins` is credited for every wallet that completes the challenge handshake.
+/// Builds a connector primary with login recording for socket tests.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn build_state(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -60,9 +55,13 @@ pub async fn build_state(
     build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
 }
 
-/// Every serve receives the feed. Only the process that mounts the sockets
-/// runs their jobs, including across connector lease loss and reacquisition.
-/// Pass no recorder when social writes are disabled.
+/// Wires the connector to the gatekeeper's bus. Every process receives the
+/// feed through `archipelago-feed`, which stops with the other jobs. The
+/// primary starts the gatekeeper's island subscriber with the returned state
+/// and keeps its socket jobs across connector lease loss and reacquisition.
+///
+/// Pass no recorder when Social writes are disabled. Only a primary records
+/// successful challenge handshakes. Replicas ignore any supplied recorder.
 pub async fn build_state_for_role(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -122,15 +121,15 @@ pub async fn build_state_for_role(
     );
 
     let statistics = Arc::new(crate::stats::Reader::default());
+    let population = statistics.population();
     let statistics_subscription = statistics.subscribe(gatekeeper.bus.as_ref());
-    let observations = observations::Observations::new(gatekeeper.bus.clone(), jobs);
     let state = Arc::new(AppStateInner {
         #[cfg(feature = "test-support")]
         ws_ping_gate: Default::default(),
         statistics,
         _statistics_subscription: statistics_subscription,
-        observations,
         started_at: std::time::Instant::now(),
+        started_unix_secs: crate::casts::unix_secs(),
         started: std::sync::atomic::AtomicBool::new(false),
         sockets: Arc::new(tokio::sync::Semaphore::new(
             settings.server.max_sockets as usize,
@@ -145,6 +144,7 @@ pub async fn build_state_for_role(
                 .clamp(1, settings.server.max_sockets) as usize,
         ),
         restart: state::Restart::new(),
+        upgrade_probe: Default::default(),
         pending_handshakes_per_ip: state::IpSlots::new(
             settings.server.max_pending_handshakes_per_ip,
         ),
@@ -152,7 +152,7 @@ pub async fn build_state_for_role(
         settings,
         enforcement,
         registry,
-        feed: Arc::new(FeedCache::default()),
+        feed: Arc::new(FeedCache::new(population)),
         outbox: Outbox::new(Arc::clone(&gatekeeper.bus)),
         gatekeeper,
         challenges,
@@ -162,7 +162,7 @@ pub async fn build_state_for_role(
         deny_list,
         primary,
         logins: match logins {
-            Some(recorder) if primary => logins::LoginCredits::start(recorder, jobs),
+            Some(recorder) if primary => logins::LoginCredits::start(recorder),
             _ => logins::LoginCredits::disabled(),
         },
     });
@@ -170,12 +170,11 @@ pub async fn build_state_for_role(
     Ok(state)
 }
 
-/// Record feed metrics everywhere and sweep connected wallets on the primary.
+/// Watch connected-wallet bans on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
     if state.primary {
         state.enforcement.spawn_jobs(jobs);
     }
-    metrics::start_metrics(state, jobs);
 }
 
 /// Routes for the shared root, complete Stats host, and distinct connector host.
@@ -333,7 +332,7 @@ pub(crate) mod test_support {
         Arc::new(comms_state(lazy_pool()))
     }
 
-    pub(super) fn lazy_pool() -> PgPool {
+    pub(crate) fn lazy_pool() -> PgPool {
         PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_millis(500))
@@ -393,9 +392,15 @@ mod tests {
             let report = jobs.report();
             let registered = |name: &str| report.iter().any(|job| job.name == name);
             assert!(registered("archipelago-feed"));
-            assert!(registered("archipelago-metrics"));
-            assert_eq!(registered("archipelago-ban-sweep"), primary);
-            assert_eq!(registered("archipelago-login-credits"), primary && writes);
+            assert!(!registered("archipelago-metrics"));
+            assert!(!registered("archipelago-ban-sweep"));
+            assert_eq!(
+                jobs.cache_reports()
+                    .iter()
+                    .any(|r| r.name == crate::interfaces::CONNECTED_BANS),
+                primary
+            );
+            assert!(!registered("archipelago-login-credits"));
 
             state.logins.credit("wallet", "challenge");
             let deadline = std::time::Duration::from_secs(2);
@@ -408,6 +413,10 @@ mod tests {
                 .await
                 .expect("login was not credited");
             }
+            tokio::time::timeout(deadline, state.logins.shutdown())
+                .await
+                .unwrap();
+            state.logins.credit("wallet", "after-drain");
             assert!(jobs.shutdown(deadline).await.is_empty());
             assert_eq!(
                 recorder.0.lock().unwrap().len(),
@@ -417,7 +426,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn primary_sweeps_connected_wallets_with_social_writes_off() {
+    async fn primary_checks_connected_wallets_across_terms_with_social_writes_off() {
         use super::test_support::{comms_state, lazy_pool};
         use crate::gatekeeper::moderation::test_support::StubBanStatus;
         use std::time::Duration;
@@ -430,20 +439,31 @@ mod tests {
         let state = super::build_state_for_role(settings, gatekeeper, None, true, &jobs)
             .await
             .unwrap();
+        // A leased connector starts with admission closed. Its jobs start once.
+        state.restart.close_term();
         super::spawn_jobs(&state, &jobs);
         let wallet = "0x0000000000000000000000000000000000000001";
-        let (link, _events, _) = state.registry.on_peer_connected(wallet, "session");
-        assert!(!link.was_kicked());
-        tokio::time::timeout(Duration::from_secs(2), link.cancelled())
-            .await
-            .expect("sweep left the banned socket open");
-        assert!(link.was_kicked());
+        for session in ["first", "reacquired"] {
+            super::begin_term(&state).await;
+            assert!(!state.restart.is_cancelled());
+            let (link, _events, _) = state.registry.on_peer_connected(wallet, session);
+            assert!(!link.was_kicked());
+            tokio::time::timeout(Duration::from_secs(2), link.cancelled())
+                .await
+                .expect("ban check left the banned socket open");
+            assert!(link.was_kicked());
+            state
+                .registry
+                .on_peer_disconnected(wallet, session, link.id);
+            super::end_term(&state).await;
+            assert!(state.restart.is_cancelled());
+        }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 
     #[tokio::test]
     async fn mounted_hot_scenes_share_local_content_policy_for_get_and_head() {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let pool = crate::db::scratch::pool(2)
             .await
             .expect("test database required");
@@ -472,11 +492,13 @@ mod tests {
         .await
         .unwrap();
         let snapshot = Snapshot {
-            peers: (0..2)
-                .map(|i| Peer {
-                    address: format!("peer-{i}"),
+            members: (0..2)
+                .map(|i| Member {
+                    wallet: format!("0x{i:040x}").into(),
+                    realm: Some("main".into()),
                     position: [f64::from(coordinate + i) * 16., 0., 0.],
-                    time: 1,
+                    parcel: Some((coordinate + i, 0)),
+                    updated_ms: 1,
                 })
                 .collect(),
             ..Default::default()
@@ -552,6 +574,155 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn registration_rejects_the_previous_generation_before_local_cancellation() {
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
+        use crate::jobs::{Jobs, LeaseSettings, Leases};
+        use crate::protocol::archipelago::archipelago::{
+            ChallengeRequestMessage, ClientPacket, ServerPacket, SignedChallengeMessage,
+            client_packet, server_packet,
+        };
+        use alloy::signers::{SignerSync, local::PrivateKeySigner};
+        use futures::{SinkExt, StreamExt};
+        use prost::Message as _;
+        use std::time::Duration;
+        use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
+        let jobs = Jobs::new();
+        let gatekeeper = Arc::new(
+            super::test_support::comms_state(pool)
+                .with_bus(Arc::new(InProcessBus::new()))
+                .with_ban_status(Arc::new(
+                    crate::gatekeeper::moderation::test_support::StubBanStatus::default(),
+                )),
+        );
+        let state = super::build_state(
+            Settings::for_tests(),
+            gatekeeper,
+            Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            &jobs,
+        )
+        .await
+        .unwrap();
+        assert!(state.lock_registration().await.unwrap().is_none());
+        let role = state
+            .gatekeeper
+            .connector_term
+            .get_or_init(Default::default);
+        assert!(matches!(
+            state.lock_registration().await,
+            Err(super::state::RegistrationError::TermClosed)
+        ));
+        state
+            .started
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(!state.connector_ready().await);
+        let old = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        state.restart.close_term();
+        state.clone().open(old.fence().clone()).await;
+        assert!(state.lock_registration().await.unwrap().is_some());
+        assert!(state.connector_ready().await);
+        // Begin the real handshake on the owner. Move ownership after the
+        // challenge is issued but before submitting its valid signature.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let app = super::ws::routes().with_state(state.clone());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let signer = PrivateKeySigner::random();
+        let address = format!("{:#x}", signer.address());
+        let packet = |message| {
+            Message::Binary(
+                ClientPacket {
+                    message: Some(message),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+                .into(),
+            )
+        };
+        ws.send(packet(client_packet::Message::ChallengeRequest(
+            ChallengeRequestMessage {
+                address: address.clone(),
+            },
+        )))
+        .await
+        .unwrap();
+        let frame = ws.next().await.unwrap().unwrap().into_data();
+        let Some(server_packet::Message::ChallengeResponse(response)) =
+            ServerPacket::decode(frame).unwrap().message
+        else {
+            panic!("expected challenge")
+        };
+        old.release().await;
+        let current = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!state.restart.is_cancelled());
+        assert!(matches!(
+            state.lock_registration().await,
+            Err(super::state::RegistrationError::StaleGeneration)
+        ));
+        let challenge = response.challenge_to_sign;
+        let chain = serde_json::json!([
+            {"type":"SIGNER","payload":address,"signature":""},
+            {"type":"ECDSA_SIGNED_ENTITY","payload":challenge,
+             "signature":signer.sign_message_sync(challenge.as_bytes()).unwrap().to_string()}
+        ]);
+        ws.send(packet(client_packet::Message::SignedChallenge(
+            SignedChallengeMessage {
+                auth_chain_json: chain.to_string(),
+            },
+        )))
+        .await
+        .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(reply, Message::Close(Some(frame)) if frame.code == CloseCode::Restart));
+        assert!(!state.registry.has_any_peer(&address));
+        task.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state.can_upgrade().await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("probe must detect the superseded generation");
+        assert!(!state.connector_ready().await);
+        assert!(state.listener_ready());
+        state.clone().close().await;
+        assert!(role.lock().is_none());
+        state.clone().open(current.fence().clone()).await;
+        // A fresh term ignores the stale generation even when no idle connection
+        // is available. Neither probes nor pre-auth upgrades queue for a slot.
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            held.push(state.gatekeeper.pool.acquire().await.unwrap());
+        }
+        assert!(state.connector_ready().await);
+        assert!(state.can_upgrade().await);
+        drop(held);
+        assert!(state.lock_registration().await.unwrap().is_some());
+        state.clone().close().await;
+        assert!(role.lock().is_none());
+        current.release().await;
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
     /// A term's sockets hear its end, the next term waits for them, and the listener stays
     /// ready throughout: only a shutdown ends it.
     #[tokio::test]
@@ -592,38 +763,26 @@ mod tests {
         assert!(state.restart.is_cancelled(), "no term opens after shutdown");
     }
 
+    /// Shutdown cancels the term at once, then waits for every running handler and then every
+    /// socket writer before it returns.
     #[tokio::test]
-    async fn shutdown_waits_for_handler_observations_after_writers_are_gone() {
-        use crate::protocol::bus::statistics::{Event, OBSERVATIONS_SUBJECT, Observation};
+    async fn shutdown_waits_for_a_running_handler() {
         let bus = Arc::new(InProcessBus::new());
         let jobs = crate::jobs::Jobs::new();
         let state = super::test_support::state_on(Settings::for_tests(), bus.clone(), &jobs).await;
         let handler = state.handlers.clone().acquire_owned().await.unwrap();
-        let shutting_down = state.clone();
-        let done = tokio::spawn(async move {
-            super::shutdown(&shutting_down).await;
-        });
-        state.restart.cancelled().await;
-        assert!(!done.is_finished());
-        let beat = Event::Heartbeat {
-            address: "wallet".into(),
-            position: [0.; 3],
-        };
-        let remove = Event::Disconnect {
-            address: "wallet".into(),
-        };
-        assert!(state.observations.publish(beat.clone()));
-        assert!(state.observations.publish(remove.clone()));
+        let writer = state.sockets.clone().acquire_owned().await.unwrap();
+        let shutdown = super::shutdown(&state);
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        assert!(state.restart.is_cancelled());
         drop(handler);
-        done.await.unwrap();
-        let events: Vec<_> = bus
-            .published()
-            .into_iter()
-            .filter(|(subject, _)| subject == OBSERVATIONS_SUBJECT)
-            .map(|(_, bytes)| Observation::decode(&bytes).unwrap().event)
-            .collect();
-        assert_eq!(events, [beat, remove]);
-        assert_eq!(state.observations.dropped(), 0);
+        assert!(
+            futures::poll!(&mut shutdown).is_pending(),
+            "a socket writer is still running"
+        );
+        drop(writer);
+        assert!(futures::poll!(&mut shutdown).is_ready());
         assert!(
             jobs.shutdown(std::time::Duration::from_secs(1))
                 .await
@@ -633,14 +792,16 @@ mod tests {
 
     #[tokio::test]
     async fn every_replica_serves_remote_pulse_statistics_without_local_sockets() {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let bus = Arc::new(InProcessBus::new());
         let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: "RemoteCase".into(),
+            members: vec![Member {
+                wallet: "0x00000000000000000000000000000000000000cc".into(),
+                realm: Some("main".into()),
                 position: [17., 0., -1.],
-                time: 123,
+                parcel: Some((1, -1)),
+                updated_ms: 123,
             }],
             ..Default::default()
         };
@@ -672,15 +833,22 @@ mod tests {
             .await
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["peers"][0]["address"], "RemoteCase");
+        assert_eq!(
+            value["peers"][0]["address"],
+            "0x00000000000000000000000000000000000000cc"
+        );
         assert_eq!(value["peers"][0]["lastPing"], 123);
     }
 
     #[tokio::test]
     async fn connector_status_counts_authenticated_registrations_and_keeps_its_own_fallback() {
-        let state =
-            super::test_support::state_over(Settings::for_tests(), Arc::new(InProcessBus::new()))
-                .await;
+        use crate::protocol::bus::statistics::{SNAPSHOTS_SUBJECT, Snapshot, frames};
+        let bus = Arc::new(InProcessBus::new());
+        let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
+        // The statistics routes answer 503 until the population view has a snapshot.
+        for frame in frames(&Snapshot::default(), uuid::Uuid::nil(), 1, 200).unwrap() {
+            bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
         let (old, _events, _) = state.registry.on_peer_connected("wallet", "session");
         let (_second, _events, _) = state.registry.on_peer_connected("wallet", "other");
         let (_replacement, _events, _) = state.registry.on_peer_connected("wallet", "session");
@@ -839,15 +1007,17 @@ mod tests {
     /// The connector over an in-process link that knows one peer and one island, so a route
     /// that looks either up answers it instead of its own 404.
     async fn known_peer_and_island() -> AppState {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         use prost::Message;
         let bus = Arc::new(InProcessBus::new());
         let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: PEER.into(),
+            members: vec![Member {
+                wallet: PEER.into(),
+                realm: Some("main".into()),
                 position: [0.; 3],
-                time: 123,
+                parcel: Some((0, 0)),
+                updated_ms: 123,
             }],
             islands: crate::protocol::archipelago::archipelago::IslandStatusMessage {
                 data: vec![crate::protocol::archipelago::archipelago::IslandData {
@@ -1001,7 +1171,7 @@ mod tests {
 
 /// The lease of the connector role (`CONNECTOR_ROLE_LEASED`): its holder admits the connector
 /// sockets and runs the island subscriber.
-pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+pub use crate::gatekeeper::CONNECTOR_ROLE_JOB;
 
 /// How long a closing term or a shutdown waits for its sockets.
 const SOCKET_DRAIN: std::time::Duration = std::time::Duration::from_secs(18);
@@ -1021,7 +1191,7 @@ pub async fn begin_term(state: &AppState) {
 }
 
 /// Ends the connector term: refuses upgrades, closes every socket with 1012 and waits for them,
-/// up to the shutdown budget. Observations keep running: the process may hold the role again.
+/// up to the shutdown budget.
 pub async fn end_term(state: &AppState) {
     state.restart.close_term();
     if tokio::time::timeout(SOCKET_DRAIN, sockets_gone(state))
@@ -1039,36 +1209,39 @@ pub async fn end_term(state: &AppState) {
 
 #[async_trait::async_trait]
 impl crate::gatekeeper::admission::cluster::ConnectorTerm for AppStateInner {
-    async fn open(self: Arc<Self>) {
-        begin_term(&self).await;
+    async fn open(self: Arc<Self>, fence: crate::jobs::Fence) {
+        sockets_gone(&self).await;
+        *self
+            .gatekeeper
+            .connector_term
+            .get()
+            .expect("leased subscriber")
+            .lock() = Some(fence);
+        self.restart.open_term();
     }
 
     async fn close(self: Arc<Self>) {
+        *self
+            .gatekeeper
+            .connector_term
+            .get()
+            .expect("leased subscriber")
+            .lock() = None;
         end_term(&self).await;
     }
 }
 
-/// Stop admission and drain handlers, writers and observations concurrently.
+/// Stop admission and drain handlers, then writers.
 /// Jobs and the shared broker must stay alive until this completes.
 pub async fn shutdown(state: &AppState) {
     state.restart.cancel();
     let cap = state.settings.server.max_sockets;
-    let handlers_done = tokio_util::sync::CancellationToken::new();
     let drain = tokio::time::timeout(SOCKET_DRAIN, async {
         let _handlers = state.handlers.clone().acquire_many_owned(cap).await;
-        handlers_done.cancel();
         let _writers = state.sockets.clone().acquire_many_owned(cap).await;
     });
-    let (drained, _) = tokio::join!(
-        drain,
-        state.observations.shutdown_after(handlers_done.cancelled())
-    );
-    let drained = drained.is_ok();
-    if !drained {
+    if drain.await.is_err() {
         let remaining = cap as usize - state.handlers.available_permits();
-        tracing::warn!(
-            remaining,
-            "socket teardown exceeded shutdown budget; disconnects may be lost"
-        );
+        tracing::warn!(remaining, "socket teardown exceeded shutdown budget");
     }
 }

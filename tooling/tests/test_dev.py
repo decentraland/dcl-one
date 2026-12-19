@@ -434,6 +434,16 @@ class DevTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             dev.runtime_env({**self.config, 'scene_proxy_hosts': 'rooms.example.test'})
 
+    def test_the_cast_relay_path_requires_an_executable(self):
+        relay = self.state / 'cast-relay'
+        config = {**self.config, 'cast_relay_bin': str(relay)}
+        with patch('sys.stderr', new_callable=io.StringIO) as warning:
+            self.assertNotIn('CAST_RELAY_BIN', dev.runtime_env(config))
+        self.assertIn('cast_relay_bin', warning.getvalue())
+        relay.write_text('#!/bin/sh\n')
+        relay.chmod(0o755)
+        self.assertEqual(dev.runtime_env(config)['CAST_RELAY_BIN'], str(relay.resolve()))
+
     def test_a_stale_cast_bot_path_warns_and_stops_no_command(self):
         bot = self.state / 'cast-bot'
         with patch('sys.stderr', new_callable=io.StringIO) as warning:
@@ -635,15 +645,13 @@ class DevTest(unittest.TestCase):
 
         def next_attempt(_delay):
             nonlocal attempts
-            mirrors.assert_not_called()
             attempts += 1
 
         listing = subprocess.CompletedProcess([], 0, stdout='[]')
         with patch.object(dev.urllib.request, 'urlopen', side_effect=response), \
                 patch.object(dev, 'pc', return_value=listing), \
                 patch.object(dev, 'backoff_delays', return_value=iter([0, 0])), \
-                patch.object(dev.time, 'sleep', side_effect=next_attempt), \
-                patch.object(dev, 'wait_first_mirror_pass', return_value=0) as mirrors:
+                patch.object(dev.time, 'sleep', side_effect=next_attempt):
             probe = processes['api']['readiness_probe']['http_get']
             # The real /status route answers 200 after schema/state/listener setup,
             # while /health includes the still-absent Pulse heartbeat.
@@ -653,14 +661,13 @@ class DevTest(unittest.TestCase):
             self.assertEqual(dev.wait_ready(10), 0)
         self.assertEqual(attempts, 2)
         self.assertEqual(observed.count(api_url + '/health'), 3)
-        mirrors.assert_called_once()
+        self.assertNotIn(api_url + '/api/status', observed)
 
     def test_local_mirror_can_start_while_its_map_indexes_catch_up(self):
         config = {**self.config, 'profile': 'mirror'}
         listing = subprocess.CompletedProcess([], 0, stdout='[]')
         with patch.object(dev, 'settings', return_value=config), \
                 patch.object(dev, 'pc', return_value=listing), \
-                patch.object(dev, 'wait_first_mirror_pass', return_value=0), \
                 patch.object(dev, 'warm_base_wearables'), \
                 patch.object(dev.urllib.request, 'urlopen') as request:
             request.return_value.__enter__.return_value.status = 200
@@ -997,15 +1004,13 @@ class DevTest(unittest.TestCase):
     def test_runtime_does_not_inherit_operator_configuration(self):
         with patch.dict(os.environ, {'DATABASE_URL': 'postgresql://production.invalid/db',
                                     'NODE_POSTURE': 'mirror', 'SYNC_ENABLED': 'true',
-                                    'STRIPE_SECRET_KEY': 'not-a-real-key', 'ENCRYPTION_KEY_FILE': '/unused',
-                                    'CONTENT_FORWARD_UPSTREAM_URL': 'https://production.invalid'}):
+                                    'STRIPE_SECRET_KEY': 'not-a-real-key', 'ENCRYPTION_KEY_FILE': '/unused'}):
             env = dev.runtime_env(self.config)
         self.assertEqual(env['DATABASE_URL'], dev.database_url(self.config))
         self.assertEqual(env['CATALYST_DATABASE_URL'], env['DATABASE_URL'])
         self.assertEqual(env['NODE_POSTURE'], 'journey')
         self.assertNotIn('STRIPE_SECRET_KEY', env)
         self.assertNotIn('ENCRYPTION_KEY_FILE', env)
-        self.assertEqual(env['CONTENT_FORWARD_UPSTREAM_URL'], '')
         self.assertEqual(env['SYNC_ENABLED'], 'false')
 
     def test_runtime_takes_only_the_public_sign_in_ids_from_the_shell(self):
@@ -1021,7 +1026,7 @@ class DevTest(unittest.TestCase):
                 os.environ.pop(key, None)
             self.assertFalse(set(dev.PUBLIC_SIGN_IN_IDS) & set(dev.runtime_env(self.config)))
 
-    def test_mirror_fetches_catalogues_and_requested_content_only(self):
+    def test_mirror_fetches_shop_and_requested_content_without_catalogue_imports(self):
         env = dev.runtime_env({**self.config, 'profile': 'mirror'})
         self.assertNotIn('NODE_POSTURE', env)
         self.assertEqual(env['READ_THROUGH_ENABLED'], 'true')
@@ -1032,7 +1037,8 @@ class DevTest(unittest.TestCase):
         self.assertEqual(env['WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS'], 'true')
         self.assertNotIn('WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS', dev.runtime_env(self.config))
         for key in ('SYNC_ENABLED', 'WORLDS_CONTENT_MIRROR_ENABLED', 'SCENE_HOST_ENABLED',
-                    'CREDITS_USAGE_INDEX_ENABLED'):
+                    'EVENTS_MIRROR_UPSTREAM',
+                    'COMMUNITIES_MIRROR_UPSTREAM', 'CREDITS_USAGE_INDEX_ENABLED'):
             self.assertEqual(env[key], 'false', key)
         # The Shop's catalogue follows the public subgraphs and chain, as `posture show mirror` does; its
         # listings wait for the trade-events index, which walks mainnet over the tagged endpoints.
@@ -1063,17 +1069,27 @@ class DevTest(unittest.TestCase):
         self.assertNotIn('MEDIA_CONVERT_REMOTE_SOURCES', dev.runtime_env(self.config))
         self.assertEqual(env['PROFILE_IMAGES_ORIGIN_URL'], 'https://profile-images.decentraland.org')
         self.assertNotIn('PROFILE_IMAGES_ORIGIN_URL', offline)
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps')
+        self.assertNotIn('SATELLITE_MAPS_UPSTREAM_URL', offline)
         # The map grid is built from the node's own indexes, not copied from api.decentraland.org.
         self.assertNotIn('EXPLORER_MAP_SOURCE_URL', env)
         self.assertEqual(env['PRICE_POLL_ENABLED'], 'true')
-        self.assertNotIn('WORLD_MANIFEST_UPSTREAM_URL', env)
         self.assertNotIn('PULSE_ROOM_AUTHORITY_KEY', env)
         for key in ('STORAGE_ROOT_FOLDER', 'AB_CDN_CACHE_DIR', 'PROFILE_IMAGES_CACHE_DIR', 'BVIMPOSTERS_STORE_ROOT'):
             self.assertTrue(Path(env[key]).is_relative_to(self.state))
 
+    def test_catalogue_and_manifest_sources_are_not_set_in_dev_profiles(self):
+        for profile in dev.PROFILES:
+            catalogue_env = dev.runtime_env({**self.config, 'profile': profile})
+            for key in ('PLACES_MIRROR_UPSTREAM', 'PLACES_UPSTREAM_URL',
+                        'WORLDS_MIRROR_UPSTREAM', 'WORLDS_UPSTREAM_URL',
+                        'WORLD_MANIFEST_UPSTREAM_URL', 'EVENTS_POSTER_UPSTREAM_URL'):
+                self.assertNotIn(key, catalogue_env, (profile, key))
+
     def test_the_testnet_profile_trades_and_relays_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
+        self.assertEqual(env['SATELLITE_MAPS_UPSTREAM_URL'], mirror['SATELLITE_MAPS_UPSTREAM_URL'])
         self.assertEqual(env['VITE_SHOP_CHAIN_ID'], '80002')
         self.assertEqual(env['COLLECTIONS_CHAIN_ID'], '80002')
         self.assertEqual(env['CONTRACT_ADDRESSES_CHAIN_KEY'], 'amoy')
@@ -1118,6 +1134,24 @@ class DevTest(unittest.TestCase):
         self.assertTrue(testnet['RPC_ENDPOINT_POLYGON'].startswith('https://rpc.decentraland.org/amoy'))
         self.assertTrue(mirror['RPC_ENDPOINT_POLYGON'].startswith('https://rpc.decentraland.org/polygon'))
 
+    def test_the_collections_index_owns_polygon_only_when_the_stack_asks_for_it(self):
+        for profile in ('mirror', 'testnet'):
+            self.assertNotIn('MARKETPLACE_COLLECTIONS_INDEX_OWNS', dev.runtime_env({**self.config, 'profile': profile}))
+            env = dev.runtime_env({**self.config, 'profile': profile, 'collections_index': True})
+            self.assertEqual(env['MARKETPLACE_COLLECTIONS_INDEX_ENABLED'], 'true')
+            self.assertEqual(env['MARKETPLACE_COLLECTIONS_INDEX_OWNS'], 'matic')
+        offline = dev.runtime_env({**self.config, 'profile': 'offline', 'collections_index': True})
+        self.assertNotIn('MARKETPLACE_COLLECTIONS_INDEX_OWNS', offline)
+
+    def test_the_registry_index_runs_only_when_the_stack_asks_for_it(self):
+        for profile in ('mirror', 'testnet'):
+            self.assertNotIn('MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED',
+                             dev.runtime_env({**self.config, 'profile': profile}))
+            env = dev.runtime_env({**self.config, 'profile': profile, 'registry_index': True})
+            self.assertEqual(env['MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED'], 'true')
+        offline = dev.runtime_env({**self.config, 'profile': 'offline', 'registry_index': True})
+        self.assertNotIn('MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED', offline)
+
     def test_the_base_wearables_are_read_once_from_the_node_after_listing_them_at_the_sync_peer(self):
         requests = []
 
@@ -1155,6 +1189,13 @@ class DevTest(unittest.TestCase):
             self.assertEqual((env['VITE_SHOP_NAME_SIMULATION'], env['VITE_SHOP_CHAIN_ID']), ('true', '80002'))
             # Never on the mirror profile, which settles on Polygon, even when the shell's environment has it.
             self.assertNotIn('VITE_SHOP_NAME_SIMULATION', dev.runtime_env({**self.config, 'profile': 'mirror'}))
+
+    def test_online_profiles_leave_fleet_requirements_to_the_operator(self):
+        for profile in ('mirror', 'testnet'):
+            env = dev.runtime_env({**self.config, 'profile': profile})
+            self.assertNotIn('FLEET_JOBS_REQUIRE', env)
+            self.assertTrue(env['MARKETPLACE_SUBGRAPH_URL'])
+        self.assertNotIn('FLEET_JOBS_REQUIRE', dev.runtime_env({**self.config, 'profile': 'offline'}))
 
     def test_the_testnet_profile_settles_credits_on_amoy(self):
         env = dev.runtime_env({**self.config, 'profile': 'testnet'})
@@ -1232,6 +1273,24 @@ class DevTest(unittest.TestCase):
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
         for name in relayer:
             self.assertNotIn(name, mirror, name)
+
+    def test_testnet_only_configures_forwarding_without_a_local_relayer_key(self):
+        config = {**self.config, 'profile': 'testnet'}
+        key = self.state / 'relayer.key'
+        upstream = 'TRANSACTIONS_UPSTREAM_URL'
+        with patch.dict(os.environ, {upstream: 'https://ignored.example.test'}):
+            key.write_text('  \n')
+            self.assertEqual(dev.runtime_env(config)[upstream], 'https://transactions-api.decentraland.zone')
+            key.write_text('fixture key')
+            exposed = {**config, 'public_origin': 'https://dev.example.test'}
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotIn(upstream, dev.runtime_env(config).keys())
+                # The diagnostic command may read a keyed environment for a public origin.
+                inspected = dev.runtime_env(exposed, refuse_exposed_relayer=False)
+            self.assertNotIn(upstream, inspected.keys())
+            self.assertEqual(inspected['RELAYER_PRIVATE_KEY_FILE'], str(key))
+            key.unlink()
+            self.assertEqual(dev.runtime_env(config)[upstream], 'https://transactions-api.decentraland.zone')
 
     def test_a_testnet_stack_behind_a_public_origin_never_starts_with_a_relayer_key(self):
         exposed = {**self.config, 'profile': 'testnet', 'public_origin': 'https://dev.example.test'}
@@ -1515,7 +1574,6 @@ class DevTest(unittest.TestCase):
                 patch.object(dev.urllib.request, 'urlopen', side_effect=response), \
                 patch.object(dev, 'backoff_delays', return_value=iter([0])), \
                 patch.object(dev.time, 'sleep'), \
-                patch.object(dev, 'wait_first_mirror_pass', return_value=0), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(dev.wait_ready(10), 0)
         # Ready only on the listing after the restart.
@@ -1593,21 +1651,6 @@ class DevTest(unittest.TestCase):
         env = run.call_args.kwargs['env']
         self.assertTrue(env['XDG_CONFIG_DIRS'].endswith(f":{self.state / 'xdg'}"))
         self.assertTrue((self.state / 'xdg/process-compose').is_dir())
-
-    def test_first_pass_pending_lists_configured_mirrors_without_a_complete_pass(self):
-        status = {'data': {
-            'configured_mirrors': {'places': 'https://p', 'worlds': 'https://p', 'events': None},
-            'mirrors': [
-                {'mirror': 'places', 'last_complete_pass_at': None, 'last_error': None},
-                {'mirror': 'worlds', 'last_complete_pass_at': '2026-10-20T00:00:00Z', 'last_error': None},
-                {'mirror': 'events', 'last_complete_pass_at': None, 'last_error': 'unconfigured'},
-            ],
-        }}
-        self.assertEqual(dev.first_pass_pending(status), (['places'], {}))
-        status['data']['mirrors'][0]['last_error'] = 'HTTP 502'
-        self.assertEqual(dev.first_pass_pending(status), (['places'], {'places': 'HTTP 502'}))
-        status['data']['configured_mirrors'] = {'places': None, 'worlds': None, 'events': None}
-        self.assertEqual(dev.first_pass_pending(status), ([], {}))
 
     def test_down_reports_unavailable_supervisor_with_occupied_port(self):
         with socket.socket() as listener:

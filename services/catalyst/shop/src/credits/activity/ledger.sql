@@ -1,4 +1,5 @@
-SELECT a.id,a.kind,a.dedupe_key,
+SELECT id,kind,dedupe_key,delivered,payload,created,stripe_time FROM (
+(SELECT a.created_at,a.id,a.kind,a.dedupe_key,
        (a.status='sent' OR ($2 AND a.payload ? 'activityKey' AND EXISTS (
            SELECT FROM credits.alerts sent WHERE sent.status='sent'
            AND sent.kind IN ('pack_credited','pack_reversed','repeated_expiry') AND sent.kind=a.kind
@@ -28,3 +29,15 @@ WHERE a.kind IN ('pack_credited','pack_reversed','dispute_won','repeated_expiry'
        NOT EXISTS (SELECT FROM credits.shop_activity_input i WHERE i.live=$2 AND i.alert_id=a.id AND i.processed)))
   AND (a.kind IN ('repeated_expiry','daily_summary') OR s.payload->>'created' ~ '^[0-9]{1,12}$')
 ORDER BY a.created_at,a.id LIMIT 100
+)
+UNION ALL
+(SELECT a.created_at,a.id,a.kind,a.id::text AS dedupe_key,false AS delivered,a.payload,
+        floor(extract(epoch FROM a.created_at))::bigint AS created, NULL::bigint AS stripe_time
+ FROM credits.alerts a
+ WHERE a.kind IN ('iap_credited','iap_refunded','iap_restored')
+   AND (NOT $2 OR a.payload->'production'='true'::jsonb)
+   AND a.created_at >= to_timestamp($1::bigint) AT TIME ZONE 'UTC'
+   AND (($3::bigint IS NOT NULL AND a.id=$3) OR ($3 IS NULL AND
+       NOT EXISTS (SELECT FROM credits.shop_activity_input i WHERE i.live=$2 AND i.alert_id=a.id AND i.processed)))
+ ORDER BY a.created_at,a.id LIMIT 100)
+) AS notices ORDER BY created_at,id LIMIT 100

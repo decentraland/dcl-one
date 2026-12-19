@@ -62,6 +62,7 @@ type Hook = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 struct Manager {
     by_signer: Mutex<HashMap<String, Answer>>,
     asked: AtomicUsize,
+    state_reads: AtomicUsize,
     /// Run once, inside the first index read: what happens between the import's held lookup and its insert.
     before_answer: tokio::sync::Mutex<Option<Hook>>,
 }
@@ -124,6 +125,7 @@ impl CouponChainReader for Manager {
         _manager: &str,
         _keys: &[String],
     ) -> Result<CouponChainState, ChainReadError> {
+        self.state_reads.fetch_add(1, Ordering::SeqCst);
         Ok(CouponChainState {
             uses: 0,
             cancelled: false,
@@ -329,6 +331,62 @@ const UNBOUNDED: Budget = Budget {
     pages: None,
     validations: None,
 };
+
+/// A signature-index failure leaves a retry marker and cannot produce a
+/// usable state observation. A later successful refresh reads both.
+#[tokio::test]
+async fn a_failed_index_read_skips_coupon_state_and_records_the_retry() {
+    let Some(db) = Db::create().await else { return };
+    let coupon = creator_coupon(&db.pool, 1, NOW_FOR_DB).await;
+    let signer = coupon.signer.clone();
+    let stored = CouponsComponent::new(db.pool.clone(), Arc::new(Manager::default()))
+        .add_coupon(coupon, &signer, NOW_FOR_DB)
+        .await
+        .unwrap();
+    // Admission uses the fixture clock. Refresh eligibility uses PostgreSQL.
+    sqlx::query(
+        "UPDATE shop.coupons SET effective_since = timezone('UTC', now()) - interval '1 hour',
+             expires_at = timezone('UTC', now()) + interval '1 day'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.coupon_state SET checked_at = timezone('UTC', now()) - interval '5 minutes'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let manager = Arc::new(Manager::default());
+    manager.set(&signer, Answer::ReadFails);
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    assert_eq!(manager.asked(), 1);
+    assert_eq!(manager.state_reads.load(Ordering::SeqCst), 0);
+    let failed: Vec<String> = sqlx::query_scalar(
+        "SELECT f.coupon_id::text FROM shop.coupon_refresh_failure f
+         JOIN shop.coupon_state s USING (coupon_id) WHERE f.attempted_at > s.checked_at",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(failed, [stored.id]);
+
+    manager.set(&signer, Answer::Accepts);
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    assert_eq!(manager.asked(), 1, "the retry delay is still active");
+    sqlx::query(
+        "UPDATE shop.coupon_refresh_failure SET attempted_at = attempted_at - interval '2 minutes'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 1);
+    assert_eq!(manager.asked(), 2);
+    assert_eq!(manager.state_reads.load(Ordering::SeqCst), 1);
+    db.drop().await;
+}
 
 #[tokio::test]
 async fn a_valid_coupon_is_imported_once_and_the_next_pass_holds_it_without_asking_the_manager() {

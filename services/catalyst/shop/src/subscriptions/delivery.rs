@@ -1,23 +1,19 @@
 // from: shop-server@dc1a8be96:src/logic/notify/consumer.ts (notifyItemAvailable, buildItemUrl, buildUnsubscribeUrl, the page size), src/ports/email/component.ts (escapeHtml, renderItemAvailableEmail, sendItemAvailable), src/logic/notify/on-sale.ts (the on-sale signal)
-//! The waitlist's trigger and sender, both local (SHOP.md 6: the SNS/SQS
-//! hop replaced by a transactional outbox and `jobs`):
+//! The notification dispatcher runs the waitlist's trigger and sender.
+//! The transactional outbox keeps the two handlers independent.
 //!
-//! - [`watch_pass`] (the `shop-notify-availability` job): for every item
-//!   somebody still waits for, read `shop.items` and record the on-sale
-//!   state in `shop.item_availability_watch`; a false -> true transition
-//!   enqueues one outbox row per pending subscriber in the same transaction
-//!   ([`item_on_sale`], also the in-process twin of upstream's
-//!   `POST /notify/item-on-sale`). The first observation is the baseline:
-//!   upstream keyed on the ITEM_PUBLISHED event, so an item already on sale
-//!   when a buyer subscribes does not notify until it goes off and on again.
-//! - [`run_pass`] (the `shop-notify-deliveries` job): claim the due rows
-//!   under a lease (`FOR UPDATE SKIP LOCKED`, `attempts + 1`,
-//!   `next_attempt_at = now + LEASE`), send each outside any transaction,
-//!   then [`record`]: a sent row marks its request notified in the same
-//!   statement (`WHERE status = 'pending'`, so a redelivery never
-//!   re-notifies); a transient failure backs off (30 s doubling to an
-//!   hour, five attempts then failed). An explicit fleet skip policy ends the row
-//!   `skipped`; otherwise a replica needs a configured mailer to take this work.
+//! - [`watch_pass`] reads each pending item's availability from `shop.items`
+//!   and records the result in `shop.item_availability_watch`. The first
+//!   observation establishes a baseline. A later transition to available
+//!   enqueues one outbox row per subscriber in the same transaction. An
+//!   indexer can also call [`item_on_sale`] to enqueue a known transition.
+//! - `shop-notify-deliveries` claims due rows under a lease
+//!   (`FOR UPDATE SKIP LOCKED`, `attempts + 1`, `next_attempt_at = now + LEASE`).
+//!   It sends outside any transaction. [`record`] marks both the outbox row
+//!   sent and the pending request notified in one statement. Transient
+//!   failures back off from 30 seconds to an hour, ending after five attempts.
+//!   The fleet skip policy ends a row as `skipped`. Otherwise, only replicas
+//!   with a configured mailer compete for this handler's lease.
 
 use crate::shared::now_utc;
 use std::time::Duration;
@@ -228,12 +224,12 @@ where
     Ok(res.rows_affected())
 }
 
-/// The upstream `POST /notify/item-on-sale` as an in-process call: an
-/// indexer that sees an item come on sale enqueues its waitlist here; the
-/// deliveries job sends. Idempotent while the rows are pending.
+/// Queue an item's waitlist for the dispatcher. Repeated calls for a pending
+/// item are idempotent.
 pub async fn item_on_sale(pool: &PgPool, item: &OnSaleItem, trigger: &str) -> sqlx::Result<u64> {
     let enqueued = enqueue_on(pool, item, trigger).await?;
     if enqueued > 0 {
+        crate::jobs::notify(pool, WAKE).await;
         tracing::info!(contract = %item.contract_address, item_id = %item.item_id, enqueued, trigger, "item on sale: waitlist deliveries enqueued");
     }
     Ok(enqueued)
@@ -247,25 +243,37 @@ pub struct WatchSummary {
     pub enqueued: u64,
 }
 
-/// What the items mirror says of an item: `None` when the mirror has no
-/// such row (unknown contract, item not mirrored yet: no verdict).
-async fn on_sale_now(
+/// Check a bounded page in one read. Both the watch and the waitlist key
+/// are (contract, item), so preserve one catalogue verdict per key even
+/// when a contract appears on more than one network. Missing items have
+/// no verdict. Only a candidate for a change needs a write transaction.
+async fn observations(
     pool: &PgPool,
-    contract: &str,
-    item_id: &str,
-) -> sqlx::Result<Option<(bool, String)>> {
-    if !item_id.bytes().all(|b| b.is_ascii_digit()) || item_id.len() > 78 {
-        return Ok(None);
+    keys: Vec<(String, String)>,
+) -> sqlx::Result<Vec<(String, String, bool)>> {
+    let (contracts, ids): (Vec<_>, Vec<_>) = keys
+        .into_iter()
+        .filter(|(_, id)| {
+            !id.is_empty() && id.len() <= 78 && id.bytes().all(|b| b.is_ascii_digit())
+        })
+        .unzip();
+    if ids.is_empty() {
+        return Ok(Vec::new());
     }
-    let row: Option<(bool, String)> = sqlx::query_as(
-        "SELECT (available > 0 AND search_is_store_minter AND search_is_collection_approved), name \
-         FROM shop.items WHERE contract_address = $1 AND item_id = $2::numeric LIMIT 1",
+    sqlx::query_as(
+        "SELECT k.contract, k.id, w.on_sale IS DISTINCT FROM i.sale
+         FROM unnest($1::text[], $2::text[]) AS k(contract, id)
+         CROSS JOIN LATERAL (
+             SELECT available > 0 AND search_is_store_minter AND search_is_collection_approved AS sale
+             FROM shop.items WHERE contract_address = k.contract AND item_id = k.id::numeric
+             LIMIT 1
+         ) i
+         LEFT JOIN shop.item_availability_watch w ON w.contract_address=k.contract AND w.item_id=k.id",
     )
-    .bind(contract)
-    .bind(item_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row)
+    .bind(contracts)
+    .bind(ids)
+    .fetch_all(pool)
+    .await
 }
 
 /// One watcher pass over the distinct items with a pending subscriber
@@ -277,33 +285,57 @@ pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
         items: items.len(),
         ..Default::default()
     };
-    for (contract, item_id) in items {
-        let Some((on_sale, name)) = on_sale_now(pool, &contract, &item_id).await? else {
+    let observed = observations(pool, items).await?;
+    summary.observed = observed.len();
+    for (contract, item_id, changed) in observed {
+        if !changed {
             continue;
-        };
-        summary.observed += 1;
-        let now = now_utc();
+        }
         let mut tx = pool.begin().await?;
-        let previous: Option<Option<bool>> = sqlx::query_scalar(
+        // Serialize even the first observation. A concurrent initializer can
+        // establish the baseline while this transaction waits for the key.
+        sqlx::query(
+            "INSERT INTO shop.item_availability_watch (contract_address, item_id, observed_at)
+             VALUES ($1, $2, timezone('UTC', now())) ON CONFLICT DO NOTHING",
+        )
+        .bind(&contract)
+        .bind(&item_id)
+        .execute(&mut *tx)
+        .await?;
+        let previous: Option<bool> = sqlx::query_scalar(
             "SELECT on_sale FROM shop.item_availability_watch WHERE contract_address = $1 AND item_id = $2 FOR UPDATE",
+        )
+        .bind(&contract)
+        .bind(&item_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let current: Option<(bool, String)> = sqlx::query_as(
+            "SELECT (available > 0 AND search_is_store_minter AND search_is_collection_approved), name
+             FROM shop.items WHERE contract_address = $1 AND item_id = $2::numeric LIMIT 1",
         )
         .bind(&contract)
         .bind(&item_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let transition = matches!(previous, Some(Some(false))) && on_sale;
+        let Some((on_sale, name)) = current else {
+            tx.rollback().await?;
+            continue;
+        };
+        if previous == Some(on_sale) {
+            tx.commit().await?;
+            continue;
+        }
+        let transition = previous == Some(false) && on_sale;
+        let now = now_utc();
         sqlx::query(
-            "INSERT INTO shop.item_availability_watch (contract_address, item_id, on_sale, observed_at, changed_at) \
-             VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN $4 ELSE NULL END) \
-             ON CONFLICT (contract_address, item_id) DO UPDATE \
-             SET on_sale = EXCLUDED.on_sale, observed_at = EXCLUDED.observed_at, \
-                 changed_at = CASE WHEN shop.item_availability_watch.on_sale IS DISTINCT FROM EXCLUDED.on_sale THEN EXCLUDED.observed_at ELSE shop.item_availability_watch.changed_at END",
+            "UPDATE shop.item_availability_watch SET on_sale = $3, observed_at = $4,
+                 changed_at = CASE WHEN on_sale IS NULL AND NOT $3 THEN NULL ELSE $4 END
+             WHERE contract_address = $1 AND item_id = $2",
         )
         .bind(&contract)
         .bind(&item_id)
         .bind(on_sale)
         .bind(now)
-        .bind(on_sale)
         .execute(&mut *tx)
         .await?;
         if transition {
@@ -324,8 +356,13 @@ pub async fn watch_pass(pool: &PgPool) -> anyhow::Result<WatchSummary> {
         }
         tx.commit().await?;
     }
+    if summary.enqueued > 0 {
+        crate::jobs::notify(pool, WAKE).await;
+    }
     Ok(summary)
 }
+
+pub(super) const WAKE: &str = crate::shared::notifications::wake::AVAILABILITY;
 
 /// A claimed outbox row with what the send needs (the email read from the
 /// request at claim time, never copied into the outbox).
@@ -635,6 +672,14 @@ pub(super) async fn run_eligible_pass(
 }
 
 async fn watch_batch(pool: &PgPool) -> sqlx::Result<Vec<(String, String)>> {
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM shop.item_notify_requests WHERE status='pending')",
+    )
+    .fetch_one(pool)
+    .await?
+    {
+        return Ok(Vec::new());
+    }
     let mut sweep = crate::worker_progress::Sweep::begin(pool, "item_availability", 0).await?;
     let mut items: Vec<(String, String)> = Vec::new();
     for _ in 0..2 {

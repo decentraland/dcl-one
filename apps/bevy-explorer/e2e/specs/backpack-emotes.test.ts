@@ -222,7 +222,7 @@ scenario(
       what: `the Backpack avatar to play "${held.emote}" (slot ${held.slot}${urn !== '' ? `, ${urn}` : ''})`
     })
 
-    await explorer.hud.click({ name: 'Wearables', role: 'tab' })
+    await explorer.hud.click({ name: 'Wearables', role: 'button' })
     await until(() => previewEmote(explorer), (emote) => emote === null, {
       timeoutMs: 20_000,
       intervalMs: 100,

@@ -33,6 +33,9 @@ pub(crate) static TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
     format!("WITH {}, purged AS (
         DELETE FROM credits.captcha_challenges WHERE ctid = ANY (ARRAY(
             SELECT ctid FROM credits.captcha_challenges WHERE expires_at < $2 ORDER BY expires_at LIMIT $3)) RETURNING 1),
+        notices_purged AS (
+        DELETE FROM credits.iap_notifications WHERE ctid = ANY (ARRAY(
+            SELECT ctid FROM credits.iap_notifications WHERE signed_at < $5 ORDER BY signed_at LIMIT $3)) RETURNING 1),
         routes_purged AS (
         DELETE FROM credits.name_routes WHERE ctid = ANY (ARRAY(
             SELECT ctid FROM credits.name_routes
@@ -47,10 +50,10 @@ pub(crate) static TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::n
         super::usage::fold_bound_sql("$1", "$4", "credits.name_routes.manager"))
 });
 
-/// Starts the job: one fleet-wide pass every `interval` (at least a
+/// Registers the expiry handler: one fleet-wide pass every `interval` (at least a
 /// second); a failing pass is reported through the job trace, never fatal.
 pub fn spawn(credits: Credits, jobs: &Jobs, interval: Duration) {
-    jobs.spawn_periodic_leased(
+    jobs.register_expiry(
         JOB_NAME,
         PeriodicCfg::every(interval.max(Duration::from_secs(1))),
         move |_| {
@@ -71,6 +74,7 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
         .bind(now - CAPTCHA_PURGE_AFTER)
         .bind(CAPTCHA_PURGE_BATCH)
         .bind(credits.usage_chain)
+        .bind(now - chrono::Duration::seconds(super::apple::NOTIFICATION_RECORD_SECS))
         .fetch_one(&credits.pool)
         .await?;
     let expired: i64 = row.get("expired");
@@ -88,6 +92,7 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
         );
     }
     if alerted > 0 {
+        crate::jobs::notify(&credits.pool, super::alerts::WAKE).await;
         tracing::warn!(alerted, "the expiry sweep queued credits alerts");
     }
     if captcha_purged > 0 {

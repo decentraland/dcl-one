@@ -49,6 +49,7 @@ pub struct Storage {
     kind: &'static str,
     namespace: Namespace,
     layout: Arc<StorageLayout>,
+    availability: Option<Arc<crate::availability::Availability>>,
     denylist: Arc<Denylist>,
     staging: StagingNames,
     /// `std::fs::hard_link`; a test swaps it to reach the copy fallback on a filesystem that
@@ -105,6 +106,31 @@ impl Storage {
     /// one: opening fails rather than writing to a directory the pod would lose. Any other tree is
     /// created when missing. Nothing is moved or swept.
     pub async fn from_layout(layout: StorageLayout) -> Result<Self, StorageError> {
+        Self::open_layout(layout, false).await
+    }
+
+    /// Guarded stores require pre-existing CID directories and probe them
+    /// together before admitting mutations.
+    pub async fn open_layout(
+        layout: StorageLayout,
+        require_available: bool,
+    ) -> Result<Self, StorageError> {
+        if require_available {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                Self::open_trees(layout, Some(Arc::default())),
+            )
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "opening blob trees"))?
+        } else {
+            Self::open_trees(layout, None).await
+        }
+    }
+
+    async fn open_trees(
+        layout: StorageLayout,
+        availability: Option<Arc<crate::availability::Availability>>,
+    ) -> Result<Self, StorageError> {
         let layout = tokio::task::spawn_blocking(move || {
             layout.validate()?;
             Ok::<_, std::io::Error>(layout)
@@ -117,6 +143,7 @@ impl Storage {
             layout.item_files(),
             Namespace::ItemFiles,
             layout.clone(),
+            availability.clone(),
             denylist.clone(),
         )
         .await?;
@@ -126,6 +153,7 @@ impl Storage {
                     binding,
                     Namespace::ReportEvidence,
                     layout.clone(),
+                    availability.clone(),
                     denylist.clone(),
                 )
                 .await?,
@@ -136,6 +164,7 @@ impl Storage {
             layout.content(),
             Namespace::Content,
             layout.clone(),
+            availability,
             denylist,
         )
         .await?;
@@ -148,10 +177,14 @@ impl Storage {
         binding: &TreeBinding,
         namespace: Namespace,
         layout: Arc<StorageLayout>,
+        availability: Option<Arc<crate::availability::Availability>>,
         denylist: Arc<Denylist>,
     ) -> Result<Self, StorageError> {
         let root = binding.dir.clone();
         match binding.mount {
+            MountRequirement::Any if availability.is_some() => {
+                let _ = tokio::fs::read_dir(&root).await?;
+            }
             MountRequirement::Any => tokio::fs::create_dir_all(&root).await?,
             MountRequirement::MountPoint => {
                 let dir = root.clone();
@@ -163,7 +196,12 @@ impl Storage {
         #[cfg(unix)]
         {
             let uid = crate::namespace::effective_uid();
-            if let Some(owner) = crate::namespace::foreign_owner(&root, uid)? {
+            let dir = root.clone();
+            if let Some(owner) =
+                tokio::task::spawn_blocking(move || crate::namespace::foreign_owner(&dir, uid))
+                    .await
+                    .map_err(std::io::Error::other)??
+            {
                 warn!(
                     root = %root.display(),
                     owner,
@@ -181,6 +219,7 @@ impl Storage {
             kind,
             namespace,
             layout,
+            availability,
             denylist,
             staging: StagingNames::new(),
             hard_link: |src, dst| std::fs::hard_link(src, dst),
@@ -191,6 +230,16 @@ impl Storage {
             item_files: None,
             report_evidence: None,
         })
+    }
+
+    /// Guarded stores share a single bounded check across all CID trees.
+    pub async fn require_available(&self) -> Result<(), StorageError> {
+        if let Some(guard) = &self.availability
+            && !guard.available(self.layout.clone()).await
+        {
+            return Err(std::io::Error::other("blob storage unavailable").into());
+        }
+        Ok(())
     }
 
     /// This tree with `unlink` in place of `std::fs::remove_file`.
@@ -259,10 +308,34 @@ impl Storage {
     /// owner file's lock the sweep takes itself, holding it through the last unlink, and whose
     /// owner file is older than an hour. A paused live writer keeps its file however old it is;
     /// a staging file without an owner file is kept ([`StagingGuard`](crate::StagingGuard)).
-    /// `serve` runs it as the leased job [`STAGING_SWEEP_JOB`](crate::STAGING_SWEEP_JOB), so one
-    /// process per store walks the shards.
+    /// This manual pass ignores the leased job's schedule.
     pub async fn sweep_stale_staging(&self) -> usize {
+        if self.require_available().await.is_err() {
+            return 0;
+        }
         super::sweep_stale_staging(&self.root, self.kind).await
+    }
+
+    /// Sweep due CID trees and wake at the earliest tree deadline, accounting
+    /// for time spent walking subsequent trees.
+    pub async fn sweep_due_staging(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> std::time::Duration {
+        let mut next = None;
+        for tree in self.cid_trees() {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if tree.require_available().await.is_err() {
+                return std::time::Duration::from_secs(5);
+            }
+            let (_, due) = super::sweep_tree(&tree.root, tree.kind, Some(cancel.clone())).await;
+            next = Some(due.min(next.unwrap_or(due)));
+        }
+        next.map_or(crate::STAGING_SWEEP_INTERVAL, |deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now())
+        })
     }
 
     /// A staging path beside `final_path` that no other writer of this store uses, including
@@ -385,7 +458,14 @@ impl Storage {
     ) -> Result<(), StorageError> {
         use tokio::io::AsyncWriteExt;
 
-        let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
+        self.require_available().await?;
+        let path = ensure_file_path(
+            &self.root,
+            hash,
+            &self.known_shards,
+            self.availability.is_some(),
+        )
+        .await?;
         let len = data.len() as u64;
         let Some(replace) = self.keep_stored(&path, len).await? else {
             debug!(kind = self.kind, hash, "already stored");
@@ -444,7 +524,14 @@ impl Storage {
         src: &Path,
         after: StagingHook,
     ) -> Result<(), StorageError> {
-        let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
+        self.require_available().await?;
+        let path = ensure_file_path(
+            &self.root,
+            hash,
+            &self.known_shards,
+            self.availability.is_some(),
+        )
+        .await?;
         let len = tokio::fs::metadata(src).await?.len();
         let Some(replace) = self.keep_stored(&path, len).await? else {
             debug!(kind = self.kind, hash, "already stored");
@@ -583,6 +670,7 @@ impl Storage {
     /// times), which needs write permission on the blob or its ownership; a blob that grants
     /// neither (another uid's `0644` file) answers [`std::io::ErrorKind::PermissionDenied`].
     pub async fn touch(&self, hash: &str) -> Result<bool, StorageError> {
+        self.require_available().await?;
         let path = resolve_file_path(&self.root, hash)?;
         if stat_for_read(&self.known_shards, &path).await?.is_none() {
             return Ok(false);
@@ -630,6 +718,7 @@ impl Storage {
     /// Best-effort delete: unlink failures other than already-gone are only logged; use
     /// [`delete_strict`](Self::delete_strict) to observe the outcome.
     pub async fn delete(&self, hash: &str) -> Result<(), StorageError> {
+        self.require_available().await?;
         let path = resolve_file_path(&self.root, hash)?;
 
         if let Err(e) = tokio::fs::remove_file(&path).await
@@ -644,6 +733,12 @@ impl Storage {
 
     /// `Ok(())` proves the path no longer holds the content; already-gone counts as success.
     pub async fn delete_strict(&self, hash: &str) -> Result<(), StorageError> {
+        self.require_available().await?;
+        self.delete_after_probe(hash).await
+    }
+
+    /// The collector probes once before taking the exclusive lock.
+    pub(crate) async fn delete_after_probe(&self, hash: &str) -> Result<(), StorageError> {
         let path = resolve_file_path(&self.root, hash)?;
         let unlink = self.unlink;
 
@@ -893,7 +988,14 @@ impl Storage {
     /// (`gc::lock_store_shared`) until the row naming `to` commits.
     pub async fn rekey(&self, from: &str, to: &str) -> Result<bool, StorageError> {
         let src = resolve_file_path(&self.root, from)?;
-        let dst = ensure_file_path(&self.root, to, &self.known_shards).await?;
+        self.require_available().await?;
+        let dst = ensure_file_path(
+            &self.root,
+            to,
+            &self.known_shards,
+            self.availability.is_some(),
+        )
+        .await?;
         let Some((_, meta)) = open_for_read(&self.known_shards, &src).await? else {
             return Ok(false);
         };
@@ -937,6 +1039,14 @@ impl Storage {
     /// putting back links where it can. Hold the exclusive store lock
     /// (`gc::lock_store_exclusive`) around a discard.
     pub async fn set_aside(&self, id: &str) -> Result<Option<SetAside>, StorageError> {
+        self.require_available().await?;
+        self.set_aside_after_probe(id).await
+    }
+
+    pub(crate) async fn set_aside_after_probe(
+        &self,
+        id: &str,
+    ) -> Result<Option<SetAside>, StorageError> {
         let path = resolve_file_path(&self.root, id)?;
         let staging = self.staging_path(&path, self.kind);
         // Claimed and moved in one blocking task that owns the result: a caller cancelled here

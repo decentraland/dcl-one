@@ -58,23 +58,25 @@ export const REMOTE_FLAG = {
    */
   creditsManaCartSplit: "shop-credits-mana-cart-split",
   /**
-   * Not the Shop's own: the Builder and Sites' creators preview read the same `dapps` key. On, the item page asks the
-   * wearable-preview iframe for its Unity renderer (`unity`, `mode=marketplace`) where pickRenderer allows the full
-   * renderer; off, on a lighter device, or when Unity fails to load, the iframe draws with Babylon.
+   * Not the Shop's own: the Builder and Sites' creators preview read the same `dapps` key. The Shop draws every avatar with
+   * the Bevy avatar preview Sites serves at /avatar-preview/, on every device with WebGL, and reads no flag for it. On, a
+   * full device (pickRenderer) whose Bevy preview failed to load asks the wearable-preview iframe for its Unity renderer
+   * (`unity`, `mode=marketplace`) instead. Off, or on a lighter device, a failed Bevy preview leaves the page's still image.
+   * Promo tiles never fall back to Unity.
    */
   unityWearablePreview: "unity-wearable-preview",
-  /**
-   * The Shop's avatars (the item page, the fitting room, the outfit pages and the home page's promos) from the Bevy avatar
-   * preview Sites serves at /avatar-preview/, in place of wearable-preview, where pickRenderer allows the full renderer.
-   * Off, on a lighter device, or when Bevy fails to load, the Unity flag and the device decide as before. Only the Shop
-   * reads it.
-   */
-  bevyAvatarPreview: "shop-bevy-avatar-preview",
   /**
    * The web Shop's switch for the holiday campaign's decorations (the snowflake in the bar, beside Favorites). Off, the
    * bar has no switch and every visitor gets the decorations, a visitor who turned them off before included.
    */
   holidayDecorationsSwitch: "shop-holiday-decorations-switch",
+  /**
+   * An email account paying on Ethereum from its own address: its ETH for the network fee and its Ethereum MANA for the
+   * price (Sites' features/shop/market/ethereum). It is not the final word: the web Shop offers it only with this on AND
+   * a thirdweb in-app session for the signed-in account here (`useEthereumByEmail`), and the in-app wallet's sender reads
+   * both again before each step. No host declares it, and neither the in-world Shop nor a Magic account uses it.
+   */
+  ethereumByEmail: "shop-ethereum-by-email",
 } as const;
 
 export type RemoteFlag = (typeof REMOTE_FLAG)[keyof typeof REMOTE_FLAG];

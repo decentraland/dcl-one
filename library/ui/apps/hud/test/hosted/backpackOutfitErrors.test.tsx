@@ -64,7 +64,7 @@ describe('a refused outfit save or delete', () => {
       act(() => h.driver.emit({ kind: 'ownedNames', names: ownsName ? ['mine'] : [] }))
       const s = h.session()
       render(<BackpackPage backpack={{ ...s.backpack, open: true }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-      await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+      await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
 
       const warning = screen.queryByText('Without a NAME, deleting any outfit in the second row clears the entire row.')
       if (ownsName) expect(warning).toBeNull()
@@ -108,7 +108,7 @@ describe('a refused outfit save or delete', () => {
 
     beforeEach(async () => {
       render(<Page />)
-      await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+      await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
       act(() => raise(OUTFIT_FAILED_MESSAGE.save))
     })
 
@@ -119,7 +119,7 @@ describe('a refused outfit save or delete', () => {
     describe('and the player leaves the tab', () => {
       beforeEach(async () => {
         await userEvent.click(screen.getByRole('tab', { name: /categories/i }))
-        await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
+        await userEvent.click(screen.getByRole('tab', { name: 'Outfits' }))
       })
 
       it('should clear the error', () => {

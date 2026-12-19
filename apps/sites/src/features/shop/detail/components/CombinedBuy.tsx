@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { liveWhile, NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 
+import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { isSignatureDeclined } from "@dcl/one-ui/apps/shop/checkout/chain/metatx";
@@ -629,6 +630,7 @@ export function useCombinedBuy({
         {
           ...(target.kind === "trade" ? { tradeId: target.trade.id } : {}),
           ...(item ? { item } : {}),
+          source: isIapMode() ? "mobile" : "website",
           creditsCents: mixed.creditsCents,
           // The session the quote was asked with, signed: the node authorizes a part only for a web3 wallet.
           session: { walletKind: wallet.session.kind === "web3" ? "web3" : "web2" },

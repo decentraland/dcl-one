@@ -26,6 +26,23 @@ only creates a builder FDW table and a view over it (no owned rows).
 - **Conflicts.** If the node already holds a signature (or a coupon state key)
   under another id, the node's row is kept and the upstream row is skipped. If
   an id is already held with another signature, that row is left alone.
+- **Signed asset values.** Types 1 and 2 require `amount`, type 3 requires
+  `token_id`, and type 4 requires `item_id`. Each must be a canonical decimal
+  uint256, with ASCII digits and no leading zero except for `0` itself.
+  A missing or invalid value, unsupported type or asset id already owned by
+  another trade skips the entire signed trade before promotion. Existing
+  copies remain untouched. Other trades continue in the same batch.
+- Capture stderr during rehearsal and import. Each `marketplace-server/trades:
+  skipped trade` warning identifies one excluded trade and the reason. The
+  checkpoint counts source rows including exclusions. Review the warnings
+  against the frozen source before routing traffic. Keep invalid signatures
+  and their original asset values intact. For an order that must still be
+  active, obtain a new valid signed order from the signer. For an asset id
+  conflict, verify ownership against the authoritative export. To replay a
+  verified export including earlier rows, run
+  `python3 tooling/migration/migrate.py run marketplace-server --step trades --restart`.
+  An unchanged invalid trade will be reported again. Review remaining mirrored
+  copies separately before switching off the mirror.
 - **Asset normalization** follows the mirror: `extra` NULL/''/'0x' becomes '',
   an empty beneficiary becomes NULL. A trade with no assets is skipped (the
   mirror refuses those too).

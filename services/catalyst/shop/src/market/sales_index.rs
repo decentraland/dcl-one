@@ -577,6 +577,10 @@ pub async fn fold_in(
 /// and the bid contract's three events from its deployment.
 #[async_trait::async_trait]
 impl ChainIndex for SalesIndex {
+    fn cursor_only_publication(&self) -> bool {
+        true
+    }
+
     fn indexer(&self) -> &'static str {
         INDEXER_SALES
     }
@@ -815,6 +819,9 @@ pub async fn check_venues(
                 venue = %check.address, kind = %check.kind, reply = %reply,
                 "sales index: royaltiesCutPerMillion() is unreadable"
             ),
+        }
+        if check.live.is_some() {
+            super::chain_jobs::gate::completed("venue check");
         }
         out.push(check);
     }

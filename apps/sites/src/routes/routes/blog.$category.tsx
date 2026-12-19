@@ -20,8 +20,8 @@ export function loader({ request, context, params }: Route.LoaderArgs) {
   return blogResponse(request, context, loadBlogCategory(request, params.category));
 }
 
-export function meta({ loaderData, matches }: Route.MetaArgs) {
-  return blogListMeta(loaderData, publicBase(matches));
+export function meta({ loaderData, matches, location }: Route.MetaArgs) {
+  return blogListMeta(loaderData, publicBase(matches), location.search);
 }
 
 export default function BlogCategoryRoute({ loaderData }: Route.ComponentProps) {

@@ -27,7 +27,59 @@ const REFUSALS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
     Some(dcl_metrics::Unit::Count),
     &["reason"],
 );
-pub const FAMILIES: &[dcl_metrics::Descriptor] = &[SENDS.descriptor, REFUSALS.descriptor];
+const INDEX_SENDS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_rpc_sends_total",
+    "Chain RPC HTTP attempts attributed to an indexing phase, including failures and cancellations.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "phase"],
+);
+const INDEX_REFUSALS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_rpc_refusals_total",
+    "Classified chain RPC refusals attributed to an indexing phase.",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "phase"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    SENDS.descriptor,
+    REFUSALS.descriptor,
+    INDEX_SENDS.descriptor,
+    INDEX_REFUSALS.descriptor,
+];
+
+/// Resolve the phase's handles once, outside the send and retry loops.
+/// A shared source gets one pair for the whole group, regardless of how
+/// many projections consume a response or charge their own budgets for it.
+pub struct RpcCost {
+    sends: dcl_metrics::Counter,
+    refusals: dcl_metrics::Counter,
+}
+
+impl RpcCost {
+    /// Supply only fixed projection, network and phase names.
+    pub fn new(indexer: &'static str, network: &'static str, phase: &'static str) -> Self {
+        let labels = [indexer, network, phase];
+        Self {
+            sends: INDEX_SENDS.handle(labels),
+            refusals: INDEX_REFUSALS.handle(labels),
+        }
+    }
+
+    pub fn group(network: &'static str) -> Self {
+        Self::new("shared", network, "group")
+    }
+}
+
+/// Count rejected log coverage separately from transport failures. The
+/// response reached the caller, which alone knows the accepted range.
+pub fn invalid_land_log_coverage() {
+    REFUSALS.handle(["land_log_coverage"]).increment(1);
+}
+
+/// Count one refusal per window, regardless of the number of conflicting logs.
+pub(crate) fn log_conflict(block: i64, index: i64) -> RpcError {
+    REFUSALS.handle(["log_conflict"]).increment(1);
+    RpcError::Rpc(format!("conflicting logs at block {block}, index {index}"))
+}
 
 /// One supervisor's holds on its configured endpoints. No request sleeps
 /// here. The supervisor delays new passes while current reads finish.
@@ -153,7 +205,7 @@ pub enum RpcError {
     Provider(#[from] crate::http::jsonrpc::RpcError),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct RpcLog {
     pub address: String,
     pub topics: Vec<String>,
@@ -215,17 +267,29 @@ pub struct BlockHeader {
     pub timestamp: i64,
 }
 
+impl BlockHeader {
+    /// RPC decoding normalizes hashes to lowercase. Derived equality compares
+    /// the exact strings. Use this comparison for witnesses from other sources
+    /// that may preserve a provider's hex casing.
+    pub fn same_block(&self, other: &Self) -> bool {
+        self.number == other.number
+            && self.timestamp == other.timestamp
+            && self.hash.eq_ignore_ascii_case(&other.hash)
+    }
+}
+
 /// Ethereum logs and headers over the shared outbound client.
 #[derive(Clone, Copy)]
 pub struct Rpc<'a> {
     http: &'a crate::http::Outbound,
-    url: &'a str,
+    pub(crate) url: &'a str,
     /// Counts every HTTP request as it is sent, whatever its outcome.
     sent: Option<&'a std::sync::atomic::AtomicUsize>,
     /// One read's own count, kept the same way beside `sent`.
     also: Option<&'a std::sync::atomic::AtomicUsize>,
     strict_status: bool,
     cooldowns: Option<&'a Cooldowns>,
+    cost: Option<&'a RpcCost>,
 }
 
 impl<'a> Rpc<'a> {
@@ -239,6 +303,7 @@ impl<'a> Rpc<'a> {
             also: None,
             strict_status: false,
             cooldowns: None,
+            cost: None,
         }
     }
 
@@ -248,9 +313,22 @@ impl<'a> Rpc<'a> {
         self
     }
 
+    /// Charge attempts at handoff, even if the caller drops the future.
+    pub fn with_cost(mut self, cost: &'a RpcCost) -> Self {
+        self.cost = Some(cost);
+        self
+    }
+
+    fn record_refusal(&self, reason: &'static str) {
+        REFUSALS.handle([reason]).increment(1);
+        if let Some(cost) = self.cost {
+            cost.refusals.increment(1);
+        }
+    }
+
     fn refuse(&self, failure: EndpointFailure) {
         let (reason, seconds) = failure.policy();
-        REFUSALS.handle([reason]).increment(1);
+        self.record_refusal(reason);
         if let Some(holds) = self.cooldowns {
             holds.hold(self.url, Duration::from_secs(seconds));
         }
@@ -300,6 +378,9 @@ impl<'a> Rpc<'a> {
             _ => "other",
         };
         SENDS.handle([method]).increment(1);
+        if let Some(cost) = self.cost {
+            cost.sends.increment(1);
+        }
         for sent in [self.sent, self.also].into_iter().flatten() {
             sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -325,7 +406,7 @@ impl<'a> Rpc<'a> {
             // A wide log range can time out at the gateway or hit the
             // client timeout or body cap. Leave other walks runnable.
             HttpError::Transport(_) | HttpError::Status(504 | 524) if method == "eth_getLogs" => {
-                REFUSALS.handle(["log_transport"]).increment(1);
+                self.record_refusal("log_transport");
             }
             HttpError::Status(500..=599) | HttpError::Transport(_) => {
                 self.refuse(EndpointFailure::Unavailable)
@@ -521,6 +602,33 @@ impl<'a> Rpc<'a> {
         }
     }
 
+    /// Read one bounded batch without retrying missing entries. The caller
+    /// validates requested heights and hashes before counting any progress.
+    pub async fn block_header_batch(&self, chunk: &[u64]) -> Result<Vec<BlockHeader>, RpcError> {
+        if chunk.len() > HEADER_BATCH {
+            return Err(RpcError::Transport("header batch exceeds limit".into()));
+        }
+        let body: Vec<Value> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                crate::http::jsonrpc::request(
+                    i as u64,
+                    "eth_getBlockByNumber",
+                    json!([format!("0x{n:x}"), false]),
+                )
+            })
+            .collect();
+        let items = self
+            .batch(&body)
+            .await
+            .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
+        Ok(items
+            .iter()
+            .filter_map(|item| batch_header(item.get("result")?))
+            .collect())
+    }
+
     /// `eth_getBlockByNumber` for many blocks, in JSON-RPC batches of at
     /// most [`HEADER_BATCH`] (one HTTP request each), keyed by number, and
     /// the requests it took. A batch the endpoint answers without an element
@@ -535,32 +643,10 @@ impl<'a> Rpc<'a> {
         let mut out = std::collections::HashMap::new();
         let mut requests = 0usize;
         for chunk in numbers.chunks(HEADER_BATCH) {
-            let body: Vec<Value> = chunk
-                .iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    crate::http::jsonrpc::request(
-                        i as u64,
-                        "eth_getBlockByNumber",
-                        json!([format!("0x{n:x}"), false]),
-                    )
-                })
-                .collect();
-            let items = self
-                .batch(&body)
-                .await
-                .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
-            requests += 1;
-            {
-                for item in items {
-                    let Some(block) = item.get("result").filter(|r| !r.is_null()) else {
-                        continue;
-                    };
-                    if let Some(header) = batch_header(block) {
-                        out.insert(header.number, header);
-                    }
-                }
+            for header in self.block_header_batch(chunk).await? {
+                out.insert(header.number, header);
             }
+            requests += 1;
             for n in chunk {
                 if !out.contains_key(n) {
                     let header = self.block_header(*n).await?;
@@ -624,7 +710,7 @@ impl<'a> Rpc<'a> {
             let Ok(mut answer) =
                 tokio::time::timeout_at(deadline, self.call("eth_getLogs", params)).await
             else {
-                REFUSALS.handle(["log_transport"]).increment(1);
+                self.record_refusal("log_transport");
                 break;
             };
             // The body is owned: move the result out instead of copying it (a body may
@@ -666,7 +752,7 @@ impl<'a> Rpc<'a> {
                         .unwrap_or("no result and no error")
                         .to_string();
                     if is_address_limit(&message) {
-                        REFUSALS.handle(["address"]).increment(1);
+                        self.record_refusal("address");
                         return Err(RpcError::Rpc(message));
                     }
                     let lower = message.to_ascii_lowercase();
@@ -681,9 +767,7 @@ impl<'a> Rpc<'a> {
                         || lower.contains("too many results")
                         || lower.contains("query returned more")
                         || lower.contains("response size");
-                    REFUSALS
-                        .handle([if range { "range" } else { "unknown" }])
-                        .increment(1);
+                    self.record_refusal(if range { "range" } else { "unknown" });
                     if upper <= from {
                         return Err(RpcError::Rpc(message));
                     }

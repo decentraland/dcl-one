@@ -32,6 +32,9 @@ import { createWheelZoomBridge } from './wheel-zoom-bridge';
 import { createModifierTracker } from './modifier-tracker';
 import { createShiftSnapToggle } from './shift-snap-toggle';
 import { setEngineAudioMuted } from './engine-audio';
+import { createAreaSelectBridge } from './area-select-bridge';
+import type { AreaSelectBridge } from './area-select-bridge';
+import { createEntityHulls } from './entity-hulls';
 import { createPickBridge } from './pick-bridge';
 import type { HoverHint } from './hover-hint-bridge';
 import { createHoverHintBridge } from './hover-hint-bridge';
@@ -125,7 +128,7 @@ export function registerBevyRenderer(): void {
   registerRenderer({
     id: 'bevy',
     label: 'Bevy',
-    mount: async ({ canvas, container, loadAsset }) => {
+    mount: async ({ canvas, container, loadAsset, openAsset }) => {
       // The engine runs in its own iframe in the viewport container; the shared
       // (Babylon) canvas is hidden while Bevy is active and restored on dispose.
       const previousDisplay = canvas.style.display;
@@ -222,6 +225,25 @@ export function registerBevyRenderer(): void {
       let disconnectInputFocus = () => {};
       let disconnectFlyInput = () => {};
       let disconnectWheelZoom = () => {};
+      let areaSelect: AreaSelectBridge | null = null;
+
+      // Model extents, for area selection.
+      const entityHulls = createEntityHulls({
+        context: bevy.context,
+        openAsset,
+        isStopped: () => sceneRunBridge.isStopped(),
+      });
+      const onAssetCatalogChange = (cb: () => void) => {
+        let prev = selectAssetCatalog(store.getState());
+        return store.subscribe(() => {
+          const next = selectAssetCatalog(store.getState());
+          if (next !== prev) {
+            prev = next;
+            cb();
+          }
+        });
+      };
+      const offEntityHulls = onAssetCatalogChange(() => entityHulls.clear());
 
       // #1468: publish the running engine's highest live entity id (authored + the
       // scene's own CODE entities) so the inspector allocates NEW authored entities
@@ -255,10 +277,12 @@ export function registerBevyRenderer(): void {
         // A rebooted engine reloaded the scene: its first entity list must trigger a
         // re-read even when it matches the list from before the reboot.
         lastSceneEntities = null;
+        entityHulls.clear();
         disconnectPreview();
         disconnectInputFocus();
         disconnectFlyInput();
         disconnectWheelZoom();
+        areaSelect?.disconnect();
 
         liveEngineWindow = engineWindow;
         // The engine page boots muted; re-assert the editor's current choice on
@@ -326,12 +350,20 @@ export function registerBevyRenderer(): void {
           onZoom: steps => bevy.camera.zoom(steps),
           isFreeCamera: () => bevy.editorCamera.getMode() === 'free',
         });
+
+        areaSelect = createAreaSelectBridge({
+          events: bevy.events,
+          engineWindow: engineWindow as unknown as Window,
+          container,
+          hulls: entityHulls,
+          isEnabled: () =>
+            bevy.interaction.isEditingEnabled() && bevy.editorCamera.getMode() === 'free',
+        });
       };
 
-      // A viewport pick is a multi-select when Shift/Ctrl/Cmd is held. The agent
-      // (wasm sandbox) can't read DOM modifiers, so the host tracks their live
-      // state from the same-origin engine + host windows and the pick bridge
-      // consults it.
+      // A viewport pick is a multi-select when pressed with Shift/Ctrl/Cmd. The agent
+      // (wasm sandbox) can't read DOM modifiers, so the host tracks them on the
+      // same-origin engine window and the pick bridge consults it.
       const modifiers = createModifierTracker({
         engineWindow: engine.engineWindow as unknown as Window,
       });
@@ -343,6 +375,7 @@ export function registerBevyRenderer(): void {
       const disconnectPick = createPickBridge({
         events: bevy.events,
         isMultiSelect: () => modifiers.isMultiSelect(),
+        isDrag: () => areaSelect?.isDrag() ?? false,
         // Convert committed/previewed gizmo world positions into each entity's
         // local frame so nested children don't jump by their parent's offset.
         worldToLocalPosition: (entity, world) => bevy.context.worldToLocalPosition(entity, world),
@@ -452,9 +485,6 @@ export function registerBevyRenderer(): void {
           cameraBridge.setEditingEnabled(bevy.interaction.isEditingEnabled());
           // Its boot also pinned the day clock at noon, which a running scene must not keep.
           forwardBridge?.syncSceneClock();
-          // The scene is pinned now: re-read what its code made, in case the read when
-          // forwarding armed came too early (a reboot while stopped, during agent login).
-          forwardBridge?.refreshEngineScene();
         },
       });
       // The player's avatar is hidden while the scene is stopped and the user drives
@@ -504,6 +534,8 @@ export function registerBevyRenderer(): void {
           // replays (placeholders, editor lighting) that Play would swap back.
           if (bevy.hasPendingRun()) sceneRunBridge.markRunPending();
           forwardBridge?.reconcileAfterReload(id);
+          // The reload shows model files edited in place, which no catalog change reports.
+          entityHulls.clear();
           bevy.notifyResetComplete();
         },
         // The inspected scene threw at runtime (#1448) — main() on load, or a
@@ -688,6 +720,7 @@ export function registerBevyRenderer(): void {
           bevy.context.operations.updateSelectedEntity(bevy.context.engine.PlayerEntity);
           void bevy.context.operations.dispatch();
         },
+        isDrag: () => areaSelect?.isDrag() ?? false,
       });
 
       // The spawn markers show only while the scene is stopped, and not while a Play
@@ -751,16 +784,7 @@ export function registerBevyRenderer(): void {
             const catalog = selectAssetCatalog(store.getState());
             return !!catalog?.assets.some(asset => asset.path === src);
           },
-          onChange: cb => {
-            let prev = selectAssetCatalog(store.getState());
-            return store.subscribe(() => {
-              const next = selectAssetCatalog(store.getState());
-              if (next !== prev) {
-                prev = next;
-                cb();
-              }
-            });
-          },
+          onChange: onAssetCatalogChange,
         },
       });
 
@@ -779,6 +803,9 @@ export function registerBevyRenderer(): void {
         engine: bevy.context.engine,
         internals,
         dispose: () => {
+          areaSelect?.disconnect();
+          offEntityHulls();
+          entityHulls.clear();
           disconnectWheelZoom();
           disconnectFlyInput();
           disconnectInputFocus();

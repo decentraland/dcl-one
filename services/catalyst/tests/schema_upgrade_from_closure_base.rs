@@ -148,6 +148,11 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0135_shop_land_data_time",
             "0136_shop_account_listing_authz_event_guard",
             "0137_credits_name_route_settlement",
+            "0138_shared_feature_flags",
+            "0139_credits_spent_elsewhere",
+            "0140_builder_item_sent_files",
+            "0141_shop_land_listing_map_usd",
+            "0142_voice_room_generations",
         ])
         .collect()
 }
@@ -618,6 +623,101 @@ async fn name_route_settlement_upgrade_keeps_settled_rows_and_adds_the_route_nam
             .await
             .unwrap()
     );
+    old.drop().await;
+}
+
+/// Step 0139 over rows of every kind 0137 allows: they are kept, the new kind is
+/// accepted, an unknown one still refused, and the check stays validated.
+#[tokio::test]
+async fn spent_elsewhere_upgrade_keeps_settled_rows_of_every_kind() {
+    let Some(old) = prepared_v2(None).await else {
+        return;
+    };
+    let settle = |log: i32, kind: &'static str| {
+        sqlx::query(
+            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref) \
+             VALUES (137, 10, $1, '0x' || repeat('a', 64), '0x' || repeat('b', 40), $2, 1, 1, '0x' || repeat('c', 64))",
+        )
+        .bind(log)
+        .bind(kind)
+        .execute(&old.pool)
+    };
+    sqlx::raw_sql(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0137_credits_name_route_settlement.sql"
+    )))
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    for (log, kind) in [
+        (0, "purchase"),
+        (1, "remainder"),
+        (2, "name_route_other_credit"),
+    ] {
+        settle(log, kind).await.unwrap();
+    }
+    assert!(settle(3, "spent_elsewhere").await.is_err());
+    sqlx::raw_sql(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0139_credits_spent_elsewhere.sql"
+    )))
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    settle(3, "spent_elsewhere").await.unwrap();
+    assert!(settle(4, "other").await.is_err(), "an unknown kind");
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM credits.usage_settlements ORDER BY log_index")
+            .fetch_all(&old.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        kinds,
+        [
+            "purchase",
+            "remainder",
+            "name_route_other_credit",
+            "spent_elsewhere"
+        ]
+    );
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint WHERE conrelid = 'credits.usage_settlements'::regclass AND conname = 'usage_settlements_kind_check'",
+    )
+    .fetch_one(&old.pool)
+    .await
+    .unwrap();
+    assert!(validated);
+    old.drop().await;
+}
+
+/// Step 0140 leaves every item an earlier release wrote with no unsent change.
+#[tokio::test]
+async fn item_sent_files_upgrade_starts_every_item_unmarked() {
+    let Some(old) = prepared_v2(None).await else {
+        return;
+    };
+    let item = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO builder.items (id, eth_address, name, type) VALUES ($1, '0x' || repeat('a', 40), 'Hat', 'wearable')",
+    )
+    .bind(item)
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/schemas/migrations/0140_builder_item_sent_files.sql"
+    )))
+    .execute(&old.pool)
+    .await
+    .unwrap();
+    let sent: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT sent_files FROM builder.items WHERE id = $1")
+            .bind(item)
+            .fetch_one(&old.pool)
+            .await
+            .unwrap();
+    assert_eq!(sent, None);
     old.drop().await;
 }
 
@@ -1466,7 +1566,7 @@ async fn private_voice_release_retains_rows_and_indexes_before_stamp_then_migrat
     let media = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,'pending-caller','pending-callee'),($2,'media-caller','media-callee')").bind(pending).bind(media).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES($1,'media-caller','connection_interrupted'),($1,'media-callee','not_connected')").bind(media).execute(pool).await.unwrap();
-    let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p))";
+    let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c)-'room_generation' ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p))";
     let before: serde_json::Value = sqlx::query_scalar(snapshot).fetch_one(pool).await.unwrap();
     assert!(matches!(
         catalyst::db::bootstrap(pool).await,

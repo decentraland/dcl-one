@@ -75,8 +75,8 @@ export type MiscEvents = {
     source: "fallback" | "live";
   };
   signing_intent_mismatch: {
-    intent_kind: "bid" | "listing" | "name" | "purchase" | "transfer" | "unknown";
-    reason: "account" | "allowedRoot" | "call" | "checks" | "contract" | "credits" | "domain" | "expiration" | "externalChecks" | "from" | "intent" | "kind" | "message" | "received" | "sent" | "spent" | "types" | "unconfirmed" | "units" | "uses";
-    typed_kind: "legacy" | "purchase" | "trade" | "transfer";
+    intent_kind: "bid" | "ethereumPurchase" | "listing" | "name" | "purchase" | "transfer" | "unknown";
+    reason: "account" | "allowedRoot" | "approve" | "call" | "chain" | "checks" | "contract" | "credits" | "domain" | "expiration" | "externalChecks" | "fee" | "fields" | "from" | "intent" | "kind" | "message" | "received" | "sent" | "spent" | "step" | "to" | "types" | "unconfirmed" | "units" | "uses" | "value" | "venue";
+    typed_kind: "legacy" | "purchase" | "send" | "trade" | "transfer";
   };
 };

@@ -1,5 +1,5 @@
 //! Hold distant bone poses between samples. Players, transitions and root events run every frame.
-use crate::remote_distance::{self, RemoteDistance};
+use crate::remote_ik::RemoteDistance;
 use bevy::{
     animation::{animate_targets, AnimationTarget, AnimationTargetId},
     prelude::*,
@@ -7,7 +7,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     sets::SceneSets,
-    structs::{ForeignAvatar, PreviewMode},
+    structs::{ForeignAvatar, PhotoMode, PreviewMode, PrimaryUser},
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 
@@ -17,8 +17,6 @@ pub(super) struct PoseLodPlugin;
 
 impl Plugin for PoseLodPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PoseLod>()
-            .add_console_command::<PoseCommand, _>(pose_command);
         if !app
             .world()
             .get_resource::<PreviewMode>()
@@ -26,42 +24,42 @@ impl Plugin for PoseLodPlugin {
         {
             return;
         }
-        app.add_systems(
-            Update,
-            (
-                collect_bones
-                    .before_ignore_deferred(crate::pause_hidden::pause_hidden_avatar_animation),
-                choose_poses
-                    .after(crate::pause_hidden::pause_hidden_avatar_animation)
-                    .after(remote_distance::measure),
+        app.add_console_command::<PoseCommand, _>(pose_command)
+            .init_resource::<PoseLod>()
+            .add_systems(
+                Update,
+                (
+                    collect_bones
+                        .before_ignore_deferred(crate::pause_hidden::pause_hidden_avatar_animation),
+                    choose_poses.after(crate::pause_hidden::pause_hidden_avatar_animation),
+                )
+                    .in_set(SceneSets::PostLoop),
             )
-                .in_set(SceneSets::PostLoop),
-        )
-        .add_systems(
-            PostUpdate,
-            (
-                hold_targets.before(animate_targets),
-                // Pair every redirect with restoration before the final animation
-                // system. Later pose consumers, including IK, must see real owners.
-                restore_targets
-                    .after(animate_targets)
-                    .before(common::anim_last_system!()),
+            .add_systems(
+                PostUpdate,
+                (
+                    hold_targets.before(animate_targets),
+                    // Pair every redirect with restoration before the final animation
+                    // system. Later pose consumers, including IK, must see real owners.
+                    restore_targets
+                        .after(animate_targets)
+                        .before(common::anim_last_system!()),
+                )
+                    .in_set(bevy::app::Animation)
+                    .run_if(|settings: Res<PoseLod>| settings.has_held_poses),
             )
-                .in_set(bevy::app::Animation)
-                .run_if(|settings: Res<PoseLod>| settings.has_held_poses),
-        )
-        .add_preview_debug_inputs(DebugSection {
-            title: "Avatar pose frequency",
-            query: "/avatar_pose_lod",
-            fields: &[],
-            actions: &[],
-            inputs: &[DebugInput {
-                label: "Reduce distant pose updates",
-                field: "enabled",
-                command: "/avatar_pose_lod {value}",
-                kind: DebugInputKind::Toggle,
-            }],
-        });
+            .add_preview_debug_inputs(DebugSection {
+                title: "Avatar pose frequency",
+                query: "/avatar_pose_lod",
+                fields: &[],
+                actions: &[],
+                inputs: &[DebugInput {
+                    label: "Reduce distant pose updates",
+                    field: "enabled",
+                    command: "/avatar_pose_lod {value}",
+                    kind: DebugInputKind::Toggle,
+                }],
+            });
     }
 }
 
@@ -82,41 +80,81 @@ struct PoseCommand {
 fn pose_command(
     mut command: ConsoleCommand<PoseCommand>,
     preview: Res<PreviewMode>,
-    mut settings: ResMut<PoseLod>,
+    settings: Option<ResMut<PoseLod>>,
 ) {
     let Some(Ok(request)) = command.take() else {
         return;
     };
+    let mut settings = settings.filter(|_| preview.is_preview);
     if let Some(enabled) = request.enabled {
-        if !preview.is_preview {
+        let Some(settings) = settings.as_deref_mut() else {
             command.reply_failed("pose overrides require preview mode");
             return;
-        }
+        };
         settings.enabled = enabled;
     }
-    command.reply_ok(serde_json::json!({"enabled": settings.enabled}).to_string());
+    let enabled = settings.is_some_and(|settings| settings.enabled);
+    command.reply_ok(serde_json::json!({"enabled": enabled}).to_string());
 }
 
-#[derive(Component, Default)]
+#[derive(Component)]
 pub(super) struct PoseCadence {
     bones: Vec<Entity>,
-    hz: u8,
+    band: Band,
     phase: f32,
     elapsed: f32,
     // None holds both the animation and the IK already applied to that pose.
     pub(super) delta: Option<f32>,
 }
 
-fn frequency(distance: f32, previous: u8) -> u8 {
-    use remote_distance::{beyond, MID, NEAR};
-    if beyond(distance, 50., previous == 8) {
-        8
-    } else if beyond(distance, MID, matches!(previous, 8 | 15)) {
-        15
-    } else if beyond(distance, NEAR, previous != 0) {
-        30
-    } else {
-        0
+impl Default for PoseCadence {
+    fn default() -> Self {
+        // Newly collected targets can reach IK before the first distance decision.
+        Self {
+            bones: Vec::new(),
+            band: Band::Full,
+            phase: 0.,
+            elapsed: 0.,
+            delta: Some(0.),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Band {
+    #[default]
+    Full,
+    Near,
+    Mid,
+    Far,
+}
+
+impl Band {
+    fn at(squared: f32, previous: Self) -> Self {
+        const NEAR: f32 = 10.;
+        const MID: f32 = 25.;
+        const FAR: f32 = 50.;
+        // Re-enter at 90% of the boundary to suppress camera bob.
+        for (band, distance) in [(Self::Far, FAR), (Self::Mid, MID), (Self::Near, NEAR)] {
+            let beyond = if previous >= band {
+                squared > (distance * 0.9).powi(2)
+            } else {
+                squared >= distance * distance
+            };
+            if beyond {
+                return band;
+            }
+        }
+        Self::Full
+    }
+
+    fn hz(self) -> u8 {
+        match self {
+            Self::Full => 0,
+            Self::Near => 30,
+            Self::Mid => 15,
+            Self::Far => 8,
+        }
     }
 }
 
@@ -145,11 +183,20 @@ fn collect_bones(
 }
 
 impl PoseCadence {
-    fn tick(&mut self, hz: u8, dt: f32, index: u32) {
+    #[cfg(test)]
+    pub(super) fn held() -> Self {
+        Self {
+            delta: None,
+            ..default()
+        }
+    }
+
+    fn tick(&mut self, band: Band, dt: f32, index: u32) {
+        let hz = band.hz();
         self.elapsed += dt;
-        if self.hz != hz {
+        if self.band != band {
             // Refresh on crossing a boundary. Spread subsequent samples over the period.
-            self.hz = hz;
+            self.band = band;
             self.phase = (index.wrapping_mul(0x9e3779b9) >> 16) as f32 / 65536.;
         } else if hz != 0 {
             self.phase += dt * hz as f32;
@@ -165,36 +212,45 @@ impl PoseCadence {
 
 fn choose_poses(
     time: Res<Time>,
+    preview: Res<PreviewMode>,
     mut settings: ResMut<PoseLod>,
+    other_views: Query<(), Or<(With<PhotoMode>, With<texture_camera::TextureCamera>)>>,
     mut avatars: Query<(
         Entity,
         &mut PoseCadence,
         Option<&RemoteDistance>,
         Has<PausedAnimation>,
+        Has<ForeignAvatar>,
+        Has<PrimaryUser>,
+        Option<&texture_camera::CameraLayers>,
     )>,
 ) {
+    if !preview.is_preview {
+        settings.enabled = false;
+    }
+    // A zoomed photo or a close scene camera can fill the frame with a distant avatar.
+    let can_sample = settings.enabled && other_views.is_empty();
     settings.has_held_poses = false;
-    for (entity, mut pose, distance, paused) in &mut avatars {
-        // Hidden builds already lack animation targets. Keep head tracking live so the
-        // first visible frame does not compensate for the entire hidden body rotation.
+    for (entity, mut pose, distance, paused, remote, local, layers) in &mut avatars {
+        // Hidden builds have no targets. Let head IK clear its remembered gaze.
         if paused {
-            pose.hz = 0;
+            pose.band = Band::Full;
             pose.delta = Some(time.delta_secs());
             pose.elapsed = 0.;
             continue;
         }
-        let hz = distance
-            .filter(|_| settings.enabled)
-            .map_or(0, |d| frequency(d.0, pose.hz));
-        pose.tick(hz, time.delta_secs(), entity.index());
+        // Animation precedes camera tweens and IK. Use the last completed camera sample.
+        let band = distance
+            .and_then(|d| d.0)
+            .filter(|_| can_sample && remote && !local && !crate::foot_ik::is_display_only(layers))
+            .map_or(Band::Full, |d| Band::at(d, pose.band));
+        pose.tick(band, time.delta_secs(), entity.index());
         settings.has_held_poses |= pose.delta.is_none();
     }
 }
 
 // The pinned evaluator skips missing players. Redirect only held bones, leaving
 // the armature and player events live. Events on held bones are skipped.
-// A fork-level player flag would need per-target exemptions. Keep that policy
-// local while the preview experiment has no proven frame-time benefit.
 fn hold_targets(
     poses: Query<(Entity, &PoseCadence), Without<PausedAnimation>>,
     mut targets: Query<&mut AnimationTarget>,
@@ -238,16 +294,36 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn new_targets_are_not_held_before_the_first_tick() {
+        assert_eq!(PoseCadence::default().delta, Some(0.));
+    }
+
+    #[test]
+    fn bands_keep_their_rate_until_the_inner_boundary() {
+        use Band::*;
+        for (outer, inner, near, far) in [
+            (10., 9., Full, Near),
+            (25., 22.5, Near, Mid),
+            (50., 45., Mid, Far),
+        ] {
+            assert_eq!(Band::at(outer * outer, near), far);
+            assert_eq!(Band::at(inner * inner + 0.01, far), far);
+            assert_eq!(Band::at(inner * inner, far), near);
+        }
+    }
+
+    #[test]
     fn staggered_samples_keep_elapsed_time_across_frame_rates() {
         for (distance, hz) in [(9., 0), (10., 30), (25., 15), (50., 8)] {
-            assert_eq!(frequency(distance, 0), hz);
+            let band = Band::at(distance * distance, Band::Full);
+            assert_eq!(band.hz(), hz);
             for fps in [20, 60, 144] {
                 let mut pose = PoseCadence::default();
-                pose.tick(hz, 0., 0);
+                pose.tick(band, 0., 0);
                 let mut count = 0usize;
                 let mut elapsed = 0.;
                 for _ in 0..fps {
-                    pose.tick(hz, 1. / fps as f32, 0);
+                    pose.tick(band, 1. / fps as f32, 0);
                     if let Some(dt) = pose.delta {
                         count += 1;
                         elapsed += dt;
@@ -268,14 +344,19 @@ mod tests {
                 enabled: true,
                 ..default()
             })
-            .add_plugins(remote_distance::RemoteDistancePlugin)
-            .add_systems(Update, choose_poses.after(remote_distance::measure));
+            .insert_resource(PreviewMode {
+                is_preview: true,
+                ..default()
+            })
+            .init_resource::<common::structs::AppConfig>()
+            .add_plugins(crate::remote_ik::RemoteIkPlugin)
+            .add_systems(Update, choose_poses);
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f32(1. / 60.));
         let camera = app
             .world_mut()
-            .spawn((PrimaryCamera::default(), GlobalTransform::default()))
+            .spawn((PrimaryCamera::default(), Transform::default()))
             .id();
         let players: Vec<_> = (0..1000)
             .map(|_| {
@@ -302,6 +383,8 @@ mod tests {
         };
         app.update();
         assert_eq!(sampled(&app), 1000);
+        app.update();
+        assert_eq!(sampled(&app), 1000);
         for _ in 0..60 {
             app.update();
             assert!((125..=142).contains(&sampled(&app)));
@@ -312,6 +395,7 @@ mod tests {
         app.world_mut().resource_mut::<PoseLod>().enabled = true;
         app.update();
         app.world_mut().despawn(camera);
+        app.update();
         app.update();
         assert_eq!(sampled(&app), 1000);
     }
@@ -334,6 +418,7 @@ mod tests {
             is_preview: true,
             ..default()
         })
+        .init_resource::<common::structs::AppConfig>()
         .init_resource::<bevy_console::ConsoleConfiguration>()
         .init_resource::<scene_runner::initialize_scene::ScenePointers>()
         .init_resource::<scene_runner::initialize_scene::LiveScenes>()
@@ -344,7 +429,7 @@ mod tests {
             MinimalPlugins,
             AssetPlugin::default(),
             AnimationPlugin,
-            remote_distance::RemoteDistancePlugin,
+            crate::remote_ik::RemoteIkPlugin,
             PoseLodPlugin,
             crate::head_ik::HeadIkPlugin,
             crate::point_at_ik::PointAtIkPlugin,
@@ -362,10 +447,7 @@ mod tests {
         app.world_mut().resource_mut::<PoseLod>().enabled = true;
         let world = app.world_mut();
         let camera = world
-            .spawn((
-                PrimaryCamera::default(),
-                GlobalTransform::from_xyz(60., 0., 0.),
-            ))
+            .spawn((PrimaryCamera::default(), Transform::from_xyz(60., 0., 0.)))
             .id();
         let id = AnimationTargetId::from_name(&Name::new("hips"));
         let mut clip = AnimationClip::default();
@@ -478,7 +560,8 @@ mod tests {
         let first = app.world().get::<Transform>(bone).unwrap().translation.x;
         app.world_mut()
             .entity_mut(camera)
-            .insert(GlobalTransform::default());
+            .insert(Transform::default());
+        app.update();
         app.update();
         let x = app.world().get::<Transform>(bone).unwrap().translation.x;
         let clock = app
@@ -515,10 +598,61 @@ mod tests {
     }
 
     #[test]
+    fn photo_mode_refreshes_a_held_pose() {
+        let mut scene = held_scene();
+        scene
+            .app
+            .world_mut()
+            .entity_mut(scene.camera)
+            .insert(PhotoMode);
+        assert_refreshed(scene);
+    }
+
+    #[test]
+    fn scene_camera_refreshes_a_held_pose() {
+        let mut scene = held_scene();
+        scene
+            .app
+            .world_mut()
+            .spawn(texture_camera::TextureCamera(Default::default()));
+        assert_refreshed(scene);
+    }
+
+    #[test]
+    fn leaving_preview_during_hold_restores_full_rate() {
+        let mut scene = held_scene();
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<PreviewMode>()
+            .is_preview = false;
+        assert_refreshed(scene);
+    }
+
+    #[test]
     fn disabling_during_hold_refreshes_on_next_frame() {
         let mut scene = held_scene();
         scene.app.world_mut().resource_mut::<PoseLod>().enabled = false;
         assert_refreshed(scene);
+    }
+
+    #[test]
+    fn local_and_display_only_avatars_resume_full_rate() {
+        let mut local = held_scene();
+        local
+            .app
+            .world_mut()
+            .entity_mut(local.root)
+            .insert(PrimaryUser::default());
+        assert_refreshed(local);
+
+        let mut display = held_scene();
+        display
+            .app
+            .world_mut()
+            .entity_mut(display.root)
+            .insert(texture_camera::CameraLayers(vec![1]));
+        assert_refreshed(display);
     }
 
     #[test]
@@ -576,11 +710,13 @@ mod tests {
                 enabled: true,
                 ..default()
             })
-            .register_required_components::<ForeignAvatar, RemoteDistance>()
+            .insert_resource(PreviewMode {
+                is_preview: true,
+                ..default()
+            })
             .add_systems(
                 Update,
                 (
-                    remote_distance::measure,
                     collect_bones,
                     crate::pause_hidden::pause_hidden_avatar_animation,
                     choose_poses,
@@ -589,10 +725,8 @@ mod tests {
             );
         let root = app
             .world_mut()
-            .spawn((ForeignAvatar, GlobalTransform::from_xyz(60., 0., 0.)))
+            .spawn((ForeignAvatar, RemoteDistance(Some(3600.))))
             .id();
-        app.world_mut()
-            .spawn((PrimaryCamera::default(), GlobalTransform::default()));
         let build = |app: &mut App| {
             let parent = app
                 .world_mut()
@@ -627,10 +761,7 @@ mod tests {
             .insert(InheritedVisibility::HIDDEN);
         app.update();
         assert!(app.world().get::<AnimationTarget>(bone).is_none());
-        assert!(
-            pose(&app).is_some(),
-            "head yaw keeps tracking on hidden frames"
-        );
+        assert!(pose(&app).is_some(), "hidden gaze must be reset");
         assert!(!app.world().resource::<PoseLod>().has_held_poses);
         app.world_mut()
             .entity_mut(old)
@@ -666,7 +797,7 @@ mod tests {
         let (gone, kept) = (target(), target());
         world.entity_mut(root).insert(PoseCadence {
             bones: vec![gone, kept],
-            ..default()
+            ..PoseCadence::held()
         });
         world.run_system_once(hold_targets).unwrap();
         assert_eq!(

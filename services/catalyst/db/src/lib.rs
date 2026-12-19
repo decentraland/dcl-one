@@ -1049,6 +1049,59 @@ pub mod scratch {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cache_revision_writes_emit_no_database_hints() {
+        let Some(db) = scratch::OwnedDatabase::new("cache_wakes", scratch::Schema::Full, 3).await
+        else {
+            return;
+        };
+        let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+            .await
+            .unwrap();
+        listener.listen("catalyst_jobs").await.unwrap();
+
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO shop.picks_revision DEFAULT VALUES")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        sqlx::query("SELECT pg_notify('catalyst_jobs','barrier')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let next = |mut listener: sqlx::postgres::PgListener| async move {
+            let message = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            (listener, message.payload().to_owned())
+        };
+        let (listener, first) = next(listener).await;
+        assert_eq!(first, "barrier");
+
+        sqlx::raw_sql(
+            "INSERT INTO meta.projection_revisions (name, revision)
+               VALUES ('satellite',1), ('explorer-denylist',1), ('content-denylist',1)
+               ON CONFLICT (name) DO UPDATE SET revision = EXCLUDED.revision;
+             INSERT INTO explore.world_manifest (id,blob_cid,byte_size,occupied_count,roads_count,empty_count,fetched_at,checked_at)
+               VALUES (1,'cache',1,1,0,0,now(),now());
+             INSERT INTO worlds.index_revision DEFAULT VALUES;
+             INSERT INTO credits.packs_revision DEFAULT VALUES;
+             INSERT INTO shop.picks_revision DEFAULT VALUES;
+             INSERT INTO camera_reel.withheld_revision DEFAULT VALUES;"
+        ).execute(&db.pool).await.unwrap();
+        // A barrier on the same queue makes this independent of delivery timing.
+        sqlx::query("SELECT pg_notify('catalyst_jobs','after-commit')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (listener, message) = next(listener).await;
+        assert_eq!(message, "after-commit");
+        drop(listener);
+        db.drop().await;
+    }
+
     #[test]
     fn scratch_runs_name_the_requested_scope() {
         assert_eq!(

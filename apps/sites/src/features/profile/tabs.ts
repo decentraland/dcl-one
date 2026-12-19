@@ -9,7 +9,8 @@ export type ProfileTab =
   | "photos"
   | "referral-rewards";
 
-type TabEntry = { id: ProfileTab; label: string };
+/** `menuLabel` names the row of the phone menu when Figma's phone frames name the section differently. */
+type TabEntry = { id: ProfileTab; label: string; menuLabel?: string };
 
 /** Another member's profile, in the order the tab bar shows it. */
 const MEMBER_TABS: readonly TabEntry[] = [
@@ -20,13 +21,13 @@ const MEMBER_TABS: readonly TabEntry[] = [
   { id: "photos", label: "Photos" },
 ];
 
-/** The signed-in member's own profile. */
+/** The signed-in member's own profile: the full screen frames' tab names, the phone frames' menu rows. */
 const OWN_TABS: readonly TabEntry[] = [
   { id: "overview", label: "Overview" },
   { id: "assets", label: "My Assets" },
-  { id: "communities", label: "My Communities" },
-  { id: "places", label: "My Places" },
-  { id: "photos", label: "My Photos" },
+  { id: "communities", label: "Communities", menuLabel: "My Communities" },
+  { id: "places", label: "Places", menuLabel: "My Places" },
+  { id: "photos", label: "Photos" },
   { id: "referral-rewards", label: "Referral Rewards" },
 ];
 
@@ -66,6 +67,12 @@ export function readProfileTab(
 export function profileHref(address: string, tab: ProfileTab = "overview"): string {
   const base = `/profile/${encodeURIComponent(normalizeAddress(address))}`;
   return tab === "overview" ? base : `${base}/${tab}`;
+}
+
+/** The link a profile is shared by: its canonical page on this site. */
+export function profileShareUrl(address: string): string {
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
+  return `${origin}${profileHref(address)}`;
 }
 
 /** Whether the signed-in wallet is the profile's own address. */

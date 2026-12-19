@@ -121,10 +121,12 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-export function ManaAmount({ wei, network = "polygon", className, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
+      valueClassName={valueClassName}
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}
@@ -226,11 +228,12 @@ export function WriteStatus({ state }: { state: WriteState }) {
 /**
  * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
  * that the action hands to every wallet or relay call it makes; it is revoked when the screen goes, so a write the wallet
- * still holds then goes no further.
+ * still holds then goes no further. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
+ * isn't live again if that is undone.
  */
-export function useWrite() {
+export function useWrite(ended = false) {
   const [state, setState] = useState<WriteState>({ kind: "idle" });
-  const attempts = useReviewAttempts();
+  const attempts = useReviewAttempts(ended);
   const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
     setState({ kind: "working", label });
     try {

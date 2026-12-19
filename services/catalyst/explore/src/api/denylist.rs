@@ -184,6 +184,7 @@ pub async fn set_local(pool: &PgPool, wallet: &str, present: bool) -> sqlx::Resu
     .bind(present)
     .execute(pool)
     .await?;
+    crate::jobs::hint(pool, "explorer-denylist-reload");
     Ok(())
 }
 
@@ -192,6 +193,7 @@ pub async fn clear_local(pool: &PgPool, wallet: &str) -> sqlx::Result<()> {
         .bind(normalize_wallet(wallet))
         .execute(pool)
         .await?;
+    crate::jobs::hint(pool, "explorer-denylist-reload");
     Ok(())
 }
 
@@ -208,32 +210,44 @@ pub async fn replace_fenced(
     users: &[UserEntry],
     fence: Option<&crate::jobs::Fence>,
 ) -> anyhow::Result<()> {
+    let mut seen = HashSet::with_capacity(users.len());
     let mut keys: Vec<String> = Vec::with_capacity(users.len());
     let mut raws: Vec<String> = Vec::with_capacity(users.len());
     for u in users {
         let key = normalize_wallet(&u.wallet);
-        if key.is_empty() || keys.contains(&key) {
+        if key.is_empty() || !seen.insert(key.clone()) {
             continue;
         }
         keys.push(key);
         raws.push(u.wallet.trim().to_string());
     }
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO explore_api.denylist_users (wallet, wallet_raw)
+    // The anti-join avoids locking unchanged wallets. A concurrent write
+    // can still reach the conflict path, so check the spelling again there.
+    let written = sqlx::query(
+        "INSERT INTO explore_api.denylist_users AS d (wallet, wallet_raw)
          SELECT k, r FROM unnest($1::text[], $2::text[]) AS t(k, r)
-         ON CONFLICT (wallet) DO UPDATE SET wallet_raw = EXCLUDED.wallet_raw",
+         WHERE NOT EXISTS (SELECT FROM explore_api.denylist_users old
+                           WHERE old.wallet = k AND old.wallet_raw = r)
+         ON CONFLICT (wallet) DO UPDATE SET wallet_raw = EXCLUDED.wallet_raw
+             WHERE d.wallet_raw IS DISTINCT FROM EXCLUDED.wallet_raw",
     )
     .bind(&keys)
     .bind(&raws)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM explore_api.denylist_users WHERE wallet <> ALL($1::text[])")
-        .bind(&keys)
-        .execute(&mut *tx)
-        .await?;
+    let removed = sqlx::query(
+        "DELETE FROM explore_api.denylist_users d
+        WHERE NOT EXISTS (SELECT FROM unnest($1::text[]) AS t(k) WHERE t.k = d.wallet)",
+    )
+    .bind(&keys)
+    .execute(&mut *tx)
+    .await?;
     crate::mirror_state::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
+    if written.rows_affected() > 0 || removed.rows_affected() > 0 {
+        crate::jobs::notify(pool, "explorer-denylist-reload").await;
+    }
     Ok(())
 }
 
@@ -253,7 +267,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         let doc: Denylist = serde_json::from_slice(&fetched.body)
             .with_context(|| format!("{}: body is not a denylist document", mirror::shown(url)))?;
         anyhow::ensure!(
-            !doc.users.is_empty(),
+            doc.users.iter().any(|u| !u.wallet.trim().is_empty()),
             "{}: upstream answered an empty denylist; refusing to prune the mirror",
             mirror::shown(url)
         );

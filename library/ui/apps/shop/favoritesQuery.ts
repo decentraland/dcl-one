@@ -20,6 +20,9 @@ import { favoriteKey, fetchFavoriteIds, setFavorite } from '@shop/market/lib/fav
 import { accountShopClient, shopReads } from '@shop-host'
 import { SHOP_PAGE_SIZE } from './catalogueQuery'
 
+/** What names an item among the saved ones: a catalogue item, or a cart line's contract and item. */
+type FavoriteItem = Parameters<typeof favoriteKey>[0]
+
 export const FAVORITES_KEY = ['shop', 'favorites'] as const
 /** The key every heart's press runs under. */
 const TOGGLE_KEY = [...FAVORITES_KEY, 'toggle'] as const
@@ -51,7 +54,7 @@ export function useFavoriteIds(account: string | null, enabled: boolean) {
 }
 
 /** Whether an item is among the saved ids (by its catalogue item id, whichever listing shows it). */
-export const isSaved = (ids: readonly string[] | undefined, item: CatalogItem): boolean => {
+export const isSaved = (ids: readonly string[] | undefined, item: FavoriteItem): boolean => {
   const key = favoriteKey(item)
   return key != null && ids != null && ids.includes(key)
 }
@@ -136,7 +139,7 @@ export function useToggleFavorite(account: string | null, onFailed: () => void) 
     }
   })
   /** The press that saves the item (or removes it when `saved`); none while it can't be saved or a press is out. */
-  return (item: CatalogItem, saved: boolean): (() => void) | undefined => {
+  return (item: FavoriteItem, saved: boolean): (() => void) | undefined => {
     const key = favoriteKey(item)
     if (key == null || account == null || pending.has(`${account}:${key}`)) return undefined
     const owner = account

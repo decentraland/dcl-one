@@ -24,11 +24,14 @@ describe("Account (upstream Marketplace AccountPage)", () => {
   it("opens on Collectibles > All Assets with not-on-sale included, and prices resales only in MANA", async () => {
     const seen: URLSearchParams[] = [];
     mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "web3", routes: [nfts(seen), catalog] });
-    expect(await screen.findByTestId("shop-account-banner")).toBeInTheDocument();
+    expect(await screen.findByTestId("creator-hero")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy address" })).toBeInTheDocument();
     const tiles = await screen.findAllByTestId("shop-asset-tile");
     expect(tiles).toHaveLength(3);
-    expect(screen.getByTestId("shop-account-count")).toHaveTextContent("1,472 items");
-    expect(screen.getByRole("button", { name: /Includes not on sale/i })).toBeInTheDocument();
+    expect(screen.getByTestId("browse-count")).toHaveTextContent("1,472 Items");
+    expect(screen.getByRole("tab", { name: "Collectibles" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "All assets" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("filter-chips")).toBeNull();
     const q = seen[0]!;
     expect(q.get("owner")).toBe(BOOK.creator.toLowerCase());
     expect(q.get("category")).toBeNull();
@@ -49,15 +52,102 @@ describe("Account (upstream Marketplace AccountPage)", () => {
     expect(tiles.some((t) => within(t).queryByTestId("card-nfs"))).toBe(true);
   });
 
-  it("the sidebar switches sections and to Originals", async () => {
+  it("switches sections in the filters, and to Originals in the tabs", async () => {
     const seen: URLSearchParams[] = [];
-    mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "web3", routes: [nfts(seen), catalog] });
+    const { router } = mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "web3", routes: [nfts(seen), catalog] });
     await screen.findAllByTestId("shop-asset-tile");
-    fireEvent.click(screen.getByRole("button", { name: "Names" }));
+    fireEvent.click(screen.getByRole("button", { name: "NAMEs" }));
     await waitFor(() => expect(seen.at(-1)!.get("category")).toBe("ens"));
-    fireEvent.click(screen.getByRole("button", { name: /Originals/ }));
-    expect(await screen.findByTestId("shop-empty")).toHaveTextContent("No items found.");
-    expect(screen.getByRole("heading", { name: "CATEGORIES" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Lands on rent" }));
+    await waitFor(() => expect(seen.at(-1)!.get("tenant")).toBe(BOOK.creator.toLowerCase()));
+    expect(screen.queryByRole("button", { name: "Status" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Originals" }));
+    expect(await screen.findByTestId("shop-empty")).toHaveTextContent("This account hasn't created any items of this kind.");
+    expect(screen.getByRole("heading", { name: "Originals" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Lands" })).toBeNull();
+    expect(router.state.location.search).toBe("?assetType=item&section=wearables");
+  });
+
+  it("filters by a row, a rarity and the status, and clears them", async () => {
+    const seen: URLSearchParams[] = [];
+    const { router } = mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "signedOut", routes: [nfts(seen), catalog] });
+    await screen.findAllByTestId("shop-asset-tile");
+    fireEvent.click(screen.getByRole("button", { name: "Wearables" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Upper Body" }));
+    await waitFor(() => expect(seen.at(-1)!.get("wearableCategory")).toBe("upper_body"));
+    fireEvent.click(screen.getByRole("button", { name: "Rarity" }));
+    fireEvent.click(within(screen.getByTestId("rarity-filter")).getByRole("button", { name: "Mythic" }));
+    await waitFor(() => expect(seen.at(-1)!.get("itemRarity")).toBe("mythic"));
+    fireEvent.click(screen.getByRole("radio", { name: "On Sale" }));
+    await waitFor(() => expect(seen.at(-1)!.get("isOnSale")).toBe("true"));
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    await waitFor(() => expect(seen.at(-1)!.get("isOnSale")).toBe("false"));
+    expect(router.state.location.search).toBe("?assetType=nft&section=wearables_upper_body&rarities=mythic&onlyNotOnSale=true");
+    const chips = within(screen.getByTestId("filter-chips"));
+    for (const chip of ["Upper Body", "Mythic", "Not for Sale"]) expect(chips.getByText(chip)).toBeInTheDocument();
+    fireEvent.click(chips.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(router.state.location.search).toBe("?assetType=nft&section=wearables"));
+    expect(seen.at(-1)!.get("isOnSale")).toBeNull();
+  });
+
+  it("keeps the rarity and the sort when only the category changes, and drops them for another section", async () => {
+    const { router } = mountShop({ path: `/shop/accounts/${BOOK.creator}?section=wearables_upper_body&rarities=mythic&sortBy=name`, who: "signedOut", routes: [nfts([]), catalog] });
+    await screen.findAllByTestId("shop-asset-tile");
+    const search = () => Object.fromEntries(new URLSearchParams(router.state.location.search));
+    fireEvent.click(within(screen.getByTestId("filter-chips")).getByRole("button", { name: /Upper Body/ }));
+    await waitFor(() => expect(search().section).toBe("wearables"));
+    expect(search()).toMatchObject({ rarities: "mythic", sortBy: "name" });
+    fireEvent.click(await screen.findByRole("button", { name: "Head" }));
+    await waitFor(() => expect(search().section).toBe("wearables_head"));
+    expect(search()).toMatchObject({ rarities: "mythic", sortBy: "name" });
+    fireEvent.click(screen.getByRole("button", { name: "Lands" }));
+    await waitFor(() => expect(search().section).toBe("land"));
+    expect(search()).not.toHaveProperty("rarities");
+    expect(search()).not.toHaveProperty("sortBy");
+  });
+
+  it("closes the filters' sheet on a pick", async () => {
+    mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "signedOut", routes: [nfts([]), catalog] });
+    await screen.findAllByTestId("shop-asset-tile");
+    fireEvent.click(screen.getByRole("button", { name: /^Filters/i }));
+    expect(screen.getByTestId("browse-sidebar")).toHaveAttribute("data-open", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Lands" }));
+    expect(screen.getByTestId("browse-sidebar")).not.toHaveAttribute("data-open");
+  });
+
+  it("opens a link's section, status and sort", async () => {
+    const seen: URLSearchParams[] = [];
+    mountShop({ path: `/shop/accounts/${BOOK.creator}?section=wearables_head&onlyOnSale=true&sortBy=cheapest&rarities=epic_nothing`, who: "signedOut", routes: [nfts(seen), catalog] });
+    await screen.findAllByTestId("shop-asset-tile");
+    const asked = seen[0]!;
+    expect([asked.get("isWearableHead"), asked.get("isOnSale"), asked.get("sortBy"), ...asked.getAll("itemRarity")]).toEqual(["true", "true", "cheapest", "epic"]);
+    expect(screen.getByRole("combobox", { name: /^Sort by/ })).toHaveTextContent("Cheapest");
+  });
+
+  it("searches this account's items once the typing rests, and empties the field with Clear all", async () => {
+    const seen: URLSearchParams[] = [];
+    const none: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: ({ url }) => { seen.push(url.searchParams); return { body: { data: [], total: 0 } }; } };
+    mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "signedOut", routes: [none, catalog] });
+    expect(await screen.findByTestId("shop-empty")).toHaveTextContent("This account doesn't hold any items of this kind.");
+    const field = screen.getByRole("searchbox", { name: "Search items" });
+    fireEvent.change(field, { target: { value: "visor" } });
+    await waitFor(() => expect(seen.at(-1)!.get("search")).toBe("visor"));
+    expect(seen.filter((q) => q.get("search"))).toHaveLength(1);
+    expect(await screen.findByText("Nothing matches these filters")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(seen.at(-1)!.get("search")).toBeNull());
+    expect(field).toHaveValue("");
+  });
+
+  it("offers to try again when the list can't be read", async () => {
+    let down = true;
+    const flaky: FakeRoute = { method: "GET", path: /^\/v1\/nfts$/, reply: () => (down ? { status: 500, body: {} } : { body: { data: OWNED_WEARABLES, total: 3 } }) };
+    mountShop({ path: `/shop/accounts/${BOOK.creator}`, who: "signedOut", routes: [flaky, catalog] });
+    expect(await screen.findByTestId("shop-error")).toBeInTheDocument();
+    expect(screen.getByTestId("browse-count")).toHaveTextContent("Item count unavailable");
+    down = false;
+    fireEvent.click(within(screen.getByTestId("shop-error")).getByRole("button", { name: "Try again" }));
+    expect(await screen.findAllByTestId("shop-asset-tile")).toHaveLength(3);
   });
 
   it("parses upstream section names and sort options", () => {

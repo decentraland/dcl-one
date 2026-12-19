@@ -10,7 +10,10 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
-use common::structs::PrimaryUser;
+use common::{
+    structs::PrimaryUser,
+    text::{capped, one_line},
+};
 use comms::global_crdt::ForeignPlayer;
 use dcl_component::{
     proto_components::{common::Color3, sdk::components::PbAvatarNametag, Color3DclToBevy},
@@ -18,7 +21,7 @@ use dcl_component::{
 };
 use scene_runner::{ContainingScene, SceneEntity};
 
-use super::{bubble::capped, NametagVoice, BACKGROUND};
+use super::{NametagVoice, BACKGROUND};
 use crate::{dynamic_nametag::NametagHeadOffset, AvatarSelection, AvatarShape};
 
 /// The most characters of a scene's label a plate shows.
@@ -36,8 +39,9 @@ pub(super) struct NametagPlate {
     pub(super) border: Color,
 }
 
-/// A scene's colour as a display colour. A channel that is not a number reads 0.
-fn display(color: Color3) -> Color {
+/// A scene's colour as a display colour: a channel that isn't finite reads 0, and each channel is
+/// held to 0..=1. A system scene's tag colour reads the same way.
+pub(super) fn display(color: Color3) -> Color {
     let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
     Color3 {
         r: finite(color.r),
@@ -51,7 +55,7 @@ impl From<&PbAvatarNametag> for NametagPlate {
     fn from(scene: &PbAvatarNametag) -> Self {
         let background = scene.background_color.map_or(BACKGROUND, display);
         Self {
-            label: capped(&scene.label, MAX_PLATE_CHARS),
+            label: capped(&scene.label, MAX_PLATE_CHARS, one_line),
             label_color: scene.label_color.map_or(LABEL_COLOR, display),
             background,
             // no border of its own: the plate reads as one fill
