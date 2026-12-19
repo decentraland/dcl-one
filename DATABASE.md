@@ -12231,11 +12231,17 @@ include Polygon and have no item, contract, URN, price or listing-type
 filter, the reader shares the off-chain orders between ranking and page
 details. A store mint, an eligible off-chain mint or an off-chain resale
 already puts the item on sale. Other Polygon items need one verified
-legacy order. For each such item the reader seeks its contract and token
-interval in `legacy_order_token_idx`, checks open status and expiry, and
-stops at the first seller who owns the token at the published NFT fold.
-The expiry predicate stays outside the token range scan so a bitmap
-intersection cannot read the whole live expiry range once per item.
+legacy order. For each such item the reader probes
+`legacy_order_polygon_item_expiry_idx` by contract, item ID and expiry.
+The partial index includes open Polygon orders and derives the item ID
+with the same integer division by 2^216 as the NFT fold. An order can
+remain open after expiry. The lookup skips those entries before reading
+sellers, then checks the token interval, folded item and ownership until
+one order qualifies. Keeping the interval outside the lookup avoids a
+second scan of the token index per item. Each open Polygon order adds one
+index entry until its status changes or the row is deleted. On existing
+databases the object pass builds it concurrently after the migration
+transaction commits (`schema_migrate::CONCURRENT_INDEXES`).
 The rank uses the later of the first off-chain mint listing
 and the item's first listing for `newest`, and the item's sale time for
 `recently_sold`. The reader counts all qualifying items before pagination
