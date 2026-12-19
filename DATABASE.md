@@ -13294,11 +13294,12 @@ Once acquired, the lock can briefly queue new purchases while the final
 relay tables and their initial indexes are created and the transaction commits.
 
 On existing tables, the migration checks `transactions_user_created_idx`,
-`transactions_free_created_idx`, `relay_recovery_due_idx` and
-`relay_requests_expiry_idx` after that commit. Missing, invalid or stale
-indexes are rebuilt concurrently so repairs on a populated table do not
-extend the foreign key lock. A failed repair leaves the table changes
-committed. Rerun the migration before deploying the relay.
+`transactions_free_created_idx`, `relay_recovery_due_idx`,
+`relay_requests_call_idx` and `relay_requests_expiry_idx` after that commit.
+Missing, invalid or stale indexes are rebuilt concurrently so repairs on
+a populated table do not extend the foreign key lock. A failed repair
+leaves the table changes committed. Rerun the migration before deploying
+the relay.
 
 `economy.relay_recovery` holds at most one lookup per quota reservation.
 Before a direct broadcast, commit the signed hash, chain, signer and nonce
