@@ -3,6 +3,7 @@
 //! rankings are never recalculated here.
 use std::{sync::Arc, time::Duration};
 
+use crate::jobs::{Fence, FenceError};
 use anyhow::Context as _;
 use chrono::{NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -199,23 +200,45 @@ const SCORE_BATCH: &str = concat!(
 
 #[derive(Default)]
 struct RankingSchedule {
+    generation: Option<i64>,
     next_full: Option<NaiveDateTime>,
     failed: std::collections::BTreeSet<Uuid>,
 }
 
+fn lost_score_lease(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<FenceError>()
+        .is_some_and(FenceError::is_fenced)
+}
+
 impl RankingSchedule {
-    async fn run(&mut self, pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
+    async fn run(
+        &mut self,
+        pool: &PgPool,
+        now: NaiveDateTime,
+        fence: Option<&Fence>,
+    ) -> anyhow::Result<u64> {
+        // A previous owner may have failed a page since we last held the
+        // lease. Its retry list lives in that process, so start afresh.
+        let generation = fence.map(Fence::generation);
+        if generation != self.generation {
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+        }
         let mut total = 0;
         let mut first_error = None;
         if self.next_full.is_some_and(|next| now < next) {
             // A batch failure rolls back every member. Isolate them on retry
             // so one expensive community cannot indefinitely hold its peers.
             for id in self.failed.clone() {
-                match recalculate_ids(pool, &[id], now).await {
+                match recalculate_ids(pool, &[id], now, fence).await {
                     Ok(()) => {
                         self.failed.remove(&id);
                         total += 1;
                     }
+                    Err(error) if lost_score_lease(&error) => return Err(error),
                     Err(error) => {
                         first_error.get_or_insert(error);
                     }
@@ -228,8 +251,9 @@ impl RankingSchedule {
                 let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM social.communities WHERE origin='local' AND active AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 100")
                     .bind(after).fetch_all(pool).await?;
                 let Some(&last) = ids.last() else { break };
-                match recalculate_ids(pool, &ids, now).await {
+                match recalculate_ids(pool, &ids, now, fence).await {
                     Ok(()) => total += ids.len() as u64,
+                    Err(error) if lost_score_lease(&error) => return Err(error),
                     Err(error) => {
                         tracing::warn!(%error, %last, "community ranking batch deferred");
                         failed.extend(ids);
@@ -249,6 +273,7 @@ pub(crate) async fn recalculate_ids(
     pool: &PgPool,
     ids: &[Uuid],
     now: NaiveDateTime,
+    fence: Option<&Fence>,
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL statement_timeout='2s'")
@@ -259,6 +284,9 @@ pub(crate) async fn recalculate_ids(
         .bind(now)
         .execute(&mut *tx)
         .await?;
+    // Lease loss can precede the keeper's cancellation. Check on the same
+    // transaction so a stale calculation cannot overwrite its successor.
+    crate::jobs::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -501,8 +529,8 @@ fn spawn_ranking(pool: &PgPool, jobs: &crate::jobs::Jobs) {
             },
         );
 
-        // Keep this process's hourly retry set and daily deadline independent
-        // of the event cursor. A fresh process starts with a full scan.
+        // Score retries and their daily deadline belong to the score lease.
+        // Reacquiring the event lease alone leaves them intact.
         let schedule = Arc::new(Mutex::new(RankingSchedule::default()));
         let scores = pool.clone();
         group.register(
@@ -513,7 +541,7 @@ fn spawn_ranking(pool: &PgPool, jobs: &crate::jobs::Jobs) {
                 async move {
                     let mut schedule = schedule.lock().await;
                     let count = ctx
-                        .interruptible(schedule.run(&pool, Utc::now().naive_utc()))
+                        .interruptible(schedule.run(&pool, Utc::now().naive_utc(), ctx.fence()))
                         .await?
                         .context("community ranking calculation failed")?;
                     if count > 0 {

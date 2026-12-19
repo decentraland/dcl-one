@@ -5442,8 +5442,12 @@ leases. The event collector can progress while a score batch waits for its
 database. Both lease names stay the same during rollout and rollback. The
 event cursor resets when its replica takes the lease again. Durable receipts
 prevent duplicate credits. The score operation (`community-ranking`) runs
-on startup and checks for retries hourly. It scans the full local set daily
-and retries failed batches one community at a time between scans.
+on each lease acquisition and checks for retries hourly. It scans the full
+local set daily and retries failed batches one community at a time between
+scans. A new acquisition starts a full scan because a previous replica's
+retry list is local to that process. Before committing a score page, the
+transaction checks the current lease generation. A stale generation rolls
+back the page and stops the pass.
 
 Community ranking reads current membership, posts, places and thumbnail facts in
 pages of 100 communities. One PostgreSQL statement per page groups each

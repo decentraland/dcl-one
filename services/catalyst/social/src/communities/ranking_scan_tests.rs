@@ -1329,7 +1329,7 @@ async fn hourly_ranking_retry_only_visits_failed_ids_and_daily_refresh_still_run
         BEGIN IF NEW.id='00000000-0000-0000-0000-000000000001' THEN RAISE EXCEPTION 'busy'; END IF; RETURN NEW; END; $$;
         CREATE TRIGGER reject_one BEFORE UPDATE OF ranking_score ON social.communities FOR EACH ROW EXECUTE FUNCTION social.fail_one_rank()").execute(&pool).await.unwrap();
     let mut schedule = RankingSchedule::default();
-    assert!(schedule.run(&pool, now).await.is_err());
+    assert!(schedule.run(&pool, now, None).await.is_err());
     assert_eq!(schedule.failed.len(), 100);
     let last = Uuid::from_u128(101);
     sqlx::query("UPDATE social.communities SET ranking_score=-2 WHERE id=$1")
@@ -1337,7 +1337,12 @@ async fn hourly_ranking_retry_only_visits_failed_ids_and_daily_refresh_still_run
         .execute(&pool)
         .await
         .unwrap();
-    assert!(schedule.run(&pool, now + Duration::hours(1)).await.is_err());
+    assert!(
+        schedule
+            .run(&pool, now + Duration::hours(1), None)
+            .await
+            .is_err()
+    );
     assert_eq!(schedule.failed, [Uuid::from_u128(1)].into_iter().collect());
     assert_eq!(
         sqlx::query_scalar::<_, f32>("SELECT ranking_score FROM social.communities WHERE id=$1")
@@ -1352,15 +1357,24 @@ async fn hourly_ranking_retry_only_visits_failed_ids_and_daily_refresh_still_run
         .await
         .unwrap();
     assert_eq!(
-        schedule.run(&pool, now + Duration::hours(2)).await.unwrap(),
+        schedule
+            .run(&pool, now + Duration::hours(2), None)
+            .await
+            .unwrap(),
         1
     );
     assert_eq!(
-        schedule.run(&pool, now + Duration::hours(3)).await.unwrap(),
+        schedule
+            .run(&pool, now + Duration::hours(3), None)
+            .await
+            .unwrap(),
         0
     );
     assert_eq!(
-        schedule.run(&pool, now + Duration::days(1)).await.unwrap(),
+        schedule
+            .run(&pool, now + Duration::days(1), None)
+            .await
+            .unwrap(),
         101
     );
 }
@@ -1534,7 +1548,7 @@ async fn ranking_batch_groups_facts_and_skips_unchanged_inactive_or_imported_row
         "SELECT id, ranking_score, ctid::text FROM social.communities WHERE id=ANY($1) ORDER BY id")
         .bind(ids.as_slice()).fetch_all(&pool)
     };
-    recalculate_ids(&pool, &ids, now).await.unwrap();
+    recalculate_ids(&pool, &ids, now, None).await.unwrap();
     let first = read().await.unwrap();
     assert_eq!(first.len(), 3);
     let expected = crate::casts::narrow_f32(score(&Metrics {
@@ -1546,6 +1560,84 @@ async fn ranking_batch_groups_facts_and_skips_unchanged_inactive_or_imported_row
         let wanted = if id == live { expected } else { -1.0 };
         assert_eq!(value.to_bits(), wanted.to_bits());
     }
-    recalculate_ids(&pool, &ids, now).await.unwrap();
+    recalculate_ids(&pool, &ids, now, None).await.unwrap();
     assert_eq!(read().await.unwrap(), first);
+}
+
+#[tokio::test]
+async fn stale_score_batches_roll_back_and_stop_before_the_next_page_or_retry() {
+    use crate::jobs::{LeaseSettings, Leases};
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let settings =
+        LeaseSettings::from_millis(format!("scores-{}", Uuid::new_v4()), 3000, 3000).unwrap();
+    let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
+    let other = Arc::new(Leases::new(pool.clone(), settings));
+    let now = Utc::now().naive_utc();
+    let acquire = |leases: Arc<Leases>| async move {
+        leases
+            .try_acquire("community-ranking")
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let first = acquire(leases.clone()).await;
+    let stale = first.fence().clone();
+    let mut schedule = RankingSchedule::default();
+    // Simulate a process that already finished its daily pass.
+    assert_eq!(schedule.run(&pool, now, Some(&stale)).await.unwrap(), 0);
+    first.release().await;
+    let successor = acquire(other).await;
+    // A sequence observes attempts even when the score transaction rolls back.
+    sqlx::raw_sql("INSERT INTO social.communities(id,name,owner_address,ranking_score)
+        SELECT lpad(to_hex(i),32,'0')::uuid,'test','0x'||repeat('a',40),-1 FROM generate_series(1,101) i;
+        CREATE SEQUENCE social.score_attempts;
+        CREATE FUNCTION social.count_attempts() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM nextval('social.score_attempts'); RETURN NULL; END; $$;
+        CREATE TRIGGER count_attempts AFTER UPDATE OF ranking_score ON social.communities
+        FOR EACH STATEMENT EXECUTE FUNCTION social.count_attempts()")
+        .execute(&pool).await.unwrap();
+    let mut scan = RankingSchedule::default();
+    schedule
+        .failed
+        .extend([Uuid::from_u128(1), Uuid::from_u128(2)]);
+    for (attempts, stale_schedule) in [(1_i64, &mut scan), (2, &mut schedule)] {
+        let err = stale_schedule
+            .run(&pool, now, Some(&stale))
+            .await
+            .unwrap_err();
+        assert!(
+            err.downcast_ref::<FenceError>()
+                .is_some_and(FenceError::is_fenced)
+        );
+        let (pages, unchanged): (i64, i64) = sqlx::query_as(
+            "SELECT last_value, (SELECT count(*) FROM social.communities WHERE ranking_score=-1)
+             FROM social.score_attempts",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((pages, unchanged), (attempts, 101));
+    }
+    // Regaining ownership within the day must visit all communities even
+    // when this process had only two IDs in its own hourly retry list.
+    successor.release().await;
+    let regained = acquire(leases).await;
+    assert_eq!(
+        schedule
+            .run(&pool, now, Some(regained.fence()))
+            .await
+            .unwrap(),
+        101
+    );
+    assert!(schedule.failed.is_empty());
+    assert_eq!(
+        schedule
+            .run(&pool, now, Some(regained.fence()))
+            .await
+            .unwrap(),
+        0
+    );
+    regained.release().await;
 }

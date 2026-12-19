@@ -2398,7 +2398,17 @@ a composite membership index on community and member. Every membership
 was recent, the thumbnail table was empty and each community had the same
 number of child rows. These measurements describe those synthetic page
 queries. Production distributions, changed-score writes, database queueing
-and request latencies can differ.
+and request latencies can differ. With leases enabled, each page also
+performs a generation check before commit. These statement timings exclude
+that check, transaction setup and commit.
+
+For the generation check alone, a disposable PostgreSQL 18 instance with
+500 synthetic leases used the primary key of `ops.job_lease_fence`. After
+one warmup, 100 uncontended prepared `SELECT ... FOR SHARE` statements
+measured with `EXPLAIN (ANALYZE, TIMING OFF, BUFFERS, WAL)` took a median
+0.007 ms and a 95th percentile of 0.028 ms of server execution. Each
+reported one 54-byte WAL record for locking the row. These numbers exclude
+connection latency, commit and any waiting during a takeover.
 
 ### Earlier measurements
 
