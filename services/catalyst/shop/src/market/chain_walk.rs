@@ -37,6 +37,7 @@ pub(super) use crate::chain_index::runtime::ScanRange;
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
+use crate::chain_index::runtime::walker::{VerifiedWindow, read_window};
 
 /// One positional UNNEST parameter per field. Text and JSON borrow the
 /// event payload until SQLx encodes the column. Keep NULLs in their slots.
@@ -687,8 +688,8 @@ impl Spent {
     ) -> anyhow::Result<BlockHeader> {
         let after = source.header(block).await?;
         self.read(after.requests);
-        anyhow::ensure!(before == after.value, "chain changed {operation}");
-        if after.value.hash != stored {
+        anyhow::ensure!(before.same_block(&after.value), "chain changed {operation}");
+        if !after.value.hash.eq_ignore_ascii_case(stored) {
             return Err(Diverged {
                 block,
                 stored: stored.to_string(),
@@ -1647,7 +1648,7 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
         return block;
     }
     // `t < time`, so the gap is positive.
-    let gap = u128::try_from(time - t).unwrap_or(0);
+    let gap = u128::from(time.abs_diff(t));
     let blocks =
         u64::try_from((gap * 1000).div_ceil(u128::from(net.min_block_ms()))).unwrap_or(u64::MAX);
     block.saturating_sub(blocks)
@@ -1657,9 +1658,11 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
 /// at or before it: `anchor.timestamp + (block - anchor.number) * max_block`.
 pub fn time_at_most(net: ChainNet, anchor: (u64, i64), block: u64) -> i64 {
     let (at, time) = anchor;
-    let blocks = i64::try_from(block.saturating_sub(at)).unwrap_or(i64::MAX);
-    let max_block_ms = i64::try_from(net.max_block_ms()).unwrap_or(i64::MAX);
-    time + blocks.saturating_mul(max_block_ms) / 1000
+    // The entire u64 height range times either network bound fits in i128.
+    // Saturate only after conversion to seconds and addition of the anchor.
+    let blocks = i128::from(block.saturating_sub(at));
+    let seconds = blocks * i128::from(net.max_block_ms()) / 1000;
+    i64::try_from(i128::from(time) + seconds).unwrap_or(i64::MAX)
 }
 
 /// A pass's outcome, for the job trace, the tests and the measurement.
@@ -2016,7 +2019,7 @@ async fn bind(
             .await
             .context("the cursor block's header, to prove its history")?;
         out.requests += header.requests;
-        if header.value.hash == stored {
+        if header.value.hash.eq_ignore_ascii_case(stored) {
             Ok(())
         } else {
             Err(format!(
@@ -2183,7 +2186,7 @@ async fn rebuild(
                     .await
                     .context("the cursor block's header, to prove the history a rebuild clears")?;
                 out.requests += header.requests;
-                (header.value.hash != stored).then(|| {
+                (!header.value.hash.eq_ignore_ascii_case(stored)).then(|| {
                     format!(
                         "block {} is {} on chain {}, but its history stored {stored}",
                         cur.last_block, header.value.hash, owner.chain_id
@@ -2579,7 +2582,7 @@ pub(crate) async fn open(
         // One read on another hash may be an endpoint answering from
         // another node: the cursor is taken as diverged only when a fresh
         // read of its block agrees.
-        let header = if header.hash == stored {
+        let header = if header.hash.eq_ignore_ascii_case(stored) {
             header
         } else {
             let again = source
@@ -2587,7 +2590,7 @@ pub(crate) async fn open(
                 .await
                 .context("eth_getBlockByNumber at the cursor, read again")?;
             out.requests += again.requests;
-            if again.value.hash == stored {
+            if again.value.hash.eq_ignore_ascii_case(stored) {
                 tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
                 if shared {
                     // The shared walk read that header once for every member
@@ -2599,7 +2602,7 @@ pub(crate) async fn open(
             }
             again.value
         };
-        if header.hash != stored {
+        if !header.hash.eq_ignore_ascii_case(stored) {
             tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, chain = %header.hash, "marketplace index: the cursor block's hash changed (a reorg past the confirmation depth); its publication is withdrawn");
             withdraw(
                 pool,
@@ -2672,7 +2675,7 @@ pub(crate) async fn recover(
             .await
             .with_context(|| format!("the header at recovery point {block}"))?;
         out.requests += header.requests;
-        if header.value.hash == hash {
+        if header.value.hash.eq_ignore_ascii_case(&hash) {
             found = Some((block, hash, time));
             break;
         }
@@ -2798,113 +2801,6 @@ pub(crate) async fn safe_head(
     .await?;
     anyhow::ensure!(safe <= head, "safe head exceeds latest head");
     Ok((head, safe, finalized))
-}
-
-/// The end hash is accepted only after the closing witness. A stable window
-/// on a different predecessor requires withdrawal by each affected owner.
-pub(super) struct VerifiedWindow {
-    pub window: Window,
-    pub times: HashMap<i64, i64>,
-    pub header: BlockHeader,
-    pub requests: usize,
-    pub diverged: bool,
-}
-
-/// Logs at the window end can use the opening header's timestamp when
-/// they name its hash. The closing check still has to confirm that header.
-/// Keep the original logs intact for routing and shadow comparisons.
-pub(super) async fn window_times(
-    source: &dyn LogSource,
-    logs: &[RpcLog],
-    opening: &BlockHeader,
-) -> anyhow::Result<Read<HashMap<i64, i64>>> {
-    let mut pending = logs;
-    let height = casts::to_i64(opening.number)?;
-    while let Some((log, rest)) = pending.split_last() {
-        if log.block_timestamp.is_some()
-            || crate::chain_index::rpc::hex_to_i64(&log.block_number) != Some(height)
-            || !log
-                .block_hash
-                .as_ref()
-                .is_some_and(|hash| hash.eq_ignore_ascii_case(&opening.hash))
-        {
-            break;
-        }
-        pending = rest;
-    }
-    let mut times = source.block_times(pending).await?;
-    if pending.len() < logs.len() {
-        // A different log at this height may have supplied its own time.
-        times.value.entry(height).or_insert(opening.timestamp);
-    }
-    Ok(times)
-}
-
-/// The solo and shared walks require the same chain evidence. An endpoint
-/// must answer from one branch between equal headers at `to`. The finalized
-/// header can open that bracket only at the very same height. A narrowed
-/// range needs its own end header inside the original bracket.
-pub(super) async fn read_window(
-    source: &dyn LogSource,
-    from: u64,
-    to: u64,
-    groups: &[LogGroup],
-    chunk: &mut usize,
-    finalized: &mut Option<BlockHeader>,
-    checkpoint: Option<(i64, &str)>,
-) -> anyhow::Result<VerifiedWindow> {
-    anyhow::ensure!(from <= to, "inverted scan range");
-    let mut requests = 0;
-    // A shortened window can ask for the same upper bound again after
-    // committing a prefix. Open the next bracket with a fresh header.
-    let before = match finalized.take_if(|f| f.number == to) {
-        Some(f) => f,
-        None => {
-            let read = source.header(to).await?;
-            requests += read.requests;
-            read.value
-        }
-    };
-    anyhow::ensure!(before.number == to, "window opening header mismatch");
-    let window = source
-        .window(from, to, groups, chunk)
-        .await
-        .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
-    requests += window.requests;
-    ScanRange { from, to }.check_prefix(window.reached)?;
-    let times = window_times(source, &window.logs, &before)
-        .await
-        .context("block times")?;
-    requests += times.requests;
-    let reached = if window.reached == to {
-        None
-    } else {
-        let read = source.header(window.reached).await?;
-        requests += read.requests;
-        Some(read.value)
-    };
-    let diverged = if let Some((number, hash)) = checkpoint {
-        let read = source.header(casts::to_u64(number)?).await?;
-        requests += read.requests;
-        read.value.hash != hash
-    } else {
-        false
-    };
-    let after = source.header(to).await?;
-    requests += after.requests;
-    anyhow::ensure!(before == after.value, "chain changed while fetching window");
-    let header = reached.unwrap_or(after.value);
-    anyhow::ensure!(
-        header.number == window.reached,
-        "window end header mismatch"
-    );
-    Ok(VerifiedWindow {
-        window,
-        times: times.value,
-        header,
-        requests,
-        diverged,
-    })
 }
 
 /// Only a successful database commit produces a receipt. Shared readers
@@ -3830,6 +3726,19 @@ mod tests {
         assert_eq!(
             time_at_most(ChainNet::Ethereum, anchor, 1_000_100),
             1_700_000_000 + 3_000
+        );
+    }
+
+    #[test]
+    fn time_bounds_cover_the_full_timestamp_and_height_ranges() {
+        for net in [ChainNet::Ethereum, ChainNet::Matic] {
+            assert_eq!(block_at_or_before(net, (1, i64::MAX), i64::MIN), 0);
+            assert_eq!(time_at_most(net, (0, i64::MAX), 1), i64::MAX);
+            assert_eq!(time_at_most(net, (0, i64::MIN), u64::MAX), i64::MAX);
+        }
+        assert_eq!(
+            time_at_most(ChainNet::Matic, (0, 0), 1_000_000_000_000_000_000),
+            6_000_000_000_000_000_000
         );
     }
 
