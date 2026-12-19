@@ -64,7 +64,8 @@
 //! switch's twin; `POST /prices/quote` stays open, a read). Jobs:
 //! `credits-fulfillment-maintenance` (authorization expiry and captcha
 //! cleanup, every `CHECKOUT_WORKER_INTERVAL_SECS`; `maintenance.rs`),
-//! `credits-settlement` (on the same interval) and `credits-usage-index`
+//! the writer-only settlement report in expiry dispatch, the independent
+//! revocation sender on writers with a configured key, and `credits-usage-index`
 //! (with `CREDITS_USAGE_INDEX_ENABLED`, `RPC_ENDPOINT_POLYGON` and
 //! `CREDITS_MANAGER_CONTRACT`; it debits the ledger it folds, as the old
 //! reconciler did, so it is local authority too: it runs in `serve` and
@@ -186,6 +187,8 @@ pub struct RawSettings {
     pub writes_enabled: bool,
     /// `CATALYRST_CREDITS_ADMIN_TOKEN` (or `_FILE`): the operator bearer; unset refuses the admin routes.
     pub admin_token: Option<String>,
+    /// Skip the leased listener after the producer migration to HTTP.
+    pub wallet_flags_api_only: bool,
     /// `CREDITS_READ_ADMIN_ADDRESSES` (empty): comma-separated wallets whose
     /// signed requests may read the credits reports.
     pub read_admin_addresses: String,
@@ -311,6 +314,8 @@ pub struct RawSettings {
     pub trial_mode: bool,
     /// `CREDITS_TRIAL_BUYERS` (or `_FILE`): the trial's buyers.
     pub trial_buyers: Option<String>,
+    /// `CREDITS_TRIAL_ALL_BUYERS` (false): under a trial, every wallet gets new authorizations.
+    pub trial_all_buyers: bool,
     /// `SHOP_BASE_URL`: the grant notification's link (the old `${DECENTRALAND_URL}/shop`).
     pub shop_base_url: String,
     /// The App Store purchases (`iap.rs`): `APPLE_*` and `IAP_*`.
@@ -323,6 +328,7 @@ impl Default for RawSettings {
             goal_flags_source: goals::flags::Source::default(),
             writes_enabled: false,
             admin_token: None,
+            wallet_flags_api_only: false,
             read_admin_addresses: String::new(),
             write_admin_addresses: String::new(),
             admin_writes_require_bound_body: false,
@@ -380,6 +386,7 @@ impl Default for RawSettings {
             name_route_rate_tolerance_bps: name_route::DEFAULT_RATE_TOLERANCE_BPS,
             trial_mode: false,
             trial_buyers: None,
+            trial_all_buyers: false,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.to_string(),
             iap: iap::RawSettings::default(),
         }
@@ -391,6 +398,8 @@ pub struct Settings {
     pub goal_flags_source: goals::flags::Source,
     pub writes_enabled: bool,
     pub admin_token: Option<String>,
+    /// Skip the leased listener after the producer migration to HTTP.
+    pub wallet_flags_api_only: bool,
     /// Lowercased `CREDITS_READ_ADMIN_ADDRESSES`: the wallets that may read
     /// the credits reports with a signed request (`admin::require_read_admin`).
     pub read_admin_addresses: Vec<String>,
@@ -507,6 +516,11 @@ impl Settings {
     /// Names the variable in every refusal, never a value. The two external
     /// endpoints (Stripe, hCaptcha) must be public https: both carry a secret.
     pub fn parse(raw: RawSettings) -> anyhow::Result<Self> {
+        let admin_token = non_empty(raw.admin_token);
+        anyhow::ensure!(
+            !raw.wallet_flags_api_only || !raw.writes_enabled || admin_token.is_some(),
+            "CREDITS_WALLET_FLAGS_API_ONLY on a writer requires CATALYRST_CREDITS_ADMIN_TOKEN"
+        );
         let mut goal_flags_source = raw.goal_flags_source;
         goal_flags_source.refresh = goal_flags_source
             .refresh
@@ -709,18 +723,30 @@ impl Settings {
                 Some(_) => {}
             }
             let buyers = trial::TrialBuyers::parse(raw.trial_buyers.as_deref())?;
-            if buyers.is_empty() {
-                tracing::warn!(
-                    "CREDITS_TRIAL_MODE is on and CREDITS_TRIAL_BUYERS names no one: no new credit is authorized"
-                );
-            } else {
+            if raw.trial_all_buyers {
                 tracing::info!(
-                    buyers = buyers.len(),
-                    "CREDITS_TRIAL_MODE: new credit authorizations only for the trial's buyers; MANA top-ups refuse"
+                    "CREDITS_TRIAL_ALL_BUYERS: new credit authorizations for every wallet; MANA top-ups refuse"
+                );
+                Some(buyers.admitting_everyone())
+            } else {
+                if buyers.is_empty() {
+                    tracing::warn!(
+                        "CREDITS_TRIAL_MODE is on and CREDITS_TRIAL_BUYERS names no one: no new credit is authorized"
+                    );
+                } else {
+                    tracing::info!(
+                        buyers = buyers.len(),
+                        "CREDITS_TRIAL_MODE: new credit authorizations only for the trial's buyers; MANA top-ups refuse"
+                    );
+                }
+                Some(buyers)
+            }
+        } else {
+            if raw.trial_all_buyers {
+                tracing::warn!(
+                    "CREDITS_TRIAL_ALL_BUYERS is set but CREDITS_TRIAL_MODE is false: ignored"
                 );
             }
-            Some(buyers)
-        } else {
             if non_empty(raw.trial_buyers).is_some() {
                 tracing::warn!(
                     "CREDITS_TRIAL_BUYERS is set but CREDITS_TRIAL_MODE is false: ignored"
@@ -731,7 +757,8 @@ impl Settings {
         Ok(Self {
             goal_flags_source,
             writes_enabled: raw.writes_enabled,
-            admin_token: non_empty(raw.admin_token),
+            admin_token,
+            wallet_flags_api_only: raw.wallet_flags_api_only,
             read_admin_addresses: parse_read_admin_addresses(&raw.read_admin_addresses)?,
             admin_writes_require_bound_body: raw.admin_writes_require_bound_body,
             write_admin_addresses: parse_admin_addresses(
@@ -1186,7 +1213,12 @@ impl State {
             self.settings.writes_enabled,
             self.settings.checkout_worker_interval,
         );
-        wallet_flags::spawn(jobs, self.credits.clone(), self.settings.writes_enabled);
+        wallet_flags::spawn(
+            jobs,
+            self.credits.clone(),
+            self.settings.writes_enabled,
+            self.settings.wallet_flags_api_only,
+        );
         alerts::spawn(
             jobs,
             self.credits.clone(),
@@ -1632,6 +1664,27 @@ mod schema_tests {
         assert_eq!(parse_fulfillment_mode(" AUTO ").unwrap(), "primary");
         assert!(parse_fulfillment_mode("tertiary").is_err());
         assert!(parse_fulfillment_mode("").is_err());
+    }
+
+    #[test]
+    fn wallet_flags_api_only_requires_an_admin_on_writers() {
+        let parse = |writes_enabled, token: Option<&str>| {
+            Settings::parse(RawSettings {
+                writes_enabled,
+                admin_token: token.map(str::to_owned),
+                wallet_flags_api_only: true,
+                ..Default::default()
+            })
+        };
+        assert!(
+            !Settings::parse(RawSettings::default())
+                .unwrap()
+                .wallet_flags_api_only
+        );
+        assert!(parse(true, None).is_err());
+        assert!(parse(true, Some(" ")).is_err());
+        assert!(parse(true, Some("test-admin")).is_ok());
+        assert!(parse(false, None).is_ok());
     }
 
     #[test]

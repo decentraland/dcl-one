@@ -28,14 +28,13 @@ import { SceneVoiceChatBanner } from './features/voiceChat/SceneVoiceChatBanner'
 import { VoiceChatToasts } from './features/voiceChat/voiceChatToasts'
 import { NearbyVoiceRefusals } from './features/voice/NearbyVoiceRefusals'
 import { GalleryPage } from './features/gallery/GalleryPage'
-import { travelToPhoto } from './features/gallery/reelActions'
+import { nameExtraFor, travelToPhoto } from './features/gallery/reelActions'
 import { Sidebar } from './features/sidebar/Sidebar'
 import { Pointer } from './features/pointer/Pointer'
 import { PhotoModeOverlay } from './features/photoMode/PhotoModeOverlay'
 import { openPassport } from './features/profile/Passport'
 import type { PassportTab } from './features/profile/ProfilePassport'
-import { openWorldVisit } from './components/WorldVisitModal'
-import { confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
+import { confirmChangeRealm, confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
 import { openPermissionDialog } from './features/permissions/PermissionDialog'
 import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDialog'
 import { PopupHost, ToastHost, hasOpenPopup, showDialog, subscribePopups } from './design'
@@ -491,7 +490,14 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         <EventsPage events={session.events} profile={session.profile} friends={session.friends} onNavigate={goToMenuPage} />
       </SurfaceBoundary>
       <SurfaceBoundary name="Gallery" open={session.gallery.open} onCrash={session.closeAllPanels}>
-        <GalleryPage gallery={session.gallery} profile={session.profile} onNavigate={goToMenuPage} onJumpIn={(place) => travelToPhoto(place, session.map)} onViewProfile={(u) => openPassport(u.address)} />
+        <GalleryPage
+          gallery={session.gallery}
+          profile={session.profile}
+          onNavigate={goToMenuPage}
+          onJumpIn={(place) => travelToPhoto(place, session.map)}
+          onViewProfile={(u) => openPassport(u.address)}
+          onTakePhoto={() => session.photoMode.set(true, 'button')}
+        />
       </SurfaceBoundary>
     </>
   )
@@ -582,7 +588,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           {/* The full-screen menu pages own the whole screen; hide the rail + chat so
               they don't show through (the map page's body is transparent). */}
           {session.photoMode.active && !pageOpen && (
-            <PhotoModeOverlay photoMode={session.photoMode} onOpenGallery={session.gallery.toggle} />
+            <PhotoModeOverlay photoMode={session.photoMode} onOpenGallery={session.gallery.toggle} nameExtra={nameExtraFor(session.profile.data)} />
           )}
           {chrome && <Sidebar session={session} onViewProfile={viewMyProfile} />}
           {/* Not gated by `chrome`: mounted while a menu page, photo mode or the editor is open. */}
@@ -602,7 +608,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             hidden={session.friends.open || !chrome}
             me={session.profile.data}
             onTeleport={(x, y) => void confirmTeleport(x, y, session.minimap.linkRealm, session.map.teleport)}
-            onVisitWorld={(name) => openWorldVisit({ worldName: name, onConfirm: () => session.map.changeRealm(name) })}
+            onVisitWorld={(name) => void confirmChangeRealm(name, () => session.map.changeRealm(name))}
             onOpenUrl={(url) => void confirmOpenLink(url, session.openExternalUrl)}
             onOpenSettings={session.settings.toggle}
           />
@@ -612,9 +618,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
             <ProfilePanel profile={session.profile} />
           </SurfaceBoundary>
-          <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
-            <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
-          </SurfaceBoundary>
+          {/* Docked by the rail, so it is drawn only with it; HideUi, photo mode and the editor close it first. The in-world lobby is a page and drops it under its own bell. */}
+          {(chrome || session.lobbyPage.open) && (
+            <SurfaceBoundary name="Notifications" open={session.notifications.open} onCrash={session.closeAllPanels}>
+              <NotificationsPanel notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} anchor={session.lobbyPage.open ? 'lobbyInWorld' : 'rail'} />
+            </SurfaceBoundary>
+          )}
           <SurfaceBoundary name="Emotes" open={session.emotes.open} onCrash={session.closeAllPanels}>
             <EmotesWheel
               emotes={session.emotes}

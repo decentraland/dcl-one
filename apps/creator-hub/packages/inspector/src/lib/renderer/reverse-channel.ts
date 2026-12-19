@@ -1,5 +1,5 @@
 import type { Emitter } from '../utils/emitter';
-import type { IEngine, TransformType } from '@dcl/ecs';
+import type { Entity, IEngine, TransformType } from '@dcl/ecs';
 import { Quaternion, Vector3 } from '@dcl/ecs-math';
 
 import type { createOperations } from '../sdk/operations';
@@ -87,6 +87,28 @@ export function connectReverseChannel(
   const { engine, operations, editorComponents } = context;
   const gizmoDeltas = options.gizmoDeltas ?? false;
 
+  // Locked or hidden entities can't be selected from the viewport (a default ground is
+  // locked so it isn't moved by accident; a hidden entity is invisible).
+  function isSelectable(entity: Entity): boolean {
+    return (
+      !editorComponents.Lock.getOrNull(entity)?.value &&
+      !editorComponents.Hide.getOrNull(entity)?.value
+    );
+  }
+
+  function expandAncestors(entities: Entity[]) {
+    const ancestors = new Set(entities.flatMap(entity => [...getAncestors(engine, entity)]));
+    const nodes = mapNodes(engine, node =>
+      isAncestor(ancestors, node.entity) ? { ...node, open: true } : node,
+    );
+    operations.updateValue(editorComponents.Nodes, engine.RootEntity, { value: nodes });
+  }
+
+  function clearSelection() {
+    operations.updateSelectedEntity(engine.RootEntity);
+    void operations.dispatch();
+  }
+
   function applyPick(target: PickTarget, modifiers: { multi: boolean }) {
     switch (target.kind) {
       case 'entity': {
@@ -99,18 +121,13 @@ export function connectReverseChannel(
           options.onPickUnauthored?.(target.entity);
           break;
         }
-        // Locked or hidden entities can't be selected by clicking in the viewport
-        // (a default ground is locked so it isn't moved by accident; a hidden entity
-        // is invisible so a click can't land on it) — matching Babylon, which checks
-        // both !isLocked() and !isHidden() before emitting a pick. Ignore the pick.
-        if (editorComponents.Lock.getOrNull(target.entity)?.value) break;
-        if (editorComponents.Hide.getOrNull(target.entity)?.value) break;
-        // Expand the clicked entity's ancestors in the tree, then select it.
-        const ancestors = getAncestors(engine, target.entity);
-        const nodes = mapNodes(engine, node =>
-          isAncestor(ancestors, node.entity) ? { ...node, open: true } : node,
-        );
-        operations.updateValue(editorComponents.Nodes, engine.RootEntity, { value: nodes });
+        if (!isSelectable(target.entity)) {
+          // It counts as empty space, except to a multi-select click: that one meant to
+          // add an item, so it must not cost the items already selected.
+          if (!modifiers.multi) clearSelection();
+          break;
+        }
+        expandAncestors([target.entity]);
         operations.updateSelectedEntity(target.entity, modifiers.multi);
         // Selecting an entity clears any spawn-point selection (renderer-side
         // spawn state is already cleared by the renderer before emitting).
@@ -126,11 +143,21 @@ export function connectReverseChannel(
         break;
       }
       case 'empty': {
-        operations.updateSelectedEntity(engine.RootEntity);
-        void operations.dispatch();
+        clearSelection();
         break;
       }
     }
+  }
+
+  function applyAreaSelect({ entities, mode }: RendererEvents['areaSelect']) {
+    const authored = new Set(getNodes(engine).map(node => node.entity));
+    // One selected from the tree, or locked since, can still be taken out of the selection.
+    const affected = entities.filter(
+      entity => authored.has(entity) && (mode === 'remove' || isSelectable(entity)),
+    );
+    if (mode !== 'remove' && affected.length > 0) expandAncestors(affected);
+    operations.updateSelectedEntities(affected, mode);
+    void operations.dispatch();
   }
 
   // A gizmoCommit writes Transforms but defers dispatch: a drag emits one commit
@@ -239,6 +266,10 @@ export function connectReverseChannel(
     flushPending();
     applyPick(target, modifiers);
   };
+  const onAreaSelect = (event: RendererEvents['areaSelect']) => {
+    flushPending();
+    applyAreaSelect(event);
+  };
   const onGizmoCommit = ({ transforms }: RendererEvents['gizmoCommit']) =>
     applyGizmoCommit(transforms);
   const onGizmoPreview = ({ transforms }: RendererEvents['gizmoDrag']) =>
@@ -246,6 +277,7 @@ export function connectReverseChannel(
   const onGizmoCommitEnd = () => flushPending();
 
   context.rendererEvents.on('pick', onPick);
+  context.rendererEvents.on('areaSelect', onAreaSelect);
   context.rendererEvents.on('gizmoCommit', onGizmoCommit);
   context.rendererEvents.on('gizmoDrag', onGizmoPreview);
   context.rendererEvents.on('gizmoCommitEnd', onGizmoCommitEnd);
@@ -254,6 +286,7 @@ export function connectReverseChannel(
     // Flush any drag still in flight at teardown rather than stranding the write.
     flushPending();
     context.rendererEvents.off('pick', onPick);
+    context.rendererEvents.off('areaSelect', onAreaSelect);
     context.rendererEvents.off('gizmoCommit', onGizmoCommit);
     context.rendererEvents.off('gizmoDrag', onGizmoPreview);
     context.rendererEvents.off('gizmoCommitEnd', onGizmoCommitEnd);

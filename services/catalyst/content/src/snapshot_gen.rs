@@ -306,6 +306,7 @@ impl SnapshotGenerator {
     }
 
     async fn tick(&self, ctx: JobContext) -> anyhow::Result<()> {
+        self.content.sync.refresh().await;
         let intent = crate::operator_control::read_snapshot(&self.content.pool).await?;
         let forced = intent.requested_generation > intent.completed_generation;
         self.requested.store(forced, Ordering::SeqCst);

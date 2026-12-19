@@ -594,6 +594,29 @@ export type ScriptParseResult = {
   error?: string;
 };
 
+/** The methods that an action can call on a script, whether or not they are tagged `@action`. */
+export function getScriptMethods(content: string): string[] {
+  try {
+    const ast = parse(content, { sourceType: 'module', plugins: ['typescript', 'jsx'] });
+    for (const statement of ast.program.body) {
+      const declaration =
+        statement.type === 'ExportNamedDeclaration' ? statement.declaration : undefined;
+      if (declaration?.type !== 'ClassDeclaration') continue;
+      return declaration.body.body.flatMap(member =>
+        member.type === 'ClassMethod' &&
+        member.kind === 'method' &&
+        member.key.type === 'Identifier' &&
+        (member.accessibility ?? 'public') === 'public'
+          ? [member.key.name]
+          : [],
+      );
+    }
+  } catch (error) {
+    console.warn('Failed to parse script methods:', error);
+  }
+  return [];
+}
+
 export function getScriptParams(content: string): ScriptParseResult {
   let params: Record<string, ScriptParamUnion> = {};
   const actions: ScriptAction[] = [];

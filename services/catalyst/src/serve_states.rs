@@ -4,7 +4,9 @@ use crate::social::{
     self, badges, communities, media, messaging, notifications, profile_images, rpc as social_rpc,
 };
 use crate::{
-    comms, config::Config, content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
+    comms,
+    config::{Config, FleetRequirement},
+    content, explore, http, jobs, ops, price, shared, shop, storage, worlds,
 };
 use anyhow::Context;
 use std::{sync::Arc, time::Duration};
@@ -48,6 +50,22 @@ pub(super) async fn ops_states(
         },
         sources.eip1654.clone(),
     ));
+    let writer = credits.settings.writes_enabled;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsRevocation,
+        writer && credits.revoker.is_some(),
+    )?;
+    config
+        .node
+        .check_usage_mode(credits.settings.usage.is_configured(), writer)?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::CreditsAlerts,
+        writer && credits.settings.alerts_slack_webhook.is_some(),
+    )?;
+    config.node.check_fleet_requirement(
+        FleetRequirement::ShopActivity,
+        writer && config.shop.shop_slack_mode == "live" && credits.settings.activity.is_some(),
+    )?;
     // Before the jobs, so the first settlement is reported too.
     if let Some(analytics) = sources.analytics {
         credits.attach_revenue_events(Arc::new(super::adapters::CreditsRevenueEvents::new(
@@ -55,7 +73,6 @@ pub(super) async fn ops_states(
         )));
     }
     credits.spawn_jobs(jobs).await;
-    shop::credits::goals::spawn_job(&credits, jobs);
 
     let rpc = ops::rpc::State::new(
         ops::rpc::Settings::parse(
@@ -143,43 +160,6 @@ pub(super) fn worlds_comms_online(livekit: &shared::livekit::LiveKit) -> bool {
     livekit.configured && !livekit.client_url.is_empty()
 }
 
-/// The upstream forwarder of one lane when `var` names an upstream (a public
-/// http(s) base URL that is not this node), its job spawned; `None` when unset.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the forwarder wires the shared node handles"
-)]
-pub(super) fn forwarder(
-    var: &str,
-    url: Option<&str>,
-    lane: content::forward::Lane,
-    config: &Config,
-    pool: &sqlx::PgPool,
-    storage: &Arc<storage::Storage>,
-    self_hosts: &[String],
-    jobs: &Arc<jobs::Jobs>,
-) -> anyhow::Result<Option<Arc<content::forward::Forwarder>>> {
-    let Some(url) = url.map(str::trim).filter(|u| !u.is_empty()) else {
-        return Ok(None);
-    };
-    crate::shared::upstream::check_upstream(var, url, self_hosts)?;
-    content::forward::check_target(var, url).map_err(anyhow::Error::msg)?;
-    let forwarder = Arc::new(content::forward::Forwarder::new(
-        pool.clone(),
-        storage.clone(),
-        content::forward::client().context("building the forwarding HTTP client")?,
-        lane,
-        url,
-        content::forward::Retry::new(
-            config.writes.forward_max_attempts,
-            config.writes.forward_retry_base_secs,
-        ),
-    ));
-    forwarder.spawn(jobs);
-    tracing::info!(var, lane = lane.job, "forwarding local deploys upstream");
-    Ok(Some(forwarder))
-}
-
 /// The asset-bundle converter `POST /reprocess-ab` hands world scenes to: the
 /// abgen runtime at `ABGEN_ADMIN_URL`, which must be a loopback address (the
 /// operator console's rule). Unset, the route answers 500.
@@ -258,7 +238,7 @@ pub(super) async fn worlds_states(
                         .unwrap_or(worlds::core::upload_limits::DEFAULT_MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE),
                 }
                 .for_one_of(
-                    config.node.fleet_api_processes,
+                    config.node.fleet.api_processes,
                     worlds::core::deploy::MAX_UPLOAD_SIZE_BYTES as u64,
                 ),
             )
@@ -314,17 +294,7 @@ pub(super) async fn worlds_states(
             ))),
             &config.worlds.builder_url,
         ))
-        .with_converter(reprocess_converter(config, http_client)?)
-        .with_forwarder(forwarder(
-            "WORLDS_FORWARD_UPSTREAM_URL",
-            config.worlds.worlds_forward_upstream_url.as_deref(),
-            worlds::core::forwarding::LANE,
-            config,
-            pool,
-            storage,
-            &content::own_hosts(config),
-            jobs,
-        )?),
+        .with_converter(reprocess_converter(config, http_client)?),
     );
     core.spawn_jobs(jobs);
 
@@ -578,11 +548,12 @@ pub(super) async fn comms_states(
         .statistics
         .population()
         .set_genesis_realm(&worlds::node_realm_name(config));
-    // Social reads the union of Pulse islands and World presence from events and recovery.
+    // Social's online status (`archipelago.feed.topology`) and the public World routes
+    // and the Worlds status read that same view.
     gatekeeper
         .presence
-        .attach_topology(archipelago.feed.topology.clone());
-    if primary && config.node.connector_role_leased {
+        .attach_population(archipelago.statistics.population());
+    if primary {
         // No term is open until this process takes the role's lease.
         archipelago.restart.close_term();
         gatekeeper.start_island_feed_leased(
@@ -591,8 +562,6 @@ pub(super) async fn comms_states(
             archipelago::CONNECTOR_ROLE_JOB,
             archipelago.clone(),
         );
-    } else if primary {
-        gatekeeper.start_island_feed(jobs, archipelago.clone());
     }
     archipelago::spawn_jobs(&archipelago, jobs);
     Ok(CommsStage {
@@ -776,6 +745,7 @@ pub(super) fn social_states(
                 notifications_cdn_url: config.notifications_cdn_url(),
                 shop_email_assets_url: config.shop_email_assets_url(),
                 sendgrid_api_key: non_empty(&config.social.sendgrid_api_key),
+                sendgrid_account_api_key: non_empty(&config.social.sendgrid_account_api_key),
                 api_url: config.social.sendgrid_api_url.clone(),
                 disposable_list_url: config.social.disposable_email_domains_url.clone(),
                 disposable_min_domains: config.social.disposable_email_domains_min,

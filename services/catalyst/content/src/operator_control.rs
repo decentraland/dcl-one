@@ -140,17 +140,19 @@ impl CacheEpoch {
 /// Every serve refreshes, including replicas with fleet work disabled. Errors
 /// retain the observation; the response memo's independent five-second TTL holds.
 pub fn spawn_cache_refresh(jobs: &crate::jobs::Jobs, content: Arc<crate::ContentState>) {
-    jobs.spawn_periodic(
+    jobs.watch_cache(
+        &content.pool.clone(),
         "content-cache-epoch",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(1)),
-        move |_| {
+        "(SELECT epoch FROM content.deployment_cache_control WHERE singleton)",
+        crate::jobs::shared_cache::RECOVERY,
+        move |seen| {
             let content = content.clone();
             async move {
-                content
-                    .cache_epoch
-                    .refresh(&content.pool)
-                    .await
-                    .map_err(Into::into)
+                crate::jobs::shared_cache::refresh_if_changed(seen, &content.cache_epoch.0, async {
+                    content.cache_epoch.refresh(&content.pool).await?;
+                    Ok(())
+                })
+                .await
             }
         },
     );
@@ -286,7 +288,7 @@ mod tests {
         let epoch = flush_cache(&mut pool.acquire().await.unwrap())
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(12), async {
             while node.state.cache_epoch.key("key") != format!("{epoch}:key") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

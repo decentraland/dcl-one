@@ -104,7 +104,7 @@
 
   .root[data-size='lg'] .text {
     font-weight: 500;
-    font-size: 20px;
+    font-size: var(--dcl-font-size-heading-4);
     line-height: 1.334;
   }
 
@@ -115,7 +115,7 @@
     }
 
     .root[data-size='lg'] .text {
-      font-size: 16px;
+      font-size: var(--dcl-font-size-body-md);
     }
   }
 

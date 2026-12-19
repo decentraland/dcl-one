@@ -22,13 +22,10 @@ import { DEFAULT_CREATIONS_CATEGORY } from "@/data/lib/profile/queries";
 
 import { CollectibleLink, catalogueTotal, CreationCard, loadedRows, loadMore, unreadyState } from "./collectibles";
 import { useProfileCreations } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 export type ProfileCreationsScreenProps = {
   profile: ProfileVM;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
 };
 
 /** The Shop page listing everything a creator has published, the source's "View all". */
@@ -60,7 +57,7 @@ function countLabel(shown: number, total: number): string {
 }
 
 /** The profile's Creations tab: the wearables or emotes a member published, a page at a time. */
-export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCreationsScreenProps) {
+export function ProfileCreationsScreen({ profile, own }: ProfileCreationsScreenProps) {
   const [category, setCategory] = useState<CreationsCategory>(DEFAULT_CREATIONS_CATEGORY);
   const query = useProfileCreations(profile.address, category);
   const rows = query.data ? loadedRows(query.data) : [];
@@ -85,6 +82,7 @@ export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCre
         noun: "creations",
         unavailable: "Creations are unavailable right now.",
         unreadable: "These creations could not be read right now.",
+        showCount: false,
       },
       focus,
     ) ??
@@ -108,8 +106,6 @@ export function ProfileCreationsScreen({ profile, own, tabs, onTab }: ProfileCre
         });
 
   return (
-    <ProfileShell profile={profile} own={own} tabs={tabs} active="creations" onTab={onTab}>
-      <CollectiblesPanel filters={filters} aside={viewAll} panel={panel} state={state} panelRef={focus.panelRef} />
-    </ProfileShell>
+    <CollectiblesPanel filters={filters} aside={viewAll} panel={panel} state={state} panelRef={focus.panelRef} />
   );
 }

@@ -249,6 +249,22 @@ describe('when it is a generic label', () => {
     expect(tag).toHaveAttribute('data-emphasis', 'secondary')
   })
 
+  it('takes the small size and the secondary text of a brand surface', () => {
+    render(
+      <Tag variant="label" emphasis="secondaryOnBrand" size="sm">
+        Owner
+      </Tag>
+    )
+    const tag = screen.getByText('Owner').closest('[data-variant="label"]')
+    expect(tag).toHaveAttribute('data-emphasis', 'secondaryOnBrand')
+    expect(tag).toHaveAttribute('data-size', 'sm')
+  })
+
+  it('carries no size unless one is given', () => {
+    render(<Tag variant="label">Processing</Tag>)
+    expect(screen.getByText('Processing').closest('[data-variant="label"]')).not.toHaveAttribute('data-size')
+  })
+
   it('draws its icon before the text, hidden from assistive technology', () => {
     render(
       <Tag variant="label" icon={<svg data-testid="clock" />}>
@@ -259,6 +275,19 @@ describe('when it is a generic label', () => {
     const icon = screen.getByTestId('clock').parentElement!
     expect(icon).toHaveAttribute('aria-hidden', 'true')
     expect(tag.firstElementChild).toBe(icon)
+  })
+
+  it('marks the xs size, and no size otherwise', () => {
+    render(
+      <>
+        <Tag variant="label" container="none" emphasis="secondary" size="xs">
+          Private
+        </Tag>
+        <Tag variant="label">Processing</Tag>
+      </>
+    )
+    expect(screen.getByText('Private').closest('[data-variant="label"]')).toHaveAttribute('data-size', 'xs')
+    expect(screen.getByText('Processing').closest('[data-variant="label"]')).not.toHaveAttribute('data-size')
   })
 
   it('draws no icon slot without one', () => {

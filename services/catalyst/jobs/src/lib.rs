@@ -14,13 +14,17 @@
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
 //! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
-//! [`Jobs::with_standby_jobs`] explicitly enables their leases. One built
-//! with [`Jobs::new`] and no leases (tests, a node
-//! that never runs a second process) runs them unconditionally.
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases or the
+//! operation allows every configured replica to contend. With leases
+//! disabled, fleet-enabled processes run their shared jobs without a
+//! fence. Database-only work explicitly open to every configured replica
+//! runs on each of them, including API-only processes.
 //!
-//! The local notification dispatcher runs fleet-wide handlers registered
-//! through [`Jobs::register_delivery`]. Each handler follows the same lease
-//! rules as an independent periodic job.
+//! Separate notification and expiry dispatchers run handlers registered with
+//! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
+//! rules as an independent periodic job. [`Jobs::spawn_local_group`] configures
+//! and starts [`PeriodicGroup`] operations on every enabled replica without leases.
+//! [`Jobs::spawn_leased_group`] gives each operation its own fleet lease.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the
@@ -38,8 +42,15 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
+pub use dispatch::PeriodicGroup;
+pub mod file_maintenance;
+mod hints;
 mod instrumentation;
+pub mod shared_cache;
 mod wake;
+#[cfg(feature = "test-support")]
+pub use hints::assert_no_hint;
+pub use hints::hint;
 pub use instrumentation::FAMILIES;
 pub use wake::notify;
 
@@ -83,6 +94,9 @@ pub struct JobReport {
 struct Trace {
     // A healthy standby poll clears a lease error independently of pass errors.
     lease_error: Option<String>,
+    // An operation keeps its history across ownership changes. The parent
+    // only reports pass errors from the current lease.
+    awaiting_first_pass: bool,
     progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
@@ -329,11 +343,18 @@ pub struct Jobs {
     leases: Option<Arc<Leases>>,
     /// The lease names this process spawned jobs under.
     leased: Mutex<Vec<String>>,
+    nested_parents: Mutex<HashMap<String, String>>,
     fleet_jobs: bool,
-    standby_jobs: &'static [&'static str],
+    standby_jobs: Vec<&'static str>,
     first_pass_now: bool,
     wakes: wake::Wakes,
+    caches: Mutex<shared_cache::Caches>,
     deliveries: Mutex<dispatch::Deliveries>,
+    media: Mutex<dispatch::Routes>,
+    files: Mutex<dispatch::FileOperations>,
+    group_handlers: Mutex<Vec<dispatch::Handler>>,
+    report_names: Mutex<HashMap<String, dispatch::ReportSource>>,
+    expiries: Mutex<dispatch::Expiries>,
 }
 
 impl Default for Jobs {
@@ -349,12 +370,19 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: None,
             fleet_jobs: true,
-            standby_jobs: &[],
+            standby_jobs: Vec::new(),
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
+            media: Mutex::default(),
+            files: Mutex::default(),
+            group_handlers: Mutex::default(),
+            report_names: Mutex::default(),
+            expiries: Mutex::default(),
         }
     }
 
@@ -367,12 +395,19 @@ impl Jobs {
             root: CancellationToken::new(),
             jobs: Mutex::new(Vec::new()),
             leased: Mutex::new(Vec::new()),
+            nested_parents: Mutex::default(),
             leases: Some(leases.clone()),
             fleet_jobs: true,
-            standby_jobs: &[],
+            standby_jobs: Vec::new(),
             first_pass_now: false,
             wakes: wake::Wakes::default(),
+            caches: Mutex::default(),
             deliveries: Mutex::default(),
+            media: Mutex::default(),
+            files: Mutex::default(),
+            group_handlers: Mutex::default(),
+            report_names: Mutex::default(),
+            expiries: Mutex::default(),
         }
         .with_wake_pool(pool);
         let keepalive = leases.settings.keepalive;
@@ -395,10 +430,10 @@ impl Jobs {
         self
     }
 
-    /// A fleet-disabled replica can compete for these named jobs when using
+    /// Add named jobs a fleet-disabled replica can compete for when using
     /// real leases. The single-process, unleased fallback never applies here.
-    pub fn with_standby_jobs(mut self, names: &'static [&'static str]) -> Self {
-        self.standby_jobs = names;
+    pub fn with_standby_jobs(mut self, names: &[&'static str]) -> Self {
+        self.standby_jobs.extend_from_slice(names);
         self
     }
 
@@ -437,6 +472,22 @@ impl Jobs {
 
     pub fn leases(&self) -> Option<&Arc<Leases>> {
         self.leases.as_ref()
+    }
+
+    /// Include a lease taken inside a job in startup collision checks without
+    /// registering another task. Only replicas eligible for the parent use it.
+    pub fn register_nested_lease(&self, parent: &str, name: &str) {
+        if self.leases.is_some() && self.eligible_for_lease(parent) {
+            self.leased.lock().push(name.to_owned());
+            self.nested_parents
+                .lock()
+                .insert(name.to_owned(), parent.to_owned());
+        }
+    }
+
+    /// The owning job of a lease acquired for one operation inside that job.
+    pub fn nested_lease_parent(&self, name: &str) -> Option<String> {
+        self.nested_parents.lock().get(name).cloned()
     }
 
     /// Fails when two leased jobs spawned so far have one lock key: they
@@ -494,6 +545,21 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let name = name.into();
+        self.record_report_name(&name);
+        self.spawn_registered(name, cancel, fleet_wide, body)
+    }
+
+    fn spawn_registered<F, Fut>(
+        &self,
+        name: String,
+        cancel: CancellationToken,
+        fleet_wide: bool,
+        body: F,
+    ) -> CancellationToken
+    where
+        F: FnOnce(JobContext) -> Fut,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
         let trace = Arc::new(Mutex::new(Trace {
             fleet_wide,
             ..Trace::default()
@@ -567,14 +633,34 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_leased_boxed(name.into(), boxed_body(body))
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Finish)
+    }
+
+    /// A fallback worker may finish a term voluntarily when a preferred
+    /// worker becomes available. Release the lease and return to standby
+    /// after each successful term. Shutdown and unleased operation end it.
+    pub fn spawn_leased_fallback<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        body: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Standby)
     }
 
     fn eligible_for_lease(&self, name: &str) -> bool {
         self.fleet_jobs || (self.leases.is_some() && self.standby_jobs.contains(&name))
     }
 
-    fn spawn_leased_boxed(&self, name: String, mut body: JobBody) -> CancellationToken {
+    fn spawn_leased_boxed(
+        &self,
+        name: String,
+        mut body: JobBody,
+        on_success: OnSuccess,
+    ) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
         let eligible = self.eligible_for_lease(&name);
@@ -619,7 +705,15 @@ impl Jobs {
                 match outcome {
                     Some(Ok(())) => {
                         guard.release().await;
-                        return Ok(());
+                        if matches!(on_success, OnSuccess::Finish) || ctx.cancel.is_cancelled() {
+                            return Ok(());
+                        }
+                        failures = 0;
+                        ctx.set_state(Some(JobState::Standby));
+                        ctx.progress("standby: yielded to preferred worker");
+                        if !sleep_or_cancel(&ctx.cancel, leases.settings.standby_wait(&lease_name)).await {
+                            return Ok(());
+                        }
                     }
                     Some(Err(err)) if ctx.cancel.is_cancelled() => {
                         guard.release().await;
@@ -627,11 +721,7 @@ impl Jobs {
                     }
                     Some(Err(err)) => {
                         failures += 1;
-                        let wait = leases
-                            .settings
-                            .poll
-                            .saturating_mul(1u32 << failures.min(6))
-                            .min(Duration::from_secs(600));
+                        let wait = leases.settings.handoff_wait(failures);
                         tracing::error!(job = %lease_name, error = %format!("{err:#}"), wait_ms = millis(wait), "leased job failed; releasing the lease and retrying");
                         ctx.error(format!("{err:#}"));
                         ctx.progress(format!("failed; retrying in {} s", wait.as_secs()));
@@ -679,6 +769,50 @@ impl Jobs {
     {
         let task = fixed_periodic_body(cfg.interval, task);
         self.spawn_periodic_boxed(name.into(), cfg, task, None)
+    }
+
+    /// Check for local bindings before reading durable outcomes. A local
+    /// bind wakes an idle observer. Remote hints only wake active readers.
+    /// Recovery deadlines cover lost hints, including older writers.
+    pub fn watch_local_activity<F, Fut>(
+        &self,
+        topic: &'static str,
+        local: Arc<tokio::sync::Notify>,
+        active: Duration,
+        idle: Duration,
+        mut read: F,
+    ) where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<bool>> + Send + 'static,
+    {
+        let signal = self.cache_signal(topic);
+        let cancel = self.root_token();
+        let report = self.reader_report(topic);
+        self.observe(topic, async move {
+            while !cancel.is_cancelled() {
+                // Observe permits up to the start of this pass. Hints
+                // during a read stay pending for the next pass.
+                let _ = signal.notified().now_or_never();
+                let _ = local.notified().now_or_never();
+                let mut bound = None;
+                report
+                    .run(async {
+                        let active_bindings = read().await?;
+                        bound = Some(active_bindings);
+                        Ok((!active_bindings).then(|| "no local bindings".to_owned()))
+                    })
+                    .await;
+                let (delay, hint, gap) = match bound {
+                    Some(true) => (active, Some(signal.as_ref()), active / 2),
+                    Some(false) => (idle, Some(local.as_ref()), active),
+                    // A failed or panicking read always gets the full retry delay.
+                    None => (active, None, active),
+                };
+                if !wake::wait(&cancel, delay, hint, gap).await {
+                    break;
+                }
+            }
+        });
     }
 
     /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
@@ -809,6 +943,7 @@ impl Jobs {
                     wake.clone(),
                 )
             }),
+            OnSuccess::Finish,
         )
     }
 
@@ -868,8 +1003,30 @@ impl Jobs {
     }
 }
 
+enum OnSuccess {
+    Finish,
+    Standby,
+}
+
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
+
+/// Record an independently timed operation inside another job without
+/// replacing the parent job's progress or error report.
+pub async fn measure_pass<T, E>(
+    name: &'static str,
+    pass: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let metrics = instrumentation::PeriodicJob::new(name);
+    let observation = metrics.begin();
+    let started = tokio::time::Instant::now();
+    let result = pass.await;
+    observation.finish(
+        if result.is_ok() { "success" } else { "error" },
+        started.elapsed(),
+    );
+    result
+}
 
 /// Erases a job body so the job machinery is compiled once, not per caller.
 fn boxed_body<F, Fut, T>(mut body: F) -> JobBody<T>
@@ -980,7 +1137,7 @@ async fn run_periodic(
         };
         ctx.pass_done();
         let signal = wake.as_deref().filter(|_| failures == 0);
-        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal).await {
+        if ticks.is_none() && !wake::wait(&ctx.cancel, wait, signal, cfg.wake_min_gap).await {
             return Ok(());
         }
     }
@@ -1027,6 +1184,13 @@ pub struct LeaseSettings {
 }
 
 impl LeaseSettings {
+    // Let a healthy contender acquire the released lease before this retry.
+    fn handoff_wait(&self, failures: u32) -> Duration {
+        self.poll
+            .saturating_mul(1u32 << failures.min(6))
+            .min(Duration::from_secs(600))
+    }
+
     /// The settings a process reads from its configuration, in milliseconds
     /// (`JOB_LEASE_KEEPALIVE_MS`, `JOB_LEASE_POLL_MS`), checked with
     /// [`LeaseSettings::check`].
@@ -1903,6 +2067,66 @@ impl Leases {
     }
 }
 
+/// Yield between committed batches, then resume a backlog without waiting
+/// for the next idle interval. A short delay also avoids a tight retry loop.
+pub fn expiry_batch_delay(more: bool, idle: Duration) -> Duration {
+    if more {
+        Duration::from_millis(10)
+    } else {
+        idle
+    }
+}
+
+/// A continuation is explicit even if the idle interval is also 10 ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetentionBatch {
+    More,
+    Idle(Duration),
+}
+
+impl RetentionBatch {
+    pub fn new(more: bool, idle: Duration) -> Self {
+        if more { Self::More } else { Self::Idle(idle) }
+    }
+}
+
+/// Feedback for non-urgent retention only. Sample before starting the batch
+/// so its own checkout cannot make a small pool look busy. Never sleep while
+/// holding a transaction or change the handler's error or idle schedule.
+/// The local pool sample includes sibling background handlers and API work.
+pub struct RetentionPace {
+    started: tokio::time::Instant,
+    busy: bool,
+}
+
+impl RetentionPace {
+    pub fn start(pool: &PgPool) -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            busy: pool.size() >= pool.options().get_max_connections() && pool.num_idle() == 0,
+        }
+    }
+
+    pub fn after(self, batch: RetentionBatch) -> Duration {
+        Self::pace(batch, self.started.elapsed(), self.busy)
+    }
+
+    fn pace(batch: RetentionBatch, elapsed: Duration, busy: bool) -> Duration {
+        if let RetentionBatch::Idle(delay) = batch {
+            return delay;
+        }
+        // Give queued API calls a turn. Even a long batch cannot add more
+        // than a quarter second of delay to the next catch-up attempt.
+        if busy {
+            Duration::from_millis(250)
+        } else if elapsed >= Duration::from_millis(100) {
+            elapsed.min(Duration::from_millis(250))
+        } else {
+            expiry_batch_delay(true, Duration::ZERO)
+        }
+    }
+}
+
 /// Timing of one [`Jobs::spawn_periodic`] loop.
 #[derive(Clone, Debug)]
 pub struct PeriodicCfg {
@@ -1917,6 +2141,7 @@ pub struct PeriodicCfg {
     pub error_backoff_max: Option<Duration>,
     wake_topics: Vec<&'static str>,
     wake_min_gap: Duration,
+    handoff_on_failure: bool,
 }
 
 impl PeriodicCfg {
@@ -1928,6 +2153,7 @@ impl PeriodicCfg {
             error_backoff_max: None,
             wake_topics: Vec::new(),
             wake_min_gap: Duration::from_secs(1),
+            handoff_on_failure: false,
         }
     }
 
@@ -1939,6 +2165,12 @@ impl PeriodicCfg {
             self.wake_topics.push(topic);
         }
         self
+    }
+
+    /// Wake a longer idle sleep without shortening the active interval.
+    pub fn with_idle_wake(mut self, topic: &'static str) -> Self {
+        self.wake_min_gap = self.interval;
+        self.with_wake(topic)
     }
 
     /// Batch high-rate source changes. Limit early passes to four per
@@ -2072,6 +2304,87 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    #[test]
+    fn retention_pacing_relaxes_only_full_batches_under_pressure() {
+        let ms = Duration::from_millis;
+        let pace = RetentionPace::pace;
+        use RetentionBatch::{Idle, More};
+        assert_eq!(pace(More, ms(5), false), ms(10));
+        assert_eq!(pace(More, ms(100), false), ms(100));
+        assert_eq!(pace(More, ms(900), false), ms(250));
+        assert_eq!(pace(More, ms(5), true), ms(250));
+        assert_eq!(pace(Idle(ms(5000)), ms(900), true), ms(5000));
+        assert_eq!(pace(Idle(ms(10)), ms(900), true), ms(10));
+    }
+
+    #[tokio::test]
+    async fn retention_pacing_samples_saturation_before_the_batch() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let available = RetentionPace::start(&pool);
+        let held = pool.acquire().await.unwrap();
+        let saturated = RetentionPace::start(&pool);
+        assert!(!available.busy);
+        assert!(saturated.busy);
+        drop(held);
+        assert_eq!(
+            saturated.after(RetentionBatch::More),
+            Duration::from_millis(250)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retention_pacing_uses_dispatcher_time() {
+        let started = tokio::time::Instant::now();
+        let timed = RetentionPace {
+            started,
+            busy: false,
+        };
+        tokio::time::advance(Duration::from_millis(137)).await;
+        assert_eq!(
+            timed.after(RetentionBatch::More),
+            Duration::from_millis(137)
+        );
+    }
+
+    #[test]
+    fn expiry_batch_delay_drains_full_batches_and_restores_idle_cadence() {
+        for idle in [60, 600, 3600].map(Duration::from_secs) {
+            assert_eq!(expiry_batch_delay(false, idle), idle);
+            assert_eq!(expiry_batch_delay(true, idle), Duration::from_millis(10));
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_standby_roles_compose_without_enabling_other_jobs() {
+        let pool = PgPool::connect_lazy("postgres:///unused").unwrap();
+        let jobs = Jobs::with_leases(pool, LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["cleanup"]);
+        assert!(!jobs.eligible_for_lease("connector"));
+        let jobs = jobs.with_standby_jobs(&["connector"]);
+        assert!(jobs.eligible_for_lease("connector"));
+        assert!(jobs.eligible_for_lease("cleanup"));
+        assert!(!jobs.eligible_for_lease("sync"));
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn nested_lease_uses_parent_eligibility_for_the_startup_check() {
+        let Some(pool) = catalyst_db::scratch::pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool, LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["parent"]);
+        jobs.register_nested_lease("other", "skipped");
+        jobs.register_nested_lease("parent", "nested");
+        assert_eq!(*jobs.leased.lock(), ["nested"]);
+        jobs.verify_lease_names().await.unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn jobs_report_progress_and_stop_under_one_deadline() {
@@ -2216,6 +2529,28 @@ mod tests {
         aligned.sort_unstable();
         assert_eq!(aligned, ["fast", "slow"]);
         jobs.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_wake_keeps_idle_time_outside_completed_passes() {
+        let jobs = Jobs::new();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let idle = Duration::from_secs(60);
+        let active = Duration::from_millis(500);
+        let (tx, mut rx) = unbounded_channel();
+        jobs.watch_local_activity("socket", wake.clone(), active, idle, move || {
+            tx.send(tokio::time::Instant::now()).unwrap();
+            std::future::ready(Ok(false))
+        });
+        let first = rx.recv().await.unwrap();
+        assert_eq!(jobs.cache_reports()[0].passes, 1);
+        let second = rx.recv().await.unwrap();
+        assert_eq!(second - first, idle);
+        wake.notify_one();
+        let third = rx.recv().await.unwrap();
+        assert_eq!(third - second, active);
+        assert_eq!(jobs.cache_reports()[0].passes, 3);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -2982,6 +3317,88 @@ mod lease_tests {
             let aborted = jobs.shutdown(Duration::from_secs(5)).await;
             assert!(aborted.is_empty(), "{aborted:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn leased_fallback_releases_on_success_and_cancels_during_standby() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        // A normal standby lasts longer than the test's cancellation deadline.
+        let settings = LeaseSettings {
+            poll: Duration::from_secs(60),
+            ..unhurried("yield")
+        };
+        let peer = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let jobs = Jobs::with_leases(pool, settings);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let cancel = jobs.spawn_leased_fallback("fallback", {
+            let runs = runs.clone();
+            move |_| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Ok(()))
+            }
+        });
+        wait_until("successful term returned to standby", || {
+            state_of(&jobs, "fallback") == Some(JobState::Standby)
+        })
+        .await;
+        let preferred = peer
+            .try_acquire("fallback")
+            .await
+            .unwrap()
+            .expect("success released the lease to another session");
+        assert_eq!(preferred.fence().generation(), 2);
+        preferred.release().await;
+
+        cancel.cancel();
+        wait_until("cancellation interrupted the standby wait", || {
+            state_of(&jobs, "fallback") == Some(JobState::Finished)
+        })
+        .await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn leased_fallback_reacquires_and_resets_failure_backoff_after_yielding() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        // The reported retry is one second on the first failure and two
+        // seconds on the second consecutive failure. Avoid a wall-clock bound.
+        let settings = LeaseSettings {
+            poll: Duration::from_millis(500),
+            ..unhurried("yield-retry")
+        };
+        let jobs = Jobs::with_leases(pool, settings);
+        jobs.spawn_leased_fallback("fallback", |ctx| async move {
+            match ctx.fence().unwrap().generation() {
+                1 => anyhow::bail!("before yield"),
+                2 => Ok(()),
+                3 => anyhow::bail!("after yield"),
+                _ => {
+                    ctx.cancel.cancelled().await;
+                    Ok(())
+                }
+            }
+        });
+        for failure in ["before yield", "after yield"] {
+            wait_until(failure, || {
+                jobs.report().iter().any(|job| {
+                    job.name == "fallback"
+                        && job.last_error.as_deref() == Some(failure)
+                        && jobs.leases().unwrap().held_count() == 0
+                })
+            })
+            .await;
+            assert_eq!(
+                progress_of(&jobs, "fallback").as_deref(),
+                Some("failed; retrying in 1 s"),
+                "{failure}"
+            );
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

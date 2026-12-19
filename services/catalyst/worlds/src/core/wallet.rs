@@ -112,19 +112,67 @@ pub struct WalletStats {
     pub blocked_since: Option<String>,
 }
 
-/// GET /wallet/{wallet}/stats
-pub async fn get_wallet_stats(
-    State(state): State<SharedState>,
-    Path(wallet): Path<String>,
-) -> Result<Json<WalletStats>, ApiError> {
-    let address = Some(wallet.as_str())
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
+pub struct AccountHoldingsResponse {
+    pub data: StorageContributions,
+}
+
+/// Storage allowance in MiB. LAND includes parcels held in estates.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
+pub struct StorageContributions {
+    pub owner: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub owned_lands: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub owned_names: u64,
+    pub owned_mana: f64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub space_allowance: i64,
+}
+
+fn wallet_address(wallet: &str) -> Result<Address, ApiError> {
+    Some(wallet)
         .filter(|w| is_eth_address(w))
         .and_then(|w| Address::parse(w).ok())
         .ok_or_else(|| {
             ApiError::bad_request(
                 "Invalid request. Missing or invalid wallet in request url param.",
             )
-        })?;
+        })
+}
+
+/// Creator Hub reads storage contributions in MiB. Preserve the caller's
+/// address casing on the wire and use the canonical address for the cache.
+pub async fn account_holdings(
+    State(state): State<SharedState>,
+    Path(wallet): Path<String>,
+) -> Result<Json<AccountHoldingsResponse>, ApiError> {
+    let address = wallet_address(&wallet)?;
+    let holdings = state
+        .allowance
+        .account_holdings_if_idle(&address)
+        .await
+        .map_err(|_| ApiError::service_unavailable("Account holdings unavailable"))?;
+    Ok(Json(AccountHoldingsResponse {
+        data: StorageContributions {
+            owner: wallet,
+            owned_lands: holdings.lands,
+            owned_names: holdings.names,
+            owned_mana: holdings.mana,
+            space_allowance: holdings.allowance_bytes / quota::MIB,
+        },
+    }))
+}
+
+/// GET /wallet/{wallet}/stats
+pub async fn get_wallet_stats(
+    State(state): State<SharedState>,
+    Path(wallet): Path<String>,
+) -> Result<Json<WalletStats>, ApiError> {
+    let address = wallet_address(&wallet)?;
     // A names reader fault falls back to the stored owner.
     let held = state.held_worlds(&address).await.unwrap_or_else(|e| {
         tracing::warn!(wallet = %address.as_str(), error = %e, "wallet stats: held names unavailable");

@@ -284,7 +284,7 @@ function ParticipantMenu({ p, me, moderator, community }: { p: VoiceChatParticip
       const name = splitName(p.name || p.address).base
       const ban = (): void => {
         void showConfirmation({
-          text: `Are you sure you want to ban [${name}] from the [${community.name}] Community?`,
+          text: `Are you sure you want to ban ${name} from ${community.name}?`,
           image: banIcon,
           user: { name, picture: p.profilePictureUrl || undefined, color: knownUserColor(p.address, p.name) },
           cancelLabel: 'CANCEL',

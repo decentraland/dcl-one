@@ -154,8 +154,9 @@ process runs all its configured projections and still checks cursor ownership.
 - A gate checks prerequisites before a projection starts a walk. For
   example, NFT checks catalogue readiness. Shared walks cap each gate
   at 60 seconds to bound the delay for peers. A solo gate times out
-  after 60 seconds without progress or five minutes total. Only the
-  Collections gate reports intermediate progress. A timeout cancels
+  after 60 seconds without progress or five minutes total. Collections and
+  Polygon Sales report intermediate progress. Sales renews the idle
+  interval after each successful venue check. A timeout cancels
   the check and retries that projection after backoff. The gate timers
   end at admission. Shared walks retain separate member deadlines for
   opening, filters and commit. Close observes lease loss and shutdown
@@ -233,7 +234,7 @@ backoff. Each member gets a fresh budget on its next attempt.
 | --- | --- | --- |
 | Registration | [`Registration::expected` and `bind`](../../services/catalyst/shop/src/market/chain_jobs/registration.rs) | Monitoring can retain a missing source. Execution needs a bound source, lease name and factory. |
 | Network driver | [`NetworkDriver`](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | Keep slot identities stable, mark all participants busy at dispatch and handle a failed task by its ID. |
-| Network supervisor | `supervisor::run` | Observe the driver's shutdown token, drain completions and then release leases. |
+| Network supervisor | `supervisor::run` | Observe shutdown, drain completions and release leases. Release builds also assert that expiry clears the acquisition and dispatch starts work, acquires a lease or defers the slot. A violation panics the network supervisor to prevent a busy loop. The jobs harness marks the job failed and does not restart it. Check lease handoff to another eligible replica and restart the affected process to restore its supervisor. A single replica stops indexing that network until restart. |
 | Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The chain walker validates headers, timestamps and coverage before offering a window to a writer. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
