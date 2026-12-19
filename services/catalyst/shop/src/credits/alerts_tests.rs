@@ -1052,3 +1052,38 @@ async fn settled_purchases_share_a_message_and_its_outcome() {
     drop(conn);
     db.drop().await;
 }
+
+#[tokio::test]
+async fn a_committed_alert_survives_a_missing_maintenance_wake() {
+    use std::time::Duration;
+    let Some(db) = OwnDatabase::create("alerts_timer_recovery").await else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
+    alerts::spawn(
+        &jobs,
+        Credits::new(db.pool.clone()),
+        Delivery::new(None, SHOP, Outbound::for_tests()),
+        true,
+    );
+    jobs.start_notification_dispatcher();
+    let wait_for_pass = async |pass| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !jobs.delivery_reports().iter().any(|r| r.passes >= pass) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_pass(1).await;
+    // Simulate expiry committing just before cancellation, with no hint.
+    queue_one(&db.pool).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
+    wait_for_pass(2).await;
+    assert_eq!(alert_row(&db.pool).await.0, "skipped");
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    db.drop().await;
+}
