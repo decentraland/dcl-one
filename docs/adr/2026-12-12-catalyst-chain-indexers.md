@@ -139,11 +139,15 @@ timeout prevents the walk from starting. Neither timer limits the walk
 after admission. Preserve committed progress and revalidate mutable
 prerequisites at the write boundary when required for correctness.
 
-A solo Collections gate gives each splittable RPC batch half the idle
-interval (30 seconds). A timeout follows the refusal path, which tries
-smaller groups in order and ultimately individual requests. This leaves
-time for fallback after a stall at the start of an idle interval. The
-outer deadlines still apply and timeouts never count as progress.
+A solo Collections gate gives each original RPC batch half the idle
+interval (30 seconds). This includes the two independent factory size
+reads. A timeout follows the refusal path, which tries smaller groups in
+order and ultimately individual requests. Each child batch gets one third
+of the time left before idle expiry when it starts. For example, after
+a 100-call batch times out at 30 seconds, the first 50-call batch gets
+10 seconds, leaving about 20 seconds to try smaller groups. Committing
+validated hints renews the idle interval. Sending, timing out or splitting
+a request never renews it. The five-minute cap still applies.
 Only headers at requested heights count toward revalidation.
 
 Collections normally commits up to 200 factory hints together. After each
@@ -167,13 +171,24 @@ serial replies taking 9.2 seconds each can span pages and still commit
 within the 60-second idle window. Partial answers never renew that window.
 
 Creation reads and curation repair run concurrently inside the gate task.
-A stalled creation query cannot prevent repair from starting. Cancellation
-drops both futures. Creation gets at most two minutes and stops 30 seconds
+Cancellation drops both futures. They can borrow two connections at once
+from the same pool. With one available connection, the queries serialize.
+For capacity planning, include both borrowers per concurrent Collections
+gate when checking pool waits. They share the existing `PG_POOL_SIZE`
+(default 60) and do not increase the configured connection limit. Check
+the sum of replica pools and other clients against PostgreSQL
+`max_connections` before changing that limit.
+
+In a shared walk the fixed 60-second member deadline can cancel the
+entire gate before optional work finishes. A timed-out member retries
+alone. In a solo gate, creation gets at most two minutes and stops 30 seconds
 before the solo total limit. Repair gets up to 30 seconds and stops one
 second before that limit. Both optional phases yield a second
 before the solo idle deadline, including during SQL and lock waits. The
 fold still limits its own reads to 10 seconds and waits for missing seeds
-before publishing.
+before publishing. A high `unseedable` count on repeated pages means
+invalid answers near the front of the backlog may be delaying later
+collections. Check the RPC provider and the age of the standing publication.
 
 ### How supervisor work corresponds to the index model
 

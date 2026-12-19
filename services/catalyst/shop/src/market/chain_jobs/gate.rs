@@ -37,13 +37,20 @@ pub(crate) fn completed(step: &'static str) {
 
 /// Leave time to split a stalled batch. No progress is recorded here.
 /// Shared attempts and readers outside admission retain the RPC timeout.
-pub(crate) async fn splittable<T>(request: impl Future<Output = T>) -> Option<T> {
-    let Ok(idle) = PROGRESS.try_with(|state| state.get().idle) else {
+pub(crate) async fn splittable<T>(child: bool, request: impl Future<Output = T>) -> Option<T> {
+    let Ok(progress) = PROGRESS.try_with(Cell::get) else {
         return Some(request.await);
     };
     // Two healthy size reads run back to back before the first checkpoint.
     // Give each the same allowance even when the first took most of its half.
-    tokio::time::timeout(idle / 2, request).await.ok()
+    // After a split leave room for both a smaller retry and its sibling.
+    // Recompute against the original deadline until a validated commit.
+    let budget = if child {
+        progress.expires.saturating_duration_since(Instant::now()) / 3
+    } else {
+        progress.idle / 2
+    };
+    tokio::time::timeout(budget, request).await.ok()
 }
 
 /// Give optional work a fixed budget within the solo limit. Recheck the
@@ -127,7 +134,11 @@ mod tests {
     async fn two_slow_batches_can_fit_before_progress_and_a_timeout_never_renews_idle() {
         solo(IDLE, async {
             for _ in 0..2 {
-                assert!(splittable(sleep(Duration::from_secs(25))).await.is_some());
+                assert!(
+                    splittable(false, sleep(Duration::from_secs(25)))
+                        .await
+                        .is_some()
+                );
             }
             assert_eq!(last_step(), "start");
             Ok(())
@@ -135,13 +146,13 @@ mod tests {
         .await
         .unwrap();
         solo(IDLE, async {
-            assert!(splittable(sleep(IDLE)).await.is_none());
+            assert!(splittable(false, sleep(IDLE)).await.is_none());
             assert_eq!(last_step(), "start");
             Ok(())
         })
         .await
         .unwrap();
-        assert!(splittable(sleep(IDLE)).await.is_some());
+        assert!(splittable(false, sleep(IDLE)).await.is_some());
     }
 
     #[tokio::test(start_paused = true)]

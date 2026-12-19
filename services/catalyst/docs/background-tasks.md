@@ -68,7 +68,7 @@ contribute several calls. One spawn inside a loop may launch many tasks.
 | method | ~60 | Receiver calls such as `.spawn`, including registered jobs, join sets, child processes and domain wrappers |
 | interval | ~30 | Interval and delayed-start interval constructors |
 | sleep | ~150 | Sleeps and absolute deadlines, including one-off retry waits and backpressure |
-| join | ~10 | JoinSet task completions, including shutdown drains |
+| join | 13 | JoinSet task completions, including shutdown drains |
 | receive | ~160 | Receive, try-receive, watch-change and notification waits, including nonblocking checks |
 | blocking | ~70 | Blocking pool calls for CPU or synchronous I/O |
 

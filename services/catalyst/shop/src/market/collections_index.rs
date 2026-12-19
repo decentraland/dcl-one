@@ -974,6 +974,7 @@ pub async fn rpc_envelopes(
 
 enum RequestGroup {
     Batch(usize, usize),
+    Split(usize, usize),
     Single(usize),
 }
 
@@ -1024,7 +1025,7 @@ impl<'a> PendingCalls<'a> {
         while let Some(group) = self.todo.pop() {
             let timing = flush.map(|deadline| (deadline, tokio::time::Instant::now()));
             let due = || timing.is_some_and(|(deadline, start)| flush_due(deadline, start));
-            let (start, len) = match group {
+            let (start, len, child) = match group {
                 RequestGroup::Single(i) => {
                     out.push(single(i).await?);
                     if due() {
@@ -1032,7 +1033,8 @@ impl<'a> PendingCalls<'a> {
                     }
                     continue;
                 }
-                RequestGroup::Batch(start, len) => (start, len),
+                RequestGroup::Batch(start, len) => (start, len, false),
+                RequestGroup::Split(start, len) => (start, len, true),
             };
             let body: Vec<Value> = (start..start + len)
                 .map(|i| {
@@ -1040,7 +1042,10 @@ impl<'a> PendingCalls<'a> {
                     json!({ "jsonrpc": "2.0", "id": i, "method": method, "params": params })
                 })
                 .collect();
-            let refused = match splittable(rpc.batch(&body)).await.and_then(Result::ok) {
+            let refused = match splittable(child, rpc.batch(&body))
+                .await
+                .and_then(Result::ok)
+            {
                 Some(answers) if answers.is_empty() => {
                     self.todo
                         .extend((start..start + len).rev().map(RequestGroup::Single));
@@ -1075,8 +1080,8 @@ impl<'a> PendingCalls<'a> {
             if refused && len > 1 {
                 let half = len / 2;
                 self.todo
-                    .push(RequestGroup::Batch(start + half, len - half));
-                self.todo.push(RequestGroup::Batch(start, half));
+                    .push(RequestGroup::Split(start + half, len - half));
+                self.todo.push(RequestGroup::Split(start, half));
             } else if refused {
                 self.todo.push(RequestGroup::Single(start));
             }
@@ -1517,6 +1522,13 @@ async fn read_seeds_every(
                 .zip(complete.chunks_exact(selectors.len()))
                 .filter_map(|(c, a)| seed_of(c, a, at))
                 .collect();
+            if seeds.len() < count {
+                tracing::warn!(
+                    unseedable = count - seeds.len(),
+                    attempted = count,
+                    "collections matic: incomplete or invalid creation answers remain pending"
+                );
+            }
             let Some(added) =
                 commit_seeds(pool, net, &seeds, &hash, Some((generation, epoch))).await?
             else {
@@ -6435,6 +6447,7 @@ mod tests {
         Geth(usize),
         FailSingleAfter(usize),
         StallFullBatch,
+        SlowLargeBatches,
         UnrequestedHeader,
     }
 
@@ -6553,6 +6566,10 @@ mod tests {
                     due.unwrap().wait(62_000).await;
                     return StatusCode::GATEWAY_TIMEOUT.into_response();
                 }
+            } else if matches!(batches, Batches::SlowLargeBatches) {
+                if body.as_array().is_some_and(|requests| requests.len() >= 50) {
+                    due.unwrap().wait(31_001).await;
+                }
             } else if let Some(due) = due {
                 let serial = body["params"][0]["to"].as_str() == Some(CREATED);
                 let batch = body.as_array().is_some_and(|requests| requests.len() >= 5)
@@ -6621,8 +6638,19 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_full_factory_batch_splits_before_solo_idle_timeout() {
+        factory_split_admission(Batches::StallFullBatch, &[30_001]).await;
+    }
+
+    #[tokio::test]
+    async fn slow_successful_batches_split_twice_before_solo_idle_timeout() {
+        // The first quarter commits after the first two timeouts. That
+        // renews idle before the second half gets its own fallback.
+        factory_split_admission(Batches::SlowLargeBatches, &[30_001, 10_001, 20_001]).await;
+    }
+
+    async fn factory_split_admission(batches: Batches, steps: &[u64]) {
         use std::time::Duration;
-        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
         let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
@@ -6641,7 +6669,7 @@ mod tests {
         let due = Arc::new(Due::default());
         let url = timed_rpc(
             Arc::new(std::sync::Mutex::new(calls)),
-            Batches::StallFullBatch,
+            batches,
             Arc::default(),
             0,
             Some(due.clone()),
@@ -6651,13 +6679,16 @@ mod tests {
         let rpc = Rpc::at(&http, &url);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *due.0.lock().unwrap() = Some(tx);
-        // Advance to the split deadline while the full request is still
-        // held. The two half batches get immediate replies.
+        // Each delayed request announces its actual reply time. Advance
+        // only to the next timeout, leaving that reply outstanding.
+        let mut advances = steps.iter();
         let (result, elapsed) = held_clock(
             &mut rx,
-            |start, at| {
-                assert_eq!(at - start, Duration::from_secs(62));
-                Duration::from_millis(30_001)
+            |_, at| {
+                let step =
+                    Duration::from_millis(*advances.next().expect("unexpected delayed batch"));
+                assert!(tokio::time::Instant::now() + step < at);
+                step
             },
             super::super::chain_jobs::gate::solo(
                 Duration::from_secs(60),
@@ -6666,7 +6697,7 @@ mod tests {
         )
         .await;
         assert_eq!(result.unwrap(), None);
-        assert_eq!(elapsed, Duration::from_millis(30_001));
+        assert_eq!(elapsed, Duration::from_millis(steps.iter().sum()));
         let saved: i64 =
             sqlx::query_scalar("SELECT count(*) FROM shop.collection_hint WHERE finalized")
                 .fetch_one(&pool)

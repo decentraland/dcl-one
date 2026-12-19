@@ -63,6 +63,11 @@ pub trait NetworkDriver: Sized + Send {
     fn release(&mut self, acquisition: Self::Acquisition) -> impl Future<Output = ()> + Send;
 }
 
+// A pending first request alone cannot establish standby.
+fn in_standby<A, C, B>(slots: &[Slot<A, C, B>]) -> bool {
+    !slots.iter().any(|s| s.acquisition.is_some()) && slots.iter().any(|s| s.stood_by)
+}
+
 /// Start all slots together. Each driver applies its own jitter after
 /// acquiring a lease. Drain pending acquisitions before releasing leases.
 pub async fn run<D: NetworkDriver>(mut driver: D) {
@@ -103,10 +108,7 @@ pub async fn run<D: NetworkDriver>(mut driver: D) {
             }
         }
 
-        // A pending first request alone cannot establish standby.
-        let standby =
-            !slots.iter().any(|s| s.acquisition.is_some()) && slots.iter().any(|s| s.stood_by);
-        driver.progress(&slots, standby);
+        driver.progress(&slots, in_standby(&slots));
         let idle = slots.iter().filter(|s| s.phase == Phase::Idle);
         let next = idle.clone().map(|s| s.due).min();
         let leases: Vec<_> = idle
@@ -154,6 +156,18 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn standby_requires_a_negative_lease_reply_and_no_owned_slot() {
+        let mut slots: [Slot<(), (), ()>; 2] = std::array::from_fn(|_| Slot::new(Instant::now()));
+        slots[0].phase = Phase::Requesting;
+        assert!(!in_standby(&slots));
+        slots[1].stood_by = true;
+        assert!(in_standby(&slots));
+        slots[0].phase = Phase::Idle;
+        slots[0].acquisition = Some(());
+        assert!(!in_standby(&slots));
+    }
 
     // Slot zero starts a two-member pass. Slot two holds an idle lease
     // whose cancellation must interrupt its hour-long polling interval.
