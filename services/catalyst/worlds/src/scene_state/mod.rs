@@ -260,8 +260,8 @@ pub struct RawSettings {
     /// client, an unhosted scene that has a local active deployment with
     /// `authoritativeMultiplayer` set.
     pub autoload: bool,
-    /// `SCENE_HOST_SWEEP_INTERVAL_SECS` (30; 0 disables): the re-admission and
-    /// redeploy sweep.
+    /// `SCENE_HOST_SWEEP_INTERVAL_SECS` (30; 0 disables): reload and idle unload.
+    /// Admission recovery runs independently.
     pub sweep_interval_secs: u64,
     /// `SCENE_HOST_IDLE_UNLOAD_SECS` (300; 0 disables): the sweep unloads a
     /// scene that has had no client for this long, including one loaded by
@@ -606,11 +606,18 @@ pub type SharedState = Arc<SceneHostState>;
 struct SceneLocks {
     /// Held, never across an await, while a scene is looked up and a client
     /// added, or a scene removed.
-    membership: parking_lot::Mutex<()>,
+    membership: parking_lot::Mutex<Membership>,
     /// One lock per key: loads of the same key run one at a time.
     per_key: parking_lot::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Loads in flight, counted against the scene cap.
     loading: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Default)]
+struct Membership {
+    /// Set when the authority loop found no clients. Only the first join
+    /// interrupts that wait, so busy hosts keep their normal cadence.
+    wake_authority_on_join: bool,
 }
 
 struct SlotReservation<'a>(Option<&'a std::sync::atomic::AtomicUsize>);
@@ -809,7 +816,7 @@ impl SceneHostState {
         identity: &scene::SceneIdentity,
         add: &mut Option<F>,
     ) -> anyhow::Result<Option<(Arc<scene::Scene>, R)>> {
-        let _membership = self.loads.membership.lock();
+        let mut membership = self.loads.membership.lock();
         match self.scenes.get(&identity.key.room_key()) {
             // A stopped runtime is not joined: the load that follows replaces
             // it, kicking whoever is left through `remove_hosted`.
@@ -817,6 +824,10 @@ impl SceneHostState {
             Some(scene) if scene.identity.scene_id() == identity.scene_id() => {
                 let add = add.take().ok_or_else(|| anyhow!("client already added"))?;
                 let added = add(&scene);
+                if membership.wake_authority_on_join {
+                    membership.wake_authority_on_join = false;
+                    self.authority_wake.notify_one();
+                }
                 Ok(Some((scene, added)))
             }
             Some(_) => Err(anyhow!(
@@ -1185,6 +1196,7 @@ impl SceneHostState {
             }
         };
         self.local_startup.send_replace(Some(outcome));
+        self.authority_wake.notify_one();
     }
 
     /// Only early development joins wait. A client cannot initiate a load.
@@ -1196,6 +1208,30 @@ impl SceneHostState {
         }
     }
 
+    /// Arm the wake before checking current membership. A join during the
+    /// previous pass is visible here. This loop is the sole waiter, so a
+    /// later join leaves a permit even before the first poll.
+    fn arm_authority_wait(&self, interval: &mut tokio::time::Interval) -> impl Future<Output = ()> {
+        let wake = self.authority_wake.notified();
+        let idle = {
+            let mut membership = self.loads.membership.lock();
+            membership.wake_authority_on_join = !self.scenes.has_clients();
+            membership.wake_authority_on_join
+        };
+        if idle {
+            interval.reset_after(Duration::from_secs(30));
+        }
+        async move {
+            tokio::select! {
+                _ = interval.tick() => {},
+                _ = wake => {},
+            }
+            if idle {
+                interval.reset();
+            }
+        }
+    }
+
     /// Start mandatory authority checks and the optional scene sweep.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let _ = self.shutdown.set(jobs.root_token());
@@ -1204,13 +1240,8 @@ impl SceneHostState {
             let run = async {
                 let mut interval = tokio::time::interval(Duration::from_secs(1));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                let mut next = tokio::time::Instant::now();
+                interval.tick().await;
                 loop {
-                    tokio::select! {
-                        _ = interval.tick() => {},
-                        _ = state.authority_wake.notified() => {},
-                    }
-                    tokio::time::sleep_until(next).await;
                     let began = std::time::Instant::now();
                     let summary = state.recheck_authority().await;
                     let mut progress =
@@ -1220,7 +1251,10 @@ impl SceneHostState {
                         progress.push_str(&format!("; local startup {status}"));
                     }
                     ctx.progress(progress);
-                    next = tokio::time::Instant::now() + Duration::from_millis(250);
+                    ctx.pass_done();
+                    let next = tokio::time::Instant::now() + Duration::from_millis(250);
+                    state.arm_authority_wait(&mut interval).await;
+                    tokio::time::sleep_until(next).await;
                 }
             };
             tokio::select! { _ = ctx.cancel.cancelled() => {}, _ = run => {} }
