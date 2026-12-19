@@ -999,10 +999,9 @@ impl Worker {
         closed: Closed,
         hash: Option<&str>,
     ) -> anyhow::Result<()> {
-        let mut tx = self.pool.begin().await?;
-        self.cache
-            .put_on(
-                &mut tx,
+        let mut tx = self
+            .cache
+            .begin_put(
                 entity,
                 ImageSource::Render,
                 &[

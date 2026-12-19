@@ -840,6 +840,7 @@ Limits that spend here, by scope (the key in parentheses):
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
 | `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
 | `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type except retries of the claimed hash. Refunded on local store failure |
+| `comms.report_evidence_rechecks` (report ID and content hash for uploads, separate key per report for filing) | three checks per 15 seconds | each retry of claimed evidence or filing with read views, before reading any files |
 | `content.deploy.<entity type>` (pointer) | one per the type's window (`DEPLOYMENT_RATE_LIMIT_TTL_<TYPE>`: 3 s for a profile, a store or outfits, 20 s for a scene, a wearable or an emote) | a local deployment that passed validation, every pointer of its entity in one statement; released when nothing was stored |
 | `content.deploy.profile.unchanged` (pointer) | one per 300 s | the same deployment, in the same statement, when the profile's metadata equals the stored one |
 
@@ -15203,7 +15204,13 @@ ends), other bytes answer `409`. A failure before publication clears the
 claim and the slot accepts another `PUT` during its 15 minutes. When
 the local file is already written but a configured read view has yet to
 match, the claim stays bound to that hash. Retry the same bytes after
-the view catches up. Slots whose client never files are deleted by the sweep
+the view catches up. Rechecking those bytes spends a shared token even if
+the check fails. A burst of three is allowed, then one every five seconds
+across all source addresses for that report and hash. Filing uses a separate
+budget per report at the same rate. With read views, the server releases
+the slot locks and database connection during comparison. It locks the
+slots again and rechecks ownership, filing status, hashes, trees and file
+lengths before inserting the report. Slots whose client never files are deleted by the sweep
 above; the queue reads filed reports only. The
 bytes are content-addressed and rooted by `content_hash`
 (`services/catalyst/storage/src/gc.rs`), so two reports attaching the same

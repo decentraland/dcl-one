@@ -95,6 +95,8 @@ const SOURCE_KIB_PER_DAY: u32 = SOURCE_SLOTS_PER_DAY * (MAX_FILE_BYTES_U32 / 102
 const SOURCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 const SLOTS_SCOPE: &str = "comms.report_evidence_slots";
 const KIB_SCOPE: &str = "comms.report_evidence_kib";
+const RECHECK_SCOPE: &str = "comms.report_evidence_rechecks";
+const RECHECK_BURST: u32 = 3;
 /// What one slot counts for at least in the node's bound, whatever size it
 /// declares. A slot may declare one byte, so the declared sizes alone do
 /// not bound the slots of a window; with this floor the bound divided by it
@@ -156,6 +158,7 @@ struct ReportsState {
     /// (`ops.rate_limit_buckets`).
     source_slots: FleetLimiter,
     source_kib: FleetLimiter,
+    rechecks: FleetLimiter,
     /// Set apart from every other state over the same database, as each
     /// state's budgets were while they lived in its memory.
     #[cfg(test)]
@@ -171,6 +174,13 @@ impl ReportsState {
             storage,
             source_slots: FleetLimiter::new(SLOTS_SCOPE, SOURCE_SLOTS_PER_DAY, SOURCE_WINDOW),
             source_kib: FleetLimiter::new(KIB_SCOPE, SOURCE_KIB_PER_DAY, SOURCE_WINDOW),
+            rechecks: FleetLimiter::new(
+                RECHECK_SCOPE,
+                RECHECK_BURST,
+                std::time::Duration::from_secs(
+                    u64::from(RECHECK_BURST) * catalyst_storage::REFRESH_RETRY_AFTER_SECS,
+                ),
+            ),
             #[cfg(test)]
             budget_salt: format!("{}:", Uuid::new_v4().simple()),
         }
@@ -772,9 +782,33 @@ enum EvidencePublication {
     Pending,
 }
 
+async fn charge_recheck(state: &ReportsState, key: &str) -> Result<(), ApiError> {
+    let _charge = state
+        .rechecks
+        .reserve(&state.comms.pool, key, 1)
+        .await
+        .map_err(|_| {
+            ApiError::too_many(
+                "Too many checks of this evidence file",
+                catalyst_storage::REFRESH_RETRY_AFTER_SECS,
+            )
+        })?;
+    Ok(())
+}
+
 /// Checking a claimed slot never writes or claims it again, even if cleanup
 /// releases the slot while the storage check runs.
-async fn check_existing(tree: &Storage, hash: &str) -> Result<(), ApiError> {
+async fn check_existing(
+    state: &ReportsState,
+    id: Uuid,
+    tree: &Storage,
+    hash: &str,
+) -> Result<(), ApiError> {
+    // Replays do not spend the upload budget. Limit full reads independently
+    // of client address, including when two requests raced to claim the slot.
+    if tree.has_read_views() {
+        charge_recheck(state, &format!("{id}/{hash}")).await?;
+    }
     match tree.published(hash).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(ApiError::http(
@@ -927,7 +961,13 @@ async fn upload(
     let hash = crate::auth::hash_bytes_v1(&body);
     let success = || Json(json!({ "ok": true, "key": key }));
     if row.get::<Option<String>, _>("content_hash").as_deref() == Some(hash.as_str()) {
-        check_existing(state.tree_of(row.get("storage_namespace"))?, &hash).await?;
+        check_existing(
+            &state,
+            id,
+            state.tree_of(row.get("storage_namespace"))?,
+            &hash,
+        )
+        .await?;
         return Ok(success());
     }
     let source = source_of(&headers);
@@ -945,7 +985,7 @@ async fn upload(
         Ok(EvidencePublication::Reused { slot_tree, hash }) => {
             // A concurrent PUT claimed these bytes after the initial read.
             spend.refund(&state.comms.pool).await;
-            check_existing(state.tree_of(&slot_tree)?, &hash).await?;
+            check_existing(&state, id, state.tree_of(&slot_tree)?, &hash).await?;
             Ok(success())
         }
         Ok(EvidencePublication::Pending) => Err(evidence_store_busy()),
@@ -970,6 +1010,52 @@ struct CreateBody {
     #[serde(default)]
     confirm_accuracy: bool,
     evidence_keys: Vec<String>,
+}
+
+fn missing_upload(key: &str) -> ApiError {
+    ApiError::bad_request(format!("evidence {key} was not uploaded"))
+}
+
+async fn filing_claims<'a>(
+    state: &'a ReportsState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    reporter: &str,
+    named: &[String],
+) -> Result<Vec<(String, &'a Storage)>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT evidence_key, reporter_address, content_hash, storage_namespace \
+         FROM social.player_report_evidence WHERE report_id = $1 \
+         ORDER BY evidence_key FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if rows.is_empty() {
+        return Err(ApiError::not_found("Unknown reportId"));
+    }
+    if rows
+        .iter()
+        .any(|r| r.get::<String, _>("reporter_address") != reporter)
+    {
+        return Err(forbidden("The report belongs to another wallet"));
+    }
+    refuse_filed(tx, id).await?;
+    let keys: Vec<String> = rows.iter().map(|r| r.get("evidence_key")).collect();
+    if named != keys.as_slice() {
+        return Err(ApiError::bad_request(
+            "evidenceKeys must name every presigned file and nothing else",
+        ));
+    }
+    rows.iter()
+        .zip(named)
+        .map(|(row, key)| {
+            let hash = row
+                .get::<Option<String>, _>("content_hash")
+                .ok_or_else(|| missing_upload(key))?;
+            Ok((hash, state.tree_of(row.get("storage_namespace"))?))
+        })
+        .collect()
 }
 
 /// `POST /api/reports/players`: files the presigned report once, by the
@@ -1016,52 +1102,38 @@ async fn create(
         return Err(ApiError::bad_request("confirmAccuracy must be true"));
     }
 
+    let mut keys = body.evidence_keys.clone();
+    keys.sort();
+    keys.dedup();
     let mut tx = state.comms.pool.begin().await?;
-    let rows = sqlx::query(
-        "SELECT evidence_key, reporter_address, content_hash, storage_namespace \
-         FROM social.player_report_evidence WHERE report_id = $1 \
-         ORDER BY evidence_key FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_all(&mut *tx)
-    .await?;
-    if rows.is_empty() {
-        return Err(ApiError::not_found("Unknown reportId"));
-    }
-    if rows
-        .iter()
-        .any(|r| r.get::<String, _>("reporter_address") != reporter)
-    {
-        return Err(forbidden("The report belongs to another wallet"));
-    }
-    refuse_filed(&mut tx, id).await?;
-    let keys: Vec<String> = rows.iter().map(|r| r.get("evidence_key")).collect();
-    let mut named = body.evidence_keys.clone();
-    named.sort();
-    named.dedup();
-    if named != keys {
-        return Err(ApiError::bad_request(
-            "evidenceKeys must name every presigned file and nothing else",
-        ));
-    }
-    let checks = catalyst_storage::gc::RowVerification::start();
-    for row in &rows {
-        // A claimed slot is uploaded when its bytes are in the tree it records.
-        let uploaded = match row.get::<Option<String>, _>("content_hash") {
-            Some(hash) => {
-                let tree = state.tree_of(row.get("storage_namespace"))?;
-                checks
-                    .run(tree, tree.published(&hash))
-                    .await
-                    .map_err(evidence_read_error)?
+    let claims = filing_claims(&state, &mut tx, id, &reporter, &keys).await?;
+    if claims.iter().any(|(_, tree)| tree.has_read_views()) {
+        // A failed filing can also be replayed. Release locks and the pool
+        // connection while verifying, then fence any changed or swept slot.
+        tx.rollback().await?;
+        charge_recheck(&state, &format!("file/{id}")).await?;
+        for (key, (hash, tree)) in keys.iter().zip(&claims) {
+            if !tree.published(hash).await.map_err(evidence_read_error)? {
+                return Err(missing_upload(key));
             }
-            None => false,
-        };
-        if !uploaded {
-            return Err(ApiError::bad_request(format!(
-                "evidence {} was not uploaded",
-                row.get::<String, _>("evidence_key")
-            )));
+        }
+        tx = state.comms.pool.begin().await?;
+        let current = filing_claims(&state, &mut tx, id, &reporter, &keys).await?;
+        if current
+            .iter()
+            .zip(&claims)
+            .any(|((a, ta), (b, tb))| a != b || ta.namespace() != tb.namespace())
+        {
+            return Err(evidence_store_busy());
+        }
+    }
+    for (key, (hash, tree)) in keys.iter().zip(&claims) {
+        if !tree
+            .present_on_views(hash)
+            .await
+            .map_err(evidence_read_error)?
+        {
+            return Err(missing_upload(key));
         }
     }
     lock_reporter(&mut tx, &reporter).await?;
@@ -1797,6 +1869,9 @@ mod tests {
         );
         state.source_kib =
             FleetLimiter::new(KIB_SCOPE, 1, SOURCE_WINDOW).with_store_deadline(STORE_WAIT);
+        // Hold refill for the duration of this test, including on slow runners.
+        state.rechecks = FleetLimiter::new(RECHECK_SCOPE, RECHECK_BURST, SOURCE_WINDOW)
+            .with_store_deadline(STORE_WAIT);
         let app = Router::new().nest(MOUNT, state.routes());
         let key = random_key();
         let (report_id, slot, path) = presign_one(&app, &key).await;
@@ -1838,9 +1913,13 @@ mod tests {
             .0
         };
         assert_eq!(file().await, StatusCode::SERVICE_UNAVAILABLE);
+        // Equal length alone cannot establish publication.
+        std::fs::write(&copy, other_png()).unwrap();
+        assert_eq!(file().await, StatusCode::SERVICE_UNAVAILABLE);
         std::fs::write(copy, PNG).unwrap();
         age(&pool, &report_id, RESERVATION_MINUTES + 1).await;
         assert_eq!(put("203.0.113.1", PNG).await, StatusCode::OK);
+        assert_eq!(put("203.0.113.4", PNG).await, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(file().await, StatusCode::OK);
         // Even cleanup from a delayed failed writer must leave the filed evidence intact.
         clear_unfiled_claim(&pool, Uuid::parse_str(&report_id).unwrap(), &slot, &hash)

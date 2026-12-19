@@ -529,7 +529,7 @@ enum InsertError {
     Row(anyhow::Error),
 }
 
-/// Writes the blobs through `gc::store_for_rows` and commits the row with
+/// Writes the blobs through `gc::begin_for_rows` and commits the row with
 /// its provenance. A concurrent insert of the same id returns `fresh = false`.
 async fn insert(
     target: &PgPool,
@@ -539,10 +539,12 @@ async fn insert(
     blobs: [(&str, Bytes); 2],
 ) -> Result<Inserted, InsertError> {
     let row_failed = |e: sqlx::Error| InsertError::Row(e.into());
-    let mut tx = target.begin().await.map_err(row_failed)?;
-    let wrote = crate::storage::gc::store_for_rows(&mut tx, storage, &blobs)
+    let (mut tx, wrote) = crate::storage::gc::begin_for_rows(target, storage, &blobs)
         .await
-        .map_err(InsertError::Store)?;
+        .map_err(|error| match error {
+            crate::storage::gc::GcError::Database(error) => row_failed(error),
+            other => InsertError::Store(other),
+        })?;
     let stored = blobs
         .iter()
         .zip(wrote)

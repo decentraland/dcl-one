@@ -74,11 +74,11 @@ pub const SHARED_LOCK_WAIT: Duration = Duration::from_secs(5);
 /// A transaction that already controls admission (for example a user's photo
 /// quota) must reach the lock statement before the pool's 30 s idle timeout.
 /// Large file deployments verify before starting the transaction instead.
-pub struct RowVerification(tokio::time::Instant);
+pub struct RowVerification(Option<tokio::time::Instant>);
 
 impl RowVerification {
     pub fn start() -> Self {
-        Self(tokio::time::Instant::now() + Duration::from_secs(20))
+        Self(Some(tokio::time::Instant::now() + Duration::from_secs(20)))
     }
 
     /// All blobs for one admission share the same deadline.
@@ -87,8 +87,10 @@ impl RowVerification {
         storage: &Storage,
         operation: impl Future<Output = Result<T, StorageError>>,
     ) -> Result<T, StorageError> {
-        if storage.has_read_views() {
-            tokio::time::timeout_at(self.0, operation)
+        if let Some(deadline) = self.0
+            && storage.has_read_views()
+        {
+            tokio::time::timeout_at(deadline, operation)
                 .await
                 .map_err(|_| StorageError::VisibilityTimeout)?
         } else {
@@ -148,14 +150,26 @@ pub async fn store_for_row(
     outcome.result.map(|_| outcome.wrote)
 }
 
-/// Verify all blobs for a transaction before acquiring its shared GC lock.
-/// The returned flags follow the input order.
-pub async fn store_for_rows(
-    conn: &mut sqlx::PgConnection,
+/// For admitted writes, verify every replica before checking out a database
+/// connection. Return the transaction holding the shared GC lock and one
+/// write flag per input. A single-tree write retains lock-before-store order.
+pub async fn begin_for_rows(
+    pool: &PgPool,
     storage: &Storage,
     entries: &[(&str, bytes::Bytes)],
-) -> Result<Vec<bool>, GcError> {
-    store_for_rows_outcome(conn, storage, entries).await.result
+) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, Vec<bool>), GcError> {
+    if !storage.has_read_views() {
+        let mut tx = pool.begin().await?;
+        let flags = store_for_rows_outcome(&mut tx, storage, entries)
+            .await
+            .result?;
+        return Ok((tx, flags));
+    }
+    let mut wrote = false;
+    let (flags, keys) = store_entries(storage, entries, RowVerification(None), &mut wrote).await?;
+    let mut tx = pool.begin().await?;
+    lock_and_recheck(&mut tx, storage, &keys).await?;
+    Ok((tx, flags))
 }
 
 /// Close the race with GC after verifying immutable content outside the lock.
@@ -179,7 +193,28 @@ pub struct StoreOutcome {
     pub result: Result<Vec<bool>, GcError>,
 }
 
-/// Like [`store_for_rows`], retaining the local write outcome on failure.
+async fn store_entries<'a>(
+    storage: &Storage,
+    entries: &[(&'a str, bytes::Bytes)],
+    checks: RowVerification,
+    wrote: &mut bool,
+) -> Result<(Vec<bool>, Vec<&'a str>), GcError> {
+    let mut flags = Vec::with_capacity(entries.len());
+    let mut verified = HashSet::with_capacity(entries.len());
+    for (key, bytes) in entries {
+        let write = verified.insert(*key) && !checks.run(storage, storage.published(key)).await?;
+        if write {
+            checks
+                .run(storage, storage.store_recording(key, bytes.clone(), wrote))
+                .await?;
+        }
+        flags.push(write);
+    }
+    Ok((flags, verified.into_iter().collect()))
+}
+
+/// For callers whose transaction must already be open for admission. Retain
+/// the local write outcome on failure so quota refunds reflect bytes stored.
 pub async fn store_for_rows_outcome(
     conn: &mut sqlx::PgConnection,
     storage: &Storage,
@@ -191,24 +226,9 @@ pub async fn store_for_rows_outcome(
         if !views {
             lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
         }
-        let checks = RowVerification::start();
-        let mut flags = Vec::with_capacity(entries.len());
-        let mut verified = HashSet::with_capacity(entries.len());
-        for (key, bytes) in entries {
-            let write =
-                verified.insert(*key) && !checks.run(storage, storage.published(key)).await?;
-            if write {
-                checks
-                    .run(
-                        storage,
-                        storage.store_recording(key, bytes.clone(), &mut wrote),
-                    )
-                    .await?;
-            }
-            flags.push(write);
-        }
+        let (flags, keys) =
+            store_entries(storage, entries, RowVerification::start(), &mut wrote).await?;
         if views {
-            let keys = verified.into_iter().collect::<Vec<_>>();
             lock_and_recheck(conn, storage, &keys).await?;
         }
         Ok(flags)
@@ -2373,6 +2393,32 @@ mod tests {
         assert!(try_lock_run(&pool).await.unwrap().is_none());
         run.commit().await.unwrap();
         assert!(try_lock_run(&pool).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_lagging_view_is_checked_before_acquiring_a_row_connection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("gc-pool-{}", uuid::Uuid::new_v4()));
+        let layout = crate::StorageLayout::legacy(&dir)
+            .with_read_views(vec![dir.join("mirror")], vec![], vec![])
+            .unwrap();
+        let storage = Storage::from_layout(layout).await.unwrap();
+        let bytes = bytes::Bytes::from_static(b"published locally");
+        let key = dcl_auth::hash_bytes_v1(&bytes);
+        let held = pool.acquire().await.unwrap();
+        let entries = [(key.as_str(), bytes)];
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            begin_for_rows(&pool, &storage, &entries),
+        )
+        .await
+        .expect("storage must not wait for the pool");
+        assert!(matches!(result, Err(GcError::Store(error)) if error.is_view_delayed()));
+        assert!(storage.exist(&key).await.unwrap());
+        drop(held);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A row writer waits for an unlink batch, stores again what it removed,

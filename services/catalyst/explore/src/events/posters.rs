@@ -267,25 +267,31 @@ async fn upload(
             .await
             .map_err(|e| ApiError::internal(format!("poster hash task: {e}")))?
     };
-    // Stored under the store lock's shared side, held until the row commits:
-    // an unlink batch either ran before the existence check or sees the row.
-    let mut tx = state.pool.begin().await?;
-    let stored =
-        crate::storage::gc::store_for_row(&mut tx, &storage, &cid, poster.data.clone()).await;
-    if let Err(e) = stored {
-        if e.retryable_write() {
-            return Err(ApiError::RetryLater {
-                message: "The content store is busy, retry shortly".into(),
-                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
-            });
+    // Recheck under the shared GC lock and hold it through the row commit.
+    let (mut tx, _) = match crate::storage::gc::begin_for_rows(
+        &state.pool,
+        &storage,
+        &[(&cid, poster.data.clone())],
+    )
+    .await
+    {
+        Ok(stored) => stored,
+        Err(crate::storage::gc::GcError::Database(error)) => return Err(error.into()),
+        Err(e) => {
+            if e.retryable_write() {
+                return Err(ApiError::RetryLater {
+                    message: "The content store is busy, retry shortly".into(),
+                    after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+                });
+            }
+            tracing::error!(error = %e, "poster blob store failed");
+            return Err(bucket_unavailable(
+                "putObject",
+                json!({ "Bucket": null, "Key": name }),
+                "the blob store refused the poster",
+            ));
         }
-        tracing::error!(error = %e, "poster blob store failed");
-        return Err(bucket_unavailable(
-            "putObject",
-            json!({ "Bucket": null, "Key": name }),
-            "the blob store refused the poster",
-        ));
-    }
+    };
     sqlx::query(
         "INSERT INTO explore.poster (kind, file, blob_cid, content_type, byte_size, origin, fetched_at)
          VALUES ($1, $2, $3, $4, $5, 'local', timezone('UTC', now()))

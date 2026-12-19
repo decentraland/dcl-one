@@ -192,10 +192,20 @@ Count the local file, each read view and any supplied source. For example,
 a 256 MiB upload with two views gets 133 seconds at the default rate.
 Reusing that CID without a supplied source gets 101 seconds.
 
+With read views, Camera Reel imports, Shop uploads, profile images, event
+posters and world manifests verify the files before acquiring a database
+connection for the new rows. The transaction rechecks metadata under the GC lock.
 Writers that have already opened a row transaction, including photo uploads,
 allow up to 20 seconds in total for verification and queueing before the GC
 lock. This keeps the transaction within the database's 30-second idle limit.
 Large scene and video uploads verify before starting the row transaction.
+
+Retries of the same report evidence file share a budget across replicas.
+Three immediate checks are allowed per report and file hash, with one
+check restored every five seconds. A 429 asks the client to wait before
+retrying. The retry does not spend the upload byte budget again. Filing
+uses a separate budget at the same rate per report so upload retries cannot
+consume the filing allowance.
 
 A mismatch, read error or timeout fails publication. HTTP writers return
 a retryable error. Honor `Retry-After` and retry the same upload. The

@@ -444,7 +444,7 @@ mod tests {
                 let source = &text[..tests_at];
                 writes_blobs(source)
                     || source.contains("store_for_row(")
-                    || source.contains("store_for_rows(")
+                    || source.contains("begin_for_rows(")
                     || source.contains("store_for_rows_outcome(")
             })
             .map(|file| {

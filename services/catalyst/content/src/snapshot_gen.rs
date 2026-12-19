@@ -687,18 +687,9 @@ impl SnapshotGenerator {
             self.verified.lock().insert(actual);
             return Reuse::Verified;
         }
-        if storage.has_read_views() {
-            // A rename would need the new CID replicated and compared while
-            // holding the collector out. Regenerate and verify before locking.
-            warn!(
-                advertised,
-                actual, "Regenerating a snapshot with a mismatched CID"
-            );
-            return Reuse::No;
-        }
         warn!(
             advertised,
-            actual, "Stored snapshot does not hash to its advertised CID; re-keying"
+            actual, "Stored snapshot does not hash to its advertised CID"
         );
         match rekey_snapshot(
             &self.content.pool,
@@ -720,7 +711,7 @@ impl SnapshotGenerator {
                 );
                 Reuse::No
             }
-            Ok(Rekey::FileGone) => Reuse::No,
+            Ok(Rekey::FileGone | Rekey::Regenerate) => Reuse::No,
             Err(e) => {
                 error!(advertised, actual, error = %e, "Failed to re-key snapshot content");
                 Reuse::No
@@ -1270,6 +1261,8 @@ pub async fn all_snapshots(pool: &PgPool) -> Result<Vec<SnapshotMetadata>, Gener
 
 /// How [`rekey_snapshot`] ended.
 enum Rekey {
+    /// Regenerate and verify the new CID outside the transaction.
+    Regenerate,
     /// The file and the row both name the hash the bytes have.
     Moved,
     /// Another writer moved the row first; nothing changed.
@@ -1291,6 +1284,11 @@ async fn rekey_snapshot(
     old_hash: &str,
     new_hash: &str,
 ) -> Result<Rekey, GenerationError> {
+    // A replicated rename would run a full comparison under the store lock.
+    // Use generate_window instead, which only checks metadata under the lock.
+    if storage.has_read_views() {
+        return Ok(Rekey::Regenerate);
+    }
     let mut tx = pool.begin().await?;
     // As `generate_window`: the rows lock first, so a wait behind the deleter repair holds no
     // store lock, and the row moves before the store lock is asked for.
@@ -2281,6 +2279,32 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_rekey_with_views_regenerates_without_opening_a_transaction() {
+        if std::env::var("CATALYST_TEST_DATABASE_URL").is_err() {
+            return;
+        }
+        let (db, writer, _root, window, advertised, actual) = rekey_fixture("rekey-view").await;
+        let view = writer.root().with_file_name("read-view");
+        let layout = writer
+            .layout()
+            .clone()
+            .with_read_views(vec![view], vec![], vec![])
+            .unwrap();
+        let storage = crate::storage::Storage::from_layout(layout).await.unwrap();
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost")
+            .unwrap();
+        closed.close().await;
+        let outcome = rekey_snapshot(&closed, &storage, &window, &advertised, &actual)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Rekey::Regenerate));
+        assert_eq!(row_hash(&db.pool).await, advertised);
+        assert!(storage.exist(&advertised).await.unwrap());
+        assert!(!storage.exist(&actual).await.unwrap());
     }
 
     /// The row and the file move to the hash of the bytes, and the moved file is young again.
