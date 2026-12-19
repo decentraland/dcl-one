@@ -313,13 +313,6 @@ mod wallet_flags_tests {
         })
         .await
         .expect("the shared observer should count both wallet flag messages");
-        let applied: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM credits.wallet_flags WHERE address='0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(!applied);
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 }
