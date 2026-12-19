@@ -263,10 +263,12 @@ continue during this gap. See the [connector lease decision](../../docs/adr/2026
    exactly one connector is ready and the other refuses upgrades with 503.
 4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
    for HTTP selection and `/health/connector` for connector selection. Inspect
-   `/health` for dependency diagnostics. A failed required storage check withdraws
-   both HTTP and connector readiness. Shared database and NATS failures can leave
-   HTTP readiness green. Exercise a representative read and write on the new
-   replica before retiring the old one.
+   `/health` for dependency diagnostics. Keep connector selection independent
+   of HTTP readiness. A failed required storage check withdraws the replica
+   from the HTTP pool, but its connector lease and socket upgrades can remain
+   healthy. Shared database and NATS failures can leave HTTP readiness green.
+   Exercise a representative read and write on the new replica before retiring
+   the old one.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
    convergence. During that delay the listener still serves requests. Allow additional
