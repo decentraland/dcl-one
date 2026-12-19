@@ -1719,6 +1719,8 @@ fn visit_projections(
     }
 }
 
+/// Register accounting in the sales group and the corresponding category
+/// cleanup in expiry dispatch. Both require the same enabled network and RPC.
 fn register_sales(
     state: &Arc<MarketplaceState>,
     jobs: &Jobs,
@@ -1767,8 +1769,9 @@ pub(super) fn register_listings(group: &mut crate::jobs::PeriodicGroup<'_>, pool
     super::item_offer::register(group, pool);
 }
 
-/// Spawns `chain-walk-ethereum` and `chain-walk-matic` for the projections
-/// `state` enables, logging each switch that is on with no endpoint for it.
+/// Start `market-listings` and `sales-accounting` alongside the independent
+/// `chain-walk-ethereum` and `chain-walk-matic` supervisors. Report enabled
+/// projections that lack an endpoint.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
     log_switches(state, rentals);
     // The open-trade listing legs the catalogue reads serve from (#2852):

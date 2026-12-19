@@ -969,7 +969,7 @@ impl MarketplaceState {
     }
 
     /// Only index processes import trades and catalogue data. The enabled
-    /// imports share scheduling and retain their individual leases, cursors
+    /// imports share `market-imports` and retain their individual leases, cursors
     /// and publication markers. Network supervisors and listing maintenance
     /// start independently of which external imports are configured.
     pub fn spawn_index_jobs(self: &Arc<Self>, jobs: &Jobs, rentals: Option<bool>) {

@@ -10447,34 +10447,65 @@ async fn mana_sync_stop_and_regressed_finality_clear_publication() {
 }
 
 #[tokio::test]
+async fn enabled_roles_register_market_dispatchers() {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    let state = trades_from_upstream(state_over(pool, "https://rpc.example.org/", settings, true));
+    let index = crate::jobs::Jobs::new();
+    let api = crate::jobs::Jobs::new();
+    state.spawn_index_jobs(&index, None);
+    state.spawn_api_jobs(&api);
+    // Registration is synchronous. Cancel before the current-thread runtime
+    // polls any worker so the wiring test needs neither a database nor RPC.
+    index.root_token().cancel();
+    api.root_token().cancel();
+    let names: Vec<_> = index.report().into_iter().map(|j| j.name).collect();
+    for expected in ["market-listings", "market-imports", "sales-accounting"] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "missing {expected} in {names:?}"
+        );
+    }
+    assert!(api.report().iter().any(|j| j.name == "market-coupons"));
+    for jobs in [index, api] {
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn coupon_group_keeps_the_import_writer_gate() {
-    let Some(db) = ScratchDb::create().await else {
-        return;
-    };
-    for writes in [false, true] {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    for (writes, configured) in [(false, true), (true, true), (true, false)] {
         let mut state = state_over(
-            db.pool.clone(),
+            pool.clone(),
             "https://rpc.example.org/",
             index_settings(100, 1000),
             writes,
         );
-        Arc::get_mut(&mut state)
-            .unwrap()
-            .settings
-            .coupons_sync_upstream_url = Some("https://coupons.example.org".into());
+        let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
+        settings.coupons_sync_upstream_url = Some("https://coupons.example.org".into());
+        if !configured {
+            settings.market.trade_rpc_urls = RpcEndpoints::default();
+        }
         let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
         state.spawn_api_jobs(&jobs);
         let grouped = jobs.group_reports();
-        assert!(
+        assert_eq!(
             grouped
                 .iter()
-                .any(|r| r.name == "coupon-state-refresh" && r.fleet_wide)
+                .any(|r| r.name == "coupon-state-refresh" && r.fleet_wide),
+            configured
         );
         assert_eq!(
             grouped
                 .iter()
                 .any(|r| r.name == "coupon-sync" && r.fleet_wide),
-            writes
+            writes && configured
         );
         assert!(jobs.report().iter().all(|r| !r.name.starts_with("coupon-")));
         assert!(
@@ -10483,19 +10514,16 @@ async fn coupon_group_keeps_the_import_writer_gate() {
                 .is_empty()
         );
     }
-    db.drop().await;
 }
 
 #[tokio::test]
 async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
-    let Some(db) = ScratchDb::create().await else {
-        return;
-    };
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
     let mut settings = index_settings(100, 1000);
     settings.mana_transfers_enabled = true;
     settings.sales_enabled = true;
     settings.committee_enabled = true;
-    let mut state = state_over(db.pool.clone(), "https://rpc.example.org/", settings, false);
+    let mut state = state_over(pool, "https://rpc.example.org/", settings, false);
     let inner = Arc::get_mut(&mut state).unwrap();
     inner.settings.market.mirrors_enabled = true;
     inner.settings.trades_sync_upstream_url = Some("https://market.example.org/".into());
@@ -10549,6 +10577,9 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         .map(|j| j.name)
         .collect();
     for grouped in [
+        "trade-listing-legs",
+        "land-listing-refresh",
+        "item-offer-refresh",
         "trades-mirror",
         "collections-mirror",
         "items-mirror",
@@ -10590,7 +10621,6 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
             .await
             .is_empty()
     );
-    db.drop().await;
 }
 
 /// `catalyst index` walks rentals on each configured Ethereum chain,

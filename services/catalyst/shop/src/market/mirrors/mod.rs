@@ -1,7 +1,8 @@
 //! The two chain-derived mirrors of the stage-5 data plane:
 //! `shop.collections` and `shop.items`, filled from the L1/L2
-//! collections subgraphs by `collections-mirror` and `items-mirror`, one
-//! `jobs::spawn_periodic` job each, one pass per configured network per tick,
+//! collections subgraphs by `collections-mirror` and `items-mirror`. These
+//! independently leased members of `market-imports` each run one pass
+//! per configured network per tick,
 //! at most [`MarketSettings::mirror_pages_per_tick`] pages of 1,000 rows a
 //! tick, both whole walks by id (the items subgraph does not bump
 //! `updatedAt` on mints, so there is no incremental keyset to trust;
