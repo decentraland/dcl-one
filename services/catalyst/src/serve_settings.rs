@@ -192,7 +192,7 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
     // A process that can hold the Comms cleanup leases without LiveKit would
     // delete expired voice rows and skip their rooms, and hold the ban-removal
     // lease while removing nobody.
-    let standby = if config.node.fleet_jobs_standby {
+    let standby = if config.node.fleet.jobs_standby {
         Some("FLEET_JOBS_STANDBY")
     } else if config.node.comms_cleanup_standby {
         Some("COMMS_CLEANUP_STANDBY")

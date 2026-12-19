@@ -165,6 +165,40 @@ before the solo idle deadline, including during SQL and lock waits. The
 fold still limits its own reads to 10 seconds and waits for missing seeds
 before publishing.
 
+### How supervisor work corresponds to the index model
+
+The supervisor schedules attempts. It cannot authorize a cursor write or
+publish a fold. Lease loss cancels the attempt, including all members of a
+shared walk when one lease is lost. Shutdown drains tasks before releasing
+leases. Uncommitted transactions roll back on cancellation. If cancellation
+races a commit, the next attempt reads the durable cursor again. Takeover
+increments the owner generation. The walk checks the generation under the
+cursor lock before changing indexed state, so a previous owner cannot
+advance the new owner's cursor.
+
+Factory hints and creation seeds are auxiliary inputs. A gate can read them
+without owning the walk. It snapshots the stored generation and rewind
+epoch, then checks both again under the shared reads lock for each write.
+A mismatch stops the stale write. A takeover after that check can leave
+a complete, hash-pinned seed, which grants no authority to move the cursor.
+A rewind takes the exclusive reads lock, removes seeds beyond its target,
+invalidates affected hints and increments the epoch. A concurrent write
+therefore either precedes cleanup or sees the new epoch.
+
+Only a full set of five decoded answers for one contract at the walked
+hash can become a verified seed. Cancellation discards partial sets.
+A committed prefix can reduce the next attempt's work without advancing
+publication. If any required creation is still missing, `project_in` reports
+a positive waiting count and `CollectionsIndex::publish` defers the fold.
+The transaction rolls back and readers retain the previous publication.
+
+The [verification checks](../../tooling/index-proof/README.md) assume
+generation-fenced transactions and a complete fold at publication. The
+six extracted decisions are unchanged. The model does not prove Tokio
+cancellation, SQL locking or RPC completeness. Supervisor shutdown tests
+and PostgreSQL tests for takeover, rebuild, rewind between seed pages and
+publication after serial fallback exercise those assumptions.
+
 Before rollout, measure gaps between completed steps and total gate time
 on `collections-index-matic`. Check the last completed step in timeout
 logs, publication age and the number of finalized factory hints saved

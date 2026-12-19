@@ -977,6 +977,7 @@ impl Upstream {
 async fn unlink_refused(pool: &PgPool, storage: &Storage, id: &str) -> Result<(), gc::GcError> {
     let keys = [id.to_string()];
     let scan = gc::scan_scenes(pool, &keys).await?;
+    let batch = gc::Pins::new(storage, &[]).admit_unlink().await?;
     let mut lock = gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT)
         .await
         .inspect_err(|e| {
@@ -991,8 +992,7 @@ async fn unlink_refused(pool: &PgPool, storage: &Storage, id: &str) -> Result<()
         .execute(&mut *lock)
         .await?;
     // A failed unlink is logged there; the collector removes the file later.
-    let unlinked =
-        gc::unlink_orphans_on(&mut lock, gc::Pins::new(storage, &[]), &keys, &scan).await;
+    let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, &scan).await;
     lock.rollback().await?;
     unlinked.map(drop)
 }

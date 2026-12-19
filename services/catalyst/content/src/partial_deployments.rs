@@ -1920,6 +1920,9 @@ async fn reclaim_uploads(
         return Ok(Reclaimed { removed, failed: 0 });
     }
     let scan = gc::scan_scenes(pool, &keys).await?;
+    let batch = gc::Pins::new(storage, &limits.global_scenes_urn)
+        .admit_unlink()
+        .await?;
     let mut lock = gc::lock_store_exclusive_within(pool, wait).await?;
     // Checked once the lock is held: a download that began while it was awaited counts.
     let ids = unbuffered();
@@ -1937,8 +1940,7 @@ async fn reclaim_uploads(
         .collect();
     keys.sort();
     keys.dedup();
-    let pins = gc::Pins::new(storage, &limits.global_scenes_urn);
-    let unlinked = gc::unlink_orphans_on(&mut lock, pins, &keys, &scan).await?;
+    let unlinked = gc::unlink_orphans_on(&mut lock, batch, &keys, &scan).await?;
     let broken: HashSet<&String> = written
         .iter()
         .filter(|(id, k)| gone.contains(id) && unlinked.failed.contains(k))

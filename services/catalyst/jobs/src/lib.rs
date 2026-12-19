@@ -23,7 +23,8 @@
 //! Separate notification and expiry dispatchers run handlers registered with
 //! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
 //! rules as an independent periodic job. [`Jobs::spawn_local_group`] configures
-//! and starts [`LocalGroup`] operations on every enabled replica without leases.
+//! and starts [`PeriodicGroup`] operations on every enabled replica without leases.
+//! [`Jobs::spawn_leased_group`] gives each operation its own fleet lease.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the
@@ -41,7 +42,7 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
-pub use dispatch::LocalGroup;
+pub use dispatch::PeriodicGroup;
 pub mod file_maintenance;
 mod hints;
 mod instrumentation;
@@ -351,7 +352,7 @@ pub struct Jobs {
     deliveries: Mutex<dispatch::Deliveries>,
     media: Mutex<dispatch::Routes>,
     files: Mutex<dispatch::FileOperations>,
-    local_handlers: Mutex<Vec<dispatch::Handler>>,
+    group_handlers: Mutex<Vec<dispatch::Handler>>,
     report_names: Mutex<HashMap<String, dispatch::ReportSource>>,
     expiries: Mutex<dispatch::Expiries>,
 }
@@ -379,7 +380,7 @@ impl Jobs {
             deliveries: Mutex::default(),
             media: Mutex::default(),
             files: Mutex::default(),
-            local_handlers: Mutex::default(),
+            group_handlers: Mutex::default(),
             report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
@@ -404,7 +405,7 @@ impl Jobs {
             deliveries: Mutex::default(),
             media: Mutex::default(),
             files: Mutex::default(),
-            local_handlers: Mutex::default(),
+            group_handlers: Mutex::default(),
             report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
@@ -692,11 +693,7 @@ impl Jobs {
                     }
                     Some(Err(err)) => {
                         failures += 1;
-                        let wait = leases
-                            .settings
-                            .poll
-                            .saturating_mul(1u32 << failures.min(6))
-                            .min(Duration::from_secs(600));
+                        let wait = leases.settings.handoff_wait(failures);
                         tracing::error!(job = %lease_name, error = %format!("{err:#}"), wait_ms = millis(wait), "leased job failed; releasing the lease and retrying");
                         ctx.error(format!("{err:#}"));
                         ctx.progress(format!("failed; retrying in {} s", wait.as_secs()));
@@ -746,28 +743,48 @@ impl Jobs {
         self.spawn_periodic_boxed(name.into(), cfg, task, None)
     }
 
-    /// Run a local pass with an adaptive delay. A permit posted during the
-    /// pass or the idle wait ends that wait once `interval` has elapsed since
-    /// the pass finished. Both waits stay outside the measured pass and
-    /// failures retain the active retry interval.
-    pub fn spawn_periodic_with_local_wake<F, Fut>(
+    /// Check for local bindings before reading durable outcomes. A local
+    /// bind wakes an idle observer. Remote hints only wake active readers.
+    /// Recovery deadlines cover lost hints, including older writers.
+    pub fn watch_local_activity<F, Fut>(
         &self,
-        name: impl Into<String>,
-        interval: Duration,
-        wake: Arc<tokio::sync::Notify>,
-        task: F,
-    ) -> CancellationToken
-    where
-        F: FnMut(JobContext) -> Fut + Send + 'static,
-        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+        topic: &'static str,
+        local: Arc<tokio::sync::Notify>,
+        active: Duration,
+        idle: Duration,
+        mut read: F,
+    ) where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<bool>> + Send + 'static,
     {
-        let name = name.into();
-        let mut cfg = PeriodicCfg::every(interval);
-        cfg.wake_min_gap = interval;
-        let task = Arc::new(tokio::sync::Mutex::new(boxed_body(task)));
-        self.spawn(name.clone(), move |ctx| {
-            run_periodic(ctx, name, cfg, task, None, Some(wake))
-        })
+        let signal = self.cache_signal(topic);
+        let cancel = self.root_token();
+        let report = self.reader_report(topic);
+        self.observe(topic, async move {
+            while !cancel.is_cancelled() {
+                // Observe permits up to the start of this pass. Hints
+                // during a read stay pending for the next pass.
+                let _ = signal.notified().now_or_never();
+                let _ = local.notified().now_or_never();
+                let mut bound = None;
+                report
+                    .run(async {
+                        let active_bindings = read().await?;
+                        bound = Some(active_bindings);
+                        Ok((!active_bindings).then(|| "no local bindings".to_owned()))
+                    })
+                    .await;
+                let (delay, hint, gap) = match bound {
+                    Some(true) => (active, Some(signal.as_ref()), active / 2),
+                    Some(false) => (idle, Some(local.as_ref()), active),
+                    // A failed or panicking read always gets the full retry delay.
+                    None => (active, None, active),
+                };
+                if !wake::wait(&cancel, delay, hint, gap).await {
+                    break;
+                }
+            }
+        });
     }
 
     /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
@@ -1133,6 +1150,13 @@ pub struct LeaseSettings {
 }
 
 impl LeaseSettings {
+    // Let a healthy contender acquire the released lease before this retry.
+    fn handoff_wait(&self, failures: u32) -> Duration {
+        self.poll
+            .saturating_mul(1u32 << failures.min(6))
+            .min(Duration::from_secs(600))
+    }
+
     /// The settings a process reads from its configuration, in milliseconds
     /// (`JOB_LEASE_KEEPALIVE_MS`, `JOB_LEASE_POLL_MS`), checked with
     /// [`LeaseSettings::check`].
@@ -2083,6 +2107,7 @@ pub struct PeriodicCfg {
     pub error_backoff_max: Option<Duration>,
     wake_topics: Vec<&'static str>,
     wake_min_gap: Duration,
+    handoff_on_failure: bool,
 }
 
 impl PeriodicCfg {
@@ -2094,6 +2119,7 @@ impl PeriodicCfg {
             error_backoff_max: None,
             wake_topics: Vec::new(),
             wake_min_gap: Duration::from_secs(1),
+            handoff_on_failure: false,
         }
     }
 
@@ -2105,6 +2131,12 @@ impl PeriodicCfg {
             self.wake_topics.push(topic);
         }
         self
+    }
+
+    /// Wake a longer idle sleep without shortening the active interval.
+    pub fn with_idle_wake(mut self, topic: &'static str) -> Self {
+        self.wake_min_gap = self.interval;
+        self.with_wake(topic)
     }
 
     /// Batch high-rate source changes. Limit early passes to four per
@@ -2472,18 +2504,18 @@ mod tests {
         let idle = Duration::from_secs(60);
         let active = Duration::from_millis(500);
         let (tx, mut rx) = unbounded_channel();
-        jobs.spawn_periodic_with_local_wake("socket", active, wake.clone(), move |_| {
+        jobs.watch_local_activity("socket", wake.clone(), active, idle, move || {
             tx.send(tokio::time::Instant::now()).unwrap();
-            std::future::ready(Ok(idle))
+            std::future::ready(Ok(false))
         });
         let first = rx.recv().await.unwrap();
-        assert_eq!(jobs.report()[0].passes, 1);
+        assert_eq!(jobs.cache_reports()[0].passes, 1);
         let second = rx.recv().await.unwrap();
         assert_eq!(second - first, idle);
         wake.notify_one();
         let third = rx.recv().await.unwrap();
         assert_eq!(third - second, active);
-        assert_eq!(jobs.report()[0].passes, 3);
+        assert_eq!(jobs.cache_reports()[0].passes, 3);
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 

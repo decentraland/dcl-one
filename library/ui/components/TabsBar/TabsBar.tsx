@@ -105,14 +105,16 @@ function useSlider(enabled: boolean): [RefObject<HTMLDivElement | null>, Slider 
     }
     measure()
     const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
-    sizes?.observe(element)
-    const observeTabs = () => {
+    // Starts afresh each time, so a removed tab is no longer held.
+    const observe = () => {
+      sizes?.disconnect()
+      sizes?.observe(element)
       for (const tab of element.querySelectorAll('[role="tab"]')) sizes?.observe(tab)
     }
-    observeTabs()
+    observe()
     // A tab added after mount (one a flag reveals) is measured and observed like the first ones.
-    const mutations = new MutationObserver(() => {
-      observeTabs()
+    const mutations = new MutationObserver((records) => {
+      if (records.some((record) => record.type === 'childList')) observe()
       measure()
     })
     mutations.observe(element, { attributes: true, attributeFilter: ['aria-selected'], childList: true, subtree: true })

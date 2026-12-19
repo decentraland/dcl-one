@@ -328,6 +328,7 @@ pub struct CoreState {
     pub presence: Arc<Presence>,
     /// The name deny list, the same instance as `policy`'s ([`Policy::names`]).
     pub names: Arc<names::NameDenyList>,
+    owner_lookups: owners::InFlight,
     access_log_tx: mpsc::UnboundedSender<store::AccessLogEntry>,
     /// Taken by `spawn_jobs`; `flush_access_log` drains it in process until then.
     access_log_rx: Mutex<Option<mpsc::UnboundedReceiver<store::AccessLogEntry>>>,
@@ -371,6 +372,7 @@ impl CoreState {
             presence: Arc::new(Presence::new()),
             names,
             access_log_tx,
+            owner_lookups: owners::InFlight::default(),
             access_log_rx: Mutex::new(Some(access_log_rx)),
             revocation_sinks: parking_lot::RwLock::new(Vec::new()),
             allowance: Arc::new(quota::Unlimited),

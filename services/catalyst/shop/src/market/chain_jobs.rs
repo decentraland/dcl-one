@@ -1736,17 +1736,13 @@ fn visit_projections(
     }
 }
 
-/// Spawns `chain-walk-ethereum` and `chain-walk-matic` for the projections
-/// `state` enables, logging each switch that is on with no endpoint for it.
-pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
-    log_switches(state, rentals);
-    // The open-trade listing legs the catalogue reads serve from (#2852):
-    // one fleet-wide drain of the journal its triggers keep. The LAND
-    // on-sale offers and the item offers it copies into are refreshed by
-    // their own jobs.
-    super::trade_listing::spawn(jobs, state.pool.clone());
-    super::land_listing::spawn(jobs, state.pool.clone());
-    super::item_offer::spawn(jobs, state.pool.clone());
+/// Register accounting in the sales group and the corresponding category
+/// cleanup in expiry dispatch. Both require the same enabled network and RPC.
+fn register_sales(
+    state: &Arc<MarketplaceState>,
+    jobs: &Jobs,
+    group: &mut crate::jobs::PeriodicGroup<'_>,
+) {
     for net in ChainNet::ALL {
         if state.settings.market.indexes.sales_enabled
             && state.settings.market.indexes.serves_mainnet(net)
@@ -1754,20 +1750,15 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         {
             super::sale_history::register_receipt_counter(net);
             let pool = state.pool.clone();
-            jobs.spawn_periodic_leased(
-                format!("sale-categories-{}", net.db_name()),
-                PeriodicCfg::every(Duration::from_secs(2))
-                    .with_error_backoff(Duration::from_secs(30)),
-                move |_| {
-                    let pool = pool.clone();
-                    async move { super::category_jobs::refresh(&pool, net).await }
-                },
-            );
+            super::category_jobs::register(jobs, pool, net);
             let state = state.clone();
             let cfg = PeriodicCfg::every(state.settings.market.indexes.interval)
                 .with_error_backoff(Duration::from_secs(60));
-            jobs.spawn_periodic_leased(
-                format!("sales-accounting-{}", net.db_name()),
+            group.register(
+                match net {
+                    ChainNet::Ethereum => "sales-accounting-ethereum",
+                    ChainNet::Matic => "sales-accounting-matic",
+                },
                 cfg,
                 move |_| {
                     let (state, url) = (state.clone(), url.clone());
@@ -1785,6 +1776,33 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 },
             );
         }
+    }
+}
+
+/// Each projection keeps its own lease, retry schedule and transaction.
+pub(super) fn register_listings(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
+    super::trade_listing::register(group, pool.clone());
+    super::land_listing::register(group, pool.clone());
+    super::item_offer::register(group, pool);
+}
+
+/// Start `market-listings` and `sales-accounting` alongside the independent
+/// `chain-walk-ethereum` and `chain-walk-matic` supervisors. Report enabled
+/// projections that lack an endpoint.
+pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
+    log_switches(state, rentals);
+    // The open-trade listing legs the catalogue reads serve from (#2852):
+    // one fleet-wide drain of the journal its triggers keep. The LAND
+    // on-sale offers and the item offers it copies into are refreshed by
+    // independent leases and transactions under one scheduler.
+    jobs.spawn_leased_group("market-listings", |group| {
+        register_listings(group, state.pool.clone());
+        super::account_listing::register_build(state, group);
+    });
+    jobs.spawn_leased_group("sales-accounting", |group| {
+        register_sales(state, jobs, group);
+    });
+    for net in ChainNet::ALL {
         let projections = projections(state, net, rentals);
         if projections.is_empty() {
             continue;

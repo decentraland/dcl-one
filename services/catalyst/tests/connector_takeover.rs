@@ -121,7 +121,24 @@ async fn takeover(graceful: bool) {
         {
             use futures::StreamExt;
             use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
+            // A local tree outage leaves this process owning the connector
+            // lease. The healthy HTTP peer still cannot accept its sockets.
+            let contents = root.join("first/content/contents");
+            let offline = root.join("offline");
+            std::fs::rename(&contents, &offline).unwrap();
+            await_status(&client, &first, "ready", StatusCode::SERVICE_UNAVAILABLE).await;
+            assert_eq!(status(&client, &first, "live").await, StatusCode::OK);
+            assert_eq!(status(&client, &first, "connector").await, StatusCode::OK);
+            assert_eq!(status(&client, &second, "ready").await, StatusCode::OK);
+            assert_eq!(
+                status(&client, &second, "connector").await,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
             let (mut socket, _) = tokio_tungstenite::connect_async(ws(&first)).await.unwrap();
+
+            // Restore HTTP readiness so the drain must withdraw both routes.
+            std::fs::rename(&offline, &contents).unwrap();
+            await_status(&client, &first, "ready", StatusCode::OK).await;
             assert!(
                 tokio::process::Command::new("kill")
                     .args(["-TERM", &a.id().unwrap().to_string()])

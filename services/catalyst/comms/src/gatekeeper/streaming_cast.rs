@@ -71,8 +71,6 @@
 
 use crate::gatekeeper::{room_metadata, webhook::durable::WebhookSession};
 use parking_lot::Mutex;
-use sqlx::postgres::PgListener;
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use axum::Json;
@@ -382,8 +380,6 @@ pub(crate) enum Keys<'a> {
     /// moves to each key before its check, so a pass that is cut goes on with
     /// the next key, and returns to the start after the last page.
     After(&'a Mutex<String>),
-    /// Every one: notifications were lost.
-    All,
     /// That of the Genesis scene this deployment replaced or removed.
     Replaced(&'a str),
     /// Those of the scene rooms that start with this: a world's.
@@ -394,6 +390,13 @@ pub(crate) enum Keys<'a> {
 /// decided keeps its key for the next recheck. Returns the keys this recheck
 /// revoked itself.
 pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<RevokedKey> {
+    try_recheck_keys(state, keys).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "stream keys not read for a recheck");
+        Vec::new()
+    })
+}
+
+async fn try_recheck_keys(state: &SharedState, keys: Keys<'_>) -> sqlx::Result<Vec<RevokedKey>> {
     let after;
     let (filter, value) = match keys {
         Keys::Room(room) => ("room_id = $1", room),
@@ -403,7 +406,6 @@ pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<Rev
             after = cursor.lock().clone();
             ("place_id > $1 ORDER BY place_id LIMIT 20", after.as_str())
         }
-        Keys::All => ("place_id > $1", ""),
         Keys::Replaced(entity) => (
             "split_part(room_id, ':', 3) IN (SELECT $1 UNION ALL SELECT entity_id \
              FROM content.deployments WHERE deleter_deployment = \
@@ -412,20 +414,13 @@ pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<Rev
         ),
         Keys::World(rooms) => ("starts_with(room_id, $1)", rooms),
     };
-    let rows: Vec<KeyedAccess> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let rows: Vec<KeyedAccess> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, place_id, room_id, generated_by, created_at, expiration_time \
          FROM social.scene_stream_access WHERE active AND {filter}"
     )))
     .bind(value)
     .fetch_all(&state.pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(%error, "stream keys not read for a recheck");
-            return Vec::new();
-        }
-    };
+    .await?;
     let mut revoked = Vec::new();
     for access in &rows {
         if let Keys::After(cursor) = keys {
@@ -444,97 +439,51 @@ pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<Rev
     {
         cursor.lock().clear();
     }
-    revoked
+    Ok(revoked)
 }
 
 /// The check a notification asks for, `wake` being its payload: `scene:<entity
 /// id>` (a Genesis deploy or unpublish), `world:<name>` (the world's scenes,
 /// owner or grants changed), or empty for every key.
-pub(crate) async fn recheck_notified(state: &SharedState, wake: &str) {
+pub(crate) async fn recheck_notified(state: &SharedState, wake: &str) -> sqlx::Result<()> {
     let rooms;
     let keys = match wake.split_once(':') {
-        None => Keys::All,
+        None => {
+            // A reconnect may cover every active credential. Keep just one
+            // page in memory and stop on a failed read or a short final page.
+            let cursor = Mutex::new(String::new());
+            loop {
+                try_recheck_keys(state, Keys::After(&cursor)).await?;
+                if cursor.lock().is_empty() {
+                    return Ok(());
+                }
+                tokio::task::yield_now().await;
+            }
+        }
         Some(("scene", entity)) => Keys::Replaced(entity),
         Some((_, world)) => {
             rooms = crate::rooms::world_scene_room_prefix(world);
             Keys::World(&rooms)
         }
     };
-    recheck_keys(state, keys).await;
+    try_recheck_keys(state, keys).await?;
+    Ok(())
 }
 
 /// The channels of the writes that can make a key stale: every deployment
 /// row, and a world's scene, owner and grant changes (`schemas/20_worlds.sql`).
-const CHANNELS: [&str; 2] = ["new_deployment", "world_authority"];
+pub const AUTHORITY_CHANNELS: &[&str] = &["new_deployment", "world_authority"];
 
-/// Calls `check` with each `scene:` and `world:` payload announced on
-/// [`CHANNELS`], and with an empty one at each subscription: PostgreSQL keeps
-/// no notification for a session that is away. The subscription holds one
-/// connection of `pool` and is read while a check runs. The payloads that
-/// wait are a set capped at 1,024 keys: repeats coalesce, and overflow requests
-/// one complete recheck. Root starts the sole production subscription; its
-/// callback only queues local hints, while a separate leased worker owns effects. A session
-/// that is idle for a minute is asked a statement: one that ended with no
-/// error fails there, and the listener subscribes again.
-pub async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn(String) -> F) {
-    let waiting = Mutex::new(BTreeSet::new());
-    let ready = tokio::sync::Notify::new();
-    let wake = |payload: &str| {
-        let mut queued = waiting.lock();
-        if payload.is_empty() || queued.len() >= 1024 {
-            queued.clear();
-            queued.insert(String::new());
-        } else if !queued.contains("") {
-            queued.insert(payload.to_owned());
-        }
-        drop(queued);
-        ready.notify_one();
-    };
-    let subscription = async {
-        loop {
-            let ended: sqlx::Result<()> = async {
-                let mut listener = PgListener::connect_with(pool).await?;
-                listener.listen_all(CHANNELS).await?;
-                wake("");
-                loop {
-                    let idle = Duration::from_secs(60);
-                    match tokio::time::timeout(idle, listener.try_recv()).await {
-                        Ok(message) => {
-                            let Some(message) = message? else {
-                                return Ok(());
-                            };
-                            if message.payload().len() <= 4096
-                                && matches!(message.payload().split_once(':'), Some(("scene" | "world", key)) if !key.is_empty())
-                            {
-                                wake(message.payload());
-                            }
-                        }
-                        Err(_) => {
-                            let ping = sqlx::query("SELECT 1").execute(&mut listener);
-                            let ping = tokio::time::timeout(Duration::from_secs(10), ping);
-                            ping.await.map_err(|_| sqlx::Error::PoolTimedOut)??;
-                        }
-                    }
-                }
-            }
-            .await;
-            tracing::warn!(
-                ?ended,
-                "stream key listener disconnected; it subscribes again"
-            );
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    };
-    let checks = async {
-        loop {
-            ready.notified().await;
-            let batch = std::mem::take(&mut *waiting.lock());
-            for payload in batch {
-                check(payload).await;
-            }
-        }
-    };
-    tokio::join!(subscription, checks);
+/// Queue only hints that can affect room or scene authority. An empty hint
+/// requests a full recheck on subscription, reconnect or mailbox overflow.
+pub fn observe_authority_changes<F, Fut>(jobs: &crate::jobs::Jobs, check: F)
+where
+    F: FnMut(String) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    jobs.on_channel_hints("world-authority", |payload| {
+        matches!(payload.split_once(':'), Some(("scene" | "world", key)) if !key.is_empty())
+    }, check);
 }
 
 /// A publisher identity minted for credential `access_id`:
