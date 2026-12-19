@@ -119,6 +119,7 @@ async fn mode_and_shape(
     conn: &mut PgConnection,
     instant: DateTime<Utc>,
 ) -> sqlx::Result<(Mode, Option<i32>)> {
+    // The count below must match NETWORKS. A missing network forces exact reads.
     let row = sqlx::query(
         "SELECT s.built, s.serving, s.held, s.epoch, s.rows_version, s.registrar, s.land_registry, s.estate_registry,
                 s.land_backed, s.eth_chain, s.matic_chain,
@@ -1321,12 +1322,13 @@ where
 /// The recompute job's pass over every dirty network: a settle after its
 /// `dirty`, one enumeration, the pages, then `clean` moves to that `dirty`
 /// unless another pass or overflow came in (the next run starts over).
-/// Nothing runs while capture is off or nothing is built. Exports the
-/// networks' gauges before the passes and after them, failed or not, so a
-/// network whose passes keep failing shows its dirty age rising.
+/// Every tick samples the network gauges once. Only a dirty network with
+/// capture and a build needs work. After an attempted pass, sample again
+/// even on failure so a stalled network keeps showing its rising dirty age.
 pub async fn recompute(pool: &PgPool) -> Result<()> {
     // A clean snapshot may skip this tick. A later commit still forces exact
-    // reads, and a positive hint must pass all the original ownership checks.
+    // reads. On a dirty hint, recompute_dirty rechecks the state, and
+    // pass_finish checks whether the work is still current.
     if !export_network_gauges(pool).await? {
         return Ok(());
     }
@@ -1430,19 +1432,16 @@ pub async fn pass(pool: &PgPool, net: &str) -> Result<bool> {
 /// recompute job's lease. Return whether either network needs work.
 async fn export_network_gauges(pool: &PgPool) -> Result<bool> {
     let rows: Vec<(String, bool, f64, f64, f64)> = sqlx::query_as(
-        "SELECT network::text, capturing AND built AND dirty > clean,
-                CASE WHEN dirty > clean THEN coalesce(extract(epoch FROM clock_timestamp() - dirty_since), 0)::float8
+        "SELECT n.network::text, s.capturing AND s.built AND n.dirty > n.clean,
+                CASE WHEN n.dirty > n.clean THEN coalesce(extract(epoch FROM clock_timestamp() - n.dirty_since), 0)::float8
                      ELSE 0 END,
-                overflow_captures::float8, overflow_collections::float8
-         FROM shop.account_listing_network CROSS JOIN shop.account_listing_state
-         WHERE singleton ORDER BY network",
+                n.overflow_captures::float8, n.overflow_collections::float8
+         FROM shop.account_listing_network n CROSS JOIN shop.account_listing_state s
+         WHERE s.singleton ORDER BY n.network",
     )
     .fetch_all(pool)
     .await?;
-    ensure!(
-        rows.iter().map(|r| r.0.as_str()).eq(NETWORKS),
-        "account listing snapshot requires the singleton and both network rows"
-    );
+    let complete = rows.iter().map(|r| r.0.as_str()).eq(NETWORKS);
     let mut owed = false;
     for (network, dirty, age, captures, collections) in rows {
         owed |= dirty;
@@ -1453,6 +1452,10 @@ async fn export_network_gauges(pool: &PgPool) -> Result<bool> {
         dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network, "reason" => "collections")
             .set(collections);
     }
+    ensure!(
+        complete,
+        "account listing snapshot requires the singleton and both network rows"
+    );
     Ok(owed)
 }
 
@@ -1527,6 +1530,7 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
     };
     // While a network is dirty the reader falls back anyway, and the rows may
     // differ from the exact reader until the recompute job's pass ends.
+    // As in mode_and_shape, the count must match NETWORKS before activation.
     let dirty: bool = sqlx::query_scalar(
         "SELECT count(*) <> 2 OR bool_or(dirty > clean) FROM shop.account_listing_network",
     )

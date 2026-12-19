@@ -3372,36 +3372,76 @@ async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap(
 
 #[tokio::test]
 async fn recompute_snapshot_requires_complete_active_state() {
-    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+    let Some(db) = OwnDb::create("account_snapshot").await else {
         return;
     };
-    assert!(!export_network_gauges(&pool).await.unwrap());
+    let pool = &db.pool;
+    assert!(!export_network_gauges(pool).await.unwrap());
     exec(
-        &pool,
+        pool,
         "UPDATE shop.account_listing_network SET dirty=1 WHERE network='matic'",
     )
     .await;
-    assert!(!export_network_gauges(&pool).await.unwrap());
+    assert!(!export_network_gauges(pool).await.unwrap());
     exec(
-        &pool,
+        pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=false",
+    )
+    .await;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
         "UPDATE shop.account_listing_state SET capturing=true,built=true",
     )
     .await;
-    assert!(export_network_gauges(&pool).await.unwrap());
-    exec(&pool, "UPDATE shop.account_listing_network SET clean=dirty").await;
-    assert!(!export_network_gauges(&pool).await.unwrap());
+    assert!(export_network_gauges(pool).await.unwrap());
+    exec(pool, "UPDATE shop.account_listing_network SET clean=dirty").await;
+    recompute(pool).await.unwrap();
+    assert!(!export_network_gauges(pool).await.unwrap());
     exec(
-        &pool,
+        pool,
         "UPDATE shop.account_listing_network SET dirty=1 WHERE network='ethereum'",
     )
     .await;
-    assert!(export_network_gauges(&pool).await.unwrap());
+    assert!(export_network_gauges(pool).await.unwrap());
     exec(
-        &pool,
+        pool,
         "DELETE FROM shop.account_listing_network WHERE network='matic'",
     )
     .await;
-    assert!(recompute(&pool).await.is_err());
-    exec(&pool,"INSERT INTO shop.account_listing_network(network) VALUES ('matic'); DELETE FROM shop.account_listing_state").await;
-    assert!(recompute(&pool).await.is_err());
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    exec(pool,"INSERT INTO shop.account_listing_network(network) VALUES ('matic'); DELETE FROM shop.account_listing_state").await;
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_missing_network_prevents_activation() {
+    let Some(db) = OwnDb::create("account_activation").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET serving=false, held=false;
+                DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    let serving: bool =
+        sqlx::query_scalar("SELECT serving FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!serving);
+    db.drop().await;
 }
