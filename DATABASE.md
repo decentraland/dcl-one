@@ -15090,6 +15090,20 @@ remain outside exact recovery; pending authority stays retryable where available
 
 ## Shop reconciliation and availability sweeps
 
+One read checks for eligible NAME purchases and transfers before opening
+either progress transaction. Revocations and pending subscriptions use
+their own existence checks. An empty check leaves progress unchanged.
+A newly eligible row can wait for the next pass. Only writers with a
+revoker compete for the sending lease. Writers register the settlement
+gauges and daily stale-order report separately in expiry dispatch.
+
+One bounded query checks all valid watch keys against the catalogue and
+last observation. The key stays (contract, item) with one catalogue row
+per key, matching the existing waitlist identity. Only initial and changed
+observations update the watch row. The observed_at column records the last
+persisted observation. Candidates lock the watch key and re-read availability
+before changing it and enqueuing any transition in the same transaction.
+
 The NAME buy and NAME transfer receipt workers read up to 100 unsettled rows
 per chain and pass, the credit-revocation worker 20 unfinished revocations
 per chain, and the availability watcher 500 distinct pending item keys. A

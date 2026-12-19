@@ -595,7 +595,7 @@ fn the_families_register_and_render() {
         metrics::SNAPSHOT_SQL
             .matches(&format!("status IN {LIVE_STATUSES}"))
             .count(),
-        2
+        1
     );
 }
 
@@ -640,7 +640,17 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         true,
         std::time::Duration::from_secs(3600),
     );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|job| job.name == super::settlement::JOB_NAME)
+    );
+    assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
+    jobs.start_expiry_dispatcher();
     wait_for(&handle, "credits_pledges_live", 1.0).await;
+    tokio::task::yield_now().await;
+    assert_eq!(value(&handle, "credits_pledges_live"), 1.0);
     jobs.shutdown(std::time::Duration::from_secs(5)).await;
     wait_for(&handle, "credits_pledges_live", 0.0).await;
 

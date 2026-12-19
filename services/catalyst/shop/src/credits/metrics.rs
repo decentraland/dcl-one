@@ -327,7 +327,7 @@ impl LeaseGauges {
         Self::new(|| usage_index(false, Some(0.0)))
     }
 
-    /// The `credits-settlement` job's: the [`Snapshot`] gauges.
+    /// The settlement report owns the snapshot gauges for its lease.
     pub const fn settlement() -> Self {
         Self::new(|| Snapshot::default().record())
     }
@@ -373,14 +373,14 @@ pub struct Snapshot {
 /// fold selects them (`settlement::CANDIDATES_SQL`). The live statuses are
 /// `authorize::LIVE_STATUSES` (a test holds them equal).
 pub(crate) const SNAPSHOT_SQL: &str = "SELECT \
-     (SELECT count(*) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledges_live, \
-     (SELECT COALESCE(sum(usd_cents), 0) FROM credits.authorizations WHERE status IN ('authorized', 'retired'))::bigint AS pledged, \
+     count(*)::bigint AS pledges_live, COALESCE(sum(usd_cents), 0)::bigint AS pledged, \
      (SELECT count(*) FROM credits.usages u \
           JOIN credits.usage_index_cursor c ON c.chain_id = u.chain_id AND c.contract = u.contract \
           JOIN credits.authorizations a ON a.id = u.salt \
           LEFT JOIN credits.usage_settlements s ON s.chain_id = u.chain_id AND s.block_number = u.block_number AND s.log_index = u.log_index \
           WHERE c.folded_block IS NOT NULL AND u.block_number <= c.folded_block AND s.chain_id IS NULL)::bigint AS unpaid, \
-     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending";
+     (SELECT count(*) FROM credits.revocations WHERE status IN ('pending', 'sent'))::bigint AS revocations_pending \
+     FROM credits.authorizations WHERE status IN ('authorized', 'retired')";
 
 impl Snapshot {
     pub async fn read(credits: &Credits) -> Result<Self, ApiError> {
