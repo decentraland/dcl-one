@@ -468,6 +468,26 @@ Operating the leases:
 - An API replica with `FLEET_JOBS_STANDBY=true` is such a second process for
   every job `serve` runs: it takes each lease the primary does not hold and
   keeps it until its own process or session ends.
+- The `sync` owner publishes `sync_state`, `sync_holder` and `sync_heartbeat`
+  together on startup and every 5 seconds in `content.system_properties`.
+  Each commit checks the parent lease generation. A long bootstrap still
+  publishes liveness. Only `sync_frontier` measures progress. The process
+  updates its local heartbeat and gauge after the commit. Standbys still
+  read through the 5-second status cache.
+- The existing `failed-deployments` lease covers both retry and prune, on
+  sync and read-through workers alike. The sync owner waits for that lease
+  alongside peer bootstrap, retaining its bootstrap gate and peer set. A
+  read-through owner checks for a remote `sync` lock at startup and each
+  standby interval. It drains active retries, flushes and yields on seeing
+  that lock, then contends again. A short remote deleter pass can also delay
+  a takeover. Only the recovery lease grants permission to run. A lost
+  session can still leave a download or flush in flight.
+- Use the same retry policy, validation and backing store on all eligible
+  workers. Disabling retry on the sync owner makes the fleet prune-only
+  during its term. For a mixed fleet upgrade the read-through workers first
+  so they yield even to older sync leaders, which do not take the recovery
+  lease. Reverse that order for rollback. A newer sync leader waits for an
+  older read-through owner to finish while still syncing.
 - Who holds what, from any session of the database:
 
   ```sql

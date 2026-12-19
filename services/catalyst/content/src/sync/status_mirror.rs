@@ -1,8 +1,7 @@
 //! The sync leader's status, shared through the database with every other
 //! process of the fleet. The orchestrator already persists the frontier in
 //! `content.system_properties` (`sync_frontier`, [`super::repository`]) and
-//! beats `sync_heartbeat` between bootstrap phases and from the
-//! pointer-changes poller; the leader's publisher adds `sync_state` (the
+//! leaves heartbeat publication to the leader's publisher. It adds `sync_state` (the
 //! [`SyncState`] wire form, [`SyncState::to_property`]) and `sync_holder`
 //! (which process wrote it), and refreshes `sync_heartbeat` on every pass,
 //! so the heartbeat means "the process holding the `sync` lease is alive"
@@ -21,6 +20,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::shared::casts::ApproxF64;
 use crate::{SyncState, SyncStatus};
 
 pub const STATE_KEY: &str = "sync_state";
@@ -45,8 +45,37 @@ pub fn holder_id() -> String {
     format!("{host}:{}", std::process::id())
 }
 
-/// Writes this process's state as the fleet's (`sync_state`, `sync_holder`).
+/// Standalone publisher without a lease. The sync worker calls
+/// `publish_fenced` with the generation of its parent job.
 pub async fn publish(pool: &PgPool, status: &SyncStatus, holder: &str) -> sqlx::Result<()> {
+    let mut conn = pool.acquire().await?;
+    let now_ms = write_status(&mut conn, status, holder).await?;
+    record_heartbeat(status, now_ms);
+    Ok(())
+}
+
+async fn publish_fenced(
+    pool: &PgPool,
+    status: &SyncStatus,
+    holder: &str,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
+    let Some(fence) = fence else {
+        return Ok(publish(pool, status, holder).await?);
+    };
+    let mut tx = pool.begin().await?;
+    let now_ms = write_status(&mut tx, status, holder).await?;
+    fence.check(&mut tx).await?;
+    tx.commit().await?;
+    record_heartbeat(status, now_ms);
+    Ok(())
+}
+
+async fn write_status(
+    conn: &mut sqlx::PgConnection,
+    status: &SyncStatus,
+    holder: &str,
+) -> sqlx::Result<i64> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     sqlx::query(
         "INSERT INTO content.system_properties (key, value) VALUES ($1, $2), ($3, $4), ($5, $6)
@@ -59,10 +88,16 @@ pub async fn publish(pool: &PgPool, status: &SyncStatus, holder: &str) -> sqlx::
     .bind(holder)
     .bind(HEARTBEAT_KEY)
     .bind(now_ms.to_string())
-    .execute(pool)
+    .execute(conn)
     .await?;
+    Ok(now_ms)
+}
+
+fn record_heartbeat(status: &SyncStatus, now_ms: i64) {
+    crate::metrics::SYNC_HEARTBEAT
+        .handle([])
+        .set(now_ms.approx_f64() / 1000.);
     status.set_heartbeat_ms(now_ms);
-    Ok(())
 }
 
 /// What the database says about the fleet's sync.
@@ -213,13 +248,19 @@ impl SyncStatus {
 /// publishes right away and then every [`INTERVAL`].
 pub fn spawn_publisher(jobs: &Jobs, parent: &JobContext, pool: PgPool, status: Arc<SyncStatus>) {
     let holder = holder_id();
-    let cfg = PeriodicCfg::every(INTERVAL).with_error_backoff(Duration::from_secs(60));
+    // A scoped child has no lease of its own. Pin its parent's generation
+    // so a delayed tick cannot replace the successor's readiness.
+    let fence = parent.fence().cloned();
+    // A transient write failure must not leave a recovered process silent
+    // for a full minute. Keep the same liveness cadence after failures.
+    let cfg = PeriodicCfg::every(INTERVAL);
     jobs.spawn_periodic_scoped(parent, "sync-status-publish", cfg, move |ctx| {
         let pool = pool.clone();
         let status = status.clone();
         let holder = holder.clone();
+        let fence = fence.clone();
         async move {
-            publish(&pool, &status, &holder).await?;
+            publish_fenced(&pool, &status, &holder, fence.as_ref()).await?;
             ctx.progress(format!("published {} as {holder}", status.state_name()));
             Ok(())
         }
@@ -246,6 +287,97 @@ mod tests {
             assert_eq!(SyncState::from_property(&state.to_property()), Some(state));
         }
         assert_eq!(SyncState::from_property("Nonsense"), None);
+    }
+
+    #[tokio::test]
+    async fn a_late_sync_heartbeat_cannot_replace_the_next_leaders_status() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool.clone(), Default::default());
+        let guard = jobs
+            .leases()
+            .unwrap()
+            .try_acquire("sync")
+            .await
+            .unwrap()
+            .unwrap();
+        let local = Arc::new(SyncStatus::default());
+        local.set_state(SyncState::Syncing);
+        publish_fenced(&pool, &local, "previous", Some(guard.fence()))
+            .await
+            .unwrap();
+        let beat = local.heartbeat_ms().unwrap();
+
+        sqlx::query(
+            "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE name = 'sync'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        publish(&pool, &SyncStatus::default(), "current")
+            .await
+            .unwrap();
+        let successor = read(&pool).await.unwrap().unwrap();
+        assert_eq!(successor.state, SyncState::Bootstrapping);
+        let repo = crate::sync::repository::LiveDeploymentRepository::with_status_publisher(
+            pool.clone(),
+            local.clone(),
+        );
+        // A late page also cannot refresh the fleet's heartbeat directly.
+        repo.set_sync_heartbeat(1).await.unwrap();
+        let error = publish_fenced(&pool, &local, "previous", Some(guard.fence()))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<crate::jobs::FenceError>()
+                .is_some_and(crate::jobs::FenceError::is_fenced)
+        );
+        assert_eq!(local.heartbeat_ms(), Some(beat));
+        assert_eq!(read(&pool).await.unwrap().unwrap(), successor);
+        guard.release().await;
+    }
+
+    #[tokio::test]
+    async fn a_busy_sync_publishes_bootstrap_and_keeps_followers_current() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let jobs = Arc::new(Jobs::with_leases(pool.clone(), Default::default()));
+        let local = Arc::new(SyncStatus::default());
+        let registry = jobs.clone();
+        let leader = local.clone();
+        let db = pool.clone();
+        jobs.spawn_leased("sync", move |ctx| {
+            spawn_publisher(&registry, &ctx, db.clone(), leader.clone());
+            async move {
+                // The orchestrator remains inside a long bootstrap pass.
+                ctx.cancel.cancelled().await;
+                Ok(())
+            }
+        });
+        let replica = Arc::new(SyncStatus::default());
+        replica.attach_fleet(pool.clone());
+        tokio::time::timeout(INTERVAL * 3, async {
+            while local.heartbeat_ms().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            replica.refresh().await;
+            let first = replica.heartbeat_ms().unwrap();
+            assert_eq!(replica.state(), SyncState::Bootstrapping);
+            local.set_state(SyncState::Syncing);
+            while local.heartbeat_ms() <= Some(first) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            replica.follower.role.lock().expires = None;
+            replica.refresh().await;
+            assert!(replica.heartbeat_ms() > Some(first));
+            assert_eq!(replica.state(), SyncState::Syncing);
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

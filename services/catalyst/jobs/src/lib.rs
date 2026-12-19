@@ -632,14 +632,30 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_leased_boxed(name.into(), boxed_body(body))
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Finish)
+    }
+
+    /// A fallback worker may finish a term voluntarily when a preferred
+    /// worker becomes available. Release the lease and return to standby
+    /// after each successful term. Shutdown and unleased operation end it.
+    pub fn spawn_leased_fallback<F, Fut>(&self, name: &'static str, body: F) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Standby)
     }
 
     fn eligible_for_lease(&self, name: &str) -> bool {
         self.fleet_jobs || (self.leases.is_some() && self.standby_jobs.contains(&name))
     }
 
-    fn spawn_leased_boxed(&self, name: String, mut body: JobBody) -> CancellationToken {
+    fn spawn_leased_boxed(
+        &self,
+        name: String,
+        mut body: JobBody,
+        on_success: OnSuccess,
+    ) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
         let eligible = self.eligible_for_lease(&name);
@@ -684,7 +700,15 @@ impl Jobs {
                 match outcome {
                     Some(Ok(())) => {
                         guard.release().await;
-                        return Ok(());
+                        if matches!(on_success, OnSuccess::Finish) || ctx.cancel.is_cancelled() {
+                            return Ok(());
+                        }
+                        failures = 0;
+                        ctx.set_state(Some(JobState::Standby));
+                        ctx.progress("standby: yielded to preferred worker");
+                        if !sleep_or_cancel(&ctx.cancel, leases.settings.standby_wait(&lease_name)).await {
+                            return Ok(());
+                        }
                     }
                     Some(Err(err)) if ctx.cancel.is_cancelled() => {
                         guard.release().await;
@@ -898,6 +922,7 @@ impl Jobs {
                     wake.clone(),
                 )
             }),
+            OnSuccess::Finish,
         )
     }
 
@@ -955,6 +980,11 @@ impl Jobs {
         }
         aborted
     }
+}
+
+enum OnSuccess {
+    Finish,
+    Standby,
 }
 
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
