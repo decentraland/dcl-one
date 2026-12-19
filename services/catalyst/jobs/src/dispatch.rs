@@ -717,7 +717,7 @@ impl Route {
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
                 // Includes local file operations unless they supplied their own detail.
-                trace.progress = Some(if !self.fleet_wide && self.operations.is_some() {
+                trace.progress = Some(if self.operations.is_some() {
                     format!(
                         "pass {} {outcome} in {} ms",
                         trace.passes,
@@ -1250,7 +1250,16 @@ mod tests {
             });
             new.verify_lease_names().await.unwrap();
             assert_eq!(rx.recv().await.unwrap().0, "free");
-            let reports = new.group_reports();
+            // The body signals before its report is published.
+            let reports = loop {
+                let reports = new.group_reports();
+                if reports[1].passes > 0 {
+                    break reports;
+                }
+                tokio::task::yield_now().await;
+            };
+            let progress = reports[1].progress.as_deref().unwrap();
+            assert!(progress.starts_with("pass 1 success in ") && progress.ends_with(" ms"));
             assert!(new.local_group_reports().is_empty());
             assert!(reports.iter().all(|op| op.fleet_wide));
             assert_eq!(reports[0].state, crate::JobState::Standby);
