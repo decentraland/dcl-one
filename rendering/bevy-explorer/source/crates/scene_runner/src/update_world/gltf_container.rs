@@ -483,12 +483,10 @@ fn update_gltf(
         Option<&SceneEntityDefinitionHandle>,
         Option<&StandInContent>,
     )>,
-    (scene_defs, gltfs, images, ipfas, mut base_mats): (
+    (scene_defs, gltfs, ipfas): (
         Res<Assets<EntityDefinition>>,
         Res<Assets<Gltf>>,
-        Res<Assets<Image>>,
         IpfsAssetServer,
-        ResMut<Assets<StandardMaterial>>,
     ),
     mut scene_spawner: ResMut<SceneSpawner>,
     mut contexts: Query<(Entity, &mut RendererSceneContext, Has<SceneResourceLookup>)>,
@@ -689,30 +687,6 @@ fn update_gltf(
         };
         let gltf_scene_handle = gltf.default_scene.as_ref();
 
-        // validate texture types
-        for h_mat in gltf.materials.iter() {
-            let Some(mat) = base_mats.get_mut(h_mat) else {
-                continue;
-            };
-
-            if let Some(h_base) = mat.base_color_texture.as_ref() {
-                if let Some(LoadState::Loading) = ipfas.asset_server().get_load_state(h_base) {
-                    continue;
-                }
-
-                if let Some(texture) = images.get(h_base) {
-                    if texture.texture_descriptor.format.sample_type(None, None)
-                        != Some(bevy::render::render_resource::TextureSampleType::Float {
-                            filterable: true,
-                        })
-                    {
-                        warn!("invalid format for base color texture, disabling");
-                        mat.base_color_texture = None;
-                    }
-                }
-            }
-        }
-
         match gltf_scene_handle {
             Some(gltf_scene_handle) => {
                 // hidden until update_ready_gltfs has processed it: before that it shows bevy's
@@ -775,7 +749,7 @@ fn set_node_collider<T: ColliderType>(
 // marks a container whose underlying gltf asset failed to load, so that
 // retry_repaired_gltfs watches it for a repair
 #[derive(Component)]
-struct GltfAssetFailed;
+pub struct GltfAssetFailed;
 
 // a gltf that failed to load may be repaired externally (draco-compressed
 // geometry is decompressed into the cache by the image_processing plugin,
@@ -880,7 +854,7 @@ pub struct SceneResourceLookup {
 /// The converted meshes of every scene, by the salted hash of their data and whether they are
 /// drawn.
 #[derive(Resource)]
-pub(crate) struct SharedMeshes {
+pub struct SharedMeshes {
     /// random for the process and hashed in first, so a scene cannot choose mesh data whose
     /// hash equals another scene's mesh's. `None` when `getrandom` has no entropy source
     hash_salt: Option<[u8; 16]>,
@@ -911,6 +885,20 @@ impl SharedMeshes {
     /// The number of converted meshes.
     pub(crate) fn meshes(&self) -> usize {
         self.by_hash.len()
+    }
+
+    /// The mesh a scene draws for `source`, a primitive of an unskinned node, as
+    /// [`Self::get_or_convert`] gives it, recorded in `lookup`. `None` when `source` is not
+    /// loaded.
+    pub fn drawn_unskinned(
+        &mut self,
+        source: &Handle<Mesh>,
+        lookup: &mut SceneResourceLookup,
+        meshes: &mut Assets<Mesh>,
+        asset_server: &AssetServer,
+    ) -> Option<Handle<Mesh>> {
+        self.get_or_convert(source, false, true, lookup, true, meshes, asset_server)
+            .map(|(mesh, ..)| mesh.0)
     }
 
     /// The mesh to draw for `source`: a cached mesh with the same data, converted for a part
@@ -1220,6 +1208,7 @@ type GltfNode = (
 pub(crate) struct NodeProcessing<'w, 's> {
     nodes: Query<'w, 's, GltfNode>,
     base_mats: Res<'w, Assets<StandardMaterial>>,
+    images: Res<'w, Assets<Image>>,
     bound_mats: ResMut<'w, Assets<SceneMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
     shared_meshes: ResMut<'w, SharedMeshes>,
@@ -1242,6 +1231,95 @@ struct Model<'a> {
 
 /// A material of the model is not loaded: the model is spawned again.
 struct MissingMaterial;
+
+/// The names that mark a mesh primitive as a collider or a trigger, neither of which is drawn:
+/// the primitive's own name (its mesh's), else its node's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColliderMarks<'a> {
+    /// the name that marks a collider (`_collider`)
+    pub collider_name: Option<&'a str>,
+    /// a name marks a trigger (`_trigger`)
+    pub is_trigger: bool,
+}
+
+impl<'a> ColliderMarks<'a> {
+    pub fn of(own: Option<&'a str>, node: Option<&'a str>) -> Self {
+        let marked = |mark: &str| {
+            let marked = |name: &&str| name.to_ascii_lowercase().contains(mark);
+            own.filter(marked).or_else(|| node.filter(marked))
+        };
+        Self {
+            collider_name: marked("_collider"),
+            is_trigger: marked("_trigger").is_some(),
+        }
+    }
+
+    /// Whether the primitive is drawn.
+    pub fn drawn(&self) -> bool {
+        self.collider_name.is_none() && !self.is_trigger
+    }
+}
+
+/// The scene material a glTF material draws with in a scene: the one made for the scene
+/// before, else a copy clipped to `bounds`, kept in `lookup`. A base colour texture the
+/// material cannot filter is left out of the copy. The flag is whether this call made it.
+/// `None` while the glTF material is not loaded.
+pub fn scene_gltf_material(
+    lookup: &mut SceneResourceLookup,
+    base_materials: &Assets<StandardMaterial>,
+    images: &Assets<Image>,
+    materials: &mut Assets<SceneMaterial>,
+    material: &Handle<StandardMaterial>,
+    bounds: &SceneBounds,
+    oob: f32,
+) -> Option<(Handle<SceneMaterial>, bool)> {
+    if let Some(made) = lookup.materials.get(material) {
+        return Some((made.clone(), false));
+    }
+    let base = base_materials.get(material)?;
+    let bound = SceneBound::new(bounds, oob);
+    let base_color_texture = filterable_base_color(images, base);
+    let made = if base_color_texture != base.base_color_texture {
+        materials.add(gltf_scene_material(
+            &StandardMaterial {
+                base_color_texture,
+                ..base.clone()
+            },
+            bound,
+        ))
+    } else {
+        materials.add(gltf_scene_material(base, bound))
+    };
+    lookup.materials.insert(material.clone(), made.clone());
+    Some((made, true))
+}
+
+/// `material`'s base colour texture, unless its format cannot be filtered: a scene material
+/// samples it filtered, so such a texture would fail the draw. Shared by a model's own materials
+/// and by a scene `Material` that takes a glTF material as its base.
+pub fn filterable_base_color(
+    images: &Assets<Image>,
+    material: &StandardMaterial,
+) -> Option<Handle<Image>> {
+    let texture = material.base_color_texture.as_ref()?;
+    let unfilterable = images.get(texture).is_some_and(|image| {
+        image.texture_descriptor.format.sample_type(None, None)
+            != Some(bevy::render::render_resource::TextureSampleType::Float { filterable: true })
+    });
+    if unfilterable {
+        warn!("invalid format for base color texture, disabling");
+        return None;
+    }
+    Some(texture.clone())
+}
+
+/// A model's root node under its container: turned half a turn about y, as every copy of a
+/// model is drawn (bevy's right-handed space).
+pub fn turned_model_root(transform: &Transform) -> Transform {
+    let mut rotated = *transform;
+    rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(PI));
+    rotated
+}
 
 impl NodeProcessing<'_, '_> {
     /// Prepares one node of `model` for the scene: the scene's material instead of bevy's, its
@@ -1269,6 +1347,7 @@ impl NodeProcessing<'_, '_> {
         let NodeProcessing {
             nodes: gltf_spawned_entities,
             base_mats,
+            images,
             bound_mats,
             meshes,
             shared_meshes,
@@ -1371,9 +1450,9 @@ impl NodeProcessing<'_, '_> {
 
             // children of root nodes -> rotate
             if parent.parent() == bevy_scene_entity {
-                let mut rotated = *transform;
-                rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
-                commands.entity(spawned_ent).try_insert(rotated);
+                commands
+                    .entity(spawned_ent)
+                    .try_insert(turned_model_root(transform));
             }
 
             // retarget animations to our manually added root player
@@ -1461,46 +1540,38 @@ impl NodeProcessing<'_, '_> {
                         format!("Material{ix}")
                     });
 
-                let h_scene_material =
-                    if let Some(h_scene_material) = resource_lookup.materials.get(&h_material.0) {
-                        h_scene_material.clone()
-                    } else {
-                        let Some(base) = base_mats.get(h_material) else {
-                            warn!("error acquiring gltf material; retrying full gltf next frame");
-                            return Err(MissingMaterial);
-                        };
-
-                        let h_scene_material = bound_mats.add(gltf_scene_material(
-                            base,
-                            SceneBound::new(scene_bounds, config.graphics.oob),
-                        ));
-                        resource_lookup
-                            .materials
-                            .insert(h_material.0.clone(), h_scene_material.clone());
-
-                        *tracker.0.entry("Unique Materials").or_default() += 1;
-                        h_scene_material
-                    };
+                let Some((h_scene_material, made)) = scene_gltf_material(
+                    resource_lookup,
+                    base_mats,
+                    images,
+                    bound_mats,
+                    &h_material.0,
+                    scene_bounds,
+                    config.graphics.oob,
+                ) else {
+                    warn!("error acquiring gltf material; retrying full gltf next frame");
+                    return Err(MissingMaterial);
+                };
+                if made {
+                    *tracker.0.entry("Unique Materials").or_default() += 1;
+                }
                 let mut mesh = commands.entity(spawned_ent);
                 insert_gltf_scene_material(&mut mesh, h_scene_material, bound_mats);
                 mesh.try_insert(GltfMaterialName(material_name));
             }
             *tracker.0.entry("Materials").or_default() += 1;
 
-            // the names that mark a collider or a trigger: the node's own, else its parent's
-            let marked = |mark: &str| {
-                let marked = |name: &&str| name.to_ascii_lowercase().contains(mark);
-                maybe_name.map(Name::as_str).filter(marked).or_else(|| {
-                    gltf_spawned_entities
-                        .get(parent.parent())
-                        .ok()
-                        .and_then(|(name, ..)| name)
-                        .map(Name::as_str)
-                        .filter(marked)
-                })
-            };
-            let collider_name = marked("_collider");
-            let is_trigger = marked("_trigger").is_some();
+            let ColliderMarks {
+                collider_name,
+                is_trigger,
+            } = ColliderMarks::of(
+                maybe_name.map(Name::as_str),
+                gltf_spawned_entities
+                    .get(parent.parent())
+                    .ok()
+                    .and_then(|(name, ..)| name)
+                    .map(Name::as_str),
+            );
 
             if collider_name.is_some() || is_trigger {
                 // make invisible by removing mesh handle; `ColliderSource` keeps it for the
@@ -3076,6 +3147,18 @@ mod tests {
         assert_eq!(clip_of(table.named["Animation3"].0), taken);
         assert_eq!(clip_of(table.named["Run"].0), run_again);
         assert_eq!(clip_of(table.default.unwrap()), unnamed);
+    }
+
+    #[test]
+    fn a_primitive_is_marked_by_its_own_name_then_its_nodes() {
+        let wall = ColliderMarks::of(Some("Wall_Collider"), Some("Cube"));
+        assert_eq!(wall.collider_name, Some("Wall_Collider"));
+        assert!(!wall.drawn());
+        let node = ColliderMarks::of(Some("Mesh"), Some("door_trigger"));
+        assert!(node.is_trigger);
+        assert!(!node.drawn());
+        assert!(ColliderMarks::of(Some("Mesh"), Some("Cube")).drawn());
+        assert!(ColliderMarks::of(None, None).drawn());
     }
 
     #[test]
