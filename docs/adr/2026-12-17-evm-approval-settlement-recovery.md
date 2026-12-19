@@ -61,6 +61,11 @@ after acquiring the local signer mutex so a checkpoint can commit
 independently while the other connection holds the nonce lock. A pool
 with only one connection fails closed before sending.
 
+Create the new foreign keys at the end of the object pass. Take their
+lock on the reservation log with `NOWAIT` to prevent an active purchase
+from blocking later purchases through a waiting migration. A conflict
+rolls back the migration so the operator can retry before rollout.
+
 Use the quota reservation as the recovery key for these sends. Store one
 lookup in `economy.relay_recovery` per transaction. The same dispatcher
 checks a separate batch using the provider rules above. Lock the original
