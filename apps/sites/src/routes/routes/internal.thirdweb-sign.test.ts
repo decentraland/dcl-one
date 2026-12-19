@@ -56,6 +56,8 @@ describe("/internal/thirdweb-sign", () => {
     });
     expect(await answer(await post(typed, {}))).toEqual({ status: 200, body: { signature: "0xtyped" } });
     expect(api.requireWalletForToken).toHaveBeenCalledWith("token-a", expect.anything());
+    expect((await answer(await post({ ...message, chainId: 137 }))).status).toBe(200);
+    expect(api.signMessageEnclave).toHaveBeenLastCalledWith("token-a", WALLET, "hello", 137, expect.anything(), "sk-example123");
   });
 
   it("refuses a `from` that belongs to another token and asks the vendor to sign nothing", async () => {
@@ -97,6 +99,9 @@ describe("/internal/thirdweb-sign", () => {
       { ...typed, typedData: undefined },
       { ...typed, chainId: undefined },
       { ...message, chainId: "1" },
+      { ...message, chainId: 0 },
+      { ...message, chainId: 1.5 },
+      { ...typed, chainId: -137 },
       { ...message, kind: "other" },
     ];
     for (const body of bodies) expect((await answer(await post(body))).status, JSON.stringify(body)).toBe(400);
