@@ -1,4 +1,4 @@
-"""One production input selector for PR routing and the reviewed-source check."""
+"""Select index and proof inputs for CI routing and the reviewed-source check."""
 import hashlib
 from pathlib import Path
 import subprocess
@@ -21,13 +21,18 @@ FILES = {
 }
 # Include new folds, nested SQL, oracle fixtures and replay harnesses by default.
 TREES = (CHAIN, MARKET, PROOF, CATALYST + "tests/fixtures/shop/")
+# API routes, payment provider integrations and their standalone test data.
+UNRELATED = {"orders.rs", "profiles", "profiles.rs", "search", "search.rs",
+             "transak.rs", "transak_tests.rs", "wert.rs", "wert_tests.rs"}
 
 
 def selected(path):
     if path in FILES:
         return True
-    if path.endswith(".md") or path == MARKET + "orders.rs":
+    if path.endswith(".md"):
         return False
+    if path.startswith(MARKET):
+        return path[len(MARKET):].split("/")[0] not in UNRELATED
     if path.startswith(LAND):
         return path[len(LAND):].split("/")[0].removesuffix(".rs") in {"indexer", "publication", "events", "lib"}
     return path.startswith(TREES)

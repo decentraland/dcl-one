@@ -393,7 +393,7 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(self.notice((True, 'A Cargo manifest changed', True, False, 'No input')), [])
         self.assertEqual(self.notice((False, 'Only Linux-covered inputs changed', True, True, '')), [])
         plan = (dev.ROOT / '.github/workflows/development.yml').read_text().split('\n  rust:\n', 1)[0]
-        self.assertIn("      - name: Select the jobs\n        id: plan\n        env:\n"
+        self.assertIn("      - name: Select the jobs\n        if: github.event_name == 'pull_request'\n        id: plan\n        env:\n"
                       "          CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}\n"
                       "        run: python3 tooling/dev-ci.py plan", plan)
         self.assertNotIn('outputs.macos', plan)

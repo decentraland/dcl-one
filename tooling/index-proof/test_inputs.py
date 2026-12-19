@@ -1,5 +1,7 @@
 """Exercise the workflow selector against real Git trees and a disposable manifest."""
 from pathlib import Path
+import os
+import textwrap
 import subprocess
 import tempfile
 import unittest
@@ -7,6 +9,27 @@ from unittest.mock import patch
 
 import inputs
 import verify
+
+
+class Replay(unittest.TestCase):
+    def test_each_shop_suite_must_pass_a_test(self):
+        workflow = (inputs.ROOT / inputs.WORKFLOW).read_text()
+        step = workflow.split("      - name: Exercise production readers", 1)[1].split("      - name:", 1)[0]
+        script = textwrap.dedent(step.split("        run: |", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            cargo = Path(temp) / "cargo"
+            cargo.write_text("""#!/bin/bash
+count=1
+if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
+echo "test result: ok. $count passed; 0 failed"
+""")
+            cargo.chmod(0o755)
+            for suite in ["absent", "chain_walk::tests", "index_tests", "nft_index::tests",
+                          "committee_index::tests", "sale_fold::settlements::tests"]:
+                with self.subTest(suite=suite):
+                    env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)
+                    self.assertEqual(result.returncode == 0, suite == "absent", result.stderr)
 
 
 class Routing(unittest.TestCase):
@@ -68,7 +91,7 @@ class Routing(unittest.TestCase):
                        "index_tests/model_replay.rs", "index_tests/reader_cases.txt", "sale_fold/payout_cases.txt"))]:
             self.assertTrue(inputs.selected(path), path)
         for path in ["README.md", "schemas/10_explore.sql", inputs.MARKET + "orders.rs",
-                     inputs.LAND + "routes.rs", inputs.PROOF + "README.md"]:
+                     inputs.LAND + "routes.rs", inputs.MARKET + "search/query.rs", inputs.PROOF + "README.md"]:
             self.assertFalse(inputs.selected(path), path)
 
     def test_only_tracked_proof_files_are_reviewed(self):

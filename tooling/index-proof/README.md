@@ -8,7 +8,7 @@ pull requests and pushes to main that change indexer or verification inputs.
 [inputs.py](inputs.py) compares the PR merge tree to its first parent or the
 push to the previous main tip, including both sides of renames. It selects
 chain sources, LAND ingestion and publication, Shop market modules (except
-the orders API), oracle and replay fixtures, both complete schemas, contract
+specified routes and payment integrations), oracle and replay fixtures, both complete schemas, contract
 addresses, Cargo manifests and lockfile, proof sources, checker scripts and
 the reusable workflow. Documentation and unrelated routes skip verification.
 
