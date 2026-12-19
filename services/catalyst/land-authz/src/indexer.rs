@@ -1403,13 +1403,7 @@ pub fn index_ready(cursor: &Cursor, now: DateTime<Utc>) -> bool {
 }
 
 fn index_ready_within(cursor: &Cursor, now: DateTime<Utc>, max_age: ChronoDuration) -> bool {
-    let Some(folded_at) = cursor.folded_at else {
-        return false;
-    };
-    let age = now.naive_utc().signed_duration_since(folded_at);
-    cursor.folded_block == Some(cursor.last_block)
-        && age >= ChronoDuration::zero()
-        && age <= max_age
+    cursor.folded_block == Some(cursor.last_block) && fold_published_within(cursor, now, max_age)
 }
 
 /// Whether a reader of `land_registry` and `estate_registry` may answer from
@@ -1435,11 +1429,13 @@ pub(crate) fn observation_ready_within(
     max_age: ChronoDuration,
 ) -> bool {
     let now = observation.observed_at.and_utc();
-    observation.cursor.land_registry == land_registry
-        && observation.cursor.estate_registry == estate_registry
-        && (index_ready_within(&observation.cursor, now, max_age)
-            || (!observation.events_past_fold
-                && fold_published_within(&observation.cursor, now, max_age)))
+    let cursor = &observation.cursor;
+    crate::publication::may_read(
+        cursor.land_registry == land_registry && cursor.estate_registry == estate_registry,
+        fold_published_within(cursor, now, max_age),
+        cursor.folded_block == Some(cursor.last_block),
+        observation.events_past_fold,
+    )
 }
 
 /// A published fold no older than `max_age`. With no authorization event
@@ -2774,6 +2770,29 @@ mod tests {
             full_replay_started: true,
             updated_at: now.naive_utc(),
         };
+        for last in [100, 101] {
+            for events_past_fold in [false, true] {
+                for age in [
+                    -ChronoDuration::microseconds(1),
+                    ChronoDuration::zero(),
+                    READY_WINDOW,
+                    READY_WINDOW + ChronoDuration::microseconds(1),
+                ] {
+                    let obs = CursorObservation {
+                        cursor: row(last, Some(100), Some(now - age)),
+                        observed_at: now.naive_utc(),
+                        events_past_fold,
+                    };
+                    let fresh = (ChronoDuration::zero()..=READY_WINDOW).contains(&age);
+                    assert_eq!(
+                        observation_ready(&obs, "", ""),
+                        fresh && (last == 100 || !events_past_fold)
+                    );
+                    assert!(!observation_ready(&obs, "other", ""));
+                    assert!(!observation_ready(&obs, "", "other"));
+                }
+            }
+        }
         assert!(!index_ready(&row(100, None, None), now));
         assert!(!index_ready(&row(101, Some(100), Some(now)), now));
         assert!(!index_ready(

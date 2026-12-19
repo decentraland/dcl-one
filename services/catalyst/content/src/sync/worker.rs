@@ -380,11 +380,13 @@ pub(crate) fn spawn_deleter_drain_with(
                 },
                 None => None,
             };
-            deleter_drain::report_queue(&drain).await;
-            let pass =
-                deleter_drain::drain_pass(&ctx, &drain, &mut schedule, Some(UNSYNCED_PASS_BUDGET))
-                    .await;
-            deleter_drain::report_queue(&drain).await;
+            let pass = deleter_drain::observed_pass(
+                &ctx,
+                &drain,
+                &mut schedule,
+                Some(UNSYNCED_PASS_BUDGET),
+            )
+            .await;
             if let Some(guard) = guard {
                 guard.release().await;
             }
