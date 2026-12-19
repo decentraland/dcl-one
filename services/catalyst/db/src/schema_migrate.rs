@@ -2958,6 +2958,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "economy.transactions_user_created_idx",
     "economy.transactions_free_created_idx",
     "economy.relay_recovery_due_idx",
+    "economy.relay_requests_call_idx",
     "economy.relay_requests_expiry_idx",
     "shop.broker_activity_released_idx",
     "shop.broker_activity_buy_idx",
@@ -5945,6 +5946,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             "economy.transactions_user_created_idx",
             "economy.transactions_free_created_idx",
             "economy.relay_recovery_due_idx",
+            "economy.relay_requests_call_idx",
             "economy.relay_requests_expiry_idx",
         ] {
             assert!(
