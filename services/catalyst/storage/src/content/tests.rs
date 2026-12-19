@@ -2523,6 +2523,10 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
     assert!(pins.admit_unlink().await.is_err());
     batch.delete(OTHER).await.unwrap();
     assert!(!storage.exist(OTHER).await.unwrap());
+    assert!(storage.set_aside(HASH).await.is_err());
+    let aside = batch.set_aside(HASH).await.unwrap().unwrap();
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert_eq!(aside.restore().await.unwrap(), Restored::PutBack);
     assert!(items.store(HASH, data.clone()).await.is_err());
     assert!(storage.touch(HASH).await.is_err());
     assert!(storage.delete_strict(HASH).await.is_err());
