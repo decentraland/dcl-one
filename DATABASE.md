@@ -2518,6 +2518,12 @@ producer remains explicit: best-effort community/friendship notifications do
 not undo their preceding mutation; referral grant and accepted notification
 are one transaction.
 
+Social event notifications set transaction-local lock and statement timeouts
+together. Scans have two seconds per statement. Cleanup and delivery have
+500 ms per statement. All these transactions use a
+100 ms lock timeout. Empty occurrence scans skip intent and contribution
+inserts. Activation and delivery rotation still commit independently.
+
 Native ended-event metrics live in Social. `social.event_ended_occurrences`
 records one immutable fact per `(event_id, occurrence_start)`; its RSVP count
 comes from explicit local attendance, and its community must resolve to an
@@ -5326,8 +5332,12 @@ leases and retries. They need no wake subscription.
 
 The LAND indexer signals after the fenced publication commits and outside
 its publication deadline. The first Social pass seeds the singleton
-`social.land_transfer_cursor` at the newest published transfer. Each
-subsequent page reads at most 200 log positions. Just before committing
+`social.land_transfer_cursor` at the newest published transfer. On later
+passes the registry read checks up to 32 published logs after the cursor.
+A shorter result with no transfer from either registry skips the page
+transaction until the next wake or safety pass. A match or a full probe
+requires a locked cursor read. Each page
+reads at most 200 log positions. Just before committing
 a seed or a page with its notices, Social verifies the publication with
 `FOR SHARE SKIP LOCKED` on `land_authz.index_cursor`. A concurrent writer
 or changed history rolls back that transaction. The next pass reads the
