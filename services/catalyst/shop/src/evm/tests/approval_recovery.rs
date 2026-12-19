@@ -207,6 +207,31 @@ async fn unnamed_relay_survives_loss_after_broadcast_without_resending() {
     }
     *gate.lookup.lock().unwrap() =
         json!({"hash":hash,"from":format!("{:#x}",signer.address()),"nonce":"0x5"});
+    // A second claim can supersede the first while the RPC reply is in flight.
+    // Also simulate a change to the lookup key without changing the attempt.
+    // Neither stale read may consume the reservation.
+    for invalidate in [
+        "UPDATE economy.relay_recovery SET attempts=attempts+1",
+        "UPDATE economy.relay_recovery SET signed_hash='0x' || repeat('a',64)",
+    ] {
+        due().await.unwrap();
+        gate.pause_lookup.store(true, Ordering::SeqCst);
+        tokio::join!(recover(&replacement), async {
+            tokio::time::timeout(Duration::from_secs(3), gate.lookup_read.notified())
+                .await
+                .unwrap();
+            let changed = sqlx::query(invalidate).execute(&pool).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            gate.release_lookup.notify_one();
+        });
+        assert!(confirmed_hash(&pool, &user).await.is_none());
+    }
+    // Restore the correct lookup key for a fresh direct provider read.
+    sqlx::query("UPDATE economy.relay_recovery SET signed_hash=$1")
+        .bind(&hash)
+        .execute(&pool)
+        .await
+        .unwrap();
     due().await.unwrap();
     tokio::join!(recover(&replacement), recover(&replacement));
     assert_eq!(confirmed_hash(&pool, &user).await.as_ref(), Some(&hash));
@@ -356,7 +381,10 @@ async fn forwarded_recovery(named: bool) {
         .await
         .unwrap();
     sqlx::raw_sql("CREATE FUNCTION economy.pause_quota() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN PERFORM pg_advisory_xact_lock(87654); RETURN NEW; END $$;
+        BEGIN
+            PERFORM pg_advisory_xact_lock(87654);
+            RAISE EXCEPTION 'injected quota settlement failure';
+        END $$;
         CREATE TRIGGER pause_quota BEFORE UPDATE OF tx_hash ON economy.transactions FOR EACH ROW EXECUTE FUNCTION economy.pause_quota()")
         .execute(&pool).await.unwrap();
     let first = tokio::spawn({
@@ -402,9 +430,22 @@ async fn forwarded_recovery(named: bool) {
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
     blocker.rollback().await.unwrap();
+    // Dropping the trigger waits for the aborted caller's SQL statement to
+    // finish. Its exception prevents an orphaned autocommit from succeeding.
+    sqlx::query("DROP TRIGGER pause_quota ON economy.transactions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(confirmed_hash(&pool, &user).await.is_none());
     if named {
         due(&pool).await;
     } else {
+        let pending: String =
+            sqlx::query_scalar("SELECT accepted_hash FROM economy.relay_recovery")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pending, format!("0x{:064x}", 0xab));
         sqlx::query("UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now())")
             .execute(&pool)
             .await

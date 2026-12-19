@@ -140,6 +140,9 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
 
 #[derive(Default)]
 struct BroadcastGate {
+    pause_lookup: std::sync::atomic::AtomicBool,
+    lookup_read: tokio::sync::Notify,
+    release_lookup: tokio::sync::Notify,
     sent: tokio::sync::Notify,
     release: tokio::sync::Notify,
     lookup: Mutex<Value>,
@@ -197,7 +200,16 @@ async fn spawn_fake_chain_with_gate(
                 Json(ok(json!(format!("{hash:#x}"))))
             }
             "eth_getTransactionByHash" if gate.is_some() => {
-                Json(ok(gate.unwrap().lookup.lock().unwrap().clone()))
+                let gate = gate.unwrap();
+                let reply = gate.lookup.lock().unwrap().clone();
+                if gate
+                    .pause_lookup
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    gate.lookup_read.notify_one();
+                    gate.release_lookup.notified().await;
+                }
+                Json(ok(reply))
             }
             "eth_getTransactionReceipt" => {
                 let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
