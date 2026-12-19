@@ -633,6 +633,7 @@ Normal intervals apply after draining.
 | `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
 | `worlds-scene-eviction` | Hourly, rows of `worlds.retired_world_scenes` older than `SCENE_EVICTION_TTL_MS` | 1,000 unlocked rows |
 | `private-voice-chat-expiry` | Pending calls after their deadline, on the configured tick | One configured batch |
+| `credits-settlement-report` | Every `CHECKOUT_WORKER_INTERVAL_SECS` on credits writers | One gauge snapshot and a daily stale-order count sharing a 60 s deadline |
 | `credits-fulfillment-maintenance` | Configured interval on serve, at least one second | One statement for stale authorizations and alerts, up to 5,000 per purge category |
 | `trades-count-fold` | Every minute on the index role | One locked fold when at least two deltas are visible |
 | `sale-categories-*` | Every two seconds on each enabled sales network on the index role | 512 positions per batch, two-second work budget checked between stages |
@@ -15156,6 +15157,20 @@ Noncanonical imported rooms and scenes already retired before the upgrade
 remain outside exact recovery; pending authority stays retryable where available.
 
 ## Shop reconciliation and availability sweeps
+
+One read checks for eligible NAME purchases and transfers before opening
+either progress transaction. Revocations and pending subscriptions use
+their own existence checks. An empty check leaves progress unchanged.
+A newly eligible row can wait for the next pass. Only writers with a
+revoker compete for the sending lease. Writers register the settlement
+gauges and daily stale-order report separately in expiry dispatch.
+
+One bounded query checks all valid watch keys against the catalogue and
+last observation. The key stays (contract, item) with one catalogue row
+per key, matching the existing waitlist identity. Only initial and changed
+observations update the watch row. The observed_at column records the last
+persisted observation. Candidates lock the watch key and re-read availability
+before changing it and enqueuing any transition in the same transaction.
 
 The NAME buy and NAME transfer receipt workers read up to 100 unsettled rows
 per chain and pass, the credit-revocation worker 20 unfinished revocations

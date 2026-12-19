@@ -137,6 +137,62 @@ fn random_key() -> String {
     format!("0x{}", hex::encode(PrivateKeySigner::random().to_bytes()))
 }
 
+/// Only the revoker's database read fails. The independent report must
+/// finish successfully and the leased sender must expose its pass error.
+#[tokio::test]
+async fn a_configured_sender_reports_its_error_without_stopping_the_report() {
+    use super::settlement::{JOB_NAME, spawn_settlement_job};
+    use crate::jobs::{Jobs, LeaseSettings};
+
+    let Some(db) = OwnDatabase::create("revoke_jobs").await else {
+        return;
+    };
+    let closed = db.another_pool(1).await;
+    let sender = Arc::new(revoker(&closed, "http://127.0.0.1:1", &random_key()));
+    closed.close().await;
+    let expected = sender.run_pass(None).await.unwrap_err().to_string();
+    let jobs =
+        Jobs::with_leases(db.pool.clone(), LeaseSettings::default()).with_first_pass_now(true);
+    spawn_settlement_job(
+        &jobs,
+        Credits::new(db.pool.clone()),
+        Some(sender),
+        true,
+        Duration::from_secs(3600),
+    );
+    assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
+    jobs.start_expiry_dispatcher();
+    let sender = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let job = jobs
+                .report()
+                .into_iter()
+                .find(|job| job.name == JOB_NAME)
+                .unwrap();
+            if job.passes > 0 && jobs.expiry_reports()[0].passes > 0 {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(sender.fleet_wide);
+    assert!(
+        sender
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains(&expected))
+    );
+    assert!(jobs.expiry_reports()[0].last_error.is_none());
+    assert_eq!(
+        jobs.leases().unwrap().held(),
+        [JOB_NAME, "credits-settlement-report"]
+    );
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    db.drop().await;
+}
+
 fn credit_hash(n: u64) -> String {
     format!("0x{n:064x}")
 }

@@ -64,7 +64,8 @@
 //! switch's twin; `POST /prices/quote` stays open, a read). Jobs:
 //! `credits-fulfillment-maintenance` (authorization expiry and captcha
 //! cleanup, every `CHECKOUT_WORKER_INTERVAL_SECS`; `maintenance.rs`),
-//! `credits-settlement` (on the same interval) and `credits-usage-index`
+//! the writer-only settlement report in expiry dispatch, the independent
+//! revocation sender on writers with a configured key, and `credits-usage-index`
 //! (with `CREDITS_USAGE_INDEX_ENABLED`, `RPC_ENDPOINT_POLYGON` and
 //! `CREDITS_MANAGER_CONTRACT`; it debits the ledger it folds, as the old
 //! reconciler did, so it is local authority too: it runs in `serve` and
