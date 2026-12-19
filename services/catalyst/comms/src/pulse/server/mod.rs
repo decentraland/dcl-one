@@ -18,7 +18,7 @@ use crate::pulse::hardening::{
     DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
     DEFAULT_MAX_EMOTE_DURATION_MS, DEFAULT_MAX_HANDSHAKE_ATTEMPTS, DEFAULT_PRE_AUTH_BUDGET,
     DEFAULT_SCENE_LISTENER_MAX_PARCELS, DisconnectReason, GameplayRateLimiter,
-    HandshakeAttemptPolicy, HandshakeReplayPolicy, PreAuthAdmission, ReplayRejection,
+    HandshakeAttemptPolicy, HandshakeReplayPolicy, InputVerdict, PreAuthAdmission, ReplayRejection,
     SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, SCENE_LISTENER_REALM_BUDGET_COST,
 };
 use crate::pulse::interest::{
@@ -1062,7 +1062,17 @@ impl PulseServer {
 
     fn apply_gameplay(&mut self, peer: u32, now: u32, msg: client_message::Message) -> Action {
         let accepted = match &msg {
-            client_message::Message::Input(_) => self.gameplay_limiter.try_accept_input(peer, now),
+            // Over the budget an input is dropped, the next one carrying the whole state again;
+            // only a sustained overflow refuses the peer (`InputVerdict`).
+            client_message::Message::Input(_) => {
+                match self.gameplay_limiter.admit_input(peer, now) {
+                    InputVerdict::Accept => true,
+                    InputVerdict::Drop => return Action::Ignore,
+                    InputVerdict::Disconnect => {
+                        return self.reject_gameplay(peer, DisconnectReason::InputRateExceeded);
+                    }
+                }
+            }
             client_message::Message::Teleport(_)
             | client_message::Message::EmoteStart(_)
             | client_message::Message::EmoteStop(_) => {
@@ -1086,12 +1096,7 @@ impl PulseServer {
             | client_message::Message::ApplicationSend(_) => true,
         };
         if !accepted {
-            let reason = if matches!(&msg, client_message::Message::Input(_)) {
-                DisconnectReason::InputRateExceeded
-            } else {
-                DisconnectReason::DiscreteEventRateExceeded
-            };
-            return self.reject_gameplay(peer, reason);
+            return self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded);
         }
         if self.avatar_admissions.is_some()
             && !self.is_scene_listener(peer)

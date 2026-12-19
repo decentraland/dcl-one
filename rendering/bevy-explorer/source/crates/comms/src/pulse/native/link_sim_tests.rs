@@ -386,7 +386,8 @@ impl Sim {
         holds
     }
 
-    /// Inputs the server's bucket turned away, each of which ends the session.
+    /// Inputs the server's bucket turned away: each is dropped, and a run of them lasting 5 s ends
+    /// the session.
     fn rejected_inputs(&self) -> usize {
         let mut tokens = SERVER_INPUT_BURST;
         let mut refilled = 0;

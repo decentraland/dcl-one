@@ -1265,6 +1265,28 @@ pub const DEFAULT_INPUT_MAX_HZ: u32 = 20;
 
 pub const DEFAULT_INPUT_BURST: u32 = 16;
 
+/// Movement inputs over the bucket are dropped, not refused: each carries the player's whole
+/// state, so the next one that fits replaces what a dropped one said. An uplink stall (Wi-Fi,
+/// mobile handover) delivers seconds of inputs at once and overflows the bucket in one cluster; a
+/// peer is disconnected with `InputRateExceeded` only when its inputs keep overflowing, each drop
+/// within [`INPUT_OVERFLOW_GAP_MS`] of the one before, for [`INPUT_SUSTAINED_OVERFLOW_MS`]: a
+/// sender above the rate for seconds, which a working client never is.
+pub const INPUT_OVERFLOW_GAP_MS: u32 = 1_000;
+
+/// How long inputs must keep overflowing before the peer is disconnected; see
+/// [`INPUT_OVERFLOW_GAP_MS`].
+pub const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
+
+/// What [`GameplayRateLimiter::admit_input`] decides for one movement input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputVerdict {
+    Accept,
+    /// Over the bucket: dropped, the connection kept.
+    Drop,
+    /// Over the bucket for [`INPUT_SUSTAINED_OVERFLOW_MS`]: disconnect with `InputRateExceeded`.
+    Disconnect,
+}
+
 pub const DEFAULT_DISCRETE_RATE_PER_SEC: u32 = 20;
 
 pub const DEFAULT_DISCRETE_BURST: u32 = 16;
@@ -1315,9 +1337,17 @@ impl TokenBucket {
     }
 }
 
+/// A run of dropped inputs: when its first and its last were dropped.
+#[derive(Clone, Copy)]
+struct OverflowStreak {
+    since_ms: u32,
+    last_ms: u32,
+}
+
 #[derive(Clone, Copy, Default)]
 struct PeerBuckets {
     input: GameplayBucket,
+    input_overflow: Option<OverflowStreak>,
     discrete: GameplayBucket,
     registration: GameplayBucket,
 }
@@ -1344,12 +1374,31 @@ impl GameplayRateLimiter {
         }
     }
 
-    pub fn try_accept_input(&mut self, peer: u32, now_ms: u32) -> bool {
+    /// Charges one movement input at `now_ms`. Over the bucket it is dropped, and a drop that ends
+    /// a streak of [`INPUT_SUSTAINED_OVERFLOW_MS`] disconnects (see [`INPUT_OVERFLOW_GAP_MS`]).
+    pub fn admit_input(&mut self, peer: u32, now_ms: u32) -> InputVerdict {
         if !self.input.is_enabled() {
-            return true;
+            return InputVerdict::Accept;
         }
-        let bucket = &mut self.peers.entry(peer).or_default().input;
-        Self::charge(bucket, &self.input, now_ms)
+        let buckets = self.peers.entry(peer).or_default();
+        if Self::charge(&mut buckets.input, &self.input, now_ms) {
+            return InputVerdict::Accept;
+        }
+        let since_ms = match buckets.input_overflow {
+            Some(streak) if now_ms.wrapping_sub(streak.last_ms) <= INPUT_OVERFLOW_GAP_MS => {
+                streak.since_ms
+            }
+            _ => now_ms,
+        };
+        buckets.input_overflow = Some(OverflowStreak {
+            since_ms,
+            last_ms: now_ms,
+        });
+        if now_ms.wrapping_sub(since_ms) >= INPUT_SUSTAINED_OVERFLOW_MS {
+            InputVerdict::Disconnect
+        } else {
+            InputVerdict::Drop
+        }
     }
 
     pub fn try_accept_discrete(&mut self, peer: u32, now_ms: u32) -> bool {
@@ -1397,7 +1446,8 @@ impl GameplayRateLimiter {
 mod limiter_tests {
     use super::{
         CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
-        DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, GameplayRateLimiter,
+        DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, GameplayRateLimiter, INPUT_OVERFLOW_GAP_MS,
+        INPUT_SUSTAINED_OVERFLOW_MS, InputVerdict,
     };
 
     #[test]
@@ -1459,18 +1509,18 @@ mod limiter_tests {
     fn gameplay_release_resets_buckets() {
         let mut l = GameplayRateLimiter::new(20, 16, 5, 10);
         for _ in 0..16 {
-            assert!(l.try_accept_input(1, 1000));
+            assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
         }
-        assert!(!l.try_accept_input(1, 1000));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Drop);
         l.release(1);
-        assert!(l.try_accept_input(1, 1000));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
     }
 
     #[test]
     fn gameplay_disabled_passes_everything() {
         let mut l = GameplayRateLimiter::new(0, 16, 0, 10);
         for _ in 0..100 {
-            assert!(l.try_accept_input(1, 0));
+            assert_eq!(l.admit_input(1, 0), InputVerdict::Accept);
             assert!(l.try_accept_discrete(1, 0));
         }
     }
@@ -1479,10 +1529,74 @@ mod limiter_tests {
     fn gameplay_refills_over_time() {
         let mut l = GameplayRateLimiter::new(20, 16, 5, 10);
         for _ in 0..16 {
-            assert!(l.try_accept_input(1, 1000));
+            assert_eq!(l.admit_input(1, 1000), InputVerdict::Accept);
         }
-        assert!(!l.try_accept_input(1, 1000));
-        assert!(l.try_accept_input(1, 1050));
+        assert_eq!(l.admit_input(1, 1000), InputVerdict::Drop);
+        assert_eq!(l.admit_input(1, 1050), InputVerdict::Accept);
+    }
+
+    /// A sender at the full 20 inputs a second whose uplink stalls for `stall_ms` and then
+    /// delivers everything at once: the surplus is dropped and the peer kept, however long the
+    /// stall, and stalls that keep coming do not add up to a disconnect.
+    #[test]
+    fn a_stall_delivered_at_once_drops_the_surplus_and_keeps_the_peer() {
+        for stall_ms in [2_000u32, 5_000, 30_000] {
+            let mut l = GameplayRateLimiter::new(DEFAULT_INPUT_MAX_HZ, DEFAULT_INPUT_BURST, 5, 10);
+            let mut now = 1_000;
+            for _ in 0..40 {
+                now += 50;
+                assert_eq!(l.admit_input(1, now), InputVerdict::Accept);
+            }
+            now += stall_ms;
+            let burst: Vec<_> = (0..stall_ms / 50).map(|_| l.admit_input(1, now)).collect();
+            assert!(!burst.contains(&InputVerdict::Disconnect), "{stall_ms} ms");
+            assert_eq!(
+                burst.iter().filter(|v| **v == InputVerdict::Accept).count(),
+                DEFAULT_INPUT_BURST as usize,
+                "{stall_ms} ms"
+            );
+            // The explorer's own pace after it, half the cap: every input accepted.
+            for _ in 0..200 {
+                now += 100;
+                assert_eq!(l.admit_input(1, now), InputVerdict::Accept, "{stall_ms} ms");
+            }
+            for _ in 0..10 {
+                now += INPUT_OVERFLOW_GAP_MS + 1_000;
+                for _ in 0..60 {
+                    assert_ne!(l.admit_input(1, now), InputVerdict::Disconnect);
+                }
+            }
+        }
+    }
+
+    /// A sender above the cap for [`INPUT_SUSTAINED_OVERFLOW_MS`] is disconnected, and not
+    /// before.
+    #[test]
+    fn a_sustained_flood_is_disconnected_after_the_window() {
+        let mut l = GameplayRateLimiter::new(DEFAULT_INPUT_MAX_HZ, DEFAULT_INPUT_BURST, 5, 10);
+        let start = 1_000;
+        let mut now = start;
+        let mut first_drop = None;
+        // 40 inputs a second, twice the cap: the bucket empties, then every other input drops.
+        let disconnected_at = loop {
+            now += 25;
+            match l.admit_input(1, now) {
+                InputVerdict::Disconnect => break now,
+                InputVerdict::Drop => {
+                    first_drop.get_or_insert(now);
+                }
+                InputVerdict::Accept => {}
+            }
+            assert!(
+                now - start < 4 * INPUT_SUSTAINED_OVERFLOW_MS,
+                "never disconnected"
+            );
+        };
+        let streak = disconnected_at - first_drop.expect("inputs were dropped first");
+        assert!(
+            (INPUT_SUSTAINED_OVERFLOW_MS..INPUT_SUSTAINED_OVERFLOW_MS + 100).contains(&streak),
+            "disconnected {streak} ms after the first drop"
+        );
     }
 }
 

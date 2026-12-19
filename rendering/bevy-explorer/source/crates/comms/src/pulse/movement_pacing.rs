@@ -14,16 +14,19 @@
 //! repeat of a stop that arrived costs one uplink input and publishes nothing; a repeat after a
 //! lost stop publishes the rest.
 //!
-//! The server debits a bucket for every movement input and disconnects a peer that finds it empty:
+//! The server debits a bucket for every movement input and drops an input that finds it empty:
 //! 20 inputs a second, 16 held (`services/catalyst/comms/src/pulse/hardening.rs`,
-//! `DEFAULT_INPUT_MAX_HZ` and `DEFAULT_INPUT_BURST`; the rejection is `InputRateExceeded` in
-//! `server/mod.rs`). The bucket here refills [`MOVEMENT_REFILL_PER_SECOND`] tokens a second, holds
-//! [`MOVEMENT_BURST`], and every send costs one. Any window of one second therefore holds at most
-//! the burst plus a second of refill, 13 sends, under the server's 20 and its burst of 16. The
-//! margin covers frames that bunch up in transit: a stall of `T` seconds delivered at once puts
-//! `MOVEMENT_BURST + 10 T` inputs in front of the server, which stays under its 16 for `T` up to
-//! about 1.3 s. A deployment that lowers `PULSE_INPUT_MAX_HZ` or `PULSE_INPUT_BURST` below these
-//! numbers would disconnect clients, as it would for any sender.
+//! `DEFAULT_INPUT_MAX_HZ` and `DEFAULT_INPUT_BURST`). It disconnects only a sender whose inputs
+//! keep overflowing for 5 s (`INPUT_SUSTAINED_OVERFLOW_MS`; the rejection is `InputRateExceeded`
+//! in `server/mod.rs`). The bucket here refills [`MOVEMENT_REFILL_PER_SECOND`] tokens a second,
+//! holds [`MOVEMENT_BURST`], and every send costs one. Any window of one second therefore holds at
+//! most the burst plus a second of refill, 13 sends, under the server's 20 and its burst of 16, so
+//! nothing is dropped on a working link. A stall of `T` seconds delivered at once puts
+//! `MOVEMENT_BURST + 10 T` inputs in front of the server, which fits its 16 for `T` up to about
+//! 1.3 s; past that the server keeps the oldest 16, drops the rest, and the next send carries the
+//! current state again: within [`REGULAR_SPACING_SECONDS`] while moving, [`IDLE_KEEPALIVE_SECONDS`]
+//! at rest. A deployment that lowers `PULSE_INPUT_MAX_HZ` or `PULSE_INPUT_BURST` below these
+//! numbers would drop clients' movement, and after 5 s disconnect them, as it would for any sender.
 //!
 //! A bucket rather than a sliding window of sends, because a window lets a storm of edges (a scene
 //! swapping clips every frame, a velocity jittering across the threshold) spend a whole second of

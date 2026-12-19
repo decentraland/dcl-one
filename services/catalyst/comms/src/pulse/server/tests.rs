@@ -2518,13 +2518,8 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
 #[test]
 fn baseline_input_boundaries_rate_rejections_are_terminal() {
     use crate::protocol::pulse::decentraland::pulse::EmoteStart;
+    // Movement inputs over the budget are dropped instead; see the two tests below.
     for (message, reason) in [
-        (
-            client_message::Message::Input(PlayerStateInput {
-                state: Some(valid_state(0)),
-            }),
-            DisconnectReason::InputRateExceeded,
-        ),
         (
             client_message::Message::Teleport(teleport_request(0, "realm")),
             DisconnectReason::DiscreteEventRateExceeded,
@@ -2561,6 +2556,94 @@ fn baseline_input_boundaries_rate_rejections_are_terminal() {
         srv.dispatch(1, 0, &bytes, 0, 3000);
         assert_eq!(srv.board.try_read(1).cloned(), before);
     }
+}
+
+/// A movement input at `x` metres into parcel 0, so consecutive ones differ.
+fn input_at(x: u32) -> Vec<u8> {
+    let mut state = valid_state(0);
+    state.set_position_x_f(1.0 + f32::from((x % 140) as u16) * 0.1);
+    client_msg(client_message::Message::Input(PlayerStateInput {
+        state: Some(state),
+    }))
+}
+
+/// An uplink stall (Wi-Fi, mobile handover) holds a moving player's inputs for 2 s and then
+/// delivers them at once: the explorer's own burst of 3 plus 10 a second, 23 inputs, over the
+/// bucket's 16. The surplus is dropped and the player stays connected; the next input is applied.
+#[test]
+fn an_uplink_stall_delivered_at_once_drops_inputs_and_keeps_the_player() {
+    let mut srv = PulseServer::new();
+    authed(&mut srv, 1, "wallet");
+    let mut now = 1_000;
+    let mut x = 0;
+    for _ in 0..20 {
+        now += 100;
+        x += 1;
+        assert_eq!(srv.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
+    }
+    now += 2_000;
+    let mut applied = 0;
+    for _ in 0..23 {
+        x += 1;
+        match srv.dispatch(1, 0, &input_at(x), 0, now) {
+            Action::Applied => applied += 1,
+            Action::Ignore => {}
+            other => panic!("input {x} of the burst: {other:?}"),
+        }
+    }
+    assert_eq!(applied, DEFAULT_INPUT_BURST as usize);
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::Authenticated
+    );
+    now += 100;
+    x += 1;
+    assert_eq!(srv.dispatch(1, 0, &input_at(x), 0, now), Action::Applied);
+}
+
+/// A sender that stays over the budget is refused once its inputs have overflowed for
+/// `INPUT_SUSTAINED_OVERFLOW_MS`, and nothing it sends after is applied.
+#[test]
+fn a_sustained_input_flood_is_refused_after_the_window() {
+    use crate::pulse::hardening::INPUT_SUSTAINED_OVERFLOW_MS;
+    let mut srv = PulseServer::new();
+    authed(&mut srv, 1, "wallet");
+    let start = 1_000;
+    let mut now = start;
+    let mut first_drop = None;
+    let mut x = 0;
+    // 100 inputs a second, five times the cap.
+    let refused_at = loop {
+        now += 10;
+        x += 1;
+        match srv.dispatch(1, 0, &input_at(x), 0, now) {
+            Action::Applied => {}
+            Action::Ignore => {
+                first_drop.get_or_insert(now);
+            }
+            Action::Reject {
+                reply: None,
+                reason: DisconnectReason::InputRateExceeded,
+            } => break now,
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            now - start < 4 * INPUT_SUSTAINED_OVERFLOW_MS,
+            "never refused"
+        );
+    };
+    let streak = refused_at - first_drop.expect("inputs were dropped first");
+    assert!(
+        (INPUT_SUSTAINED_OVERFLOW_MS..INPUT_SUSTAINED_OVERFLOW_MS + 100).contains(&streak),
+        "refused {streak} ms after the first drop"
+    );
+    assert_eq!(
+        srv.peers[&1].connection_state,
+        PeerConnectionState::PendingDisconnect
+    );
+    let before = srv.board.try_read(1).cloned();
+    srv.dispatch(1, 0, &input_at(x + 1), 0, now + 2_000);
+    assert_eq!(srv.board.try_read(1).cloned(), before);
 }
 
 #[test]
