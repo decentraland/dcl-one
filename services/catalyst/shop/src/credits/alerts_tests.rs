@@ -401,7 +401,23 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     attempt(&pool, &slow, &contract, 9, "released", minutes(45)).await;
     let slow_newest = attempt(&pool, &slow, &contract, 9, "authorized", minutes(35)).await;
 
-    super::maintenance::run_once(&credits).await.unwrap();
+    let jobs = crate::jobs::Jobs::new();
+    super::maintenance::spawn(credits.clone(), &jobs, std::time::Duration::from_secs(60));
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.expiry_reports()[0].last_error.is_none());
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    assert_eq!(auth_status(&pool, &slow_newest).await, "expired");
     let of = async |address: &str| -> Vec<(String, Value, String)> {
         alerts_of(&pool, alerts::REPEATED_EXPIRY)
             .await

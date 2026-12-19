@@ -596,8 +596,8 @@ The dispatcher polls at most one pass per handler concurrently. A pass
 uses the domain's ordinary pool and can commit a batch independently.
 It yields its place after 60 seconds or on cancellation. An outstanding
 statement can finish under the configured database timeout. A successor
-can retry safely because every deletion uses the expiry predicate and
-locks its candidates. Locked rows wait for a later pass. A persistent
+can retry cleanup using the expiry predicate and candidate locks. Counter
+folds and category projections resume from committed journals and cursors. Locked rows wait for a later pass. A persistent
 backlog or repeated failure extends retention.
 
 The scheduled client event, profile image, retired World scene and both
@@ -625,6 +625,9 @@ Normal intervals apply after draining.
 | `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
 | `worlds-scene-eviction` | Hourly, rows of `worlds.retired_world_scenes` older than `SCENE_EVICTION_TTL_MS` | 1,000 unlocked rows |
 | `private-voice-chat-expiry` | Pending calls after their deadline, on the configured tick | One configured batch |
+| `credits-fulfillment-maintenance` | Configured interval on serve, at least one second | One statement for stale authorizations and alerts, up to 5,000 per purge category |
+| `trades-count-fold` | Every minute on the index role | One locked fold when at least two deltas are visible |
+| `sale-categories-*` | Every two seconds on each enabled sales network on the index role | 512 positions per batch, two-second work budget checked between stages |
 | `account-listings-missing` | Every minute on the index role, missing entries with no references | 256 collections |
 | `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
@@ -8573,8 +8576,9 @@ every page, returns `mirroredTrades` and `localTrades`: the rows of
   row another transaction holds, so writers neither wait on each other nor
   fail to serialize under a REPEATABLE READ default, and an import batch
   holds only its own rows until it commits.
-- The leased `trades-count-fold` job checks for a second visible journal row
-  every 60 seconds in the index process. An idle pass registers a zero
+- The leased `trades-count-fold` handler checks for a second visible journal row
+  every 60 seconds in the index process under the expiry dispatcher's
+  60-second pass deadline. An idle pass registers a zero
   increment on the folded-delta counter and ends after this probe.
   A concurrent commit is included in exact reads and the next probe.
   When at least two rows are visible, the fold rechecks under its usual lock.

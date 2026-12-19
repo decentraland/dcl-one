@@ -116,12 +116,15 @@ async fn batch(pool: &PgPool, net: ChainNet, deadline: std::time::Instant) -> an
     // Give a previous scan's durable backlog the first transaction of
     // the next pass, even after a cancellation or a change of owner.
     let classified_first = ready && dirty;
-    if classified_first {
-        classify(&mut connection, n).await?;
+    let first_progress = if classified_first {
+        let progressed = classify(&mut connection, n).await?;
         if !scan || std::time::Instant::now() >= deadline {
-            return Ok(true);
+            return Ok(progressed);
         }
-    }
+        progressed
+    } else {
+        false
+    };
     let mut tx = connection.begin_with(BEGIN_WORK).await?;
     // The scan cursor also serializes successor workers across a lease handover.
     sqlx::query("INSERT INTO shop.sale_category_scan(network,contract_address) VALUES($1,'') ON CONFLICT DO NOTHING")
@@ -196,7 +199,7 @@ async fn batch(pool: &PgPool, net: ChainNet, deadline: std::time::Instant) -> an
     // Do not start a second transaction after a long first stage. A
     // committed scan leaves any positions in the journal for the next pass.
     if classified_first || std::time::Instant::now() >= deadline {
-        return Ok(true);
+        return Ok(first_progress || retired != 0 || scans.is_some());
     }
     let classified = classify(&mut connection, n).await?;
     Ok(retired != 0 || scans.is_some() || classified)
