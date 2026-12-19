@@ -52,7 +52,7 @@ pub struct Settings {
     pub writes_enabled: bool,
     /// Between two tracker passes (`MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS`).
     pub track_interval: Duration,
-    /// Extend only empty passes, with committed submissions waking the owner.
+    /// `MARKETPLACE_EXECUTIONS_IDLE_SECS` extends only empty passes. Committed submissions wake the owner.
     pub idle_interval: Duration,
     /// `COLLECTIONS_CHAIN_ID`: which book of venues the process settles on
     /// ([`settlement_book`]).

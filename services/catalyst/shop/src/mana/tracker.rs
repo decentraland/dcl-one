@@ -834,22 +834,6 @@ fn idle_delay(next: Option<NaiveDateTime>, now: NaiveDateTime, idle: Duration) -
     })
 }
 
-#[test]
-fn idle_delay_respects_receipt_deadlines_and_the_recovery_timer() {
-    let now = Utc::now().naive_utc();
-    let idle = Duration::from_secs(60);
-    assert_eq!(idle_delay(None, now, idle), idle);
-    assert_eq!(
-        idle_delay(Some(now + ChronoDuration::minutes(5)), now, idle),
-        idle
-    );
-    assert_eq!(
-        idle_delay(Some(now + ChronoDuration::seconds(3)), now, idle),
-        Duration::from_secs(3)
-    );
-    assert_eq!(idle_delay(Some(now), now, idle), Duration::from_millis(100));
-}
-
 /// An earlier submission can always wake this sleep. Keep the normal
 /// cadence after work and never extend past the next known receipt check.
 async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<Duration> {
@@ -882,6 +866,13 @@ async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<Duration> {
 /// Attaches `executions-track` when at least one chain of the book has a
 /// JSON-RPC endpoint to read receipts from.
 pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
+    if !state.settings.idle_interval.is_zero()
+        && state.settings.idle_interval <= state.settings.track_interval
+    {
+        tracing::warn!(
+            "MARKETPLACE_EXECUTIONS_IDLE_SECS must exceed MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS to enable idle delays"
+        );
+    }
     // A writer can lack RPC access and still need to wake another replica.
     if state.settings.idle_interval > state.settings.track_interval {
         jobs.forward_wakes(
@@ -949,6 +940,88 @@ pub type Shared = SharedState;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_delay_respects_receipt_deadlines_and_the_recovery_timer() {
+        let now = Utc::now().naive_utc();
+        let idle = Duration::from_secs(60);
+        assert_eq!(idle_delay(None, now, idle), idle);
+        assert_eq!(
+            idle_delay(Some(now + ChronoDuration::minutes(5)), now, idle),
+            idle
+        );
+        assert_eq!(
+            idle_delay(Some(now + ChronoDuration::seconds(3)), now, idle),
+            Duration::from_secs(3)
+        );
+        assert_eq!(idle_delay(Some(now), now, idle), Duration::from_millis(100));
+    }
+
+    #[tokio::test]
+    async fn execution_pass_uses_idle_delay_until_a_new_claim_then_resumes_the_active_interval() {
+        use crate::mana::Settings;
+        use crate::mana::executions::{Expectation, record};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let market = Arc::new(crate::market::MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        ));
+        let rentals = Arc::new(crate::rentals::State::new(
+            pool.clone(),
+            None,
+            crate::rentals::Settings {
+                writes_enabled: false,
+            },
+            None,
+        ));
+        let state = State::with_venues(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            market,
+            rentals,
+            Settings {
+                idle_interval: Duration::from_secs(60),
+                ..Settings::default()
+            },
+            crate::mana::venues::Book::production(|_| None),
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let jobs = Jobs::new();
+        jobs.spawn("check-execution-cadence", move |ctx| async move {
+            assert_eq!(run_pass(&state, &ctx).await?, state.settings.idle_interval);
+            let hash = format!("0x{}", "a".repeat(64));
+            for expected in [true, false] {
+                let (claimed, _) = record(
+                    &pool,
+                    137,
+                    &hash,
+                    "approve_mana",
+                    alloy_primitives::Address::repeat_byte(1),
+                    &Expectation::default(),
+                    Utc::now().naive_utc(),
+                    false,
+                )
+                .await?;
+                assert_eq!(expected, claimed);
+                crate::mana::executions::signal_claim(&state, claimed);
+                assert_eq!(
+                    futures::FutureExt::now_or_never(state.execution_hint.notified()).is_some(),
+                    expected
+                );
+            }
+            assert_eq!(run_pass(&state, &ctx).await?, state.settings.track_interval);
+            tx.send(()).unwrap();
+            Ok(())
+        });
+        tokio::time::timeout(Duration::from_secs(10), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+    }
 
     #[test]
     fn a_receipt_block_past_i64_is_refused() {

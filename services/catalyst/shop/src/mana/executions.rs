@@ -658,6 +658,12 @@ fn expected_row(
     }
 }
 
+pub(super) fn signal_claim(state: &super::State, claimed: bool) {
+    if claimed && state.settings.idle_interval > state.settings.track_interval {
+        state.execution_hint.notify_one();
+    }
+}
+
 pub async fn post_execution(
     State(state): State<SharedState>,
     OriginalUri(original): OriginalUri,
@@ -715,9 +721,7 @@ pub async fn post_execution(
         Ok((claimed, row)) => {
             // The insert or proven replacement has committed. Losing a hint
             // must never change the response to the successful submission.
-            if claimed && state.settings.idle_interval > state.settings.track_interval {
-                state.execution_hint.notify_one();
-            }
+            signal_claim(&state, claimed);
             (
                 if claimed {
                     StatusCode::CREATED

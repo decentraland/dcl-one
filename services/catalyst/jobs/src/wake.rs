@@ -21,15 +21,20 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// Wake subscribers after committing the work. Send a static topic only.
 /// The caller's commit remains successful even if the hint is lost.
 pub async fn notify(pool: &PgPool, topic: &str) {
-    let send = sqlx::query("SELECT pg_notify($1, $2)")
-        .bind(CHANNEL)
-        .bind(topic)
-        .execute(pool);
-    match tokio::time::timeout(Duration::from_secs(1), send).await {
+    match tokio::time::timeout(Duration::from_secs(1), send(pool, topic)).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => tracing::warn!(%error, "job wake failed"),
         Err(_) => tracing::warn!("job wake timed out"),
     }
+}
+
+async fn send(pool: &PgPool, topic: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(CHANNEL)
+        .bind(topic)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 type Observers = mpsc::UnboundedSender<BoxFuture<'static, ()>>;
@@ -94,14 +99,10 @@ impl Subscribers {
 // A single permit represents every commit since the last send. A commit
 // during the query leaves a trailing permit. Never queue behind API work.
 async fn send_batch(pool: &PgPool, topic: &'static str) -> &'static str {
-    if pool.num_idle() == 0 {
+    if pool.size() >= pool.options().get_max_connections() && pool.num_idle() == 0 {
         return "busy";
     }
-    let send = sqlx::query("SELECT pg_notify($1, $2)")
-        .bind(CHANNEL)
-        .bind(topic)
-        .execute(pool);
-    match tokio::time::timeout(Duration::from_millis(50), send).await {
+    match tokio::time::timeout(Duration::from_millis(50), send(pool, topic)).await {
         Ok(Ok(_)) => "sent",
         Ok(Err(_)) => "error",
         Err(_) => "timeout",
@@ -127,6 +128,11 @@ impl Jobs {
                     crate::instrumentation::FORWARDED_WAKES
                         .handle([topic, outcome])
                         .increment(1);
+                    // One permit covers a failed batch plus any new commits.
+                    // Retry no sooner than the next interval, even under load.
+                    if outcome != "sent" {
+                        signal.notify_one();
+                    }
                     tokio::time::sleep(interval).await;
                 }
             };
@@ -422,7 +428,7 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     #[tokio::test]
-    async fn a_busy_pool_skips_a_hint_and_bursts_share_a_single_send() {
+    async fn a_full_pool_defers_a_hint_and_bursts_share_a_single_send() {
         let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -458,6 +464,42 @@ mod tests {
                 .is_err()
         );
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_single_hint_survives_a_full_pool_and_reaches_an_idle_subscriber() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let reader = Jobs::new().with_wake_pool(pool.clone());
+        let wake = reader
+            .subscribe(&PeriodicCfg::every(Duration::from_secs(5)).with_idle_wake("receipt"))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), wake.notified())
+            .await
+            .unwrap();
+
+        let writer = Jobs::new();
+        let held = pool.acquire().await.unwrap();
+        let signal = Arc::new(Notify::new());
+        writer.forward_wakes(
+            signal.clone(),
+            pool.clone(),
+            "receipt",
+            Duration::from_millis(50),
+        );
+        signal.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), wake.notified())
+                .await
+                .is_err()
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), wake.notified())
+            .await
+            .unwrap();
+        assert!(writer.shutdown(Duration::from_secs(2)).await.is_empty());
+        assert!(reader.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 
     #[tokio::test]
