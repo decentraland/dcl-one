@@ -639,7 +639,7 @@ Normal intervals apply after draining.
 | `sale-categories-*` | Every two seconds on each enabled sales network on the index role | 512 positions per batch, two-second work budget checked between stages |
 | `account-listings-missing` | Every minute on the index role, missing entries with no references | 256 collections |
 | `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
-| `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
+| `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Each enabled domain registers its own named handler with the expiry dispatcher. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
 | `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
 | `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago | 50 batches of 1,000 |

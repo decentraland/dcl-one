@@ -2114,6 +2114,8 @@ name = "catalyst-fed"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "catalyst-jobs",
+ "chrono",
  "dcl-auth",
  "hex",
  "rand 0.10.4",
@@ -2122,6 +2124,7 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
