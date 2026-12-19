@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -168,6 +168,10 @@ are external. Explorer images: pipeline.
   body shapes, no secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set; its
   failure neither holds nor fails the profile-images image. Pair it
   with the APIs image of the same commit: the job speaks the builder's validator routes.
+- The APIs image sets `CAST_RELAY_BIN` to `cast-relay` (`nix build .#cast-relay`), the
+  process that forwards approved public broadcast media to a separate LiveKit audience room.
+  For local development, set `cast_relay_bin` in the stack's settings.json to the absolute
+  path of `result/bin/cast-relay`.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
@@ -535,7 +539,7 @@ python3 tooling/image-smoke.py
   compiles, the build builds the Sites dependencies, so those failures report
   within minutes.
 - Image caches separate Catalyst dependencies, Sites dependencies/toolchain and
-  the compiled API (`catalyst` and `cast-bot`), Sites app and UI gallery (`ui-gallery`) runtime closures, keyed by exact Nix derivation
+  the compiled API (`catalyst`, `cast-bot`, `cast-relay` and `message-router`), Sites app and UI gallery (`ui-gallery`) runtime closures, keyed by exact Nix derivation
   identities and architecture. The Sites app (`sites-app`) is the compiled server and
   client with their production dependencies; the Explorer build and the docs media are
   assembled beside it as their own store paths, so neither changes its identity or its
@@ -1108,3 +1112,9 @@ systemctl --user status satellite-map-publisher.service
 ```
 
 On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.
+
+### Marketplace execution tracking
+
+Set `MARKETPLACE_EXECUTIONS_IDLE_SECS` on both API and tracking replicas to enable longer sleeps when no transaction receipt is due. The default of `0` keeps fixed polling. Only values above `MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS` enable the change, up to 60 seconds. A pass that processes receipts keeps the usual interval.
+
+After commit a new submission signals the local wake task without waiting for another database checkout. That task sends at most one notification per active interval per writer. A full pool, timeout or failed send leaves a single pending signal for the next interval. Monitor `dcl_job_wake_batches_total` by outcome (sent, busy, error or timeout). Wakes can shorten an idle sleep only after the active interval has elapsed. The next known receipt deadline can shorten an idle sleep. If a wake is missed or an older API writes the submission, discovery can take an idle interval during healthy operation. Enable the setting on writers first and turn it off on trackers first when rolling back. Lease handoff and error backoff can add time.

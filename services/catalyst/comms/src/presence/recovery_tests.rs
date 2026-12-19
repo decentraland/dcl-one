@@ -1761,6 +1761,7 @@ async fn shared_exact_scene_preserves_membership_without_widening_world_or_publi
         (vec![("authoritative-server".into(), "PA_server".into())], 0),
         (vec![], 0),
         (vec![("watch:shared".into(), "PA_watch".into())], 1),
+        (vec![("cast-reader:internal".into(), "PA_reader".into())], 0),
     ] {
         source.rooms.lock()[1].2 = members;
         state.presence.recover_complete(&state).await.unwrap();

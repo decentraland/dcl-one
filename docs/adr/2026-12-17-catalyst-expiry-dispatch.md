@@ -18,8 +18,14 @@ The serving process registers the following handlers with its existing
 | `builder-validation-requests` | 10 minutes | Settle overdue requests and remove old results and signatures |
 | `profile-image-jobs-retention` | 1 hour | Remove stale profile rendering jobs |
 | `client-events-purge` | 1 hour | Enforce client event retention |
+| `credits-fulfillment-maintenance` | Configured interval | Expire stale authorizations, enqueue alerts and purge old challenges, notifications and routes |
 
-The index process starts its own `expiry-dispatch`. Its minute
+The index process starts its own `expiry-dispatch`. It also schedules
+retryable SQL maintenance that resumes from committed state. The minute
+`trades-count-fold` combines visible counter deltas under a transaction lock.
+Each enabled `sale-categories-*` handler processes durable scan and journal
+work every two seconds. Both use the same 60-second pass limit as cleanup.
+The minute
 `account-listings-missing` pass checks for unreferenced missing entries.
 The database function skips work when capture is off. Its ten-minute `account-listings-prune` pass drops expired listings
 and offers while capture is active. The CLI still performs both operations.

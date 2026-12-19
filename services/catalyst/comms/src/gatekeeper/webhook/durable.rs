@@ -265,6 +265,7 @@ pub(in crate::gatekeeper) async fn admit(
 ) -> Result<(), ApiError> {
     let required_receivers = event
         .participant()
+        .filter(|_| !event.cast_audience())
         .and(state.room_event_store.as_ref())
         .map_or_else(RoomEventReceivers::default, |store| store.receivers());
     let evidence = observation_if_needed(state, event).await?;
@@ -2698,17 +2699,21 @@ mod tests {
         let mut worker = state(pool.clone());
         worker.livekit.api_url = url.clone();
         worker.settings.livekit_live_participants_api_url = Some(url);
+        worker.settings.allow_local_preview = true;
         let worker = Arc::new(worker);
         let at = chrono::Utc::now().timestamp_millis();
         let deadline = crate::casts::unix_secs() + 300;
         let wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         for publisher in [true, false] {
+            let credential = Uuid::new_v4();
+            let audience = format!("cast-view:{credential}");
             let room = if publisher {
                 "publisher-room"
             } else {
-                "watcher-room"
+                sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,streaming_url,streaming_key,ingress_id,room_id,generated_by,expiration_time,active) VALUES($1,'watch-place','rtmp://ingress.example/live','watch-key','IN_watch','scene:preview:bafkreicastguard',$2,timezone('UTC',now())+interval '1 day',true)")
+                    .bind(credential).bind(wallet).execute(&pool).await.unwrap();
+                audience.as_str()
             };
-            let credential = Uuid::new_v4();
             let identity = if publisher {
                 format!("stream:place:{credential}:{}", Uuid::new_v4())
             } else {
@@ -2755,9 +2760,18 @@ mod tests {
                 post(worker.clone(), &historical).await,
                 axum::http::StatusCode::OK
             );
+            let mut removal = requests.lock().last().unwrap().clone();
+            if !publisher {
+                let cutoff = removal
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("revokeTokenTs")
+                    .unwrap();
+                assert!(cutoff.as_str().unwrap().parse::<i64>().unwrap() >= at / 1000);
+            }
             assert_eq!(
-                requests.lock().last().unwrap(),
-                &serde_json::json!({"room":room,"identity":identity})
+                removal,
+                serde_json::json!({"room":room,"identity":identity})
             );
             if publisher {
                 sqlx::query("INSERT INTO social.scene_stream_access(id,place_id,streaming_url,streaming_key,ingress_id,room_id,generated_by,expiration_time,active) VALUES($1,'place','rtmp://ingress.example/live','test','IN_test',$2,$3,timezone('UTC',now())+interval '1 day',true)")
