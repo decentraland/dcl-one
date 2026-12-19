@@ -301,8 +301,16 @@ async fn every_row_is_stored(db: &OwnedDatabase, storage: &Storage) {
     }
 }
 
+struct ScratchRoot(PathBuf);
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 async fn start_guarded(db: &OwnedDatabase, root: &Path, name: &str, content: &Path) -> Node {
-    for folder in ["contents", "item-files"] {
+    for folder in ["contents", "item-files", "evidence"] {
         std::fs::create_dir_all(content.join(folder)).unwrap();
     }
     start(
@@ -310,7 +318,13 @@ async fn start_guarded(db: &OwnedDatabase, root: &Path, name: &str, content: &Pa
         root,
         name,
         content,
-        &[("STORAGE_REQUIRE_AVAILABLE", "true")],
+        &[
+            ("STORAGE_REQUIRE_AVAILABLE", "true"),
+            (
+                "STORAGE_REPORT_EVIDENCE_DIR",
+                content.join("evidence").to_str().unwrap(),
+            ),
+        ],
     )
     .await
 }
@@ -333,11 +347,14 @@ async fn check_photo(db: &OwnedDatabase, node: &Node, receipt: &Value, original:
     }
 }
 
+/// Process failover smoke test. Both processes share a page cache, so this
+/// checks handoff and readiness, not persistence across host or power loss.
 #[tokio::test]
-async fn acknowledged_uploads_survive_writer_loss_and_replacement() {
+async fn guarded_upload_failover_smoke_test() {
     let Some((db, root, content, _)) = fixture("storage-replacement").await else {
         return;
     };
+    let _cleanup = ScratchRoot(root.clone());
     let mut writer = start_guarded(&db, &root, "writer", &content).await;
     let mut survivor = start_guarded(&db, &root, "survivor", &content).await;
     let wallet = PrivateKeySigner::random();
@@ -349,12 +366,12 @@ async fn acknowledged_uploads_survive_writer_loss_and_replacement() {
     let second = png(41, 25, 7);
     let next = upload(&survivor.url, &wallet, &second).await;
     let mut replacement = start_guarded(&db, &root, "replacement", &content).await;
+    wait_for_storage(&replacement, true).await;
     survivor.child.kill().await.unwrap();
     check_photo(&db, &replacement, &receipt, &first).await;
     check_photo(&db, &replacement, &next, &second).await;
     replacement.child.kill().await.unwrap();
     db.drop().await;
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 async fn wait_for_storage(node: &Node, available: bool) {
@@ -401,13 +418,14 @@ async fn wait_for_storage(node: &Node, available: bool) {
     );
 }
 
-/// Move away the shared content tree while both listeners keep running. No
+/// Move away each required tree while both listeners keep running. No
 /// writer may silently create a private replacement under the vacated path.
 #[tokio::test]
-async fn running_replicas_withdraw_and_recover_when_the_content_tree_returns() {
-    let Some((db, root, content, storage)) = fixture("storage-recovery").await else {
+async fn running_replicas_withdraw_and_recover_when_each_required_tree_returns() {
+    let Some((db, root, content, _)) = fixture("storage-recovery").await else {
         return;
     };
+    let _cleanup = ScratchRoot(root.clone());
     let mut a = start_guarded(&db, &root, "a", &content).await;
     let mut b = start_guarded(&db, &root, "b", &content).await;
     let wallet = PrivateKeySigner::random();
@@ -415,29 +433,32 @@ async fn running_replicas_withdraw_and_recover_when_the_content_tree_returns() {
     let receipt = upload(&a.url, &wallet, &first).await;
     tokio::join!(wait_for_storage(&a, true), wait_for_storage(&b, true));
     let offline = root.join("offline");
-    std::fs::rename(storage.root(), &offline).unwrap();
-    tokio::join!(wait_for_storage(&a, false), wait_for_storage(&b, false));
     let second = png(42, 26, 11);
-    for node in [&a, &b] {
-        let response = upload_once(&node.url, &wallet, &second).await;
-        assert!(response.status().is_server_error(), "{}", response.status());
-        assert!(!storage.root().try_exists().unwrap());
-    }
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM camera_reel.images")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 1, "a failed upload must not commit metadata");
+    for tree in ["contents", "item-files", "evidence"] {
+        let path = content.join(tree);
+        std::fs::rename(&path, &offline).unwrap();
+        tokio::join!(wait_for_storage(&a, false), wait_for_storage(&b, false));
 
-    std::fs::rename(&offline, storage.root()).unwrap();
-    tokio::join!(wait_for_storage(&a, true), wait_for_storage(&b, true));
-    check_photo(&db, &b, &receipt, &first).await;
+        for node in [&a, &b] {
+            let response = upload_once(&node.url, &wallet, &second).await;
+            assert!(response.status().is_server_error(), "{}", response.status());
+            assert!(!path.try_exists().unwrap());
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM camera_reel.images")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1, "a failed upload must not commit metadata");
+
+        std::fs::rename(&offline, &path).unwrap();
+        tokio::join!(wait_for_storage(&a, true), wait_for_storage(&b, true));
+        check_photo(&db, &b, &receipt, &first).await;
+    }
     let next = upload(&b.url, &wallet, &second).await;
     check_photo(&db, &a, &next, &second).await;
     a.child.kill().await.unwrap();
     b.child.kill().await.unwrap();
     db.drop().await;
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Uploads on A race destructive collections on B over keys that are aged and unreferenced
