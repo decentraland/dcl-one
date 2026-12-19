@@ -15701,10 +15701,11 @@ under the bound even if each captured. The land-authz transfer-parties
 repair changes no column of `land_authz.authz_event` the listing reads
 either, so a window of it captures nothing at any size.
 
-While any network has `dirty > clean`, every default Account page, and the
-page of every seller, reads the exact page (reason `network_recompute`). The
-page merges both networks into one order and one total, so one dirty network
-sends every such page there.
+Account pages merge both networks into one order and one total. If either
+network row is missing or has `dirty > clean`, the default page and each
+seller page use exact reads (reason `network_recompute`). The same check
+prevents activation on incomplete state. The recompute job reports a
+missing row as an error so that operators can repair it.
 
 **Recompute job.** Every 30 seconds a leased job (`account-listings-recompute`)
 passes over each dirty network. It runs on a mainnet catalogue only, and does
