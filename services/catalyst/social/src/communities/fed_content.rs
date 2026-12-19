@@ -332,6 +332,7 @@ pub(super) async fn collect_within(
             break;
         }
         let scan = gc::scan_scenes(&state.pool, &candidates).await?;
+        let batch = gc::Pins::new(&state.storage, &[]).admit_unlink().await?;
         let mut tx = state.pool.begin().await?;
         lock_uploads(&mut tx).await?;
         match gc::lock_store_exclusive_on(&mut tx, wait).await {
@@ -358,9 +359,7 @@ pub(super) async fn collect_within(
             break;
         }
         // Re-reads every reference (the rows left in this table included) and the pins.
-        let unlinked =
-            gc::unlink_orphans_on(&mut tx, gc::Pins::new(&state.storage, &[]), &dropped, &scan)
-                .await?;
+        let unlinked = gc::unlink_orphans_on(&mut tx, batch, &dropped, &scan).await?;
         let settled: Vec<String> = dropped
             .iter()
             .filter(|cid| !unlinked.unsettled.contains(cid))
@@ -385,29 +384,38 @@ pub(super) async fn collect_within(
     )
 }
 
-/// `community-nonce-sweep`: drops the nonces whose replay window closed;
-/// `community-content-gc`: drops bodies no post names (see [`collect`]).
+/// Register content collection before file maintenance starts and nonce
+/// cleanup before the expiry dispatcher starts. Collection drops bodies no
+/// post names (see [`collect`]). Nonce cleanup drops expired replay records.
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     let content = state.clone();
     let cfg = PeriodicCfg::every(Duration::from_secs(900))
         .with_jitter(Duration::from_secs(60))
         .with_error_backoff(Duration::from_secs(1800));
-    jobs.spawn_periodic_leased("community-content-gc", cfg, move |_ctx| {
+    jobs.register_file_sweep("community-content-gc", cfg, move |_ctx| {
         let state = content.clone();
         async move {
             collect(&state).await?;
             Ok(())
         }
     });
-    let pool = state.pool.clone();
-    let cfg = PeriodicCfg::every(Duration::from_secs(300))
-        .with_jitter(Duration::from_secs(30))
-        .with_error_backoff(Duration::from_secs(900));
-    jobs.spawn_periodic_leased("community-nonce-sweep", cfg, move |_ctx| {
-        let pool = pool.clone();
-        async move {
-            crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
-            Ok(())
-        }
-    });
+    register_nonce_cleanup(jobs, &state.pool);
+}
+
+fn register_nonce_cleanup(jobs: &crate::jobs::Jobs, pool: &PgPool) {
+    crate::fed::register_nonce_sweep(jobs, pool, "community-nonce-sweep", NONCES);
+}
+
+#[tokio::test]
+async fn nonce_sweep_uses_the_social_table() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    crate::fed::test_support::assert_nonce_sweep(
+        &pool,
+        "social.community_seen_nonces",
+        "community-nonce-sweep",
+        register_nonce_cleanup,
+    )
+    .await;
 }

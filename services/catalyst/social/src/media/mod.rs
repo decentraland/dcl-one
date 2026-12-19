@@ -9,9 +9,10 @@
 //! or an OpenAI-compatible chat endpoint (`llm`). Without one the route
 //! answers 503 `translation backend not configured` instead of the old
 //! default, which silently echoed the source text back as its "translation"
-//! (`mock`, still selectable for tests and demos). The cache never expired in
-//! the old service; `TRANSLATE_CACHE_TTL_DAYS` bounds it with a periodic
-//! prune ([`MediaState::spawn_jobs`]), 0 keeping the old forever.
+//! (`mock`, still selectable for tests and demos). A positive
+//! `TRANSLATE_CACHE_TTL_DAYS` refreshes old answers on read. A failed refresh
+//! can use cached answers until periodic pruning ([`MediaState::spawn_jobs`])
+//! removes them. Zero disables refresh and pruning.
 //!
 //! `GET /convert` and `/media/convert` ([`convert`]) are the old crate's
 //! stand-in for `metamorph-api.decentraland.org`: a proxy-and-resize of
@@ -112,7 +113,7 @@ pub struct Settings {
     pub char_limit: usize,
     pub batch_limit: usize,
     pub request_timeout: Duration,
-    pub cache_ttl: Option<Duration>,
+    pub cache_ttl_days: Option<i32>,
 }
 
 fn non_empty(s: &str) -> Option<String> {
@@ -173,8 +174,13 @@ impl Settings {
             char_limit: crate::casts::to_usize(char_limit),
             batch_limit: crate::casts::to_usize(batch_limit),
             request_timeout: Duration::from_secs(timeout_secs),
-            cache_ttl: (raw.cache_ttl_days > 0)
-                .then(|| Duration::from_secs(raw.cache_ttl_days * 86_400)),
+            // PostgreSQL make_interval takes a signed integer day count.
+            cache_ttl_days: match raw.cache_ttl_days {
+                0 => None,
+                days => Some(i32::try_from(days).map_err(|_| {
+                    anyhow::anyhow!("TRANSLATE_CACHE_TTL_DAYS exceeds {} days", i32::MAX)
+                })?),
+            },
         })
     }
 
@@ -189,7 +195,7 @@ impl Settings {
             char_limit: crate::casts::to_usize(DEFAULT_TRANSLATE_CHAR_LIMIT),
             batch_limit: crate::casts::to_usize(DEFAULT_TRANSLATE_BATCH_LIMIT),
             request_timeout: Duration::from_secs(DEFAULT_TRANSLATE_REQUEST_TIMEOUT_SECS),
-            cache_ttl: None,
+            cache_ttl_days: None,
         }
     }
 }
@@ -300,12 +306,11 @@ impl MediaState {
         self.settings.backend.label()
     }
 
-    /// `translation-cache-prune`: with `TRANSLATE_CACHE_TTL_DAYS` set, deletes
-    /// rows older than the TTL in bounded batches every
-    /// [`CACHE_PRUNE_INTERVAL`]; the current time is a bind, never an index
-    /// predicate.
+    /// With a positive `TRANSLATE_CACHE_TTL_DAYS`, prune expired rows every
+    /// [`CACHE_PRUNE_INTERVAL`]. A pass that reaches its time or batch limit
+    /// resumes after five minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        let Some(ttl) = self.settings.cache_ttl else {
+        let Some(ttl_days) = self.settings.cache_ttl_days else {
             tracing::info!("TRANSLATE_CACHE_TTL_DAYS=0: translation cache rows are kept forever");
             return;
         };
@@ -313,19 +318,25 @@ impl MediaState {
         let cfg = PeriodicCfg::every(CACHE_PRUNE_INTERVAL)
             .with_jitter(Duration::from_secs(60))
             .with_error_backoff(Duration::from_secs(6 * 3600));
-        jobs.spawn_periodic_leased("translation-cache-prune", cfg, move |ctx| {
+        jobs.register_expiry_with_delay("translation-cache-prune", cfg, move |ctx| {
             let state = state.clone();
             async move {
-                let now = chrono::Utc::now().naive_utc();
-                let deleted = cache::prune_older_than(&state.pool, now, ttl, &ctx).await?;
-                if deleted > 0 {
+                let pass =
+                    cache::prune_older_than(&state.pool, ttl_days, &ctx, cache::PRUNE_BUDGET)
+                        .await?;
+                if pass.deleted > 0 || pass.budget_reached {
                     tracing::info!(
-                        deleted,
-                        ttl_days = ttl.as_secs() / 86_400,
+                        deleted = pass.deleted,
+                        ttl_days,
+                        budget_reached = pass.budget_reached,
                         "translation cache pruned"
                     );
                 }
-                Ok(())
+                Ok(if pass.budget_reached {
+                    Duration::from_secs(300)
+                } else {
+                    CACHE_PRUNE_INTERVAL
+                })
             }
         });
     }
@@ -466,7 +477,7 @@ mod tests {
         assert_eq!(s.char_limit, 5000);
         assert_eq!(s.batch_limit, 100);
         assert_eq!(s.request_timeout, Duration::from_secs(30));
-        assert!(s.cache_ttl.is_none());
+        assert!(s.cache_ttl_days.is_none());
     }
 
     #[test]
@@ -522,13 +533,20 @@ mod tests {
     }
 
     #[test]
-    fn a_ttl_in_days_becomes_a_prune_budget() {
+    fn translation_ttl_must_fit_the_database_day_count() {
         let s = Settings::parse(RawSettings {
             cache_ttl_days: 30,
             ..raw()
         })
         .unwrap();
-        assert_eq!(s.cache_ttl, Some(Duration::from_secs(30 * 86_400)));
+        assert_eq!(s.cache_ttl_days, Some(30));
+        assert!(
+            Settings::parse(RawSettings {
+                cache_ttl_days: 2_147_483_648,
+                ..raw()
+            })
+            .is_err()
+        );
     }
 
     #[tokio::test]

@@ -4,5 +4,6 @@
   "category": "platforms",
   "tags": ["platform", "piston", "stairs", "staircase", "elevator", "scifi", "lab"],
   "description": "A platform on five pistons that can lower fully, rise fully, or step into a staircase.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }

@@ -14,17 +14,21 @@ use parking_lot::RwLock;
 use serde_json::{Value as Json, json};
 use uuid::Uuid;
 
+use super::disposable::{Source, TOPIC};
 use super::errors::ApiError;
 use super::{signing, templates};
 use crate::explore::api::feature_flags::Snapshot;
 use crate::http::Outbound;
-use crate::jobs::{Jobs, PeriodicCfg};
+use futures::FutureExt;
+use tokio::sync::Notify;
 
 pub const CODE_LEN: usize = 32;
 const TURNSTILE_VERIFY_URL: &str = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-/// A held disposable list is fetched again after this, as upstream.
+/// Maximum age of a last-good list during an outage.
+const MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+/// The first validation after this interval starts a refresh.
 const DISPOSABLE_REFRESH: Duration = Duration::from_secs(3600);
-/// The refresh job's tick: an empty list is retried this soon.
+/// Minimum wait before another request retries a failed fetch.
 const DISPOSABLE_RETRY: Duration = Duration::from_secs(60);
 const DISPOSABLE_TIMEOUT: Duration = Duration::from_secs(30);
 const DISPOSABLE_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -63,6 +67,7 @@ pub struct EmailConfig {
     pub notifications_cdn_url: String,
     pub shop_email_assets_url: String,
     pub sendgrid_api_key: Option<String>,
+    pub sendgrid_account_api_key: Option<String>,
     /// `SENDGRID_API_URL`; empty means no SendGrid.
     pub api_url: String,
     /// `DISPOSABLE_EMAIL_DOMAINS_URL`; empty fetches no list.
@@ -151,12 +156,26 @@ pub struct EmailSender {
     unsubscribe: Option<Unsubscribe>,
     /// The last disposable-domain list fetched; shared by every clone.
     disposable: Arc<RwLock<Disposable>>,
+    source: Option<Source>,
+    ready: Arc<Notify>,
+    hint: Arc<std::sync::OnceLock<Arc<Notify>>>,
+    failed_fetch: Arc<tokio::sync::Mutex<Option<Instant>>>,
 }
 
 #[derive(Default)]
 struct Disposable {
     domains: HashSet<String>,
     fetched_at: Option<Instant>,
+    stored_age: Duration,
+}
+
+/// A lost publication hint must still leave room for takeover and a
+/// 40-second publication within the follower's 90-second budget.
+/// Use a random byte from a v4 UUID to spread followers across half the window.
+fn follower_delay(warm: bool, attempt: u32, jitter: u8) -> Duration {
+    let initial_ms = if warm { 2_000 } else { 250 };
+    let ceiling = (initial_ms << attempt.min(4)).min(4_000_u64);
+    Duration::from_millis(ceiling / 2 + ceiling / 2 * u64::from(jitter) / 255)
 }
 
 impl EmailSender {
@@ -166,6 +185,10 @@ impl EmailSender {
             http,
             unsubscribe: None,
             disposable: Arc::default(),
+            source: None,
+            ready: Arc::default(),
+            hint: Arc::default(),
+            failed_fetch: Arc::default(),
         }
     }
 
@@ -218,21 +241,49 @@ impl EmailSender {
             .any(|d| d == &domain)
     }
 
-    /// Replaces the disposable list from `url` when it holds at least `min_domains`; a failed
-    /// or implausible fetch keeps the last list (an empty one refuses nothing, as upstream).
-    pub async fn refresh_disposable_domains(
-        &self,
-        url: &str,
-        min_domains: usize,
-    ) -> anyhow::Result<usize> {
+    pub(super) fn with_domain_cache(mut self, pool: sqlx::PgPool) -> Self {
+        if !self.cfg.disposable_list_url.is_empty() {
+            self.source = Some(Source::new(
+                pool,
+                &self.cfg.disposable_list_url,
+                self.cfg.disposable_min_domains,
+            ));
+        }
+        self
+    }
+
+    pub(super) fn watch_domains(&self, jobs: &crate::jobs::Jobs) {
+        if self.source.is_some() {
+            let signal = self.hint.get_or_init(|| jobs.lazy_signal(TOPIC));
+            assert!(
+                jobs.owns_cache_signal(TOPIC, signal),
+                "domain signals must share one listener"
+            );
+        }
+    }
+
+    async fn download(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         let body = tokio::time::timeout(DISPOSABLE_TIMEOUT, async {
-            let mut resp = self.http.get(url).send().await?;
+            let mut resp = self.http.get(url).send().await.map_err(|error| {
+                // The outbound guard can include its target in a refusal.
+                // Keep only bounded transport categories in refresh logs.
+                let cause = if error.is_timeout() {
+                    "timeout"
+                } else if error.is_connect() {
+                    "connection"
+                } else if error.is_request() {
+                    "request"
+                } else {
+                    "refusal or protocol"
+                };
+                anyhow::anyhow!("domain download failed ({cause})")
+            })?;
             let status = resp.status();
             if !status.is_success() {
                 anyhow::bail!("disposable email domains: {status}");
             }
             let mut body = Vec::new();
-            while let Some(chunk) = resp.chunk().await? {
+            while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
                 if body.len() + chunk.len() > DISPOSABLE_MAX_BYTES {
                     anyhow::bail!("disposable email domains: over {DISPOSABLE_MAX_BYTES} bytes");
                 }
@@ -242,7 +293,11 @@ impl EmailSender {
         })
         .await
         .map_err(|_| anyhow::anyhow!("disposable email domains: timed out"))??;
-        let domains: HashSet<String> = String::from_utf8_lossy(&body)
+        Ok(body)
+    }
+
+    fn parse_domains(body: &[u8], min_domains: usize) -> anyhow::Result<HashSet<String>> {
+        let domains: HashSet<String> = String::from_utf8_lossy(body)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -254,55 +309,186 @@ impl EmailSender {
                 "disposable email domains: {count} domains, expected at least {min_domains}"
             );
         }
+        Ok(domains)
+    }
+
+    fn install(&self, domains: HashSet<String>, stored_age: Duration) {
         *self.disposable.write() = Disposable {
             domains,
             fetched_at: Some(Instant::now()),
+            stored_age,
         };
+        self.ready.notify_waiters();
+    }
+
+    #[cfg(test)]
+    pub async fn refresh_disposable_domains(
+        &self,
+        url: &str,
+        min_domains: usize,
+    ) -> anyhow::Result<usize> {
+        let domains = Self::parse_domains(&self.download(url).await?, min_domains)?;
+        let count = domains.len();
+        self.install(domains, Duration::ZERO);
         Ok(count)
     }
 
-    /// No list yet, or the held one is an hour old.
-    fn disposable_due(&self) -> bool {
-        self.disposable
-            .read()
-            .fetched_at
-            .is_none_or(|at| at.elapsed() >= DISPOSABLE_REFRESH)
+    fn usable_for(&self, limit: Duration) -> bool {
+        let held = self.disposable.read();
+        held.fetched_at
+            .is_some_and(|at| held.stored_age.saturating_add(at.elapsed()) < limit)
     }
 
-    /// Every process keeps its own list: fetched at start, retried each minute while
-    /// missing, then refreshed hourly. `false` (no job) when no list URL is set.
-    pub fn spawn_disposable_refresh(&self, jobs: &Jobs) -> bool {
-        let url = self.cfg.disposable_list_url.clone();
-        if url.is_empty() {
-            return false;
+    fn disposable_due(&self) -> bool {
+        !self.usable_for(DISPOSABLE_REFRESH)
+    }
+
+    async fn load_shared(&self, source: &Source) -> anyhow::Result<()> {
+        if let Some((body, age)) = source.load().await?
+            && age < MAX_AGE
+        {
+            self.install(
+                Self::parse_domains(&body, self.cfg.disposable_min_domains)?,
+                age,
+            );
         }
-        let sender = self.clone();
-        let min = self.cfg.disposable_min_domains;
-        // Warn on the first failure, debug while it lasts, info on recovery.
-        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        jobs.spawn_periodic(
-            "notification-disposable-domains",
-            PeriodicCfg::every(DISPOSABLE_RETRY),
-            move |_ctx| {
-                let (sender, url, failing) = (sender.clone(), url.clone(), failing.clone());
-                async move {
-                    if !sender.disposable_due() {
+        Ok(())
+    }
+
+    async fn refresh(&self) -> anyhow::Result<()> {
+        let owner = Uuid::new_v4();
+        if let Some(source) = &self.source {
+            self.load_shared(source).await?;
+            if !self.disposable_due() {
+                return Ok(());
+            }
+            if !source.claim(owner).await? {
+                // A peer may have published between our read and claim.
+                // Only the detached task waits for the owner. Warm requests
+                // already have the installed snapshot. Keep the local guard
+                // until publication so a burst cannot start competing claims.
+                let mut attempt = 0_u32;
+                loop {
+                    while source.downloading().await? {
+                        let interval = follower_delay(
+                            self.usable_for(MAX_AGE),
+                            attempt,
+                            Uuid::new_v4().as_bytes()[0],
+                        );
+                        attempt = attempt.saturating_add(1);
+                        if let Some(signal) = self.hint.get() {
+                            let _ = tokio::time::timeout(interval, signal.notified()).await;
+                        } else {
+                            tokio::time::sleep(interval).await;
+                        }
+                    }
+                    self.load_shared(source).await?;
+                    if !self.disposable_due() {
                         return Ok(());
                     }
-                    let result = sender.refresh_disposable_domains(&url, min).await;
-                    let was_failing =
-                        failing.swap(result.is_err(), std::sync::atomic::Ordering::Relaxed);
-                    match (result, was_failing) {
-                        (Ok(count), true) => tracing::info!(count, "disposable email domains recovered"),
-                        (Ok(count), false) => tracing::debug!(count, "disposable email domains refreshed"),
-                        (Err(error), false) => tracing::warn!(%error, "disposable email domains refresh failed; keeping the last list"),
-                        (Err(error), true) => tracing::debug!(%error, "disposable email domains still failing"),
+                    if source.claim(owner).await? {
+                        break;
                     }
-                    Ok(())
+                    // A peer won takeover. Follow it under the same detached
+                    // deadline, without marking a healthy download as failed.
+                    if !source.downloading().await? {
+                        self.load_shared(source).await?;
+                        anyhow::ensure!(
+                            !self.disposable_due(),
+                            "peer did not publish a fresh domain list"
+                        );
+                        return Ok(());
+                    }
                 }
-            },
-        );
-        true
+            }
+        }
+        // Only the claim owner needs to fit into the 45-second slot.
+        tokio::time::timeout(Duration::from_secs(40), self.publish_domains(owner)).await?
+    }
+
+    async fn publish_domains(&self, owner: Uuid) -> anyhow::Result<()> {
+        let download = async {
+            let body = self.download(&self.cfg.disposable_list_url).await?;
+            let domains = Self::parse_domains(&body, self.cfg.disposable_min_domains)?;
+            Ok::<_, anyhow::Error>((body, domains))
+        }
+        .await;
+        if let Some(source) = &self.source {
+            let body = download.as_ref().ok().map(|(body, _)| body.as_slice());
+            anyhow::ensure!(
+                source.finish(owner, body).await?,
+                "refresh ownership changed"
+            );
+        }
+        self.install(download?.1, Duration::ZERO);
+        Ok(())
+    }
+
+    fn take_publication_hint(&self) -> bool {
+        self.hint
+            .get()
+            .is_some_and(|hint| hint.notified().now_or_never().is_some())
+    }
+
+    /// The owned guard keeps one refresh alive across client disconnects.
+    /// Cold requests wait only until a usable local or persisted list arrives.
+    pub(super) async fn ensure_domains(&self) -> Result<(), ApiError> {
+        if self.cfg.disposable_list_url.is_empty() {
+            return Ok(());
+        }
+        if !self.disposable_due() {
+            // NOTIFY can arrive after installation, including on the publisher.
+            // Consume that permit while fresh so it cannot bypass later backoff.
+            self.take_publication_hint();
+            return Ok(());
+        }
+        let ready = self.ready.notified();
+        if let Ok(mut failure) = self.failed_fetch.clone().try_lock_owned() {
+            let signaled = self.take_publication_hint();
+            if self.disposable_due()
+                && (signaled || failure.is_none_or(|at| at.elapsed() >= DISPOSABLE_RETRY))
+            {
+                let sender = self.clone();
+                crate::shared::task::spawn(async move {
+                    let result = crate::jobs::shared_cache::measured_refresh(
+                        TOPIC,
+                        Duration::from_secs(90),
+                        sender.refresh(),
+                    )
+                    .await;
+                    match result {
+                        Ok(()) => {
+                            if failure.take().is_some() {
+                                tracing::info!("disposable email domains recovered");
+                            }
+                        }
+                        Err(error) => {
+                            if failure.replace(Instant::now()).is_none() {
+                                tracing::warn!(error = %format!("{error:#}"), "disposable email domain refresh unavailable");
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        if !self.usable_for(MAX_AGE) {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+                _ = ready => {},
+                _ = self.failed_fetch.lock() => {},
+            }
+        }
+        if !self.usable_for(MAX_AGE) {
+            return Err(ApiError::service_unavailable(
+                "Email validation unavailable",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_domain(&self, email: &str) -> Result<bool, ApiError> {
+        self.ensure_domains().await?;
+        Ok(self.is_domain_blacklisted(email))
     }
 
     /// The challenge's secret while the `turnstile-verification` flag is on; `None` turns the check off.
@@ -395,8 +581,17 @@ impl EmailSender {
             data["code"] = json!(code);
             data["source"] = json!(source.as_str());
         }
+        let key = match source {
+            EmailSource::Account => self
+                .cfg
+                .sendgrid_account_api_key
+                .as_deref()
+                .or(self.cfg.sendgrid_api_key.as_deref()),
+            EmailSource::Credits => self.cfg.sendgrid_api_key.as_deref(),
+        };
         match self
             .send_with_template(
+                key,
                 template,
                 to,
                 data,
@@ -438,6 +633,7 @@ impl EmailSender {
         custom_args: Json,
     ) -> Result<Option<String>, SendFailure> {
         self.send_with_template(
+            self.cfg.sendgrid_api_key.as_deref(),
             self.cfg.notification_template_id.as_deref(),
             to,
             data,
@@ -448,16 +644,17 @@ impl EmailSender {
 
     async fn send_with_template(
         &self,
+        api_key: Option<&str>,
         template_id: Option<&str>,
         to: &str,
         data: Json,
         custom_args: Json,
     ) -> Result<Option<String>, SendFailure> {
         let (Some(api_key), Some(from), Some(template_id), true) = (
-            self.cfg.sendgrid_api_key.as_deref(),
+            api_key,
             self.cfg.from_email.as_deref(),
             template_id,
-            self.html_configured(),
+            !self.cfg.api_url.trim().is_empty(),
         ) else {
             return Err(SendFailure::NotConfigured);
         };
@@ -650,6 +847,11 @@ fn is_http_link(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static TEST_TURNSTILE_URL: String;
+}
+
 /// Turnstile's verdict and its `error-codes`. No secret configured passes
 /// (the check is off); a missing token fails.
 pub async fn verify_turnstile(
@@ -668,8 +870,13 @@ pub async fn verify_turnstile(
         urlencoding::encode(secret),
         urlencoding::encode(token)
     );
+    let endpoint = TURNSTILE_VERIFY_URL;
+    #[cfg(test)]
+    let endpoint = TEST_TURNSTILE_URL
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| endpoint.to_owned());
     let resp = http
-        .post(TURNSTILE_VERIFY_URL)
+        .post(endpoint)
         .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(form)
         .send()
@@ -807,10 +1014,101 @@ pub fn refusal_fields(body: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn the_account_key_only_sends_account_confirmations() {
+        use axum::http::{HeaderMap, StatusCode};
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().route(
+            "/v3/mail/send",
+            axum::routing::post(
+                move |headers: HeaderMap, axum::Json(body): axum::Json<Json>| async move {
+                    let key = headers[AUTHORIZATION].to_str().unwrap().to_owned();
+                    let refused = key == "Bearer refused";
+                    sent.send((key, body)).unwrap();
+                    if refused {
+                        StatusCode::UNAUTHORIZED
+                    } else {
+                        StatusCode::ACCEPTED
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = EmailConfig {
+            api_url: format!("http://{}", listener.local_addr().unwrap()),
+            account_base_url: "https://dev.example/account".into(),
+            sendgrid_account_api_key: Some("account".into()),
+            from_email: Some("sender@example.org".into()),
+            validate_email_template_id: Some("confirmation".into()),
+            notification_template_id: Some("generic".into()),
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let to = "user@example.org";
+        let sender = EmailSender::new(cfg.clone(), Outbound::for_tests());
+        assert!(!sender.html_configured() && !sender.notifications_configured());
+        assert_eq!(
+            sender.send_generic(to, json!({}), json!({})).await,
+            Err(SendFailure::NotConfigured)
+        );
+        assert_eq!(
+            sender.send_html(to, "s", "h", "t", &json!({})).await,
+            Err(SendFailure::NotConfigured)
+        );
+        assert!(
+            sender
+                .send_confirmation(EmailSource::Credits, to, ADDR, CODE, None)
+                .await
+                .is_err()
+        );
+        assert!(received.try_recv().is_err());
+        sender
+            .send_confirmation(EmailSource::Account, to, ADDR, CODE, None)
+            .await
+            .unwrap();
+        let (key, body) = received.try_recv().unwrap();
+        assert_eq!(key, "Bearer account");
+        assert_eq!(body["template_id"], "confirmation");
+        assert_eq!(
+            body["personalizations"][0]["dynamic_template_data"]["confirmUrl"],
+            format!("https://dev.example/account/confirm-email/{CODE}?address={ADDR}")
+        );
+
+        cfg.sendgrid_api_key = Some("shared".into());
+        cfg.sendgrid_account_api_key = Some("refused".into());
+        let sender = EmailSender::new(cfg.clone(), Outbound::for_tests());
+        assert!(
+            sender
+                .send_confirmation(EmailSource::Account, to, ADDR, CODE, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(received.try_recv().unwrap().0, "Bearer refused");
+        assert!(
+            received.try_recv().is_err(),
+            "a refusal must not retry with the shared key"
+        );
+        sender
+            .send_confirmation(EmailSource::Credits, to, ADDR, CODE, None)
+            .await
+            .unwrap();
+        assert_eq!(received.try_recv().unwrap().0, "Bearer shared");
+
+        cfg.sendgrid_account_api_key = None;
+        let sender = EmailSender::new(cfg, Outbound::for_tests());
+        sender
+            .send_confirmation(EmailSource::Account, to, ADDR, CODE, None)
+            .await
+            .unwrap();
+        assert_eq!(received.try_recv().unwrap().0, "Bearer shared");
+        server.abort();
+    }
+
     #[test]
     fn email_debug_omits_credentials() {
         let config = EmailConfig {
             sendgrid_api_key: Some("mail-canary".into()),
+            sendgrid_account_api_key: Some("account-canary".into()),
             turnstile_secret_key: Some("challenge-canary".into()),
             ..Default::default()
         };
@@ -966,7 +1264,13 @@ mod tests {
     async fn an_empty_api_url_sends_nothing() {
         let mut cfg = configured(false).cfg;
         cfg.api_url = String::new();
+        cfg.sendgrid_account_api_key = Some("account".into());
         let s = EmailSender::new(cfg, Outbound::for_tests());
+        assert!(matches!(
+            s.send_confirmation(EmailSource::Account, "to@example.com", ADDR, CODE, None)
+                .await,
+            Err(ApiError::Internal(message)) if message == "email delivery is not configured"
+        ));
         assert_eq!(
             s.send_html("to@example.com", "s", "<p>h</p>", "h", &json!({}))
                 .await,
@@ -1038,13 +1342,285 @@ mod tests {
         format!("http://{addr}/list.conf")
     }
 
+    #[test]
+    fn follower_polling_spreads_retries_and_caps_takeover_delay() {
+        for (warm, first) in [(false, 250), (true, 2_000)] {
+            for attempt in [0, 1, 2, 3, 4, u32::MAX] {
+                let max = (first * 2_u64.pow(attempt.min(4))).min(4_000);
+                assert_eq!(
+                    follower_delay(warm, attempt, 0),
+                    Duration::from_millis(max / 2)
+                );
+                assert_eq!(
+                    follower_delay(warm, attempt, 255),
+                    Duration::from_millis(max)
+                );
+            }
+        }
+    }
+
     #[tokio::test]
-    async fn the_refresh_job_runs_only_with_a_list_url() {
-        let jobs = Jobs::new();
-        assert!(
-            !sender().spawn_disposable_refresh(&jobs),
-            "no URL (island, journey): no job, no fetch"
+    async fn publication_hint_bypasses_cold_backoff() {
+        let sender = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: serve_list(200, "blocked.example".into()).await,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
         );
+        let hint = sender.hint.get_or_init(|| Arc::new(Notify::new()));
+        *sender.failed_fetch.lock().await = Some(Instant::now());
+        assert!(sender.ensure_domains().await.is_err());
+        hint.notify_one();
+        assert!(sender.check_domain("x@blocked.example").await.unwrap());
+        assert!(sender.failed_fetch.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn follower_waits_when_a_peer_wins_takeover() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let url = "https://example.invalid/domains".to_owned();
+        let sender = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: url,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        )
+        .with_domain_cache(pool.clone());
+        let source = sender.source.as_ref().unwrap();
+        let first = Uuid::new_v4();
+        assert!(source.claim(first).await.unwrap());
+        assert!(source.finish(first, None).await.unwrap());
+        // The first claim sees the retry delay. Simulate a peer winning
+        // precisely as this follower issues its second INSERT.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE attempts;
+             CREATE FUNCTION win_takeover() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF nextval('attempts') = 2 THEN
+                     UPDATE social.disposable_email_domains
+                     SET owner='00000000-0000-0000-0000-000000000001', retry_at=now()+interval '45 seconds';
+                     RETURN NULL;
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER race BEFORE INSERT ON social.disposable_email_domains
+             FOR EACH ROW EXECUTE FUNCTION win_takeover()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let publish = async {
+            while !source.downloading().await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                source
+                    .finish(Uuid::from_u128(1), Some(b"peer.example"))
+                    .await
+                    .unwrap()
+            );
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(sender.refresh(), publish)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert!(sender.is_domain_blacklisted("x@peer.example"));
+    }
+
+    #[tokio::test]
+    async fn follower_reclaims_an_expired_slot() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let url = serve_list(200, "blocked.example".into()).await;
+        let sender = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: url,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        )
+        .with_domain_cache(pool.clone());
+        let source = sender.source.as_ref().unwrap();
+        assert!(source.claim(Uuid::new_v4()).await.unwrap());
+        let expire = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            sqlx::query("UPDATE social.disposable_email_domains SET retry_at=now()")
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(sender.ensure_domains(), expire);
+        result.unwrap();
+        assert!(sender.is_domain_blacklisted("x@blocked.example"));
+    }
+
+    #[tokio::test]
+    async fn disposable_refresh_survives_disconnect_and_replicas_reuse_the_result() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new().route(
+            "/list",
+            axum::routing::get({
+                let (started, release, calls) = (started.clone(), release.clone(), calls.clone());
+                move || {
+                    let (started, release, calls) =
+                        (started.clone(), release.clone(), calls.clone());
+                    async move {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        started.notify_one();
+                        release.notified().await;
+                        "blocked.example"
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/list", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let replica = || {
+            EmailSender::new(
+                EmailConfig {
+                    disposable_list_url: url.clone(),
+                    disposable_min_domains: 1,
+                    ..Default::default()
+                },
+                Outbound::for_tests(),
+            )
+            .with_domain_cache(pool.clone())
+        };
+        let a = replica();
+        let b = replica();
+        let client = tokio::spawn(async move { a.ensure_domains().await });
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(4), client)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let other = tokio::spawn(async move { b.check_domain("x@blocked.example").await });
+        release.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), other)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        );
+        assert!(replica().check_domain("x@blocked.example").await.unwrap());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        sqlx::query(
+            "UPDATE social.disposable_email_domains SET fetched_at = now() - interval '2 hours'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let restarted = replica();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                restarted.check_domain("x@blocked.example")
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        );
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        assert!(restarted.check_domain("x@blocked.example").await.unwrap());
+        let standby = replica();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                standby.check_domain("x@blocked.example")
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        );
+        assert!(standby.disposable_due());
+        release.notify_one();
+        let failure = tokio::time::timeout(Duration::from_secs(6), standby.failed_fetch.lock())
+            .await
+            .unwrap();
+        assert!(
+            failure.is_none(),
+            "a peer refresh should not trigger error backoff"
+        );
+        assert!(!standby.disposable_due());
+        drop(restarted.failed_fetch.lock().await);
+        // Deliver the owner's own publication after the request-independent
+        // refresh completed, just as the shared listener does.
+        let hint = restarted.hint.get_or_init(|| Arc::new(Notify::new()));
+        hint.notify_one();
+        assert!(restarted.check_domain("x@blocked.example").await.unwrap());
+        assert!(!restarted.take_publication_hint());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn disposable_claim_is_fenced_and_expired_data_cannot_bypass_validation() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let url = serve_list(500, String::new()).await;
+        let source = Source::new(pool.clone(), &url, 1);
+        let old = Uuid::new_v4();
+        let current = Uuid::new_v4();
+        assert!(source.claim(old).await.unwrap());
+        assert!(!source.claim(current).await.unwrap());
+        sqlx::query("UPDATE social.disposable_email_domains SET retry_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(source.claim(current).await.unwrap());
+        assert!(!source.finish(old, Some(b"old.example")).await.unwrap());
+        assert!(source.finish(current, Some(b"new.example")).await.unwrap());
+        assert_eq!(source.load().await.unwrap().unwrap().0, b"new.example");
+        sqlx::query(
+            "UPDATE social.disposable_email_domains SET fetched_at=now()-interval '25 hours'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(source.load().await.unwrap().is_none());
+        let sender = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: url,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        )
+        .with_domain_cache(pool);
+        assert_eq!(sender.ensure_domains().await.unwrap_err().wire().0, 503);
+        assert!(!source.claim(old).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn disposable_domains_load_on_first_use_and_share_the_result() {
+        assert!(!sender().check_domain("x@fine.org").await.unwrap());
         let list: String = (0..DISPOSABLE_MIN_DOMAINS)
             .map(|i| format!("d{i}.example\n"))
             .collect();
@@ -1056,15 +1632,39 @@ mod tests {
             },
             Outbound::for_tests(),
         );
-        assert!(s.spawn_disposable_refresh(&jobs));
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !s.is_domain_blacklisted("x@d7.example") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("fetched at start");
-        jobs.shutdown(Duration::from_secs(5)).await;
+        assert!(s.disposable_due());
+        let (a, b) = tokio::join!(
+            s.check_domain("x@d7.example"),
+            s.check_domain("x@d8.example")
+        );
+        assert!(a.unwrap() && b.unwrap());
+        assert!(!s.disposable_due());
+    }
+
+    #[tokio::test]
+    async fn disposable_failure_blocks_cold_validation_and_backs_off_with_last_good_list() {
+        let s = EmailSender::new(
+            EmailConfig {
+                disposable_list_url: serve_list(500, String::new()).await,
+                disposable_min_domains: 1,
+                ..Default::default()
+            },
+            Outbound::for_tests(),
+        );
+        assert_eq!(
+            s.check_domain("x@fine.org").await.unwrap_err().wire().0,
+            503
+        );
+        let failed = *s.failed_fetch.lock().await;
+        assert!(failed.is_some());
+        *s.disposable.write() = Disposable {
+            domains: HashSet::from(["spam.com".to_owned()]),
+            fetched_at: Some(Instant::now() - DISPOSABLE_REFRESH),
+            stored_age: Duration::ZERO,
+        };
+        assert!(s.check_domain("x@spam.com").await.unwrap());
+        assert!(!s.check_domain("x@fine.org").await.unwrap());
+        assert_eq!(*s.failed_fetch.lock().await, failed);
     }
 
     #[tokio::test]

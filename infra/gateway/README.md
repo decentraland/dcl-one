@@ -6,7 +6,7 @@ On the apex, a top-level browser navigation to an unclaimed page receives the Si
 
 The exact `/places/place?position=...` and `/places/world?name=...` endpoints, including their trailing-slash forms, stay backend social cards; `/places/place/<position>`, `/places/world/<name>` and their `.data` requests go to Sites, and the JSON catalogue stays under `/places/api`.
 
-The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. The bundled image uses the `/events` mount. `EVENTS_BASE_URL` supplies the legacy website origin for sitemaps, world-event posters and Slack links.
+The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. `EVENTS_BASE_URL` selects the website base for sitemaps and Slack links. Both legacy bases use the bundled World-event default, and a custom base supplies its own at `/images/event-default.jpg`.
 
 On `island` and `journey`, set `PUBLIC_URL` to the gateway that serves Sites. Event notification page links then use `PUBLIC_URL` and travel links use `PUBLIC_URL/jump`. See the [event deployment settings](../../services/catalyst/docs/events.md#public-urls-and-image-paths) for overrides and the published link policy.
 
@@ -68,7 +68,7 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
-Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, the node uses its bind address (for example `http://0.0.0.0:<port>`), which is only a local fallback and cannot provide public image or notification links. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
+Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
 nix build .#image-gateway --out-link .cache/gateway-image
@@ -85,7 +85,9 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations. Requests are spread over them, except `/auth-api/socket.io` and `/social-rpc`, which reach one of them by client address |
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
-| `GATEWAY_PRIMARY_UPSTREAMS` | empty | The one API process that runs with `FLEET_JOBS_ENABLED=true`. It takes `/ws`, `/archipelago-ea-ws-connector/ws`, `/archipelago-ea-stats/ws` and `/cast-presenter-service`, whose state that process holds for the node. Empty, they take `GATEWAY_APIS_UPSTREAMS`: set it as soon as the node runs more than one API process |
+| `GATEWAY_PRIMARY_UPSTREAMS` | empty | One API process serving Cast presentations. Also handles connector sockets unless overridden. Falls back to the API pool when unset, so set it when running multiple API processes |
+| `GATEWAY_CONNECTOR_UPSTREAMS` | empty | One filtered service or two stable connector candidates (`host:port`). Requires a separate primary setting. Available on the full gateway only |
+| `GATEWAY_DNS_VALID_SECONDS` | `10` | Positive integer seconds to cache upstream DNS answers in either gateway mode |
 | `GATEWAY_SCENE_INSIGHTS_UPSTREAMS` | empty | Scene insights API destinations (its port 5000); empty leaves `/multiplayer-scenes-insights-service/` and its host unrouted |
 | `GATEWAY_ADMIN_CIDRS` | empty | Operator networks; empty denies all |
 | `GATEWAY_TRUSTED_PROXY_CIDRS` | empty | Proxies trusted for client IP and scheme |
@@ -97,6 +99,54 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_STORAGE_ROOT` | empty | Legacy root: serves its `contents` child after an API redirect |
 | `GATEWAY_CONTENT_DIR` | `<GATEWAY_STORAGE_ROOT>/contents` when set | Content tree mounted read-only; API sets `STORAGE_X_ACCEL_BASE=/__protected_storage` |
 | `GATEWAY_MODE` | empty | Empty renders the full gateway; `scene-storage` renders only [scene storage](#scene-storage-mode). Any other value fails at startup |
+
+### Connector handoff
+
+Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
+[leased candidate support](https://github.com/decentraland/dcl-one/pull/5112).
+Set `CONNECTOR_ENABLED=true` and `CONNECTOR_ROLE_LEASED=true` on both
+candidates with the same lease namespace. Verify one answers `/health/connector`
+with 200 and the other refuses WebSocket upgrades with 503. A candidate can also
+serve API traffic. Never use the address of a pool containing API-only replicas.
+
+Choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
+
+- With role discovery, name one service that publishes only the candidate
+  passing `GET /health/connector` with HTTP 200. Probe each process directly.
+  Keep ordinary API readiness (`/health/ready`) independent of connector
+  readiness. A pod readiness probe shared by two Services cannot express both.
+- Without role discovery, name two candidates, for example
+  `connector-a:5210,connector-b:5210`. Each must resolve to a single stable,
+  distinct peer. The gateway validates address syntax but cannot detect
+  DNS aliases or multiple records. Both must mount the socket routes and
+  compete for the same lease. A standby must answer 503 to an upgrade.
+  A plain API replica returning 404 prevents retry. Standby responses never
+  quarantine the peer, so a new owner is eligible immediately. With two
+  healthy peers, round robin sends roughly half of new handshakes to the
+  standby first, adding a round trip to those requests.
+
+The connector pool receives `/ws`, `/archipelago-ea-ws-connector/ws`,
+`/archipelago-ea-stats/ws` and their subpaths. A new handshake can try one
+other resolved peer after a connection error, timeout or 503. The 2 second
+connect timeout only covers TCP establishment. A peer that accepts TCP and
+stalls before sending headers can delay retry for the full 600 second
+`proxy_read_timeout`. Lowering that timeout would also shorten the idle life
+of established sockets. Use readiness-filtered discovery to remove stalled
+peers and bound the handshake wait in the client.
+
+With a single destination the client must retry. Existing
+connections still require client reconnection when the owner exits.
+Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
+
+On a planned withdrawal, measure the interval from readiness loss to the
+last new assignment at every gateway. Allow for probe intervals, discovery
+propagation and DNS caching before closing listeners. Verify a fresh upgrade
+through each socket alias on takeover and check that Cast still reaches the
+same process. To revert to an unleased connector, stop all leased candidates first.
+Restore the connector on the pinned primary and verify its admission before
+removing the override.
+
+### Content tree
 
 `GATEWAY_CONTENT_DIR` selects the content tree directly, for example
 `/shared/content`. It takes precedence over `GATEWAY_STORAGE_ROOT`, whose

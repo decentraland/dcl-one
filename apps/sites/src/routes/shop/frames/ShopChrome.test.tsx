@@ -205,17 +205,8 @@ describe("the Shop frame", () => {
     expect(note.compareDocumentPosition(screen.getAllByRole("link", { name: /buy credits/i })[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("drops the subnav's Buy Credits while the node's card switch is off, and keeps the balance", async () => {
-    const balance = { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 1_000, credits: 100 }, cardPurchases: "paused" };
-    const transport = catalogTransport("ok", { "/v1/users/0x0000000000000000000000000000000000000b0b/credits": balance });
-    const signer = { address: "0x0000000000000000000000000000000000000001", sign: async () => ({}) };
-    await chrome("/shop/items", "web2", createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: async () => signer }), true);
-    expect(await screen.findByTestId("navbar-credits")).toHaveTextContent("100");
-    await waitFor(() => expect(within(screen.getAllByTestId("subnav")[0]!).queryByRole("link", { name: /buy credits/i })).toBeNull());
-  });
-
-  it("keeps the subnav's Buy Credits while the node's card switch is on", async () => {
-    const balance = { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 1_000, credits: 100 }, cardPurchases: "open" };
+  it.each(["open", "paused"])("keeps the subnav's Buy Credits whatever the node's card switch says: %s", async (cardPurchases) => {
+    const balance = { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 1_000, credits: 100 }, cardPurchases };
     const transport = catalogTransport("ok", { "/v1/users/0x0000000000000000000000000000000000000b0b/credits": balance });
     const signer = { address: "0x0000000000000000000000000000000000000001", sign: async () => ({}) };
     await chrome("/shop/items", "web2", createShopClient({ base: "http://shop.test", mode: "canonical", transport, signer: async () => signer }), true);

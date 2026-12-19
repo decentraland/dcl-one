@@ -28,7 +28,7 @@ export function EventsDatePicker({
         previousMonth: text("Previous month"),
         nextMonth: text("Next month"),
         keyboardHint: text(
-          "Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months.",
+          "Arrow keys move between days, Home and End to the start and end of the week, Page Up and Page Down between months, or between years with Shift.",
         ),
       }}
       onSelect={onSelect}

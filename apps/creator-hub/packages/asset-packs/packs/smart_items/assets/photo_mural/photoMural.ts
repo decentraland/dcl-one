@@ -161,32 +161,32 @@ export class PhotoMural {
   private async readSceneConfiguration(): Promise<void> {
     if (this.use_current_scene) {
       try {
-        await executeTask(async () => {
-          const sceneInfo = await getSceneInformation({});
+        // Await the call itself: executeTask only queues the work and returns
+        // nothing, so awaiting it would not wait for the scene information.
+        const sceneInfo = await getSceneInformation({});
 
-          if (sceneInfo && sceneInfo.metadataJson) {
-            const sceneJson = JSON.parse(sceneInfo.metadataJson);
+        if (sceneInfo && sceneInfo.metadataJson) {
+          const sceneJson = JSON.parse(sceneInfo.metadataJson);
 
-            // Check for worldConfiguration first
-            if (sceneJson.worldConfiguration && sceneJson.worldConfiguration.name) {
-              this.worldName = sceneJson.worldConfiguration.name;
-              this.targetCoordinates = [sceneJson.scene.base];
-              console.log('PhotoMural: Using world from scene configuration:', this.worldName);
-            } else if (sceneJson.scene && sceneJson.scene.base) {
-              // Fall back to base parcel coordinates
-              this.targetCoordinates = [sceneJson.scene.base];
-              console.log(
-                'PhotoMural: Using base parcel from scene configuration:',
-                this.targetCoordinates,
-              );
-            } else {
-              console.log(
-                'PhotoMural: No worldConfiguration or base parcel found in scene.json, using empty configuration',
-              );
-              this.targetCoordinates = [];
-            }
+          // Check for worldConfiguration first
+          if (sceneJson.worldConfiguration && sceneJson.worldConfiguration.name) {
+            this.worldName = sceneJson.worldConfiguration.name;
+            this.targetCoordinates = [sceneJson.scene.base];
+            console.log('PhotoMural: Using world from scene configuration:', this.worldName);
+          } else if (sceneJson.scene && sceneJson.scene.base) {
+            // Fall back to base parcel coordinates
+            this.targetCoordinates = [sceneJson.scene.base];
+            console.log(
+              'PhotoMural: Using base parcel from scene configuration:',
+              this.targetCoordinates,
+            );
+          } else {
+            console.log(
+              'PhotoMural: No worldConfiguration or base parcel found in scene.json, using empty configuration',
+            );
+            this.targetCoordinates = [];
           }
-        });
+        }
       } catch (e) {
         console.error('PhotoMural: Error reading scene configuration:', e);
         this.targetCoordinates = [];

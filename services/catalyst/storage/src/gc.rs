@@ -283,12 +283,14 @@ pub const CONTENT_SOURCES: &[&str] = &[
     "shop.campaign_images.blob_cid",
 ];
 
-/// The columns that keep the item-files tree's copy alive: the upload record its only writer
-/// (the Builder's item upload and video routes) commits beside the bytes, and a draft's computed
-/// hash. Neither keeps a public copy ([`CONTENT_SOURCES`]).
+/// The columns that keep the item-files tree's copy alive: the upload record its writers
+/// (the Builder's item upload and video routes) commit beside the bytes, a draft's computed
+/// hash, and a picture the validator stored for a review. None keeps a public copy
+/// ([`CONTENT_SOURCES`]).
 pub const ITEM_FILES_SOURCES: &[&str] = &[
     "builder.items.local_content_hash",
     "builder.uploaded_contents.hash",
+    "builder.validation_pictures.hash",
 ];
 
 /// The column that keeps the restricted report-evidence tree's copy alive: an evidence row whose
@@ -448,6 +450,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     (
         "explore_api.auth_identity_tombstones.identity_id",
         "an /auth-api identity's random id",
+    ),
+    (
+        "explore_api.auth_relay_recovery.accepted_hash",
+        "a transaction hash returned by the relayer",
+    ),
+    (
+        "explore_api.auth_relay_recovery.signed_hash",
+        "a locally signed transaction hash",
     ),
     (
         "explore_api.auth_request_relays.call_hash",
@@ -614,6 +624,8 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ("shop.fed_actions.signature_hash", "an envelope digest"),
     ("shop.fed_actions.target_hash", "an envelope digest"),
     ("shop.fed_actions.tx_hash", "a transaction hash"),
+    ("economy.relay_recovery.signed_hash", "a transaction hash"),
+    ("economy.relay_recovery.accepted_hash", "a transaction hash"),
     ("economy.transactions.tx_hash", "a transaction hash"),
     ("shop.broker_purchases.tx_hash", "a transaction hash"),
     (
@@ -1235,6 +1247,36 @@ pub fn hold_spent(started: Instant, settled: usize) -> bool {
     settled > 0 && (settled >= UNLINK_BATCH || started.elapsed() >= UNLINK_HOLD)
 }
 
+/// One batch admitted before waiting for the exclusive store lock. Obtain a
+/// fresh batch for each hold so a slow probe never blocks waiting writers.
+pub struct UnlinkBatch<'a>(Pins<'a>);
+
+impl UnlinkBatch<'_> {
+    /// Use this same tree for the authority and metadata checks under the lock.
+    pub fn storage(&self) -> &Storage {
+        self.0.storage
+    }
+
+    /// Delete a key checked for references under this hold, without probing
+    /// the store again. A missing file counts as success.
+    pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
+        self.storage().delete_after_probe(key).await
+    }
+
+    /// A single-file eviction may need to re-verify the contents before
+    /// discarding them. Like [`Storage::set_aside`], under this hold.
+    pub async fn set_aside(self, key: &str) -> Result<Option<super::SetAside>, StorageError> {
+        self.storage().set_aside_after_probe(key).await
+    }
+}
+
+impl<'a> Pins<'a> {
+    pub async fn admit_unlink(self) -> Result<UnlinkBatch<'a>, GcError> {
+        self.storage.require_available().await?;
+        Ok(UnlinkBatch(self))
+    }
+}
+
 /// [`unlink_orphans_on`]'s answer.
 #[derive(Debug, Default)]
 pub struct Unlinked {
@@ -1255,11 +1297,12 @@ pub struct Unlinked {
 /// stops once [`hold_spent`] (counted from this call), leaving the rest unsettled.
 pub async fn unlink_orphans_on(
     lock: &mut sqlx::PgConnection,
-    pins: Pins<'_>,
+    batch: UnlinkBatch<'_>,
     keys: &[String],
     scan: &SceneScan,
 ) -> Result<Unlinked, GcError> {
     let started = Instant::now();
+    let pins = batch.0;
     let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
@@ -1278,7 +1321,7 @@ pub async fn unlink_orphans_on(
         if referenced.contains(key) {
             continue;
         }
-        if let Err(error) = pins.storage.delete_strict(key).await {
+        if let Err(error) = batch.delete(key).await {
             tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
             unlinked.failed.insert(key.clone());
         }
@@ -1298,6 +1341,7 @@ pub async fn collect(
     global_scenes_urn: &[String],
     options: GcOptions,
 ) -> Result<GcReport, GcError> {
+    storage.require_available().await?;
     check_json_sources(pool).await?;
     let mut trees = Vec::new();
     for tree in storage.cid_trees() {
@@ -1411,6 +1455,7 @@ async fn unlink_held(
     report: &mut GcReport,
 ) -> Result<usize, GcError> {
     let storage = pins.storage;
+    let batch = pins.admit_unlink().await?;
     let mut lock = lock_store_exclusive(pool).await?;
     let started = std::time::Instant::now();
     let referenced_now = referenced_since(&mut lock, pins, survivors, fence).await?;
@@ -1445,7 +1490,7 @@ async fn unlink_held(
             continue;
         }
         let size = meta.len();
-        match storage.delete_strict(id).await {
+        match batch.delete(id).await {
             Ok(()) => {
                 report.removed += 1;
                 report.removed_bytes += size;
@@ -2104,9 +2149,10 @@ mod tests {
                 }
                 let scan = scan_scenes(&pool, &left).await.unwrap();
                 let mut lock = lock_store_exclusive(&pool).await.unwrap();
-                let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &left, &scan)
-                    .await
-                    .unwrap();
+                let failed =
+                    unlink_orphans_on(&mut lock, UnlinkBatch(Pins::new(tree, &[])), &left, &scan)
+                        .await
+                        .unwrap();
                 assert!(failed.failed.is_empty());
                 lock.commit().await.unwrap();
                 left = failed.unsettled;
@@ -2159,7 +2205,7 @@ mod tests {
         assert!(
             unlink_orphans_on(
                 &mut lock,
-                Pins::new(items, &[]),
+                UnlinkBatch(Pins::new(items, &[])),
                 std::slice::from_ref(&item_orphan),
                 &scan
             )

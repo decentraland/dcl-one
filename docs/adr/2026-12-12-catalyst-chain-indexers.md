@@ -130,8 +130,9 @@ after backoff. A solo gate gets 60 seconds without progress and at most
 five minutes total, including a solo retry after a shared read fails.
 A gate that never reports progress still times out after 60 seconds.
 
-Only Collections reports progress. It marks completed prerequisites,
-validated headers, checked factory sizes and committed hint chunks through
+Polygon Sales marks each decoded venue royalty response as progress.
+Collections marks completed prerequisites,
+validated headers, checked factory sizes and committed hints and seeds through
 `chain_jobs::gate::completed` inside the solo gate future. A send,
 a refused batch or a retry cannot extend the deadline. The timestamp
 belongs to one invocation. Background tasks cannot refresh it. A gate
@@ -139,38 +140,104 @@ timeout prevents the walk from starting. Neither timer limits the walk
 after admission. Preserve committed progress and revalidate mutable
 prerequisites at the write boundary when required for correctness.
 
-Collections normally commits up to 200 factory hints together. The first
-batch or individual response after 30 seconds of reading ends the group
-early. If a fallback call fails, the gate saves validated addresses from
-the preceding responses before reporting the error. This leaves
-time to save validated addresses before a gate timeout. A pending call
+A solo Collections gate gives each original RPC batch half the idle
+interval (30 seconds). This includes the two independent factory size
+reads. A timeout follows the refusal path, which tries smaller groups in
+order and ultimately individual requests. Each child batch gets one third
+of the time left before idle expiry when it starts. For example, after
+a 100-call batch times out at 30 seconds, the first 50-call batch gets
+10 seconds, leaving about 20 seconds to try smaller groups. Committing
+validated hints renews the idle interval. Sending, timing out or splitting
+a request never renews it. A child with less than a second of budget
+skips its batch send. The five-minute cap still applies.
+
+During solo header revalidation, a batch still in flight after 30 seconds
+runs alongside one individual read at a time. Each single settles only
+its own height. The original batch can still supply any missing heights
+even after a single succeeds. If the attempt ends before any header validates,
+the next solo attempt on this endpoint starts with individual reads.
+This one-bit hint lives in the registration and stores no chain data.
+Shared walks leave it alone.
+
+Only valid hashes at requested heights renew the idle deadline. After
+90 seconds, revalidation stops starting new single reads. If a single
+read fails, the gate saves any contiguous checked prefix in the usual
+generation- and epoch-checked transaction. A failure at the first height
+fails the pass. The next gate resumes after `checked_through`.
+Unchecked heights cannot cause hints to be demoted.
+
+Collections normally commits up to 200 factory hints together. After each
+response, the reader saves any pending answers if another request with
+the same latency would reach the 30-second target or leave less than
+one second before solo idle expiry. A chunk with no valid
+addresses does not extend the gate deadline. If a fallback call fails,
+the gate saves validated addresses from the preceding responses before
+reporting the error. A pending call
 keeps its position across these writes. Each write checks for a rewind
 under the reads lock. A retry skips saved finalized positions and reads
 provisional ones again. Missing or invalid answers still fail admission.
 The 30 seconds are a checkpoint target. A pending RPC or database wait
 can still consume the remaining gate time.
 
-Before rollout, measure gaps between completed steps and total gate time
-on `collections-index-matic`. Check the last completed step in timeout
-logs, publication age and the number of finalized factory hints saved
-across retries. Repeated timeouts without new hints or cursor progress
-warrant pausing rollout and checking RPC latency, batch support and
-database timing.
+Creation reads use the same flush deadlines. A seed needs all
+five answers from the same walked block. The writer keeps partial answers
+in memory across batches and checks the walk generation and rewind epoch
+on every commit. Retries skip verified seeds. A changed generation or epoch stops the
+remaining requests, even when an entire page fails to decode. The gate
+and fold bound their respective reads across page and split boundaries. Five
+serial replies taking 10 seconds each can span pages and still commit
+within the 60-second idle window. Partial answers never renew that window.
 
-For example, a cold Polygon gate with one populated factory can need
-four setup requests and two batches of 100 addresses before its first
-commit. At 13 seconds per response that takes at least 78 seconds.
-A shared timeout can therefore leave no rows even when every request
-succeeds. Check the subsequent solo attempt for new finalized rows in
-`shop.collection_hint`. In a solo gate, checked sizes and committed hints
-extend the idle timer within the five-minute cap. Only committed rows
-survive cancellation.
+Creation reads and curation repair run concurrently inside the gate task.
+Cancellation drops both futures. They can borrow two connections at once
+from the same pool. With one available connection, the queries serialize.
 
-On a provider that refuses batches, 200 individual reads at 1.6 seconds
-each need at least 320 seconds. The early commits let the next attempt
-resume from the saved finalized positions. Check for new rows even if
-the gate reaches its five-minute limit. Repeatedly seeing the same
-positions can indicate invalid replies or a rewind.
+In a shared walk the fixed 60-second member deadline can cancel the
+entire gate before optional work finishes. A timed-out member retries
+alone. In a solo gate, creation gets at most two minutes and stops 30 seconds
+before the solo total limit. Repair gets up to 30 seconds and stops one
+second before that limit. Both optional phases yield a second
+before the solo idle deadline, including during SQL and lock waits. The
+fold still limits its own reads to 10 seconds and waits for missing seeds
+before publishing. A high `unseedable` count on repeated pages means
+invalid answers near the front of the backlog may be delaying later
+collections. Check the RPC provider and the age of the standing publication.
+
+### How supervisor work corresponds to the index model
+
+The supervisor schedules attempts. It cannot authorize a cursor write or
+publish a fold. Lease loss cancels the attempt, including all members of a
+shared walk when one lease is lost. Shutdown drains tasks before releasing
+leases. Uncommitted transactions roll back on cancellation. If cancellation
+races a commit, the next attempt reads the durable cursor again. Takeover
+increments the owner generation. The walk checks the generation under the
+cursor lock before changing indexed state, so a previous owner cannot
+advance the new owner's cursor.
+
+Factory hints and creation seeds are auxiliary inputs. A gate can read them
+without owning the walk. It snapshots the stored generation and rewind
+epoch, then checks both again under the shared reads lock for each write.
+A mismatch stops the stale write. A takeover after that check can leave
+a complete, hash-pinned seed, which grants no authority to move the cursor.
+A rewind takes the exclusive reads lock, removes seeds beyond its target,
+invalidates affected hints and increments the epoch. A concurrent write
+therefore either precedes cleanup or sees the new epoch.
+
+Only a full set of five decoded answers for one contract at the walked
+hash can become a verified seed. Cancellation discards partial sets.
+A committed prefix can reduce the next attempt's work without advancing
+publication. If any required creation is still missing, `project_in` reports
+a positive waiting count and `CollectionsIndex::publish` defers the fold.
+The transaction rolls back and readers retain the previous publication.
+
+The [verification checks](../../tooling/index-proof/README.md) assume
+generation-fenced transactions and a complete fold at publication. The
+six extracted decisions are unchanged. The model does not prove Tokio
+cancellation, SQL locking or RPC completeness. Supervisor shutdown tests
+and PostgreSQL tests for takeover, rebuild, rewind between seed pages and
+publication after serial fallback exercise those assumptions.
+
+See the [release checks](../../services/catalyst/docs/indexer-release-checks.md#gate-capacity-and-rollout) for pool sizing, provider latency and rollout thresholds.
 
 A Shop pass may start one paid window before enforcing its remaining budget.
 A fallback carries that budget with it. LAND includes earlier work in its
@@ -286,85 +353,12 @@ invoice count different things.
 | Reorganization | Replace a branch, including a fork older than retained checkpoints. Compare the recovered result with a clean replay of the replacement chain and check dependent readers during recovery. |
 | Idle optimization | Exercise no new blocks with repairs pending, then with nothing pending. Check both output stability and publication freshness. |
 
-For a local starting point, set `CATALYST_TEST_DATABASE_URL` to a disposable
-PostgreSQL cluster where the test user can create databases. Database tests
-can return early when it is unset. Run from `services/catalyst` and confirm
-the expected tests ran and created scratch databases.
-
-```sh
-cargo test --locked -p catalyst-shop --features test-support --lib -- committee_index --nocapture
-cargo test --locked -p catalyst-shop --features test-support --lib -- chain_walk chain_jobs index_tests --nocapture
-cargo test --locked -p catalyst-chain-index --lib
-```
-
-Run the replay commands below in a shell script. Cargo can report success
-with zero matching tests, so check for both chains and the benchmark
-before running them. Use a quiet, disposable cluster with
-`pg_stat_statements` preloaded and a scratch superuser to install the
-extension.
-
-```sh
-set -eu
-: "${CATALYST_TEST_DATABASE_URL:?Set a disposable PostgreSQL URL}"
-tests=$(cargo test --locked -p catalyst-shop --features test-support --lib -- --list)
-for name in polygon_committee_replay_matches_a_single_window \
-            amoy_committee_replay_matches_a_single_window \
-            benchmark_committee_replay; do
-  printf '%s\n' "$tests" | grep -F "::$name: test" >/dev/null || {
-    echo "Missing $name. Check that the replay fixture is present." >&2
-    exit 1
-  }
-done
-cargo test --locked -p catalyst-shop --features test-support --lib committee_replay_matches
-cargo test --locked -p catalyst-shop --features test-support --lib benchmark_committee_replay -- --ignored --nocapture
-```
-
-Compare cold and warm samples separately. For source investigations use
-`catalyst shop compare-sources` on the same network, range, index and filter
-fingerprints. The committee comparison selects Polygon mainnet. Use
-the replay tests for Amoy. Inspect coverage and equality first.
-Compare `sends` for HTTP requests. When the report includes
-`totals.rpc_reads` and `totals.portal_reads`, compare the elapsed time
-and call count for each source. Short pages can trigger alignment retries.
-See the [measurement guide](../../METRICS.md) for loopback measurements.
-Neither source timings nor HTTP counts establish a provider's bill.
-
 Use the [indexer release checks](../../services/catalyst/docs/indexer-release-checks.md)
 to test recovery and rehearse a version change on disposable data.
 
-For rollout, apply the schema upgrade before enabling a writer that depends
-on it. Compare the new reader with the existing answer at the same block
-before switching consumers. Verify the old binary understands the new
-leases, fences and recovery points before rolling back. Follow the
-[cursor deployment rules](2026-11-20-chain-index-cursor-ownership.md#decision)
-when versions differ.
-
 ## Diagnosing a stalled publication
 
-Start with the [index metrics](../../services/catalyst/src/index/metrics.rs)
-for the affected source and network. Check sample time, source observation,
-whether publication is expected and whether the cursor is held at its configured stop.
-A partial history started for measurement cannot serve a full-history
-reader. Inspect the durable state with this read-only query.
-
-```sql
-SELECT indexer, network, chain_id, full_history, owner_generation,
-       last_block, fold_through, folded_block, folded_at,
-       diverged_at, quarantined_at, quarantine_reason, rebuild_requested_at
-FROM shop.chain_cursor
-ORDER BY indexer, network;
-```
-
-- **Walk behind the head.** Check the endpoint's chain ID, lease holder,
-  provider errors, request budget and last committed checkpoint.
-- **Walk advancing, publication behind.** Compare `last_block`,
-  `fold_through`, `folded_block` and fold age. Inspect pending work,
-  transaction waits and the closing head check before increasing RPC capacity.
-- **Diverged or quarantined.** Divergence withdraws publication while the
-  worker looks for a common checkpoint. Quarantine blocks progress until
-  the history can be trusted. Follow the [operator procedures](../../DATABASE.md#market-chain-index-cursors)
-  for revalidation or a fenced rebuild. Never advance a cursor by hand to
-  make a reader ready.
+Follow the [publication troubleshooting guide](../../services/catalyst/docs/indexer-release-checks.md#diagnosing-a-stalled-publication) to inspect the cursor, provider and writer.
 
 ## Consequences
 

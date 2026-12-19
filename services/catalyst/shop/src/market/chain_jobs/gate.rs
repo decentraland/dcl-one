@@ -3,12 +3,13 @@
 
 use std::cell::Cell;
 use std::time::Duration;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 
 #[derive(Clone, Copy)]
 struct Progress {
     idle: Duration,
     expires: Instant,
+    stop: Instant,
     last: &'static str,
 }
 
@@ -16,6 +17,18 @@ tokio::task_local! {
     // Scoped to the gate future, including its inline RPC helpers. No
     // spawned task, peer, or previous invocation can extend this deadline.
     static PROGRESS: Cell<Progress>;
+}
+
+pub(crate) fn is_solo() -> bool {
+    PROGRESS.try_with(|_| ()).is_ok()
+}
+
+/// Leave the same write reserve as optional work when deciding whether
+/// another read can fit before the next durable checkpoint.
+pub(crate) fn flush_deadline(target: Instant) -> Instant {
+    PROGRESS
+        .try_with(|state| target.min(state.get().expires - Duration::from_secs(1)))
+        .unwrap_or(target)
 }
 
 /// Report a completed unit of work, never a send, retry or timer tick.
@@ -34,6 +47,52 @@ pub(crate) fn completed(step: &'static str) {
     });
 }
 
+/// Leave time to split a stalled batch. No progress is recorded here.
+/// Shared attempts and readers outside admission retain the RPC timeout.
+pub(crate) async fn splittable<T>(child: bool, request: impl Future<Output = T>) -> Option<T> {
+    let Ok(progress) = PROGRESS.try_with(Cell::get) else {
+        return Some(request.await);
+    };
+    // Two healthy size reads run back to back before the first checkpoint.
+    // Give each the same allowance even when the first took most of its half.
+    // After a split leave room for both a smaller retry and its sibling.
+    // Recompute against the original deadline until a validated commit.
+    let budget = if child {
+        progress.expires.saturating_duration_since(Instant::now()) / 3
+    } else {
+        progress.idle / 2
+    };
+    // Skip sub-second attempts without polling the transport.
+    if child && budget < Duration::from_secs(1) {
+        return None;
+    }
+    tokio::time::timeout(budget, request).await.ok()
+}
+
+/// Give optional work a fixed budget within the solo limit. Recheck the
+/// moving idle deadline after each wake so only completed steps extend it.
+/// Shared gates remain subject to their existing outer deadline.
+pub(crate) async fn optional<T>(
+    budget: Duration,
+    reserve: Duration,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let now = Instant::now();
+    let end = PROGRESS
+        .try_with(|state| state.get().stop)
+        .map_or(now + budget, |stop| (now + budget).min(stop - reserve));
+    tokio::pin!(work);
+    loop {
+        let until = flush_deadline(end);
+        if Instant::now() >= until {
+            return None;
+        }
+        if let Ok(result) = tokio::time::timeout_at(until, &mut work).await {
+            return Some(result);
+        }
+    }
+}
+
 pub(crate) async fn solo<T>(
     idle: Duration,
     gate: impl Future<Output = anyhow::Result<T>>,
@@ -45,6 +104,7 @@ pub(crate) async fn solo<T>(
     let progress = Progress {
         idle,
         expires: start + idle,
+        stop,
         last: "start",
     };
     PROGRESS.scope(Cell::new(progress), async {
@@ -57,7 +117,7 @@ pub(crate) async fn solo<T>(
                 // Match timeout(): an already-ready verdict wins a tie.
                 biased;
                 result = &mut gate => return result,
-                _ = sleep_until(wake) => {
+                _ = tokio::time::sleep_until(wake) => {
                     let now = Instant::now();
                     let Progress { expires, last, .. } = PROGRESS.with(Cell::get);
                     if now >= stop {
@@ -83,6 +143,88 @@ mod tests {
     use tokio::time::sleep;
 
     const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_child_with_less_than_one_second_never_sends() {
+        solo(IDLE, async {
+            sleep(Duration::from_secs(58)).await;
+            assert!(
+                splittable(true, async { panic!("unexpected send") })
+                    .await
+                    .is_none()
+            );
+            assert_eq!(last_step(), "start");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_slow_batches_can_fit_before_progress_and_a_timeout_never_renews_idle() {
+        solo(IDLE, async {
+            for _ in 0..2 {
+                assert!(
+                    splittable(false, sleep(Duration::from_secs(25)))
+                        .await
+                        .is_some()
+                );
+            }
+            assert_eq!(last_step(), "start");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        solo(IDLE, async {
+            assert!(splittable(false, sleep(IDLE)).await.is_none());
+            assert_eq!(last_step(), "start");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(splittable(false, sleep(IDLE)).await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn optional_stalls_leave_admission_time_after_a_failed_read() {
+        let start = Instant::now();
+        solo(IDLE, async {
+            sleep(Duration::from_secs(45)).await;
+            let stalled = optional(
+                Duration::from_secs(30),
+                Duration::from_secs(1),
+                std::future::pending::<()>(),
+            )
+            .await;
+            assert!(stalled.is_none());
+            assert_eq!(start.elapsed(), Duration::from_secs(59));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn optional_work_cannot_spend_the_total_reserve() {
+        let start = Instant::now();
+        solo(IDLE, async {
+            for _ in 0..5 {
+                sleep(Duration::from_secs(50)).await;
+                completed("factory chunk commit");
+            }
+            let waited = optional(
+                Duration::from_secs(120),
+                Duration::from_secs(30),
+                std::future::pending::<()>(),
+            )
+            .await;
+            assert!(waited.is_none());
+            assert_eq!(start.elapsed(), Duration::from_secs(270));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_ready_verdict_wins_a_tie_with_the_idle_deadline() {

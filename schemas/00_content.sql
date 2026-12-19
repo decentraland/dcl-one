@@ -33,6 +33,15 @@ END $$;
 CREATE SCHEMA content;
 CREATE SCHEMA meta;
 
+-- Provider identity only, never the credential-bearing URL.
+CREATE TABLE meta.index_head (
+    endpoint bytea NOT NULL CHECK (octet_length(endpoint) = 32),
+    chain_id bigint NOT NULL,
+    height bigint NOT NULL CHECK (height >= 0),
+    observed_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (endpoint, chain_id)
+);
+
 CREATE TABLE meta.schema (
     id integer PRIMARY KEY CHECK (id = 1),
     identity text NOT NULL,
@@ -232,25 +241,8 @@ CREATE TABLE content.denylist_remote (
     CONSTRAINT denylist_remote_id_check CHECK (id <> '' AND octet_length(id) <= 512)
 );
 
--- The upstream forwarding outbox (src/content/forward.rs): one row per local
--- deploy (`POST /entities`) this node sends on, unchanged, to
--- CONTENT_FORWARD_UPSTREAM_URL. The deploy statement inserts it beside the
--- deployment (write_deployer.rs wraps the deploy function), so a committed
--- local deployment has its row and a refused one never does. The leased
--- `content-forward` worker claims one due row at a time (queued, or sending
--- past its send lease), sends after the claim committed and records the
--- outcome; `attempts` fences a late finish. `target` is the upstream base the
--- row was queued for and a worker sends only its own target's rows; another
--- target's open rows are closed `failed` once no upstream takes their entity
--- (created over 35 minutes ago: the upstream's 20-minute age window plus the
--- 15 minutes a timestamp may lead). Terminal rows (accepted, rejected,
--- failed, superseded) are deleted 30 days after their last update. No FK to
--- content.deployments: the row is the forwarding record and outlives a
--- deployment an operator removes; the worker reads a missing, overwritten or
--- unpublished (tombstoned) deployment as superseded and never sends it. The
--- operator's requeue (`POST /content/forwarding/{entityId}/retry`) puts a
--- queued, rejected or failed row back in the queue while its entity is inside
--- the upstream's window.
+-- Historical forwarding records retained for authenticated admin reads.
+-- Current servers no longer enqueue, send, retry or prune these rows.
 CREATE TABLE content.forward_outbox (
     id bigint GENERATED ALWAYS AS IDENTITY,
     entity_id text NOT NULL,

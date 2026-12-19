@@ -157,8 +157,15 @@ impl FriendshipMutationLimiter {
 
     pub(crate) async fn cleanup_expired(&self) -> Result<u64, sqlx::Error> {
         Ok(sqlx::query(
-            "DELETE FROM social.friendship_mutation_limits WHERE ctid = ANY(ARRAY(SELECT ctid FROM social.friendship_mutation_limits WHERE expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint ORDER BY expires_at_ms, key LIMIT 1000)) AND expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
-            .execute(&self.pool).await?.rows_affected())
+            "DELETE FROM social.friendship_mutation_limits WHERE ctid = ANY(ARRAY( \
+                 SELECT ctid FROM social.friendship_mutation_limits \
+                 WHERE expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+                 ORDER BY expires_at_ms, key LIMIT 1000 FOR UPDATE SKIP LOCKED \
+             )) AND expires_at_ms <= floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
     }
 }
 
@@ -388,6 +395,36 @@ impl Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn friendship_cleanup_skips_locked_rows_and_retries_after_release() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let limiter = FriendshipMutationLimiter::new(pool.clone());
+        sqlx::query(
+            "INSERT INTO social.friendship_mutation_limits(key,attempts,expires_at_ms) VALUES \
+         ('locked',1,1),('free',1,2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM social.friendship_mutation_limits WHERE key='locked' FOR UPDATE",
+        )
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        let removed =
+            tokio::time::timeout(std::time::Duration::from_secs(5), limiter.cleanup_expired())
+                .await
+                .expect("locked entries must not delay the batch")
+                .unwrap();
+        assert_eq!(removed, 1);
+        lock.rollback().await.unwrap();
+        assert_eq!(limiter.cleanup_expired().await.unwrap(), 1);
+    }
 
     #[test]
     fn the_ninth_socket_displaces_the_oldest() {
@@ -818,11 +855,14 @@ mod tests {
         sqlx::query("INSERT INTO social.friendship_mutation_limits(key,attempts,expires_at_ms) SELECT $1 || i,1,floor(extract(epoch FROM now())*1000)::bigint-1000 FROM generate_series(1,1200)i")
             .bind(format!("expired:{prefix}:")).execute(&l.pool).await.unwrap();
         assert_eq!(l.cleanup_expired().await.unwrap(), 1000);
-        let remainder = l.cleanup_expired().await.unwrap();
-        assert!(
-            (200..=1000).contains(&remainder),
-            "the shared scratch database may contain other expired test counters"
-        );
+        // The scratch database is shared with tests running in parallel, whose own counters
+        // expire too and sort ahead of ours; each pass removes at most 1000, so go on until a
+        // pass is short instead of assuming how many rows are left.
+        let mut passes = 0;
+        while l.cleanup_expired().await.unwrap() == 1000 {
+            passes += 1;
+            assert!(passes < 50, "cleanup must drain in bounded passes");
+        }
         let own_remaining: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM social.friendship_mutation_limits WHERE key LIKE $1",
         )

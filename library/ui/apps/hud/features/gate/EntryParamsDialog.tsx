@@ -2,7 +2,7 @@
 // layer (nothing is broken, the params were just ignored), listing what was dropped and, so the
 // author can fix the link, everything the entry url does accept (lib/entryParams.ts).
 
-import { openPopup, ModalShell } from '../../design'
+import { openPopup, ExplorerDialog } from '../../design'
 import { acceptedEntryParams } from '@hud-host'
 import styles from './EntryParamsDialog.module.css'
 import { Button } from '@dcl/one-ui'
@@ -10,15 +10,11 @@ import { Button } from '@dcl/one-ui'
 /** Open the dialog; the returned handle closes it (App's effect cleanup). */
 export function openEntryParamsDialog(unrecognised: string[]): () => void {
   return openPopup((close) => (
-    <ModalShell
+    <ExplorerDialog
       title="Unrecognised link parameters"
       role="alertdialog"
-      ariaLabel="Unrecognised link parameters"
-      width={560}
-      onClose={close}
-      actionsAlign="center"
       actions={
-        <Button appearance="hud" variant="primary" onClick={close}>
+        <Button appearance="hud" variant="primary" size="dialog" onClick={close}>
           OK
         </Button>
       }
@@ -43,6 +39,6 @@ export function openEntryParamsDialog(unrecognised: string[]): () => void {
           </div>
         ))}
       </dl>
-    </ModalShell>
+    </ExplorerDialog>
   ))
 }

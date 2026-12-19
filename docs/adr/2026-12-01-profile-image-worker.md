@@ -171,10 +171,12 @@ event bus and no separate service for social events.
     on the node that holds it, and cap them at that node's capacity.
 - The worker answers one health check on its metrics listener, `/health`
   ([readiness](2026-11-24-serve-readiness.md#one-health-endpoint-per-process)): 200 only once
-  its loop has reached the database and not after a renderer that could not start, until one
-  starts again. `/health/ready` gives the same answer and `/health/live` answers while the
-  process is up, until the deployments that probe those paths move to `/health`. The
-  listener may bind another address than loopback, so a cluster can probe and scrape it.
+  its loop has reached the database and passed any enabled
+  [storage check](2026-12-18-storage-readiness.md). A renderer that could not start keeps
+  it unready until one starts again. `/health/ready` gives the same answer and
+  `/health/live` answers while the process is up, until the deployments that probe those
+  paths move to `/health`. The listener may bind another address than loopback, so a
+  cluster can probe and scrape it.
 - A picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` now applies to
   copies of the origin's pictures only. `PROFILE_IMAGES_CACHE_MAX_BYTES` still bounds both
   kinds, oldest first, and a picture it drops is drawn again when it is next asked for.

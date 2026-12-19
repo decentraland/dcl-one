@@ -62,6 +62,12 @@ fn asks_to_seek(previous: Option<&AudioEmitter>, next: &AudioEmitter) -> bool {
         })
 }
 
+/// Whether this write of `emitter` replaces the play of its clip with a new one from `seek_time`,
+/// rather than keeping it.
+pub(crate) fn replaces_play(emitter: &Ref<AudioEmitter>) -> bool {
+    emitter.is_changed() && emitter.seek
+}
+
 fn same_playback(a: &AudioEmitter, b: &AudioEmitter) -> bool {
     a.playing == b.playing
         && a.playback_speed == b.playback_speed

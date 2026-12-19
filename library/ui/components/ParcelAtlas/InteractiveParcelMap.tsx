@@ -54,6 +54,8 @@ export type InteractiveParcelMapProps = {
   withPopup?: boolean;
   withLegend?: boolean;
   renderPrices?(tile: LandTile): ReactNode;
+  /** The popup's owner, such as the name of their profile. Their short address by default. */
+  renderOwner?(address: string): ReactNode;
   label?: string;
   className?: string;
   /** Layers painted on the canvas over the map's own layer, in this order (`MapLayer` of mapView.ts). */
@@ -238,6 +240,7 @@ export function InteractiveParcelMap({
   withLegend = false,
   mapBase,
   renderPrices,
+  renderOwner,
   label = "LAND map",
   className = "",
   paintLayers = NO_PAINT,
@@ -599,7 +602,7 @@ export function InteractiveParcelMap({
           {hovered.owner ? (
             <div className="shop-landmap__popuprow">
               <span>Owner</span>
-              <span>{shortAddress(hovered.owner)}</span>
+              <span>{renderOwner ? renderOwner(hovered.owner) : shortAddress(hovered.owner)}</span>
             </div>
           ) : null}
           {hovered.price !== null || hovered.rentalPricePerDay !== null ? (

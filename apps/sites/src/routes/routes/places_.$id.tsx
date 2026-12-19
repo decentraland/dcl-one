@@ -1,15 +1,13 @@
 import { redirect, useFetcher, useLocation, useNavigate, useNavigation } from "react-router";
-import { useState } from "react";
 
 import { Button, PlaceDetail, showsLiveScene } from "@dcl/one-ui";
-import { isPlaceholderThumbnail } from "@web-core/place-view";
 import SitesLayout from "@/features/components/chrome/SitesLayout";
 
 import UpstreamUnavailable from "@/features/components/UpstreamUnavailable";
 import { useAuth } from "@/data/lib/auth/context";
 import { usePlaceDetailViewer } from "@/features/places/usePlaceViewer";
 import { loadPlace } from "@/data/lib/catalyst/places/index.server";
-import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
+import { usePlaceScenes } from "@/features/places/usePlaceScenes";
 import { loadPlaceDetail } from "@/features/explorer/place-detail.server";
 import { usePlaceDetailChat, usePlaceDetailCreator } from "@/features/explorer/place-detail-profiles";
 import { placePageView } from "@/features/places/page-view";
@@ -58,7 +56,6 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const { identity, isConnected } = useAuth();
   const signer = isConnected ? identity : null;
   const viewer = usePlaceDetailViewer(signer, place?.id);
-  const [sceneId, setSceneId] = useState<string | null>(null);
   const navigate = useNavigate();
   const navigation = useNavigation();
   const location = useLocation();
@@ -66,9 +63,9 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const travel = retry.data?.place && retry.data.place.id === place?.id
     ? retry.data.travel
     : loaderData.travel;
-  // A picked scene of a world is where Jump in lands; until one is picked it is the world's own entry.
-  const picked = sceneId === null ? undefined : scenes.find((s) => s.entityId === sceneId);
-  const jumpHref = picked && place?.world_name ? sceneTravelHref(place.world_name, picked.base, travel?.playBase) : travel?.jumpHref;
+  const { image, jumpHref, scenePicker } = usePlaceScenes(
+    place?.world_name, scenes, place?.image, travel?.jumpHref, travel?.playBase,
+  );
   const live = place?.live === true;
   // It reads as a guest: the visitor's signer is for the like and favorite writes only. A world place never joins:
   // the node counts each participant of a world's scene rooms against the world's player limit.
@@ -118,7 +115,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
                   id: place.id,
                   title: place.title ?? "",
                   description: place.description ?? "",
-                  image: isPlaceholderThumbnail(place.image) ? undefined : place.image,
+                  image,
                   coords: place.base_position ?? "",
                   world: place.world ?? false,
                   worldName: place.world_name,
@@ -148,11 +145,7 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
             if (!jumpHref) retryTravel();
           }}
           detailSlot={launchError ? <div role="alert"><p>{launchError}</p><Button variant="secondary" size="md" disabled={navigation.state !== "idle" || retry.state !== "idle"} onClick={() => { retryTravel(); }}>Retry travel</Button></div> : undefined}
-          scenePicker={{
-            options: scenes.map((s) => ({ value: s.entityId, label: `${s.title} (${s.base})` })),
-            value: sceneId ?? scenes[0]?.entityId ?? "",
-            onChange: setSceneId,
-          }}
+          scenePicker={scenePicker}
         />
       </main>
     </SitesLayout>
