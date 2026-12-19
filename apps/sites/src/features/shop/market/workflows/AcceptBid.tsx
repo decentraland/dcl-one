@@ -22,7 +22,7 @@ import { acceptablePrice, bidPrice, isBidExpired } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useShopProvider } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
-import { offerKey, tokenKey, useCancelledOffers, useCancelSentOffers, useOfferAcceptSent } from "../store/cancelledOffers";
+import { offerKey, tokenKey, useCancelledOffers, useCancelLockedOffers, useOfferAcceptLocked } from "../store/cancelledOffers";
 import emptyBids from "./empty-bids.png";
 import "./acceptbid.css";
 
@@ -45,13 +45,13 @@ function dateAndMonth(ms: number): string {
 }
 
 /**
- * A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. A cancellation that went out,
- * or may have, isn't offered again: the row says so until the page is reloaded or the list drops the bid.
+ * A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. A cancellation on its way, or
+ * that went out or may have, isn't offered again: the row says so until the page is reloaded or the list drops the bid.
  */
 function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void; onCancel: () => void }) {
   const provider = useShopProvider();
   const gone = useCancelledOffers().has(offerKey(bid));
-  const cancelSent = useCancelSentOffers().has(offerKey(bid));
+  const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const price = bidPrice(bid);
   const offered = canAccept && !isBidExpired(bid);
   const unreadable = offered && acceptablePrice(bid) === null;
@@ -90,8 +90,11 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const navigate = useNavigate();
   const [reviewing, setReviewing] = useState<Bid | null>(null);
   const [cancelling, setCancelling] = useState<Bid | null>(null);
-  /** Its token went to a bidder, or may have: the lists say so a little later, and no other offer is accepted from this page meanwhile. */
-  const accepted = useOfferAcceptSent(tokenKey(token));
+  /**
+   * An acceptance of an offer on its token is on its way, or the token went to a bidder, or may have: the lists say so a little
+   * later, and no other offer is accepted from this page meanwhile.
+   */
+  const accepted = useOfferAcceptLocked(tokenKey(token));
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
   const bids = useInfiniteQuery({
     queryKey: ["bids-by-asset", token.contractAddress, token.tokenId, sortBy],

@@ -19,7 +19,7 @@ import { ActivityLink } from "../../detail/components/ItemActivity";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { bidPrice, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
-import { offerKey, useCancelledOffers, useCancelSentOffers } from "../store/cancelledOffers";
+import { offerKey, useCancelledOffers, useCancelLockedOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { CancelOfferDialog } from "./CancelOfferDialog";
 import { distanceToNow } from "../pages/tokenActionUi";
@@ -49,8 +49,8 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
   // chain), which the open dialog never takes up.
   const [cancelling, setCancelling] = useState<Bid | null>(null);
   const gone = useCancelledOffers().has(offerKey(bid));
-  // A cancellation that went out, or may have, isn't offered again.
-  const cancelSent = useCancelSentOffers().has(offerKey(bid));
+  // A cancellation on its way, or that went out or may have, isn't offered again.
+  const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const mine = sameAddress(bid.bidder, viewer);
   const price = bidPrice(bid);
   const target = bid.tokenId

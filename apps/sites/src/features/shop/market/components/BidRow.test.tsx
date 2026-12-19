@@ -9,7 +9,7 @@ import { landNetwork } from "@shop/land/contracts";
 import type { BidAsset } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { LEGACY_BID_ROW, MADE_BIDS } from "../fixtures";
-import { markOfferCancelled, markOfferCancelSent, offerKey, resetCancelledOffersForTests } from "../store/cancelledOffers";
+import { markOfferCancelled, offerKey, reserveOfferCancel, resetCancelledOffersForTests } from "../store/cancelledOffers";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ capable: true, kind: "web2" }));
@@ -86,7 +86,7 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
 
   it("should say that its cancellation is pending, and offer no second one, while how it ended isn't known", () => {
     onTestFinished(resetCancelledOffersForTests);
-    markOfferCancelSent(offerKey(ON_ETHEREUM));
+    reserveOfferCancel(offerKey(ON_ETHEREUM))!.sent();
     mount();
     expect(screen.getByText("Cancel pending")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel bid" })).not.toBeInTheDocument();

@@ -246,11 +246,16 @@ export async function acceptBid(opts: {
     if (closed()) throw new OfferClosedError();
     // The marketplace would refuse it once the permission is paid for.
     if (hasOwnConditions(trade)) throw new OfferConditionsError();
-    const approval = await guardStep(opts.provider, (to) =>
-      ensureApproval({ ...to, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: () => opts.onStep?.("approve") }),
+    // The permission's read and its wait can be long. An offer that ran out meanwhile asks for no permission over the
+    // collection, and isn't sent, as it would revert.
+    const ask = () => {
+      if (closed()) throw new OfferClosedError();
+      opts.onStep?.("approve");
+    };
+    await guardStep(opts.provider, (to) =>
+      ensureApproval({ ...to, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask }),
     );
-    // The permission's wait can be long: an offer that ran out meanwhile isn't sent, as it would revert.
-    if (approval !== null && closed()) throw new OfferClosedError();
+    if (closed()) throw new OfferClosedError();
     opts.onStep?.("accept");
     return guardStep(opts.provider, (to) => acceptTrade({ provider: to.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait, buyer: opts.account }));
   }

@@ -22,7 +22,7 @@ import { MetaTransactionError } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { markOfferCancelled, markOfferCancelSent, offerKey } from "../store/cancelledOffers";
+import { markOfferCancelled, offerKey, reserveOfferCancel } from "../store/cancelledOffers";
 import { formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { BlockedBody, DialogHint, FeeRow, TokenAsset, TokenDoneBody, tokenName, TokenNameText, useSignerBlock, type Block, type DialogAsset } from "./tokenDialog";
 
@@ -86,18 +86,28 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
   useLeaveHold(busy);
   if (typeof document === "undefined") return null;
 
+  // Confirming it locks the offer in the offers store before anything is asked, even once this dialog closes: its rows stop
+  // offering Cancel, so a second fee is never asked for it. The lock stays when it went out, or may have, and ends when
+  // nothing was sent, a relay's refusal included: paying for it is confirmed again.
   async function cancel(mode: "gasless-only" | "direct") {
     if (!provider || block || busy) return;
-    setPhase({ kind: "working", answered: false });
     setViaRelay(relayed && mode === "gasless-only");
+    // Another cancellation of this offer is on its way from this page, or may have gone out: this one is never sent.
+    const hold = reserveOfferCancel(offerKey(bid));
+    if (!hold) {
+      setPhase({ kind: "unknown" });
+      return;
+    }
+    setPhase({ kind: "working", answered: false });
     try {
       const txHash = await cancelBid({ provider, review: attempts.begin(), bid, mode, wait, onAnswered: () => setPhase({ kind: "working", answered: true }) });
       setPhase({ kind: "done", txHash });
       markOfferCancelled(offerKey(bid));
+      hold.sent();
     } catch (error) {
       const ended = cancelFailure(error, bid, !managed);
-      // It went out, or may have: the offer's rows stop offering Cancel, so a second fee is never asked for it.
-      if (ended.kind === "pending" || ended.kind === "unknown") markOfferCancelSent(offerKey(bid));
+      if (ended.kind === "pending" || ended.kind === "unknown") hold.sent();
+      else hold.release();
       setPhase(ended);
     }
   }

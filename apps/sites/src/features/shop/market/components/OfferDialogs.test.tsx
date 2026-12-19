@@ -20,7 +20,7 @@ import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { createBidTrade, type Trade } from "../lib/trades";
 import { WalletAccountChangedError } from "../lib/tx";
 import { acceptBid, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
-import { isOfferAcceptSent, isOfferCancelled, isOfferCancelSent, offerKey, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
+import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet, legacyBidStub, noWait, type ContractStub } from "../testing";
 import { AcceptOfferDialog } from "./AcceptOfferDialog";
 import { CancelOfferDialog } from "./CancelOfferDialog";
@@ -121,9 +121,9 @@ describe("AcceptOfferDialog", () => {
     const token = { ...toMyAsset(row), owner: wallet.address };
     const onClose = vi.fn();
     const page = mount(wallet, <AcceptOfferDialog token={token} bid={bid} onClose={onClose} wait={noWait} />);
-    // Whether the page holds the token's offers back: an acceptance went out, or may have.
-    const locked = () => isOfferAcceptSent(tokenKey(token));
-    return { wallet, locked, onClose, ...page };
+    // Whether the page holds the token's offers back: an acceptance is on its way, or went out, or may have.
+    const locked = () => isOfferAcceptLocked(tokenKey(token));
+    return { wallet, locked, key: tokenKey(token), onClose, ...page };
   }
   /** Types the offer's amount again, and accepts it. */
   const accept = async () => {
@@ -181,12 +181,26 @@ describe("AcceptOfferDialog", () => {
     const { wallet, locked } = await review();
     wallet.failNext("eth_sendTransaction", error);
     await accept();
+    // Held from the moment it is confirmed, and given back once nothing went out.
+    expect(locked()).toBe(true);
     expect(await screen.findByRole("alert")).toHaveTextContent(says);
     expect(locked()).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(locked()).toBe(true);
+  });
+
+  it("should send nothing while another acceptance on the token is on its way from the page", async () => {
+    const { wallet, locked, key } = await review();
+    const other = reserveOfferAccept(key)!;
+    await accept();
+    expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the offer for Neon Jacket was accepted.");
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
+    // The other one keeps its own: when nothing of it went out, the token is free again.
+    expect(locked()).toBe(true);
+    other.release();
+    expect(locked()).toBe(false);
   });
 
   it.each<[string, Error]>([
@@ -420,9 +434,9 @@ describe("CancelOfferDialog", () => {
     const bid = row ? row(wallet) : await signedOffer(wallet, over);
     const onClose = vi.fn();
     mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={noWait} />, managed ? "managed" : "web3");
-    // Whether the page holds this offer's Cancel back: a cancellation went out, or may have.
-    const locked = () => isOfferCancelSent(offerKey(bid));
-    return { wallet, onClose, locked };
+    // Whether the page holds this offer's Cancel back: a cancellation is on its way, or went out, or may have.
+    const locked = () => isOfferCancelLocked(offerKey(bid));
+    return { wallet, onClose, locked, key: offerKey(bid) };
   }
   const cancel = async () => fireEvent.click(await screen.findByRole("button", { name: "Cancel offer" }));
 
@@ -443,15 +457,30 @@ describe("CancelOfferDialog", () => {
     ["it is busy", () => new Response(JSON.stringify({ ok: false, message: "busy", code: "high_congestion", not_sent: true }), { status: 503 })],
   ])("should ask before the wallet pays, once the relay says that it sent nothing because %s", async (_why, answer) => {
     relay = answer;
-    const { wallet } = await review();
+    const { wallet, locked } = await review();
     await cancel();
+    expect(locked()).toBe(true);
     const pays = await screen.findByTestId("shop-cancel-offer-pays");
     expect(pays).toHaveTextContent("You can avoid the network fee by letting your offer expire on");
     expect(within(pays).getByTestId("shop-cancel-offer-fee")).toHaveTextContent("Paid in POL from your wallet");
-    expect(wallet.sent).toHaveLength(0);
+    // Nothing went out: the offer is free until paying for it is confirmed.
+    expect([wallet.sent.length, locked()]).toEqual([0, false]);
     fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and cancel" }));
+    expect(locked()).toBe(true);
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
+    expect(locked()).toBe(true);
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("cancelSignature");
+  });
+
+  it("should send nothing while another cancellation of the offer is on its way from the page", async () => {
+    const { wallet, locked, key } = await review();
+    const other = reserveOfferCancel(key)!;
+    await cancel();
+    expect(await screen.findByTestId("shop-cancel-offer-unknown")).toHaveTextContent("We couldn't tell whether your offer for Neon Jacket was cancelled.");
+    expect([posts, wallet.sent.length, wallet.signed.length]).toEqual([0, 0, 0]);
+    expect(locked()).toBe(true);
+    other.release();
+    expect(locked()).toBe(false);
   });
 
   it("should never ask an email account to pay", async () => {

@@ -703,6 +703,42 @@ describe("Place a bid: MANA only", () => {
     expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
   });
 
+  it("a cancellation the network is still taking isn't offered again once My items is left and opened again", async () => {
+    const wallet = fakeWallet();
+    chain({ pending: true });
+    const trade = await createBidTrade({ provider: wallet, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "77" }, priceWei: 3n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address }));
+    const open = () =>
+      mountShop({
+        path: "/shop/my-items?section=bids",
+        who: "web2",
+        wallet,
+        manaHeld: true,
+        host: { provider: () => wallet },
+        routes: [
+          importable(0),
+          { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => ({ body: { ok: true, data: { results: url.searchParams.get("bidder") ? made : [], total: 1, page: 0, pages: 1, limit: 1000 } } }) },
+          { method: "GET", path: /^\/v1\/trades\/bid-trade-b3$/, reply: () => ({ body: { ok: true, data: { ...trade, id: "bid-trade-b3", contract: MARKET } } }) },
+        ],
+      });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    open();
+    fireEvent.click(await screen.findByRole("tab", { name: "Made" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel bid" }));
+    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-confirm")).getByRole("button", { name: "Cancel offer" }));
+    // The relay sent it, and the network's answer is still awaited when the page is left.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(relayed).toHaveLength(1);
+    cleanup();
+    open();
+    fireEvent.click(await screen.findByRole("tab", { name: "Made" }));
+    expect(await screen.findByText("Cancel pending")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(200_000));
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
+    expect(relayed).toHaveLength(1);
+  });
+
   it("a web2 account sees no Review on a bid it received: reviewing and accepting stay a web3 wallet's", async () => {
     const received = RECEIVED_BIDS.map((b) => ({ ...b, seller: BOOK.buyer }));
     mountShop({
@@ -1518,6 +1554,55 @@ describe("Accept a bid", () => {
       expect(screen.queryByTestId("shop-accept")).toBeNull();
     }
     expect(wallet.sent).toHaveLength(sends);
+  });
+
+  it("an acceptance the network is still taking can't be sent again from the page once it is left and opened again", async () => {
+    const wallet = fakeWallet();
+    chain({ pending: true });
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    open();
+    fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    // The wallet sent it, and the network's answer is still awaited when the page is left.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(wallet.sent).toHaveLength(1);
+    for (const path of [`/shop/token/${BOOK.collection}/105312/bids`, `/shop/token/${BOOK.collection}/105312/bids?bid=${legacy.id}`]) {
+      cleanup();
+      open(path);
+      expect(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+      expect(screen.queryByTestId("shop-accept")).toBeNull();
+    }
+    // Still not once that first one stops waiting.
+    await act(() => vi.advanceTimersByTimeAsync(200_000));
+    expect(within(screen.getByTestId("shop-token-bid").closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("an acceptance the owner declined can be confirmed again, once the page is opened again too", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    const open = () => mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids`, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    open();
+    wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("You cancelled the request in your wallet.");
+    cleanup();
+    open();
+    fireEvent.click(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).getByRole("button", { name: "Accept" }));
+    expect(await screen.findByTestId("shop-accept-confirm")).toBeInTheDocument();
   });
 
   /** The owner's offers page with one bid, by hand or from a link to it. */

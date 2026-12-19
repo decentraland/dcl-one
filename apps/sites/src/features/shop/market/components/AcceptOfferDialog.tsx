@@ -29,7 +29,7 @@ import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
-import { markOfferAcceptSent, tokenKey } from "../store/cancelledOffers";
+import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { listingLabel } from "./AssetTile";
 import { ManaAmount, manaNetworkOf, useShopProvider } from "./kit";
 import { useIsOwner, type TokenRecord } from "./TokenAction";
@@ -129,8 +129,10 @@ function useAcceptBlock(token: TokenRecord, bid: Bid, moved: boolean): Block | n
 const ungrouped = (typed: string) => (/^\s*\d{1,3}(,\d{3})+(\.\d*)?\s*$/.test(typed) ? typed.replace(/,/g, "") : typed);
 
 /**
- * The last look at `bid` and what follows. An acceptance that went out, or may have (the network confirmed it, is still
- * confirming it, or the answer was lost), marks its token in the offers store, so nothing on the page sends one again for it.
+ * The last look at `bid` and what follows. Confirming it locks its token in the offers store before the wallet is asked, even
+ * once this dialog closes, so nothing on the page sends a second acceptance while this one may still go out. The lock stays
+ * for the page's life when it went out, or may have (the network confirmed it, is still confirming it, or the answer was
+ * lost), and ends when nothing was sent.
  */
 export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenRecord; bid: Bid; onClose: () => void; wait?: WaitOptions }) {
   const qc = useQueryClient();
@@ -172,14 +174,19 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
 
   // The amount is typed again, and only that exact amount accepts it.
   const confirmed = parseTypedMana(ungrouped(typed)) === price;
-  const sent = () => markOfferAcceptSent(tokenKey(token));
 
   async function accept() {
     if (!provider || block || busy || !confirmed || !openedAs) return;
-    const review = attempts.begin();
+    // Another acceptance on this token is on its way from this page, or may have gone out: this one is never sent.
+    const hold = reserveOfferAccept(tokenKey(token));
+    if (!hold) {
+      setPhase({ kind: "unknown", step: "accept" });
+      return;
+    }
     let step: AcceptStep = "accept";
     setPhase({ kind: "working", step: null, sent: false });
     try {
+      const review = attempts.begin();
       const txHash = await acceptBid({
         provider,
         review,
@@ -197,7 +204,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       // The account that sold it, which the wallet may have left during a long wait for the network.
       patchManageCaches(qc, { address: openedAs, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
       setPhase({ kind: "done", txHash });
-      sent();
+      hold.sent();
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The offer's MANA reaches the seller's wallet: the header's balances read it again.
@@ -207,6 +214,7 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
     } catch (error) {
       // What the permission covers is said before it is asked for.
       if (error instanceof ApprovalNotShownError) {
+        hold.release();
         qc.setQueryData(approvalKey, false);
         setNeeded(true);
         setPhase({ kind: "review" });
@@ -219,8 +227,9 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       if (error instanceof OfferMismatchError || error instanceof OfferClosedError || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       if (isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       const ended = acceptFailure(error, step, bid, token);
-      // An acceptance that went out, or may have, is never sent again from this page, even once this dialog is closed.
-      if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") sent();
+      // An acceptance that went out, or may have, is never sent again from this page. A permission alone sends no acceptance.
+      if ((ended.kind === "pending" || ended.kind === "unknown") && ended.step === "accept") hold.sent();
+      else hold.release();
       setPhase(ended);
     }
   }

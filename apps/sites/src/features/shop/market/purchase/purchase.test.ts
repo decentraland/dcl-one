@@ -515,9 +515,9 @@ describe("bids are MANA only", () => {
 
     /**
      * The owner accepts an 8 MANA offer made for `market`, whose trade the node answers as `over` makes it. `approved` are
-     * the marketplaces the owner let move these tokens already.
+     * the marketplaces the owner let move these tokens already. `onRead`: the approval was read.
      */
-    async function accept(over: (trade: Trade) => unknown, { market = NEWEST, approved = [NEWEST], fingerprint, steps }: { market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[] } = {}) {
+    async function accept(over: (trade: Trade) => unknown, { market = NEWEST, approved = [NEWEST], fingerprint, steps, onRead }: { market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void } = {}) {
       const asked: string[] = [];
       relayed = [];
       const bidder = fakeWallet({ key: `0x${"77".repeat(32)}` });
@@ -531,6 +531,7 @@ describe("bids are MANA only", () => {
             answer: (fn, args) => {
               if (fn !== "isApprovedForAll") return 0n;
               asked.push(String(args[1]).toLowerCase());
+              onRead?.();
               return approved.includes(String(args[1]).toLowerCase());
             },
           },
@@ -627,6 +628,21 @@ describe("bids are MANA only", () => {
       const ran = await accept((t) => ({ ...t, checks: { ...t.checks, expiration: real() + 60_000 } }), { approved: [], steps });
       expect((ran as { error?: unknown }).error).toBeInstanceOf(OfferClosedError);
       expect([ran.approvals, ran.acceptedOn, steps]).toEqual([[[NEWEST, true]], [], ["approve"]]);
+    });
+
+    it.each<[string, string[]]>([
+      ["the marketplace holds it", [NEWEST]],
+      ["it is missing", []],
+    ])("asks for nothing and sends nothing when the offer runs out while the approval is read and %s", async (_, approved) => {
+      const real = Date.now.bind(Date);
+      let reads = 0;
+      // Five seconds pass in the read of the approval, past the offer's expiry.
+      vi.spyOn(Date, "now").mockImplementation(() => real() + (reads > 0 ? 5_000 : 0));
+      onTestFinished(() => void vi.restoreAllMocks());
+      const steps: AcceptStep[] = [];
+      const ran = await accept((t) => ({ ...t, checks: { ...t.checks, expiration: real() + 2_000 } }), { approved, steps, onRead: () => reads++ });
+      expect((ran as { error?: unknown }).error).toBeInstanceOf(OfferClosedError);
+      expect([ran.sends, ran.signs, ran.approvals, ran.acceptedOn, steps]).toEqual([0, 0, [], [], []]);
     });
 
     it("says that the wallet is asked for the approval only when it is missing", async () => {
