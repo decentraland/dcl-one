@@ -8,6 +8,13 @@ async fn due(pool: &PgPool) {
         .execute(pool).await.unwrap();
 }
 
+async fn due_unnamed(pool: &PgPool) {
+    sqlx::query("UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now())")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 pub(super) async fn recover(state: &SharedState) {
     let jobs = Jobs::new();
     super::super::spawn_jobs(state, &jobs);
@@ -199,6 +206,102 @@ async fn incompatible_rows_do_not_fill_the_page_before_an_accepted_hash() {
 }
 
 #[tokio::test]
+async fn unnamed_relay_survives_loss_after_broadcast_without_resending() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (user, _, call) = approval(&pool).await;
+    let gate = Arc::new(BroadcastGate::default());
+    let (chain, raws) = spawn_fake_chain_with_gate(Default::default(), Some(gate.clone())).await;
+    let signer = PrivateKeySigner::random();
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain.clone()),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(signer.to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    let post = tokio::spawn({
+        let user = user.clone();
+        async move { post_transaction(&app, &user, COLLECTION, &call).await }
+    });
+    // The fake RPC holds the answer. No response carrying a hash has arrived.
+    tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
+        .await
+        .unwrap();
+    let hash = format!(
+        "{:#x}",
+        alloy_primitives::keccak256(&raws.lock().unwrap()[0])
+    );
+    let saved: String = sqlx::query_scalar(
+        "SELECT signed_hash FROM economy.relay_recovery WHERE accepted_hash IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, hash);
+    post.abort();
+    assert!(post.await.unwrap_err().is_cancelled());
+    gate.release.notify_one();
+
+    let replacement = state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain),
+            ..Settings::for_tests()
+        },
+    );
+    for lookup in [
+        Value::Null,
+        json!({"hash":hash,"from":VICTIM,"nonce":"0x5"}),
+    ] {
+        *gate.lookup.lock().unwrap() = lookup;
+        due_unnamed(&pool).await;
+        recover(&replacement).await;
+        assert!(confirmed_hash(&pool, &user).await.is_none());
+    }
+    *gate.lookup.lock().unwrap() =
+        json!({"hash":hash,"from":format!("{:#x}",signer.address()),"nonce":"0x5"});
+    // A second claim can supersede the first while the RPC reply is in flight.
+    // Also simulate a change to the lookup key without changing the attempt.
+    // Neither stale read may consume the reservation.
+    for invalidate in [
+        "UPDATE economy.relay_recovery SET attempts=attempts+1",
+        "UPDATE economy.relay_recovery SET signed_hash='0x' || repeat('a',64)",
+    ] {
+        due_unnamed(&pool).await;
+        gate.pause_lookup.store(true, Ordering::SeqCst);
+        tokio::join!(recover(&replacement), async {
+            tokio::time::timeout(Duration::from_secs(8), gate.lookup_read.notified())
+                .await
+                .unwrap();
+            let changed = sqlx::query(invalidate).execute(&pool).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            gate.release_lookup.notify_one();
+        });
+        assert!(confirmed_hash(&pool, &user).await.is_none());
+    }
+    // Restore the correct lookup key for a fresh direct provider read.
+    sqlx::query("UPDATE economy.relay_recovery SET signed_hash=$1")
+        .bind(&hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+    due_unnamed(&pool).await;
+    recover(&replacement).await;
+    assert_eq!(confirmed_hash(&pool, &user).await.as_ref(), Some(&hash));
+    assert_eq!(row_count(&pool, &user).await, 1);
+    assert_eq!(raws.lock().unwrap().len(), 1);
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM economy.relay_recovery")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
 async fn replacement_requires_positive_evidence_for_a_direct_send() {
     let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
         return;
@@ -304,6 +407,15 @@ async fn replacement_requires_positive_evidence_for_a_direct_send() {
 
 #[tokio::test]
 async fn replacement_finishes_a_forwarded_result_after_the_post_disappears() {
+    forwarded_recovery(true).await;
+}
+
+#[tokio::test]
+async fn unnamed_forwarded_result_survives_a_lost_caller() {
+    forwarded_recovery(false).await;
+}
+
+async fn forwarded_recovery(named: bool) {
     let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
         return;
     };
@@ -326,12 +438,25 @@ async fn replacement_finishes_a_forwarded_result_after_the_post_disappears() {
         .await
         .unwrap();
     sqlx::raw_sql("CREATE FUNCTION economy.pause_quota() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN PERFORM pg_advisory_xact_lock(87654); RETURN NEW; END $$;
+        BEGIN
+            PERFORM pg_advisory_xact_lock(87654);
+            RAISE EXCEPTION 'injected quota settlement failure';
+        END $$;
         CREATE TRIGGER pause_quota BEFORE UPDATE OF tx_hash ON economy.transactions FOR EACH ROW EXECUTE FUNCTION economy.pause_quota()")
         .execute(&pool).await.unwrap();
     let first = tokio::spawn({
         let (id, user) = (id.clone(), user.clone());
         async move {
+            if !named {
+                return send(
+                    &app,
+                    "POST",
+                    "/v1/transactions",
+                    Some(tx_body(&user, COLLECTION, &call)),
+                    &[],
+                )
+                .await;
+            }
             send(
                 &app,
                 "POST",
@@ -346,22 +471,92 @@ async fn replacement_finishes_a_forwarded_result_after_the_post_disappears() {
         }
     });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT FROM explore_api.auth_relay_recovery WHERE request_id = $1 AND accepted_hash IS NOT NULL)")
-            .bind(&id).fetch_one(&pool).await.unwrap() {
+        loop {
+            // Wait until the server is running the settlement UPDATE.
+            // Observing the checkpoint alone can race with statement dispatch.
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_locks
+                 WHERE locktype='advisory' AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
             assert!(!first.is_finished());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
     blocker.rollback().await.unwrap();
-    due(&pool).await;
+    // Dropping the trigger waits for the aborted caller's SQL statement to
+    // finish. Its exception prevents an orphaned autocommit from succeeding.
+    sqlx::query("DROP TRIGGER pause_quota ON economy.transactions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(confirmed_hash(&pool, &user).await.is_none());
+    if named {
+        let pending: String = sqlx::query_scalar(
+            "SELECT accepted_hash FROM explore_api.auth_relay_recovery WHERE request_id=$1",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, format!("0x{:064x}", 0xab));
+        due(&pool).await;
+    } else {
+        let pending: String =
+            sqlx::query_scalar("SELECT accepted_hash FROM economy.relay_recovery")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(pending, format!("0x{:064x}", 0xab));
+        due_unnamed(&pool).await;
+    }
     recover(&state(pool.clone(), Settings::for_tests())).await;
     assert_eq!(
         confirmed_hash(&pool, &user).await,
         Some(format!("0x{:064x}", 0xab))
     );
     assert_eq!(forwards.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn unnamed_direct_submission_requires_a_durable_checkpoint() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let (user, _, call) = approval(&pool).await;
+    let (chain, raws) = spawn_fake_chain().await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    sqlx::raw_sql(
+        "CREATE FUNCTION explore_api.reject_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'checkpoint unavailable'; END $$;
+        CREATE TRIGGER reject_checkpoint BEFORE INSERT ON economy.relay_recovery
+            FOR EACH ROW EXECUTE FUNCTION explore_api.reject_checkpoint()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, body) = post_transaction(&app, &user, COLLECTION, &call).await;
+    assert_ne!(status, 200, "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert!(raws.lock().unwrap().is_empty());
+    assert_eq!(row_count(&pool, &user).await, 0);
 }
 
 #[tokio::test]
@@ -399,6 +594,15 @@ async fn direct_submission_requires_a_durable_checkpoint() {
 
 #[tokio::test]
 async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
+    hosted_provider_recovery(true).await;
+}
+
+#[tokio::test]
+async fn unnamed_hosted_lookup_requires_the_original_provider_and_submission_id() {
+    hosted_provider_recovery(false).await;
+}
+
+async fn hosted_provider_recovery(named: bool) {
     use std::sync::atomic::AtomicUsize;
     let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
         return;
@@ -448,7 +652,13 @@ async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
     let first = tokio::spawn({
         let user = user.clone();
         let id = id.clone();
-        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+        async move {
+            if named {
+                post_for_request(&app, &user, COLLECTION, &call, &id).await
+            } else {
+                post_transaction(&app, &user, COLLECTION, &call).await
+            }
+        }
     });
     tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
         .await
@@ -457,11 +667,35 @@ async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
     assert!(first.await.unwrap_err().is_cancelled());
     gate.release.notify_one();
 
+    let mark_due = async || {
+        if named {
+            due(&pool).await;
+        } else {
+            due_unnamed(&pool).await;
+        }
+    };
+    let check_untouched = async || {
+        if named {
+            untouched_due_row(&pool, &id).await;
+        } else {
+            let pending: bool = sqlx::query_scalar(
+                "SELECT attempts=0 AND next_attempt <= timezone('UTC',now())
+                 FROM economy.relay_recovery WHERE oz_id='original-1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(
+                pending,
+                "the unmatched worker must leave the unnamed lookup due"
+            );
+        }
+    };
     let hash = format!("0x{:064x}", 0xbeef);
     let reply =
         |id: &str| json!({"success":true,"data":{"id":id,"hash":hash,"status":"submitted"}});
     *gate.lookup.lock().unwrap() = reply("original-1");
-    due(&pool).await;
+    mark_due().await;
     recover(&state(
         pool.clone(),
         Settings {
@@ -471,15 +705,15 @@ async fn hosted_lookup_uses_the_original_provider_and_submission_id_only() {
     ))
     .await;
     assert!(confirmed_hash(&pool, &user).await.is_none());
-    untouched_due_row(&pool, &id).await;
+    check_untouched().await;
     recover(&state(pool.clone(), Settings::for_tests())).await;
-    untouched_due_row(&pool, &id).await;
+    check_untouched().await;
     let replacement = state(pool.clone(), settings);
     *gate.lookup.lock().unwrap() = reply("unrelated");
     recover(&replacement).await;
     assert!(confirmed_hash(&pool, &user).await.is_none());
     *gate.lookup.lock().unwrap() = reply("original-1");
-    due(&pool).await;
+    mark_due().await;
     recover(&replacement).await;
     assert_eq!(confirmed_hash(&pool, &user).await, Some(hash));
     assert_eq!(sends.load(Ordering::SeqCst), 1);
