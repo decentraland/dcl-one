@@ -415,18 +415,24 @@ async fn forwarded_recovery(named: bool) {
     });
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let saved: bool = if named {
-                sqlx::query_scalar("SELECT EXISTS (SELECT FROM explore_api.auth_relay_recovery WHERE request_id = $1 AND accepted_hash IS NOT NULL)")
-                    .bind(&id).fetch_one(&pool).await.unwrap()
-            } else {
-                sqlx::query_scalar("SELECT EXISTS (SELECT FROM economy.relay_recovery WHERE accepted_hash IS NOT NULL)")
-                    .fetch_one(&pool).await.unwrap()
-            };
-            if saved { break; }
+            // Wait until the server is running the settlement UPDATE.
+            // Observing the checkpoint alone can race with statement dispatch.
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_locks
+                 WHERE locktype='advisory' AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
             assert!(!first.is_finished());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
     blocker.rollback().await.unwrap();
@@ -438,6 +444,14 @@ async fn forwarded_recovery(named: bool) {
         .unwrap();
     assert!(confirmed_hash(&pool, &user).await.is_none());
     if named {
+        let pending: String = sqlx::query_scalar(
+            "SELECT accepted_hash FROM explore_api.auth_relay_recovery WHERE request_id=$1",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, format!("0x{:064x}", 0xab));
         due(&pool).await;
     } else {
         let pending: String =
