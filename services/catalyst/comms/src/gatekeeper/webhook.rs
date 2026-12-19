@@ -251,6 +251,15 @@ impl ValidatedEvent {
         }
     }
 
+    fn cast_audience(&self) -> bool {
+        self.room
+            .as_deref()
+            .is_some_and(|room| room.starts_with("cast-view:"))
+            || self.participant().is_some_and(|p| {
+                p.identity.starts_with("watch:") && crate::rooms::parse_room(&p.room).is_some()
+            })
+    }
+
     pub(in crate::gatekeeper) fn joined(&self) -> bool {
         matches!(self.kind, EventKind::ParticipantJoined(_))
     }
@@ -319,7 +328,12 @@ pub async fn livekit_webhook(
     {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
-    if matches!(event.kind, EventKind::Ignored) {
+    // A hidden internal reader is never a player, presenter or attendance event.
+    if event
+        .participant()
+        .is_some_and(|p| p.identity.starts_with("cast-reader:"))
+        || matches!(event.kind, EventKind::Ignored)
+    {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
     tokio::time::timeout(
@@ -388,7 +402,9 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
         )
         .await?;
     }
-    if receipt.superseded {
+    // The audience carries broadcast media only. Run the join guard without
+    // initializing scene metadata or treating the relay as a scene presenter.
+    if receipt.superseded || event.cast_audience() {
         if let EventKind::ParticipantJoined(p) = &event.kind
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
@@ -518,7 +534,7 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
 
 async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
     use crate::protocol::bus::room_events::RoomEvent;
-    if receipt.event.participant().is_none() {
+    if receipt.event.participant().is_none() || receipt.event.cast_audience() {
         return Ok(());
     }
     let saved =
