@@ -198,6 +198,14 @@ describe("AcceptOfferDialog", () => {
     expect(locked()).toBe(true);
   });
 
+  it("should offer another try, with nothing asked, for an offer that starts in a moment", async () => {
+    const { wallet, locked } = await review((trade) => ({ ...trade, checks: { ...trade.checks, effective: Date.now() + 2 * 60_000 } }));
+    await accept();
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't check this offer, so nothing was sent. Try again in a moment.");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect([wallet.sent.length, wallet.signed.length, locked()]).toEqual([0, 0, false]);
+  });
+
   it("should send nothing while another acceptance on the token is on its way from the page", async () => {
     const { wallet, locked, key } = await review();
     const other = reserveOfferAccept(key)!;

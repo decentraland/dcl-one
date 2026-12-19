@@ -27,7 +27,7 @@ import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { MetaTransactionError } from "../lib/metaTx";
 import { ApprovalNotShownError, hasApproval } from "../lib/trades";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
-import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, type AcceptStep } from "../purchase/bids";
+import { acceptablePrice, acceptBid, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, type AcceptStep } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
 import { reserveOfferAccept, tokenKey } from "../store/cancelledOffers";
 import { listingLabel } from "./AssetTile";
@@ -62,6 +62,8 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
   if (error instanceof OfferConditionsError) return { kind: "gone", title: "Offer can't be accepted", message: "It has conditions the Shop can't meet. No wallet request was sent." };
   if (error instanceof OfferMismatchError) return { kind: "gone", title: "This offer changed", message: error.message };
   const failed = (message: ReactNode): Phase => ({ kind: "error", retry: true, message });
+  // It starts in a moment: a later try may find it in effect.
+  if (error instanceof OfferNotYetEffectiveError) return failed("We couldn't check this offer, so nothing was sent. Try again in a moment.");
   if (error instanceof MetaTransactionError) return failed(relayLimitText(error) ?? "The Marketplace's permission with no network fee isn't available right now.");
   if (declined(error)) return failed("You cancelled the request in your wallet.");
   if (noFundsForFee(error)) return failed(`You don't have enough ${gasTokenSymbol(bid.chainId as ChainId)} for the network fee.`);

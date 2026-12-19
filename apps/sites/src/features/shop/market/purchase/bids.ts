@@ -128,6 +128,14 @@ export class OfferConditionsError extends Error {
   }
 }
 
+/** The offer starts in a few minutes by this device's clock: the marketplace refuses it until then, so nothing was sent. */
+export class OfferNotYetEffectiveError extends Error {
+  override name = "OfferNotYetEffectiveError";
+  constructor() {
+    super("This offer isn't in effect yet, so nothing was sent.");
+  }
+}
+
 /**
  * Whether `trade` is `bid`, the offer its owner confirmed: the bidder pays its exact price in MANA, once, and gets that one
  * token. The two are read apart, and the marketplace takes whatever the trade says.
@@ -163,16 +171,25 @@ function isBidsTrade(trade: Trade, bid: Bid): boolean {
 const wholeSeconds = (ms: number) => Math.floor(ms / 1000);
 
 /**
- * How far ahead of this device's clock an offer's start may be and still count as now: the bidder's device dated it, and
- * the two clocks can differ by that much. A fresh offer is never refused for a clock that runs behind.
+ * How far ahead of this device's clock an offer's start may be and still be a moment away rather than a condition: the
+ * bidder's device dated it, and the two clocks can differ by that much.
  */
 export const EFFECTIVE_SKEW_MS = 5 * 60_000;
 
-/** A trade's own conditions that the Shop doesn't meet when it accepts it now: it isn't in effect yet, or names who may take it. */
+/**
+ * A trade's own conditions that the Shop doesn't meet when it accepts it now: it starts later than clocks differ by, or
+ * names who may take it. A start a moment away is `startsSoon`.
+ */
 function hasOwnConditions(trade: Trade): boolean {
   const { effective, allowedRoot, externalChecks } = trade.checks;
   return !Number.isSafeInteger(effective) || wholeSeconds(effective) > wholeSeconds(Date.now() + EFFECTIVE_SKEW_MS) || !/^(0x)?0*$/i.test(allowedRoot || "0x") || (externalChecks ?? []).length > 0;
 }
+
+/**
+ * The trade starts after this device's now, by no more than clocks differ by. The marketplace refuses it even a second
+ * early, and this clock may be the one behind: it is tried again later, never sent now.
+ */
+const startsSoon = (trade: Trade) => wholeSeconds(trade.checks.effective) > wholeSeconds(Date.now());
 
 /**
  * A legacy bid names itself by an id, and the Bid contract pays what it holds under it: that has to be the bidder, the price,
@@ -252,6 +269,7 @@ export async function acceptBid(opts: {
     if (closed()) throw new OfferClosedError();
     // The marketplace would refuse it once the permission is paid for.
     if (hasOwnConditions(trade)) throw new OfferConditionsError();
+    if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
     // The permission's read and its wait can be long. An offer that ran out meanwhile asks for no permission over the
     // collection, and isn't sent, as it would revert.
     const ask = () => {

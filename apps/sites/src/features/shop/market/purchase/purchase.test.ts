@@ -16,7 +16,7 @@ import { createBidTrade, createManaListing, createUsdPeggedListing, type Trade }
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptBid, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, placeBid, type AcceptStep } from "./bids";
+import { acceptBid, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, OfferNotYetEffectiveError, placeBid, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { resetSentForTests } from "@shop/market/lib/sent";
@@ -565,8 +565,7 @@ describe("bids are MANA only", () => {
       ["writes that it carries no fingerprint", (t) => received(t, { extra: "0x" })],
       ["writes that it names no buyers with zeros", (t) => ({ ...t, checks: { ...t.checks, allowedRoot: `0x${"00".repeat(32)}` } })],
       ["took effect a moment ago", (t) => ({ ...t, checks: { ...t.checks, effective: Date.now() - 1000 } })],
-      // The bidder's device dated it, and this one's clock runs two minutes behind.
-      ["takes effect a little ahead of this clock", (t) => ({ ...t, checks: { ...t.checks, effective: Date.now() + 2 * 60_000 } })],
+      ["takes effect this very second", (t) => ({ ...t, checks: { ...t.checks, effective: Math.floor(Date.now() / 1000) * 1000 } })],
     ])("sends it when the trade %s", async (_, over) => {
       const done = await accept(over);
       expect(done).not.toHaveProperty("error");
@@ -645,6 +644,17 @@ describe("bids are MANA only", () => {
       const steps: AcceptStep[] = [];
       const ran = await accept((t) => ({ ...t, checks: { ...t.checks, expiration: real() + 2_000 } }), { approved, steps, onRead: () => reads++ });
       expect((ran as { error?: unknown }).error).toBeInstanceOf(OfferClosedError);
+      expect([ran.sends, ran.signs, ran.approvals, ran.acceptedOn, steps]).toEqual([0, 0, [], [], []]);
+    });
+
+    it.each<[string, string[]]>([
+      ["the marketplace holds it", [NEWEST]],
+      ["it is missing", []],
+    ])("asks for nothing and sends nothing for an offer that starts in a moment when %s, so it can be tried again", async (_, approved) => {
+      const steps: AcceptStep[] = [];
+      // The marketplace refuses it even a second early, and this device's clock may be the one behind.
+      const ran = await accept((t) => ({ ...t, checks: { ...t.checks, effective: Date.now() + 2 * 60_000 } }), { approved, steps });
+      expect((ran as { error?: unknown }).error).toBeInstanceOf(OfferNotYetEffectiveError);
       expect([ran.sends, ran.signs, ran.approvals, ran.acceptedOn, steps]).toEqual([0, 0, [], [], []]);
     });
 
