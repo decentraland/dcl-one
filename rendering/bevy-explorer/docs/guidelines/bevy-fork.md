@@ -357,7 +357,7 @@ across workers:
 ## UI
 
 - Each font face, physical size and smoothing combination starts with a 128 × 128
-  glyph atlas up to 24 physical pixels and adds a 256 × 256 page on overflow.
+  glyph atlas up to 20 physical pixels and adds a 256 × 256 page on overflow.
   Pages are never resized, so glyph coordinates stay valid.
   Larger text starts at 256 × 256. Further pages are at least 512 × 512.
   Each page fits at least its first glyph plus padding. A single small page
