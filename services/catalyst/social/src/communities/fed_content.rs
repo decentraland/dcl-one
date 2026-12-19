@@ -400,5 +400,5 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
             Ok(())
         }
     });
-    crate::fed::NonceSweep::COMMUNITY.register(jobs, &state.pool);
+    crate::fed::register_nonce_sweep(jobs, &state.pool, "community-nonce-sweep", NONCES);
 }

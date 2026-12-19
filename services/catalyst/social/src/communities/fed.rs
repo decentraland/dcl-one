@@ -85,7 +85,7 @@ use crate::{
 /// community was public; a later change of privacy changes neither way.
 const PUBLIC_ONLY: &str = "a.public_at_entry";
 
-pub const NONCES: &str = catalyst_fed::NonceSweep::COMMUNITY.table;
+pub const NONCES: &str = "social.community_seen_nonces";
 const DOMAIN: &str = "DecentralandCommunities";
 /// The router's body limit, which the envelope branch reads under.
 const BODY_LIMIT: usize = 512 * 1024;

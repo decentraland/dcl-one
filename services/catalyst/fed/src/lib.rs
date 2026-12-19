@@ -190,44 +190,28 @@ pub async fn check_and_record(
     Ok(())
 }
 
-/// Keep the original table and lease together. The caller supplies its own
-/// pool and only registers the domains served by this process.
-pub struct NonceSweep {
-    pub table: &'static str,
+/// Share the schedule while the caller supplies its domain's pool,
+/// trusted table name and existing lease key for rolling upgrades.
+pub fn register_nonce_sweep(
+    jobs: &catalyst_jobs::Jobs,
+    pool: &PgPool,
     lease: &'static str,
-}
+    table: &'static str,
+) {
+    use std::time::Duration;
 
-impl NonceSweep {
-    pub const COMMUNITY: Self = Self {
-        table: "social.community_seen_nonces",
-        lease: "community-nonce-sweep",
-    };
-    pub const EXPLORE: Self = Self {
-        table: "explore.seen_nonces",
-        lease: "explore-nonce-sweep",
-    };
-    pub const MARKET: Self = Self {
-        table: "shop.fed_seen_nonces",
-        lease: "market-fed-nonce-sweep",
-    };
-
-    pub fn register(self, jobs: &catalyst_jobs::Jobs, pool: &PgPool) {
-        use std::time::Duration;
-
+    let pool = pool.clone();
+    let cfg = catalyst_jobs::PeriodicCfg::every(Duration::from_secs(300))
+        .with_jitter(Duration::from_secs(30))
+        .with_error_backoff(Duration::from_secs(900));
+    jobs.register_expiry(lease, cfg, move |ctx| {
         let pool = pool.clone();
-        let cfg = catalyst_jobs::PeriodicCfg::every(Duration::from_secs(300))
-            .with_jitter(Duration::from_secs(30))
-            .with_error_backoff(Duration::from_secs(900));
-        jobs.register_expiry(self.lease, cfg, move |ctx| {
-            let pool = pool.clone();
-            async move {
-                let deleted =
-                    sweep_nonces(&pool, self.table, chrono::Utc::now().timestamp()).await?;
-                ctx.progress(format!("{deleted} expired nonces deleted"));
-                Ok(())
-            }
-        });
-    }
+        async move {
+            let deleted = sweep_nonces(&pool, table, chrono::Utc::now().timestamp()).await?;
+            ctx.progress(format!("{deleted} expired nonces deleted"));
+            Ok(())
+        }
+    });
 }
 
 /// Delete up to 100,000 expired nonces per pass. Each statement commits
@@ -316,10 +300,10 @@ mod tests {
     async fn enabled_domains_keep_their_own_expiry_leases() {
         let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
         let jobs = catalyst_jobs::Jobs::new();
-        NonceSweep::MARKET.register(&jobs, &pool);
+        register_nonce_sweep(&jobs, &pool, "market-fed-nonce-sweep", "test_nonces");
         assert_eq!(jobs.expiry_names(), ["market-fed-nonce-sweep"]);
-        NonceSweep::EXPLORE.register(&jobs, &pool);
-        NonceSweep::COMMUNITY.register(&jobs, &pool);
+        register_nonce_sweep(&jobs, &pool, "explore-nonce-sweep", "test_nonces");
+        register_nonce_sweep(&jobs, &pool, "community-nonce-sweep", "test_nonces");
         assert_eq!(
             jobs.expiry_names(),
             [

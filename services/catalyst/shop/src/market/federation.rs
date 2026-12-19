@@ -51,7 +51,7 @@ use crate::jobs::Jobs;
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::signed_fetch::{self, PayloadPolicy};
 
-pub const NONCES: &str = catalyst_fed::NonceSweep::MARKET.table;
+pub const NONCES: &str = "shop.fed_seen_nonces";
 const DOMAIN: &str = "DecentralandMarket";
 const LIST_LIMIT: i64 = 500;
 const DEFAULT_CHANGES: i64 = 500;
@@ -1004,7 +1004,7 @@ pub async fn changes(State(state): State<SharedState>, Query(q): Query<ChangesQu
 
 /// `market-fed-nonce-sweep`: drops the nonces whose replay window closed.
 pub fn spawn_job(state: &std::sync::Arc<MarketplaceState>, jobs: &Jobs) {
-    crate::fed::NonceSweep::MARKET.register(jobs, &state.pool);
+    crate::fed::register_nonce_sweep(jobs, &state.pool, "market-fed-nonce-sweep", NONCES);
 }
 
 #[cfg(test)]

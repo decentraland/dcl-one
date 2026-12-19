@@ -562,7 +562,7 @@ impl ExploreState {
                 jobs,
             );
         }
-        catalyst_fed::NonceSweep::EXPLORE.register(jobs, &self.pool);
+        catalyst_fed::register_nonce_sweep(jobs, &self.pool, "explore-nonce-sweep", fed::NONCES);
         events::recurrence::spawn(self.pool.clone(), jobs);
         if let Some(scope) = self.settings.places_derive {
             places::derive::spawn_job(
