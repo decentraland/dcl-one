@@ -406,7 +406,7 @@ def render(table, cfg, mime, members=None, revision=0):
         # active membership let clients decide whether a request is safe to retry.
         if active and target in ("apis", "apis_by_client", "primary", "connector",
                                  "apis$storage_raw_uri", "$content_root"):
-            extra = "proxy_next_upstream off;\n" + extra
+            extra = "proxy_next_upstream off;\nproxy_hide_header X-Gateway-Revision;\n" + extra
         # Headers are inherited from http; never add a partial proxy_set_header
         # list in a location, which would discard that trusted set.
         return f"proxy_pass http://{target};\n{extra}"
@@ -844,6 +844,7 @@ http {{
     proxy_set_header True-Client-IP "";
     proxy_set_header Forwarded "";
     proxy_set_header X-Catalyst-Admin-Gate $admin_gate;
+    proxy_set_header X-Storage-Cache-Handoff 1;
     proxy_set_header X-Dcl-Site-Error-Document $site_error_document;
     proxy_set_header x-original-path $original_path;
     proxy_set_header Upgrade $http_upgrade;
@@ -958,6 +959,7 @@ http {{
             proxy_set_header True-Client-IP "";
             proxy_set_header Forwarded "";
             proxy_set_header X-Catalyst-Admin-Gate "";
+            proxy_set_header X-Storage-Cache-Handoff "";
             proxy_set_header X-Dcl-Site-Error-Document "";
             proxy_set_header x-original-path $request_uri;
             proxy_set_header Upgrade "";

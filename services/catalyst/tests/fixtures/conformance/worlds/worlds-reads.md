@@ -597,10 +597,12 @@ documented in `docs/worlds-compatibility.md` "Mounts" (WR-23).
       `Content-Type` and `Access-Control-Expose-Headers` on a full GET; a `Range` it does not support
       (multi-range, `bytes=-`, another unit) gets the whole file (`content-file-handler.ts:27-111`).
     - dcl-one: the app answers a full GET with its content headers and `X-Accel-Redirect`
-      (`content/src/get_content.rs:323-336`). nginx keeps the app's `Content-Type`, `Accept-Ranges`
-      and `Cache-Control` across the redirect; the protected-storage location copies back `ETag`,
-      `Access-Control-Expose-Headers` and `Content-Security-Policy`, adds no `Cache-Control` of its own, and with `max_ranges 0`
-      serves the whole file for a range the app passed on (`infra/gateway/gateway.py:265-272`). A
+      (`content/src/get_content.rs`). nginx keeps `Content-Type` and `Accept-Ranges` across the
+      redirect. With `X-Storage-Cache-Handoff: 1`, the protected-storage location sets
+      `Cache-Control` from `X-Storage-Cache-Control` on success. Otherwise nginx retains the
+      app's ordinary `Cache-Control`. The location copies back `ETag`,
+      `Access-Control-Expose-Headers` and `Content-Security-Policy`. With `max_ranges 0` it
+      serves the whole file for a range the app passed on (`infra/gateway/gateway.py`). A
       capture through the gateway's rendered nginx config showed one value of each header and a 200
       for `bytes=0-1,3-4`, `bytes=-` and `items=0-1` on `/worlds-content-server/contents`, `/ipfs`, the
       worlds host and `/content/contents`. Pinned by `infra/gateway/tests/test_config.py`

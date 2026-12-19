@@ -191,13 +191,21 @@ fn apply_headers(response: &mut Response, headers: &[(&'static str, String)]) {
     }
 }
 
-/// nginx keeps Cache-Control even if it cannot open the file. Let the gateway
-/// apply the blob's policy only after a successful handoff.
-pub(crate) fn handoff_response(base_headers: &[(&'static str, String)], accel: &str) -> Response {
+/// nginx keeps Cache-Control even if it cannot open the file. Only gateways
+/// advertising support can restore a private cache policy on success.
+pub(crate) fn handoff_response(
+    request: &HeaderMap,
+    base_headers: &[(&'static str, String)],
+    accel: &str,
+) -> Response {
     let mut response = StatusCode::OK.into_response();
     apply_headers(&mut response, base_headers);
     let headers = response.headers_mut();
-    if let Some(policy) = headers.remove("cache-control") {
+    if request
+        .get("x-storage-cache-handoff")
+        .is_some_and(|v| v == "1")
+        && let Some(policy) = headers.remove("cache-control")
+    {
         headers.insert("x-storage-cache-control", policy);
     }
     (
@@ -457,7 +465,7 @@ async fn serve(
         match hand_off(&state, &key, total).await {
             Handoff::Gone => return Err(missing(&hash_id)),
             Handoff::Refused => return Err(unpinned()),
-            Handoff::Pinned => return Ok(handoff_response(&base_headers, &accel)),
+            Handoff::Pinned => return Ok(handoff_response(&headers, &base_headers, &accel)),
             // The sniff kept no head: the body starts at the file's first byte.
             Handoff::Direct => head = Some(Bytes::new()),
         }
@@ -1218,6 +1226,15 @@ mod tests {
         };
         node.store(TEST_CID, Bytes::from_static(b"payload")).await;
         let request = axum::http::Request::get(format!("/content/contents/{TEST_CID}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = node.router().oneshot(request).await.unwrap();
+        assert!(resp.headers().contains_key("x-accel-redirect"));
+        assert_eq!(resp.headers()["cache-control"], IMMUTABLE_CACHE_CONTROL);
+        assert!(!resp.headers().contains_key("x-storage-cache-control"));
+
+        let request = axum::http::Request::get(format!("/content/contents/{TEST_CID}"))
+            .header("X-Storage-Cache-Handoff", "1")
             .body(Body::empty())
             .unwrap();
         let resp = node.router().oneshot(request).await.unwrap();

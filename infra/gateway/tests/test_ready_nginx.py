@@ -58,8 +58,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200 if peer.ready else 503, json.dumps(report).encode())
         elif self.path.startswith("/contents/"):
             self.send_response(200)
-            self.send_header("X-Accel-Redirect", self.path.replace("/contents/", "/__protected_storage/"))
-            cache = "Cache-Control" if self.path == "/contents/legacy" else "X-Storage-Cache-Control"
+            filename = self.path.removeprefix("/contents/")
+            self.send_header("X-Accel-Redirect", "/__protected_storage/" + filename.removeprefix("legacy-"))
+            negotiated = self.headers.get("X-Storage-Cache-Handoff") == "1" and not filename.startswith("legacy-")
+            cache = "X-Storage-Cache-Control" if negotiated else "Cache-Control"
             self.send_header(cache, "public, max-age=31536000, immutable")
             self.end_headers()
         elif self.path == "/ws" and self.headers.get("Upgrade") == "websocket":
@@ -169,6 +171,8 @@ class ReadyNginxTest(unittest.TestCase):
             except ConnectionError as error:
                 observed = error
             if matched and observed == expected:
+                if not names:
+                    self.assertNotIn("X-Gateway-Revision", self.headers)
                 return
             matched = observed == expected
             time.sleep(0.1)
@@ -188,14 +192,16 @@ class ReadyNginxTest(unittest.TestCase):
 
     def test_missing_handoff_is_retryable(self):
         self.expect_pool("/ping", b"A", b"B")
-        self.assertEqual(self.request("/contents/available"), (200, b"blob"))
-        self.assertIn("immutable", self.headers["Cache-Control"])
-        self.assertNotIn("X-Storage-Cache-Control", self.headers)
+        policy = "public, max-age=31536000, immutable"
+        for name in ("available", "legacy-available"):
+            self.assertEqual(self.request("/contents/" + name), (200, b"blob"))
+            self.assertEqual(self.headers.get_all("Cache-Control"), [policy])
+            self.assertNotIn("X-Storage-Cache-Control", self.headers)
         self.assertEqual(self.request("/contents/missing")[0], 503)
         self.assertTrue(self.headers["Retry-After"])
         self.assertEqual(self.headers.get_all("Cache-Control"), ["no-store"])
-        self.assertEqual(self.request("/contents/legacy")[0], 503)
-        self.assertIn("no-store", self.headers.get_all("Cache-Control"))
+        self.assertEqual(self.request("/contents/legacy-missing")[0], 503)
+        self.assertEqual(self.headers.get_all("Cache-Control"), [policy, "no-store"])
         self.assertEqual(self.request("/__protected_storage/missing")[0], 404)
 
     def test_routing_across_readiness_changes(self):
@@ -237,6 +243,7 @@ class ReadyNginxTest(unittest.TestCase):
         self.assertEqual(self.request("/_gateway/healthz")[0], 200)
         self.assertEqual(self.request("/_gateway/ready")[0], 503)
         self.assertEqual(self.request("/write", b"blocked")[0], 503)
+        self.assertNotIn("X-Gateway-Revision", self.headers)
         self.assertNotIn(b"blocked", a.writes + b.writes)
         self.expect_pool("/ws", b"B")
         a.ready = True

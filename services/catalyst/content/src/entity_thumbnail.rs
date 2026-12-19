@@ -272,7 +272,7 @@ async fn serve_content_blob(
                 Some((_, Handoff::Gone)) => return Err(AppError::not_found(missing)),
                 Some((_, Handoff::Refused)) => return Err(unpinned()),
                 Some((accel, Handoff::Pinned)) => {
-                    return Ok(handoff_response(&base_headers, &accel));
+                    return Ok(handoff_response(headers, &base_headers, &accel));
                 }
                 Some((_, Handoff::Direct)) | None => {}
             }
@@ -925,12 +925,16 @@ mod tests {
         blob[..6].copy_from_slice(b"GIF89a");
         let blob = Bytes::from(blob);
         let key = dcl_auth::hash_bytes_v1(&blob);
-        let serve = async |node: &TestNode| {
+        let serve = async |node: &TestNode, negotiated: bool| {
+            let mut request = HeaderMap::new();
+            if negotiated {
+                request.insert("x-storage-cache-handoff", "1".parse().unwrap());
+            }
             let resp = serve_content_blob(
                 &node.state,
                 &node.state.storage.check(&key).await.unwrap().unwrap(),
                 &Method::GET,
-                &HeaderMap::new(),
+                &request,
                 "missing",
             )
             .await
@@ -940,7 +944,7 @@ mod tests {
                 .get("x-accel-redirect")
                 .map(|v| v.to_str().unwrap().to_string());
             assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/gif");
-            if accel.is_some() {
+            if accel.is_some() && negotiated {
                 assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
                 assert_eq!(
                     resp.headers()["x-storage-cache-control"],
@@ -961,7 +965,7 @@ mod tests {
 
         let node = TestNode::without_db_settings("blob-accel-nopin", settings.clone()).await;
         node.store(&key, blob.clone()).await;
-        assert_eq!(serve(&node).await, (None, blob.clone()));
+        assert_eq!(serve(&node, true).await, (None, blob.clone()));
 
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -989,9 +993,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pins, 0, "a HEAD takes no pin");
-        let (accel, body) = serve(&node).await;
-        assert!(accel.is_some_and(|path| path.ends_with(&key)));
-        assert!(body.is_empty());
+        for negotiated in [false, true] {
+            let (accel, body) = serve(&node, negotiated).await;
+            assert!(accel.is_some_and(|path| path.ends_with(&key)));
+            assert!(body.is_empty());
+        }
         let pinned: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM ops.blob_handoff_pins \
              WHERE namespace = 'content' AND cid = $1 AND expires_at > timezone('UTC', now()))",

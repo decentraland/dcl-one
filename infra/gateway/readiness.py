@@ -1,5 +1,6 @@
 """Optional active membership for the full gateway's Catalyst upstreams."""
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from enum import Enum
 from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
@@ -11,6 +12,8 @@ import threading
 import time
 
 INTERVAL = 1
+MIN_RELOAD_INTERVAL = 2
+RECOVERY_INTERVAL = 10
 # Catalyst's required checks may take two seconds. Bound the entire sample,
 # including a peer that sends headers too slowly for a socket idle timeout.
 SAMPLE_TIMEOUT = 2.5
@@ -19,17 +22,32 @@ REPORT = "/health"
 CONNECTOR = "/health/connector"
 
 
+class ResolutionError(Enum):
+    TEMPORARY = "DNS lookup pending or unavailable"
+    MISSING = "no DNS address"
+    AMBIGUOUS = "multiple addresses in one family"
+
+
 def resolve(endpoint):
     """One configured address identifies one stable process, never a pool VIP."""
     host, port = endpoint.rsplit(":", 1)
     try:
         addresses = {ipaddress.ip_address(item[4][0]) for item in
                      socket.getaddrinfo(host.strip("[]"), port, type=socket.SOCK_STREAM)}
-    except (OSError, ValueError, UnicodeError):
-        return None
-    if len(addresses) != 1:
-        return None
-    address = addresses.pop()
+    except socket.gaierror as error:
+        if error.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)):
+            return ResolutionError.MISSING
+        return ResolutionError.TEMPORARY
+    except OSError:
+        return ResolutionError.TEMPORARY
+    except ValueError:
+        return ResolutionError.MISSING
+    if not addresses:
+        return ResolutionError.MISSING
+    if len(addresses) != len({address.version for address in addresses}):
+        return ResolutionError.AMBIGUOUS
+    # Pin one peer independent of the resolver's A/AAAA ordering.
+    address = min(addresses, key=lambda ip: ip.version)
     return f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
 
 
@@ -43,6 +61,8 @@ def probe(peer, path):
         details = json.loads(response.read(65537))["details"]
         return (details["postgres"]["status"] == "pass"
                 and ("nats" not in details or details["nats"]["status"] == "pass"))
+    except TimeoutError:
+        return None
     except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
         return False
     finally:
@@ -56,15 +76,31 @@ class Samples:
         self.executor = executor
         self.pending = {}
 
-    def collect(self, keys, check, timeout):
-        self.pending = {k: task for k, task in self.pending.items() if not task.done()}
-        current = {}
+    def collect(self, keys, check, timeout, *, keep_late=False):
+        deadline = time.monotonic() + timeout
+        pending = self.pending.setdefault(check, {})
+        for key, task in list(pending.items()):
+            if key not in keys and task.done():
+                del pending[key]
+        current, stale = {}, {}
         for key in keys:
-            if key not in self.pending:
-                current[key] = self.executor.submit(check, *key)
-        done, _ = wait(current.values(), timeout=timeout)
-        self.pending.update(current)
-        return {key: task.result() for key, task in current.items() if task in done}
+            if key in pending and not keep_late:
+                stale[pending[key]] = key
+            else:
+                current[key] = pending.get(key) or self.executor.submit(check, *key)
+        # DNS answers remain useful across rounds. An overdue HTTP probe
+        # already counted as a timeout. Honor a late refusal, but require
+        # a fresh probe before recording another timeout or a pass.
+        if stale:
+            try:
+                for task in as_completed(stale, timeout=max(0, deadline - time.monotonic())):
+                    key = stale[task]
+                    current[key] = task if task.result() is False else self.executor.submit(check, *key)
+            except TimeoutError:
+                pass
+        done, _ = wait(current.values(), timeout=max(0, deadline - time.monotonic()))
+        pending.update(current)
+        return {key: pending.pop(key).result() for key, task in current.items() if task in done}
 
 
 class Membership:
@@ -73,28 +109,56 @@ class Membership:
         self.primary = cfg["primary"]
         self.connectors = cfg["connector"] or self.primary or self.apis
         self.endpoints = set(self.apis + self.primary + self.connectors)
+        self.addresses = {}
+        self.excluded = {}
+        self.admitted = set()
         self.previous = {}
         self.degraded = set()
 
     def sample(self, samples):
-        answers = samples.collect([(name,) for name in self.endpoints], resolve, INTERVAL)
-        addresses = {name: ip for (name,), ip in answers.items() if ip}
+        answers = samples.collect([(name,) for name in self.endpoints], resolve, INTERVAL, keep_late=True)
+        addresses = self.addresses
+        for name in self.endpoints:
+            answer = answers.get((name,), ResolutionError.TEMPORARY)
+            if answer is ResolutionError.TEMPORARY and name in addresses:
+                continue
+            if isinstance(answer, ResolutionError):
+                addresses.pop(name, None)
+                if self.excluded.get(name) != answer:
+                    print(f"gateway excluding {name}: {answer.value}", file=sys.stderr, flush=True)
+                    self.excluded[name] = answer
+            else:
+                addresses[name] = answer
+                self.excluded.pop(name, None)
         probes = {(addresses[name], path) for name in self.apis + self.primary
                   if name in addresses for path in (READY, REPORT)}
         probes.update((addresses[name], CONNECTOR) for name in self.connectors if name in addresses)
         return self.select(addresses, samples.collect(probes, probe, SAMPLE_TIMEOUT))
 
     def select(self, addresses, results):
-        # Withdraw explicit refusals and lost endpoints in the current round.
-        # Two successful samples admit a new or recovering address.
+        admitted = set()
+
         def eligible(names, path):
-            return list(dict.fromkeys(addresses[name] for name in names if name in addresses
-                                      and results.get((addresses[name], path))
-                                      and self.previous.get((addresses[name], path))))
+            peers = []
+            for peer in dict.fromkeys(addresses[name] for name in names if name in addresses):
+                key = (peer, path)
+                result = results.get(key)
+                previous = self.previous.get(key)
+                # An admitted role tolerates one timeout. A refusal always
+                # withdraws it, and admission requires two consecutive passes.
+                if key in self.admitted:
+                    if result is False or (result is None and previous is None):
+                        continue
+                elif not (result and previous):
+                    continue
+                admitted.add(key)
+                peers.append(peer)
+            return peers
 
         apis = eligible(self.apis, READY)
         primary = eligible(self.primary, READY)
         connectors = eligible(self.connectors, CONNECTOR)
+        self.admitted = admitted
         self.degraded.intersection_update(apis + primary)
         for peer in set(apis + primary):
             key = (peer, REPORT)
@@ -110,10 +174,10 @@ class Membership:
         return {"apis": preferred or apis, "primary": primary, "connector": connectors}
 
 
-def confirm(sock_path, revision, nginx):
+def confirm(sock_path, revision, nginx, stopped):
     """A successful HUP signal alone does not mean nginx accepted the config."""
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and nginx.poll() is None:
+    while not stopped.is_set() and time.monotonic() < deadline and nginx.poll() is None:
         conn = HTTPConnection("localhost")
         try:
             conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -126,15 +190,24 @@ def confirm(sock_path, revision, nginx):
             pass
         finally:
             conn.close()
-        time.sleep(0.05)
-    raise RuntimeError("nginx did not activate the updated readiness configuration")
+        stopped.wait(0.05)
+    if not stopped.is_set():
+        raise RuntimeError("nginx did not activate the updated readiness configuration")
+
+
+def reload_interval(current, members):
+    # Keep sampling during the cooldown. Restore an empty pool and withdraw
+    # failed peers promptly, but batch additions when traffic can still flow.
+    for role, peers in current.items():
+        if (not peers and members[role]) or set(peers).difference(members[role]):
+            return MIN_RELOAD_INTERVAL
+    return RECOVERY_INTERVAL
 
 
 def supervise(cfg, command, conf, render):
     membership = Membership(cfg)
-    # Each destination can have three simultaneous probes. Keep a fixed
-    # ceiling even if an address changes while a previous round is stuck.
-    executor = ThreadPoolExecutor(max_workers=3 * len(membership.endpoints))
+    # Allow three HTTP probes per destination even while DNS is pending.
+    executor = ThreadPoolExecutor(max_workers=4 * len(membership.endpoints))
     samples = Samples(executor)
     stopped = threading.Event()
     nginx = subprocess.Popen([*command, "-g", "daemon off;"])
@@ -148,19 +221,27 @@ def supervise(cfg, command, conf, render):
 
     try:
         revision = 0
+        last_reload = None
         current = {"apis": [], "primary": [], "connector": []}
         sock = conf.parent / "status.sock"
-        confirm(sock, revision, nginx)
+        confirm(sock, revision, nginx, stopped)
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
             members = membership.sample(samples)
-            if members != current and not stopped.is_set():
+            if members != current and not stopped.is_set() and (
+                last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members)
+            ):
                 revision += 1
                 candidate = conf.with_suffix(".next")
                 candidate.write_text(render(members, revision))
                 candidate.replace(conf)
+                if stopped.is_set():
+                    break
                 nginx.send_signal(signal.SIGHUP)
-                confirm(sock, revision, nginx)
+                last_reload = time.monotonic()
+                confirm(sock, revision, nginx, stopped)
+                if stopped.is_set():
+                    break
                 current = members
                 print(f"gateway revision {revision}: " +
                       ", ".join(f"{name}={len(peers)}" for name, peers in members.items()),

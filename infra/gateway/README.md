@@ -116,10 +116,15 @@ GATEWAY_PRIMARY_UPSTREAMS=api-a:5210
 GATEWAY_CONNECTOR_UPSTREAMS=api-a:5210,api-b:5210
 ```
 
-Use a literal IP or a stable name resolving to one address per process.
+Use a literal IP or a stable name for each process.
 A load-balanced service address could send a probe and a request to
-different processes. The supervisor uses the container's system resolver,
-rejects ambiguous answers and pins traffic to the address it probed.
+different processes. The supervisor uses the container's system resolver
+and pins traffic to the address it probed. It accepts one address per
+family and prefers IPv4 when both are present. If the name disappears or
+returns multiple distinct addresses in one family, the supervisor logs
+the exclusion and drops the address. During a slow lookup or a temporary
+resolver failure, it keeps probing the last address. A changed address
+must qualify before it can receive traffic.
 Use at most 32 distinct destinations across these three settings.
 Sites and scene insights continue to use nginx DNS and passive failover.
 
@@ -132,19 +137,26 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   keep their client affinity across the eligible API addresses. The three
   connector paths use only `/health/connector`. Without an explicit connector
   list the gateway probes the primary or, for a single API, that process.
-  A failed check removes the address for that role. Admission takes two
-  consecutive passes. A route without an eligible process returns 503.
+  A non-200 response or a refused connection removes the address for
+  that role on the first check. Two consecutive timeouts also remove it.
+  Admission takes two consecutive passes. A route without an eligible
+  process returns 503.
 - The gateway also reads `/health`. After two consecutive diagnostic failures
   it prefers API peers with working PostgreSQL and, when configured, NATS.
   Two consecutive passes end that preference. If every ready replica has
   failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
   on its single primary. These probes never trigger process restarts.
-- Sampling starts at most once per second. DNS gets one second and concurrent
-  HTTP checks get 2.5 seconds. A membership change triggers a graceful nginx
-  reload. Existing upgraded connections can finish on the old workers. The
-  supervisor verifies each new revision over a private socket and stops a
-  gateway that cannot apply the revision. To bound old worker lifetimes,
-  nginx closes remaining connections after `GATEWAY_WORKER_DRAIN_SECONDS`.
+- Sampling starts at most once per second. Each round waits up to one second
+  for DNS and 2.5 seconds for concurrent HTTP checks. The supervisor applies
+  the latest membership through graceful nginx reloads at least two seconds
+  apart. When the only change adds peers to pools that can still serve
+  traffic, it waits at least ten seconds after the last reload. Sampling
+  continues during both intervals.
+- Existing upgraded connections can finish on the old workers. The
+  supervisor verifies each revision over a private socket and stops a
+  gateway that cannot apply the revision. On SIGQUIT it waits for nginx
+  to drain even during confirmation. Nginx closes remaining connections
+  after `GATEWAY_WORKER_DRAIN_SECONDS`.
   Allow enough time for the longest expected upload. Clients with longer
   sessions should reconnect. Monitor worker count when endpoints flap.
 
@@ -216,12 +228,15 @@ The application authorizes delivery before redirecting to that internal
 location; the gateway does not probe other trees. Do not mount private item
 files or report evidence beneath the content tree.
 
-After authorization Catalyst sends the file's cache policy in
-`X-Storage-Cache-Control`. The gateway applies it to a successful transfer.
+The gateway advertises `X-Storage-Cache-Handoff: 1`. After authorization
+Catalyst sends the file's cache policy in `X-Storage-Cache-Control` and the
+gateway applies it to a successful transfer. Without this signal Catalyst
+sends ordinary `Cache-Control`, which nginx carries across the redirect.
 If the gateway cannot open the file, it returns 503 with `Retry-After: 5`
-and `Cache-Control: no-store`. Direct requests to the internal location
-still receive 404. Upgrade gateways first to preserve caching during the
-transition. Check the bytes through each gateway after publication. If a
+and `Cache-Control: no-store`. With an API that always sends ordinary
+`Cache-Control`, nginx retains that policy alongside `no-store` on errors.
+Direct requests to the internal location receive 404.
+Check the bytes through each gateway after publication. If a
 gateway reads a separately replicated copy, include that copy in the
 [storage checks](../../services/catalyst/docs/storage.md)
 or turn off file handoff by unsetting `STORAGE_X_ACCEL_BASE`.
