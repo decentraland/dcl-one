@@ -13,7 +13,7 @@
 //!   order and cancellation writes (`shop.land_listing_dirty`); the
 //!   listing-legs drain copies every identity it consumes into the same
 //!   journal, unfiltered, in its own transaction (`trade_listing::drain`).
-//!   The refresh is its own fleet-wide job ([`spawn`]), so the legs drain of
+//!   The refresh is a fleet-wide operation ([`register`]), so the legs drain of
 //!   either network never waits on it.
 //!   Whether an entry changes the offers is decided only where the offers
 //!   cannot change under the decision: by the refresh, which holds its lock
@@ -557,11 +557,15 @@ pub enum Refreshed {
 /// Refreshes the offers ([`refresh_at`]) with the cutoff
 /// [`CUTOFF_MARGIN_MS`] before this host's clock.
 pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
+    let mut conn = pool.acquire().await?;
+    if can_skip(&mut *conn).await? {
+        return Ok(Refreshed::Idle);
+    }
     let now = chrono::Utc::now().timestamp_millis() - CUTOFF_MARGIN_MS;
     let cutoff = chrono::DateTime::from_timestamp_millis(now)
         .unwrap_or_default()
         .naive_utc();
-    refresh_at(pool, cutoff, AfterStaging::Publish).await
+    refresh_at(&mut *conn, cutoff, AfterStaging::Publish).await
 }
 
 /// How often the refresh job runs: as often as the legs drain whose copies
@@ -575,13 +579,13 @@ const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 /// meanwhile; the legs drain keeps its own cadence.
 const REFRESH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Spawns the refresh as the fleet-wide job `land-listing-refresh`, every
-/// [`REFRESH_EVERY`], apart from the legs drain (`trade_listing::spawn`): a
+/// Registers the independently leased refresh `land-listing-refresh`, every
+/// [`REFRESH_EVERY`], apart from the legs drain (`trade_listing::register`): a
 /// held refresh lock or a slow staging delays only the offers. The drain's
 /// copy stays in its own transaction, so nothing it consumed is lost while
 /// the refresh waits.
-pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::CancellationToken {
-    jobs.spawn_periodic_leased(
+pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
+    group.register(
         "land-listing-refresh",
         crate::jobs::PeriodicCfg::every(REFRESH_EVERY).with_error_backoff(REFRESH_BACKOFF),
         move |_| {
@@ -591,8 +595,45 @@ pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::Cancel
     )
 }
 
-/// One pass of the job: [`refresh`], its failure counted and returned, so
-/// the job runner reports it and waits its backoff.
+/// Keep this probe in sync with every rebuild reason in [`refresh_at`].
+/// A clean snapshot may skip a tick. Only the locked refresh consumes work.
+/// A later commit stays journaled for the next pass. Any newer predicate
+/// delegates to the normal stand-down and takeover checks. Without state,
+/// wait for a published cursor. With state, defer unpublished events as the
+/// locked refresh does, but never skip clearing a withdrawn publication.
+pub(super) async fn can_skip<'e>(conn: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
+    let land = land_network();
+    let (eth, _) = super::catalog::served_chains();
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM shop.land_listing_dirty)
+            AND CASE WHEN EXISTS (SELECT FROM shop.land_listing_state WHERE network='ethereum')
+                THEN EXISTS (SELECT FROM shop.land_listing_state s
+                         JOIN land_authz.index_cursor c ON c.network=$1
+                           AND c.land_registry=$2 AND c.estate_registry=$3
+                         WHERE s.network='ethereum' AND s.version=$4 AND s.served_chain_id=$5
+                           AND s.land_registry=$2 AND s.estate_registry=$3
+                           AND s.land_rewrites=c.rewrites AND s.land_stamp <= c.folded_block
+                           AND NOT EXISTS (SELECT FROM (SELECT max(block_number) AS newest FROM land_authz.authz_event) e
+                                           WHERE e.newest > s.land_stamp AND e.newest <= c.folded_block)
+                           AND s.refreshed_at > timezone('UTC',statement_timestamp()) - make_interval(secs => $6))
+                ELSE NOT EXISTS (SELECT FROM land_authz.index_cursor
+                                 WHERE network=$1 AND land_registry=$2 AND estate_registry=$3
+                                   AND folded_block IS NOT NULL)
+                END
+            AND NOT EXISTS (SELECT FROM shop.trade_listing_state WHERE network='ethereum'
+                            AND predicate_version > $7)",
+    )
+    .bind(land.network)
+    .bind(land.land_registry)
+    .bind(land.estate_registry)
+    .bind(VERSION)
+    .bind(eth)
+    .bind(super::trade_listing::HEARTBEAT_EVERY.as_secs_f64())
+    .bind(super::trade_listing::PREDICATE_VERSION)
+    .fetch_one(conn)
+    .await
+}
+
 async fn refresh_pass(pool: &PgPool) -> anyhow::Result<()> {
     match refresh(pool).await {
         Ok(_) => Ok(()),
@@ -625,7 +666,7 @@ pub(crate) enum AfterStaging {
 /// lands over a newer one):
 ///
 /// 1. consumes `shop.land_listing_dirty` with one `DELETE … RETURNING`;
-/// 2. decides, in later statements (a snapshot no older than the batch's):
+/// 2. decides entry relevance in the DELETE snapshot and then checks the state:
 ///    a consumed entry that may change the offers ([`relevant_entry_sql`]),
 ///    a state of another version, registries, chain or LAND history, or a
 ///    LAND event past the build that the cursor now publishes. A LAND event
@@ -639,14 +680,14 @@ pub(crate) enum AfterStaging {
 ///
 /// An entry committed after step 1 stays for readers and the next refresh.
 /// A failure rolls everything back, the consumed entries included.
-pub(crate) async fn refresh_at(
-    pool: &PgPool,
+pub(crate) async fn refresh_at<'e>(
+    conn: impl sqlx::Acquire<'e, Database = sqlx::Postgres>,
     cutoff: NaiveDateTime,
     after_staging: AfterStaging,
 ) -> anyhow::Result<Refreshed> {
     let land = land_network();
     let (eth, _) = super::catalog::served_chains();
-    let mut tx = pool.begin().await?;
+    let mut tx = conn.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
@@ -658,15 +699,31 @@ pub(crate) async fn refresh_at(
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.land_listing:ethereum', 0))")
         .execute(&mut *tx)
         .await?;
-    let batch = sqlx::query(
-        "WITH gone AS (DELETE FROM shop.land_listing_dirty RETURNING kind, trade_id, asset_id) \
-         SELECT count(*) AS entries, COALESCE(bool_or(kind IN ('order', 'rebuild')), false) AS whole, \
-                COALESCE(array_agg(DISTINCT trade_id) FILTER (WHERE trade_id IS NOT NULL), '{}') AS trades, \
-                COALESCE(array_agg(DISTINCT asset_id) FILTER (WHERE asset_id IS NOT NULL), '{}') AS assets \
-         FROM gone",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+    // Only return the relevance decision. Even a large backlog of unrelated
+    // trades can then drain without a full rebuild or unbounded UUID arrays.
+    static CONSUME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "WITH gone AS (DELETE FROM shop.land_listing_dirty RETURNING kind, trade_id, asset_id)
+             SELECT CASE WHEN NOT EXISTS (SELECT FROM shop.land_listing_state
+                                           WHERE network='ethereum' AND version=$1 AND served_chain_id=$2
+                                             AND land_registry=$3 AND estate_registry=$4) THEN false
+                         WHEN EXISTS (SELECT FROM gone WHERE kind IN ('order','rebuild')) THEN true
+                         ELSE EXISTS (SELECT FROM (SELECT DISTINCT trade_id FROM gone WHERE trade_id IS NOT NULL) d WHERE {trade})
+                           OR EXISTS (SELECT FROM (SELECT DISTINCT asset_id FROM gone WHERE asset_id IS NOT NULL) d WHERE {asset})
+                    END",
+            trade = relevant_trade_sql("d.trade_id"),
+            asset = relevant_asset_sql("d.asset_id"),
+        )
+    });
+    // A mismatched state always rebuilds or stands down under this lock.
+    // The predicate takeover check must still follow the journal deletion.
+    let journal: bool = sqlx::query_scalar(CONSUME.as_str())
+        .bind(VERSION)
+        .bind(eth)
+        .bind(land.land_registry)
+        .bind(land.estate_registry)
+        .fetch_one(&mut *tx)
+        .await?;
     // Under the lock, after consuming: a newer version's worker owns the
     // offers while its legs drain or its refresh ran within
     // [`trade_listing::NEWER_STALE_AFTER`]. Rolling back leaves what this pass
@@ -689,21 +746,6 @@ pub(crate) async fn refresh_at(
         REFRESHES.handle(["stood_down"]).increment(1);
         return Ok(Refreshed::StoodDown);
     }
-    let whole: bool = batch.try_get("whole")?;
-    let trades: Vec<Uuid> = batch.try_get("trades")?;
-    let assets: Vec<Uuid> = batch.try_get("assets")?;
-    let journal = whole
-        || ((!trades.is_empty() || !assets.is_empty())
-            && sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS (SELECT 1 FROM unnest($1::uuid[]) AS d(id) WHERE {trade}) \
-                     OR EXISTS (SELECT 1 FROM unnest($2::uuid[]) AS d(id) WHERE {asset})",
-                trade = relevant_trade_sql("d.id"),
-                asset = relevant_asset_sql("d.id"),
-            )))
-            .bind(&trades)
-            .bind(&assets)
-            .fetch_one(&mut *tx)
-            .await?);
     let state = sqlx::query(
         "SELECT s.version, s.land_registry, s.estate_registry, s.served_chain_id, s.land_rewrites, s.land_stamp, \
                 c.rewrites, c.folded_block, \

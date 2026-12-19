@@ -1,7 +1,7 @@
 //! Separate dispatchers for notifications, file and media maintenance and expiry. Modules register a
 //! bounded pass over durable work, never a task or a private scheduling loop.
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
-//! Local groups share the scheduler and report names but never take leases.
+//! A periodic group runs locally or takes separate fleet leases for its operations.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,7 +42,7 @@ pub(super) type FileOperations = Routes;
 
 #[derive(Default)]
 pub(super) struct Routes {
-    local_group: bool,
+    named_group: bool,
     handlers: Vec<Handler>,
 
     pending: Vec<Route>,
@@ -68,6 +68,7 @@ pub(super) struct Handler {
 }
 
 struct Route {
+    named_group: bool,
     operations: Option<Arc<[Handler]>>,
     fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
@@ -84,12 +85,13 @@ struct Route {
 /// One process-local dispatcher with independent periodic operations.
 /// Each operation keeps its own schedule, metrics, errors and panic boundary.
 #[must_use]
-pub struct LocalGroup<'a> {
+pub struct PeriodicGroup<'a> {
     jobs: &'a Jobs,
+    scope: Scope,
     routes: parking_lot::Mutex<Routes>,
 }
 
-impl LocalGroup<'_> {
+impl PeriodicGroup<'_> {
     pub fn register<F, Fut>(&mut self, name: &'static str, cfg: PeriodicCfg, body: F)
     where
         F: FnMut(JobContext) -> Fut + Send + 'static,
@@ -97,16 +99,16 @@ impl LocalGroup<'_> {
     {
         let pass = fixed_periodic_body(cfg.interval, body);
         self.jobs
-            .register_route(&self.routes, Scope::Local, name.into(), cfg, pass);
+            .register_route(&self.routes, self.scope, name.into(), cfg, pass);
     }
 }
 
-// Only local groups require exclusive names. Ordinary jobs may restart
+// Only named groups require exclusive names. Ordinary jobs may restart
 // under the same name. All registration paths share one lock so concurrent
 // registrations cannot publish ambiguous fleet observations.
 #[derive(PartialEq, Eq)]
 pub(super) enum ReportSource {
-    LocalGroup,
+    Group,
     Other,
 }
 
@@ -114,8 +116,8 @@ impl Jobs {
     pub(super) fn record_report_name(&self, name: &str) {
         let mut names = self.report_names.lock();
         assert!(
-            names.get(name) != Some(&ReportSource::LocalGroup),
-            "duplicate local job name: {name}"
+            names.get(name) != Some(&ReportSource::Group),
+            "duplicate group job name: {name}"
         );
         names.insert(name.to_owned(), ReportSource::Other);
     }
@@ -124,12 +126,33 @@ impl Jobs {
     pub fn spawn_local_group(
         &self,
         name: &'static str,
-        configure: impl FnOnce(&mut LocalGroup<'_>),
+        configure: impl FnOnce(&mut PeriodicGroup<'_>),
     ) {
-        let mut group = LocalGroup {
+        self.spawn_group(name, Scope::Local, configure);
+    }
+
+    /// Each operation competes for its original lease, including during
+    /// a rolling upgrade with standalone workers. The group itself is local.
+    /// Passes keep their own time limits and cooperative cancellation.
+    pub fn spawn_leased_group(
+        &self,
+        name: &'static str,
+        configure: impl FnOnce(&mut PeriodicGroup<'_>),
+    ) {
+        self.spawn_group(name, Scope::Fleet, configure);
+    }
+
+    fn spawn_group(
+        &self,
+        name: &'static str,
+        scope: Scope,
+        configure: impl FnOnce(&mut PeriodicGroup<'_>),
+    ) {
+        let mut group = PeriodicGroup {
             jobs: self,
+            scope,
             routes: parking_lot::Mutex::new(Routes {
-                local_group: true,
+                named_group: true,
                 ..Default::default()
             }),
         };
@@ -141,7 +164,7 @@ impl Jobs {
         }
         assert!(
             !routes.handlers.iter().any(|h| h.name == name),
-            "local operation shadows dispatcher: {name}"
+            "group operation shadows dispatcher: {name}"
         );
         {
             let mut names = self.report_names.lock();
@@ -150,17 +173,26 @@ impl Jobs {
             for candidate in candidates.clone() {
                 assert!(
                     !names.contains_key(candidate),
-                    "duplicate local job name: {candidate}"
+                    "duplicate group job name: {candidate}"
                 );
             }
-            names.extend(candidates.map(|n| (n.to_owned(), ReportSource::LocalGroup)));
+            names.extend(candidates.map(|n| (n.to_owned(), ReportSource::Group)));
         }
-        self.local_handlers.lock().append(&mut routes.handlers);
+        self.group_handlers.lock().append(&mut routes.handlers);
         self.start_dispatcher(name, &group.routes);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn local_group_reports(&self) -> Vec<super::JobReport> {
-        Self::handler_reports(&self.local_handlers.lock())
+        self.group_reports()
+            .into_iter()
+            .filter(|r| !r.fleet_wide)
+            .collect()
+    }
+
+    /// All periodic group operations, including standbys.
+    pub fn group_reports(&self) -> Vec<super::JobReport> {
+        Self::handler_reports(&self.group_handlers.lock())
     }
 }
 
@@ -245,7 +277,8 @@ impl Jobs {
         );
     }
 
-    /// Register idempotent SQL cleanup or renewal of an expiring window. Each pass must be safe to drop between
+    /// Register retryable SQL maintenance, including expiry, counter folds
+    /// and journal-backed projections. Each pass must be safe to drop between
     /// polls. An issued statement may still complete under the pool timeout.
     pub fn register_expiry<F, Fut>(&self, name: impl Into<String>, cfg: PeriodicCfg, mut body: F)
     where
@@ -306,7 +339,7 @@ impl Jobs {
             !routes.handlers.iter().any(|h| h.name == name),
             "duplicate route {name}"
         );
-        if !routes.local_group {
+        if !routes.named_group {
             self.record_report_name(&name);
         }
         let trace = Arc::new(parking_lot::Mutex::new(super::Trace {
@@ -334,7 +367,9 @@ impl Jobs {
             self.leased.lock().push(name.clone());
         }
         let cfg = self.periodic_cfg(cfg);
+        let named_group = routes.named_group;
         routes.pending.push(Route {
+            named_group,
             operations: None,
             fleet_wide,
             trace,
@@ -418,13 +453,13 @@ impl Jobs {
     }
 
     pub(super) fn start_dispatcher(&self, name: &'static str, group: &parking_lot::Mutex<Routes>) {
-        let (routes, local_group) = {
+        let (routes, named_group) = {
             let mut routes = group.lock();
             if routes.started {
                 return;
             }
             routes.started = true;
-            (std::mem::take(&mut routes.pending), routes.local_group)
+            (std::mem::take(&mut routes.pending), routes.named_group)
         };
         if routes.is_empty() {
             return;
@@ -439,7 +474,7 @@ impl Jobs {
         // have theirs, even if several different topics arrived together.
         let signal = self.subscribe(&topics).unwrap_or_default();
         let leases = self.leases.clone();
-        if !local_group {
+        if !named_group {
             self.record_report_name(name);
         }
         self.spawn_registered(name.into(), self.root.child_token(), false, move |ctx| {
@@ -686,16 +721,19 @@ impl Route {
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
-                // Includes local file operations unless they supplied their own detail.
-                trace.progress = Some(if !self.fleet_wide && self.operations.is_some() {
-                    format!(
-                        "pass {} {outcome} in {} ms",
-                        trace.passes,
-                        started.elapsed().as_millis()
-                    )
-                } else {
-                    outcome.to_owned()
-                });
+                // Named groups show timing on every operation. Other dispatchers
+                // retain their compact fleet status and local file pass timings.
+                trace.progress = Some(
+                    if self.named_group || (!self.fleet_wide && self.operations.is_some()) {
+                        format!(
+                            "pass {} {outcome} in {} ms",
+                            trace.passes,
+                            started.elapsed().as_millis()
+                        )
+                    } else {
+                        outcome.to_owned()
+                    },
+                );
             }
             trace.passes == 1
         };
@@ -851,7 +889,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "local operation shadows dispatcher")]
+    #[should_panic(expected = "group operation shadows dispatcher")]
     async fn a_local_operation_cannot_shadow_its_dispatcher() {
         Jobs::new().spawn_local_group("room", |group| {
             group.register(
@@ -1181,6 +1219,120 @@ mod tests {
         .await
         .unwrap();
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn leased_group_failure_does_not_block_a_healthy_sibling() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(
+            pool,
+            LeaseSettings {
+                namespace: format!("group-{}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        );
+        jobs.spawn_leased_group("group", |group| {
+            group.register(
+                "failed",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                |ctx| async move {
+                    assert!(ctx.fence().is_some());
+                    anyhow::bail!("failed operation")
+                },
+            );
+            group.register(
+                "healthy",
+                PeriodicCfg::every(Duration::from_millis(20)),
+                |ctx| async move {
+                    assert!(ctx.fence().is_some());
+                    Ok(())
+                },
+            );
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut before = None;
+            loop {
+                let reports = jobs.group_reports();
+                if reports[0]
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("failed operation"))
+                {
+                    let healthy = &reports[1];
+                    assert!(healthy.last_error.is_none());
+                    if healthy.passes > *before.get_or_insert(healthy.passes) {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn leased_group_takes_over_each_legacy_job_independently() {
+        let Some(pool) = catalyst_db::scratch::pool(5).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("group-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_millis(100),
+            ..Default::default()
+        };
+        let old = Jobs::with_leases(pool.clone(), settings.clone());
+        let new = Jobs::with_leases(pool, settings)
+            .with_fleet_jobs(false)
+            .with_standby_jobs(&["held", "free"]);
+        let cfg = PeriodicCfg::every(Duration::from_secs(300));
+        let (tx, mut rx) = unbounded_channel();
+        let first = tx.clone();
+        old.spawn_periodic_leased("held", cfg.clone(), move |ctx| {
+            first
+                .send(("old", ctx.fence().unwrap().generation()))
+                .unwrap();
+            std::future::ready(Ok(()))
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (name, generation) = rx.recv().await.unwrap();
+            assert_eq!(name, "old");
+            new.spawn_leased_group("group", |group| {
+                for name in ["held", "free", "disabled"] {
+                    let tx = tx.clone();
+                    group.register(name, cfg.clone(), move |ctx| {
+                        tx.send((name, ctx.fence().unwrap().generation())).unwrap();
+                        std::future::ready(Ok(()))
+                    });
+                }
+            });
+            new.verify_lease_names().await.unwrap();
+            assert_eq!(rx.recv().await.unwrap().0, "free");
+            // The body signals before its report is published.
+            let reports = loop {
+                let reports = new.group_reports();
+                if reports[1].passes > 0 {
+                    break reports;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let progress = reports[1].progress.as_deref().unwrap();
+            assert!(progress.starts_with("pass 1 success in ") && progress.ends_with(" ms"));
+            assert!(new.local_group_reports().is_empty());
+            assert!(reports.iter().all(|op| op.fleet_wide));
+            assert_eq!(reports[0].state, crate::JobState::Standby);
+            assert_eq!(reports[2].state, crate::JobState::StoodDown);
+            assert!(old.shutdown(Duration::from_secs(2)).await.is_empty());
+            let (name, successor) = rx.recv().await.unwrap();
+            assert_eq!(name, "held");
+            assert!(successor > generation);
+        })
+        .await
+        .unwrap();
+        assert!(new.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 
     #[tokio::test]
