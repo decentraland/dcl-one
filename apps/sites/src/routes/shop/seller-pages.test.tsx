@@ -1116,6 +1116,40 @@ describe("Discounts, issuance and the listing import", () => {
     expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
   });
 
+  it("keeps the collection ready when a read that started before its approval answers after it", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) =>
+        args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never),
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    const enable = await screen.findByRole("button", { name: "Enable & put on sale" });
+    // A read of the collection that is still on its way when the approval goes through, and says "not yet".
+    const [query] = client.getQueryCache().findAll({ queryKey: ["marketplace-minter"] });
+    let answerOld: (ready: boolean) => void = () => {};
+    const old = client.fetchQuery({ queryKey: query!.queryKey, queryFn: () => new Promise<boolean>((resolve) => (answerOld = resolve)) }).catch(() => undefined);
+    fireEvent.click(enable);
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    answerOld(false);
+    await act(() => old);
+    // What the dialog reads: the approval, not the older answer.
+    expect(client.getQueryData(query!.queryKey)).toBe(true);
+    expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
+  });
+
   it("says the first listing of a collection takes a one-time approval, and names the button for it", async () => {
     restoreChain?.();
     restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });

@@ -133,6 +133,8 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           void write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
             await ensureMinter({ provider, review, contractAddress: item.contractAddress, chainId });
             // The collection lets the Shop mint it from here: a retry after a declined signature is one step.
+            // A read still in flight started before the approval, so it is dropped rather than left to overwrite this.
+            await qc.cancelQueries({ queryKey: minterKey, exact: true });
             qc.setQueryData(minterKey, true);
             progress(inApp ? "Signing the listing…" : "Sign the listing in your wallet…");
             const expiresAtMs = now() + SIX_MONTHS_MS;
