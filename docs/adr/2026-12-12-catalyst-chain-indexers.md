@@ -3,6 +3,10 @@
 - Status: Accepted
 - Date: 2026-12-12
 
+For the component diagram and pass sequence, see the proposed ADR
+[Shared runtime for Catalyst chain indexers](2026-12-13-catalyst-index-runtime.md).
+Use this handbook to implement, test and operate a projection.
+
 ## Context
 
 Several consumers need answers from the same Ethereum or Polygon history.
@@ -22,8 +26,8 @@ events and the evidence a reader needs before it can serve an answer.
 | [`catalyst index`](../../services/catalyst/src/index.rs) | Starts the market and LAND jobs, connects to PostgreSQL, checks configuration and exposes private metrics. |
 | [`catalyst-chain-index`](../../services/catalyst/chain-index/src/logs.rs) | Provides `LogSource`, log groups and request accounting. [RPC transport](../../services/catalyst/chain-index/src/rpc.rs) handles headers, log ranges and provider errors. |
 | [Shared runtime](../../services/catalyst/chain-index/src/runtime/mod.rs) | Provides inclusive range validation and request budgets to both domains. Shop also uses its scheduling slots. LAND retains its leased periodic job and strict request limit. |
-| [Shop supervisor](../../services/catalyst/shop/src/market/chain_jobs.rs) | Schedules projections by network. Each projection has its own lease, retry state and budget. [Grouped walks](../../services/catalyst/shop/src/market/chain_group.rs) let compatible projections share reads while committing independently. |
-| [Shop walker and `ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | The walker verifies chain identity, checkpoints and progress. The implementation selects logs, writes events, folds domain state and undoes orphaned work. |
+| [Network supervisor](../../services/catalyst/shop/src/market/chain_jobs.rs) | Shop runs one per network with runnable projections. It schedules passes and handles retries. Each projection has its own lease and budget. [Grouped walks](../../services/catalyst/shop/src/market/chain_group.rs) let compatible projections share reads while committing independently. |
+| [Chain walker and `ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | Shop implements both. The walker verifies chain identity, checkpoints and progress. The implementation selects logs, writes events, folds domain state and undoes orphaned work. |
 | [LAND authorization](../../services/catalyst/land-authz/src/indexer.rs) | Shares RPC transport and owns its registry filters, cursor, timestamp repair, rights fold and readiness rule. |
 
 Before adding a job, check whether a reader can answer from a published
@@ -274,6 +278,9 @@ Compare `sends` for HTTP requests. When the report includes
 and call count for each source. Short pages can trigger alignment retries.
 See the [measurement guide](../../METRICS.md) for loopback measurements.
 Neither source timings nor HTTP counts establish a provider's bill.
+
+Use the [indexer release checks](../../services/catalyst/docs/indexer-release-checks.md)
+to test recovery and rehearse a version change on disposable data.
 
 For rollout, apply the schema upgrade before enabling a writer that depends
 on it. Compare the new reader with the existing answer at the same block

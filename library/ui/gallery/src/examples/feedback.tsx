@@ -151,6 +151,38 @@ function TableExample() {
   )
 }
 
+// appearance="cards": Account's transfers, a card per row under a plain header, stacking under 640px.
+function TableCardsExample() {
+  return (
+    <Table
+      label="Transactions"
+      appearance="cards"
+      stacked={{ areas: "'type price' 'buyer buyer'", columns: 'minmax(0, 1fr) auto' }}
+      columns={[
+        {
+          id: 'type',
+          header: 'Type',
+          cell: (row: TableSale) => row.type,
+          width: '160px',
+          area: 'type'
+        },
+        { id: 'buyer', header: 'Buyer', cell: (row: TableSale) => row.buyer, area: 'buyer' },
+        {
+          id: 'price',
+          header: 'Price',
+          cell: (row: TableSale) => row.price,
+          width: '140px',
+          area: 'price',
+          align: 'end'
+        }
+      ]}
+      rows={tableSales}
+      rowKey={(row) => row.id}
+      empty="No sales yet"
+    />
+  )
+}
+
 // A dialog is rendered only while it is open; the trigger opens it again after it closes. Inside the Showcase it
 // starts closed: opening on load would take the reviewer's focus partway down the page.
 function ModalDemo({
@@ -1263,6 +1295,12 @@ export const feedbackEntries: GalleryEntry[] = [
         id: 'rows',
         title: 'Rows with a row header, an end-aligned column, clickable rows and a footer',
         render: () => <TableExample />
+      },
+      {
+        id: 'cards',
+        title:
+          'Cards: a card per row under a plain header; under 640px each card stacks and the header is read only',
+        render: () => <TableCardsExample />
       },
       {
         id: 'empty',

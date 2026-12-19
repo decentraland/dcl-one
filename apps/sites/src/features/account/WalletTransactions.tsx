@@ -4,8 +4,6 @@ import { explorerAddressUrl, explorerTxUrl } from "@shop/checkout/chain/explorer
 
 import { formatManaAmount, isHistoryUnavailable, WALLET_NETWORKS, type WalletNetwork } from "@/data/lib/account/wallet";
 
-import { shortAddress } from "@/data/lib/catalyst/format/address";
-
 import { useManaTransfers } from "./useWallet";
 
 type WalletTransactionsProps = {
@@ -23,7 +21,6 @@ export function WalletTransactions({ account, network, display }: WalletTransact
       ...transfer,
       amount: formatManaAmount(transfer.amount),
       href: explorerTxUrl(chainId, transfer.hash),
-      counterpartyLabel: shortAddress(transfer.counterparty),
       counterpartyHref: explorerAddressUrl(chainId, transfer.counterparty),
     })),
   );
