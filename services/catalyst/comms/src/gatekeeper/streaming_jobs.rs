@@ -46,6 +46,23 @@ impl AuthorityHints {
     }
 }
 
+impl CommsState {
+    pub(in crate::gatekeeper) async fn recheck_authority_hints(
+        self: &Arc<Self>,
+        acquired: bool,
+    ) -> sqlx::Result<()> {
+        for payload in self.authority_hints.take(acquired) {
+            if let Err(error) = super::cast::recheck_notified(self, &payload).await {
+                // The drained batch can include other places. Re-read them all
+                // even when the retry has no lease acquisition to trigger it.
+                self.authority_changed("");
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
 const BATCH: i64 = 20;
 const RECONCILE_BATCH: i64 = 20;
 
@@ -110,7 +127,11 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
     let mut acquisition = None;
     jobs.register_media_with_handoff(
         LISTENER,
-        PeriodicCfg::every(Duration::from_secs(600)).with_wake(LISTENER),
+        PeriodicCfg::every(Duration::from_secs(600))
+            // Leased workers hand off. Unleased workers retry the saved
+            // full check in ten seconds without shortening the idle interval.
+            .with_error_backoff(Duration::from_secs(10))
+            .with_wake(LISTENER),
         move |ctx| {
             let state = state.clone();
             let current = ctx
@@ -118,12 +139,8 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
                 .map_or(0, crate::jobs::LeaseControl::acquisition);
             let acquired = acquisition.replace(current) != Some(current);
             async move {
-                ctx.interruptible(async {
-                    for payload in state.authority_hints.take(acquired) {
-                        super::cast::recheck_notified(&state, &payload).await;
-                    }
-                })
-                .await?;
+                ctx.interruptible(state.recheck_authority_hints(acquired))
+                    .await??;
                 Ok(())
             }
         },

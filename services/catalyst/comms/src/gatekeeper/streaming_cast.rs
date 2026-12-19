@@ -390,6 +390,13 @@ pub(crate) enum Keys<'a> {
 /// decided keeps its key for the next recheck. Returns the keys this recheck
 /// revoked itself.
 pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<RevokedKey> {
+    try_recheck_keys(state, keys).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "stream keys not read for a recheck");
+        Vec::new()
+    })
+}
+
+async fn try_recheck_keys(state: &SharedState, keys: Keys<'_>) -> sqlx::Result<Vec<RevokedKey>> {
     let after;
     let (filter, value) = match keys {
         Keys::Room(room) => ("room_id = $1", room),
@@ -407,20 +414,13 @@ pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<Rev
         ),
         Keys::World(rooms) => ("starts_with(room_id, $1)", rooms),
     };
-    let rows: Vec<KeyedAccess> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let rows: Vec<KeyedAccess> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, place_id, room_id, generated_by, created_at, expiration_time \
          FROM social.scene_stream_access WHERE active AND {filter}"
     )))
     .bind(value)
     .fetch_all(&state.pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(%error, "stream keys not read for a recheck");
-            return Vec::new();
-        }
-    };
+    .await?;
     let mut revoked = Vec::new();
     for access in &rows {
         if let Keys::After(cursor) = keys {
@@ -439,13 +439,13 @@ pub(crate) async fn recheck_keys(state: &SharedState, keys: Keys<'_>) -> Vec<Rev
     {
         cursor.lock().clear();
     }
-    revoked
+    Ok(revoked)
 }
 
 /// The check a notification asks for, `wake` being its payload: `scene:<entity
 /// id>` (a Genesis deploy or unpublish), `world:<name>` (the world's scenes,
 /// owner or grants changed), or empty for every key.
-pub(crate) async fn recheck_notified(state: &SharedState, wake: &str) {
+pub(crate) async fn recheck_notified(state: &SharedState, wake: &str) -> sqlx::Result<()> {
     let rooms;
     let keys = match wake.split_once(':') {
         None => {
@@ -453,13 +453,9 @@ pub(crate) async fn recheck_notified(state: &SharedState, wake: &str) {
             // page in memory and stop on a failed read or a short final page.
             let cursor = Mutex::new(String::new());
             loop {
-                let previous = cursor.lock().clone();
-                recheck_keys(state, Keys::After(&cursor)).await;
-                {
-                    let next = cursor.lock();
-                    if next.is_empty() || *next == previous {
-                        return;
-                    }
+                try_recheck_keys(state, Keys::After(&cursor)).await?;
+                if cursor.lock().is_empty() {
+                    return Ok(());
                 }
                 tokio::task::yield_now().await;
             }
@@ -470,7 +466,8 @@ pub(crate) async fn recheck_notified(state: &SharedState, wake: &str) {
             Keys::World(&rooms)
         }
     };
-    recheck_keys(state, keys).await;
+    try_recheck_keys(state, keys).await?;
+    Ok(())
 }
 
 /// The channels of the writes that can make a key stale: every deployment

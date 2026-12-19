@@ -4741,6 +4741,55 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
 
 // ── stale keys by notification ──
 
+#[tokio::test]
+async fn a_failed_second_page_retains_the_full_check_without_a_new_lease() {
+    let Some(pool) = own_db().await else { return };
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let owner: crate::access::LandOperators =
+        serde_json::from_value(json!({"owner": address_of(OUTSIDER_KEY)})).unwrap();
+    let policy = StubPolicy {
+        land: Ok(Some(Arc::new(Some(owner)))),
+        ..Default::default()
+    };
+    let h = harness_with(pool.clone(), Some(room), policy, None).await;
+    let mut keys = Vec::new();
+    for place in 1..=21 {
+        keys.push(
+            seed_access(
+                &pool,
+                &format!("page-{place:02}"),
+                Some(&scene.room),
+                chrono::Duration::days(1),
+            )
+            .await,
+        );
+    }
+    // A decoding fault on the last row makes only the second page unreadable.
+    sqlx::query("ALTER TABLE social.scene_stream_access ALTER COLUMN generated_by DROP NOT NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.scene_stream_access SET generated_by=NULL WHERE place_id='page-21'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    h.state.authority_changed("");
+    assert!(h.state.recheck_authority_hints(false).await.is_err());
+    assert!(!key_is_active(&pool, &keys[19]).await, "the first page ran");
+    assert!(key_is_active(&pool, &keys[20]).await);
+
+    sqlx::query("UPDATE social.scene_stream_access SET generated_by=$1 WHERE place_id='page-21'")
+        .bind(address_of(KEY))
+        .execute(&pool)
+        .await
+        .unwrap();
+    h.state.recheck_authority_hints(false).await.unwrap();
+    assert!(
+        !key_is_active(&pool, &keys[20]).await,
+        "recovered without another hint"
+    );
+}
+
 use crate::gatekeeper::streaming::cast::{
     AUTHORITY_CHANNELS, observe_authority_changes, recheck_notified,
 };
@@ -4776,7 +4825,7 @@ impl Listening {
             let (state, tx) = (state.clone(), tx.clone());
             async move {
                 if let Some(state) = state {
-                    recheck_notified(&state, &wake).await;
+                    recheck_notified(&state, &wake).await.unwrap();
                 }
                 let _ = tx.send(wake);
             }
