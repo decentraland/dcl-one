@@ -13351,7 +13351,11 @@ Voice-enabled Social replicas lazily create a random generation in
 replica renews one generation every 30 seconds, independent of socket count.
 Admission and release take shared transaction advisory locks on generation
 IDs while validating membership. A heartbeat takes the exclusive lock before
-checking its two-minute UTC deadline. The advisory locks keep later readers
+checking its two-minute UTC deadline. Renewal allows up to one second per lock
+to cover one blocked 500 ms wait and rollback during disconnect. A release
+across several generations can wait more than once while holding the shared
+lock, in which case renewal can still time out and retry. Admission, release
+and token cleanup keep the 500 ms budget. Stricter database limits still apply. The advisory locks keep later readers
 behind a waiting heartbeat. Each release orders its distinct lock keys before
 acquiring them. The expiry pass skips busy generations and rechecks ownership
 in a fresh READ COMMITTED snapshot after taking the exclusive locks. Neither an
