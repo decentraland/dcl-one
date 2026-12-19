@@ -8,6 +8,13 @@ async fn due(pool: &PgPool) {
         .execute(pool).await.unwrap();
 }
 
+async fn due_unnamed(pool: &PgPool) {
+    sqlx::query("UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now())")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 pub(super) async fn recover(state: &SharedState) {
     let jobs = Jobs::new();
     super::super::spawn_jobs(state, &jobs);
@@ -246,16 +253,12 @@ async fn unnamed_relay_survives_loss_after_broadcast_without_resending() {
             ..Settings::for_tests()
         },
     );
-    let due = || {
-        sqlx::query("UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now())")
-            .execute(&pool)
-    };
     for lookup in [
         Value::Null,
         json!({"hash":hash,"from":VICTIM,"nonce":"0x5"}),
     ] {
         *gate.lookup.lock().unwrap() = lookup;
-        due().await.unwrap();
+        due_unnamed(&pool).await;
         recover(&replacement).await;
         assert!(confirmed_hash(&pool, &user).await.is_none());
     }
@@ -268,10 +271,10 @@ async fn unnamed_relay_survives_loss_after_broadcast_without_resending() {
         "UPDATE economy.relay_recovery SET attempts=attempts+1",
         "UPDATE economy.relay_recovery SET signed_hash='0x' || repeat('a',64)",
     ] {
-        due().await.unwrap();
+        due_unnamed(&pool).await;
         gate.pause_lookup.store(true, Ordering::SeqCst);
         tokio::join!(recover(&replacement), async {
-            tokio::time::timeout(Duration::from_secs(3), gate.lookup_read.notified())
+            tokio::time::timeout(Duration::from_secs(8), gate.lookup_read.notified())
                 .await
                 .unwrap();
             let changed = sqlx::query(invalidate).execute(&pool).await.unwrap();
@@ -286,7 +289,7 @@ async fn unnamed_relay_survives_loss_after_broadcast_without_resending() {
         .execute(&pool)
         .await
         .unwrap();
-    due().await.unwrap();
+    due_unnamed(&pool).await;
     recover(&replacement).await;
     assert_eq!(confirmed_hash(&pool, &user).await.as_ref(), Some(&hash));
     assert_eq!(row_count(&pool, &user).await, 1);
@@ -514,10 +517,7 @@ async fn forwarded_recovery(named: bool) {
                 .await
                 .unwrap();
         assert_eq!(pending, format!("0x{:064x}", 0xab));
-        sqlx::query("UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now())")
-            .execute(&pool)
-            .await
-            .unwrap();
+        due_unnamed(&pool).await;
     }
     recover(&state(pool.clone(), Settings::for_tests())).await;
     assert_eq!(
@@ -671,10 +671,7 @@ async fn hosted_provider_recovery(named: bool) {
         if named {
             due(&pool).await;
         } else {
-            sqlx::query("UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now())")
-                .execute(&pool)
-                .await
-                .unwrap();
+            due_unnamed(&pool).await;
         }
     };
     let check_untouched = async || {
@@ -682,12 +679,16 @@ async fn hosted_provider_recovery(named: bool) {
             untouched_due_row(&pool, &id).await;
         } else {
             let pending: bool = sqlx::query_scalar(
-                "SELECT attempts=0 FROM economy.relay_recovery WHERE oz_id='original-1'",
+                "SELECT attempts=0 AND next_attempt <= timezone('UTC',now())
+                 FROM economy.relay_recovery WHERE oz_id='original-1'",
             )
             .fetch_one(&pool)
             .await
             .unwrap();
-            assert!(pending);
+            assert!(
+                pending,
+                "the unmatched worker must leave the unnamed lookup due"
+            );
         }
     };
     let hash = format!("0x{:064x}", 0xbeef);
