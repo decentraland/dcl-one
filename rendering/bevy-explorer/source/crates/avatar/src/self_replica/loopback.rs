@@ -18,7 +18,7 @@ use bevy::platform::time::Instant;
 use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
-use super::server::Server;
+use super::server::{Server, Tier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
@@ -114,8 +114,10 @@ pub struct Loopback {
 
 impl Loopback {
     /// The network of `net` between the sender of wallet `wallet` and the observer, with its
-    /// draws from `seed`.
-    pub fn new(net: &Net, seed: u64, wallet: Address, clock: Instant) -> Self {
+    /// draws from `seed`, and the server sending the observer the sender at `tier`. The server's
+    /// count of ticks starts at `seed`, so runs of different seeds meet a further tier's steps at
+    /// different ticks.
+    pub fn new(net: &Net, tier: Tier, seed: u64, wallet: Address, clock: Instant) -> Self {
         let draws = seed.wrapping_mul(16);
         Self {
             inputs: Link::new(net.pulse, draws + 1),
@@ -123,7 +125,7 @@ impl Loopback {
             resyncs: Link::new(observer_hop(net, net.pulse), draws + 4),
             livekit_up: Link::new(net.livekit, draws + 5),
             livekit_down: Link::new(observer_hop(net, net.livekit), (draws + 5) ^ 0x5555),
-            server: Server::new(wallet),
+            server: Server::new(wallet).at_tier(tier, seed as u32),
             wallet,
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
             clock,
@@ -407,7 +409,7 @@ mod tests {
     /// Run the loopback for `secs`, sending an input every 100 ms and an animation packet with the
     /// first one, ticking every 50 ms and delivering every 10 ms.
     fn run(net: &Net, secs: f64) -> (Loopback, Vec<(f64, Arrival)>) {
-        let mut loopback = Loopback::new(net, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
         let mut arrivals = Vec::new();
         let mut t = 0.0;
         while t <= secs * 1000.0 {
@@ -433,7 +435,7 @@ mod tests {
     /// between two ticks as a state of its own, stamped when the server took the change in.
     #[test]
     fn a_clip_in_the_pulse_inputs_reaches_the_observer_with_its_movements() {
-        let mut loopback = Loopback::new(&Net::N0, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
         let playing = |x: f32, clip: u32| pulse::PlayerState {
             scene_animation: Some(pulse::SceneAnimation {
                 clip: Some(clip),
@@ -493,7 +495,7 @@ mod tests {
     /// made when the first of those inputs arrived and where the player was then.
     #[test]
     fn a_clip_named_before_its_registration_arrives_keeps_the_time_it_was_named() {
-        let mut loopback = Loopback::new(&Net::N0, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
         let playing = |x: f32, clip: u32| pulse::PlayerState {
             scene_animation: Some(pulse::SceneAnimation {
                 clip: Some(clip),
@@ -598,7 +600,7 @@ mod tests {
     /// applies from the next send on
     #[test]
     fn a_new_net_applies_from_the_next_send() {
-        let mut loopback = Loopback::new(&Net::CLEAN, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&Net::CLEAN, Tier::Near, 1, WALLET, Instant::now());
         loopback.send(0.0, None, Some(anim(1)));
         loopback.set_net(&Net::both("slow", LinkSpec::delay(100.0)));
         loopback.send(1.0, None, Some(anim(2)));
@@ -616,7 +618,7 @@ mod tests {
     /// observer as one line a delivery: its arrival, then the movement's sequence, kind, server
     /// tick, position and teleport flag, or the animation packet's sequence.
     fn deliveries(net: &Net, seed: u64, secs: f64) -> Vec<String> {
-        let mut loopback = Loopback::new(net, seed, WALLET, Instant::now());
+        let mut loopback = Loopback::new(net, Tier::Near, seed, WALLET, Instant::now());
         let mut lines = Vec::new();
         let mut t = 0.0;
         while t <= secs * 1000.0 {
@@ -688,7 +690,7 @@ mod tests {
     /// server took is remembered by its server time
     #[test]
     fn a_teleport_comes_back_as_one() {
-        let mut loopback = Loopback::new(&Net::N0, 1, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&Net::N0, Tier::Near, 1, WALLET, Instant::now());
         let mut arrivals = Vec::new();
         let mut t = 0.0;
         while t <= 1000.0 {
@@ -750,7 +752,7 @@ mod tests {
     fn the_observers_stall_holds_its_resync_requests() {
         let net = Net::N4;
         let (stall_start, stall_end) = net.observer_stall.expect("N4 stalls");
-        let mut loopback = Loopback::new(&net, 0, WALLET, Instant::now());
+        let mut loopback = Loopback::new(&net, Tier::Near, 0, WALLET, Instant::now());
         loopback.resyncs.send(
             stall_start + 100.0,
             Delivery::ReliableOrdered,

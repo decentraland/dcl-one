@@ -8,7 +8,10 @@ use bevy::prelude::*;
 use common::{movement_clip::ClipMotion, structs::MoveKind};
 
 use super::Clip;
-use crate::animate::{fallback_gait, FALLBACK_TRANSITION, VELOCITY_DAMPING_SECS};
+use crate::{
+    animate::{fallback_gait, FALLBACK_TRANSITION, VELOCITY_DAMPING_SECS},
+    self_replica::server::Tier,
+};
 
 /// Seconds between the source client's frames.
 pub const SOURCE_FRAME: f64 = 1.0 / 60.0;
@@ -32,6 +35,8 @@ const GLIDE_OPEN_TIME: f64 = 0.36;
 const GLIDE_CLOSE_TIME: f64 = 0.28;
 const GLIDE_FALL_SPEED: f32 = 1.0;
 const GLIDE_HORIZONTAL_SPEED: f32 = 6.0;
+/// A moving platform's speed, m/s: a scene's tween that starts, stops and turns round at once.
+const PLATFORM: f32 = 2.0;
 /// The velocity fallback keeps playing the jump clip once landed until the clip ends. The clip
 /// player is a stand-in, so both sides take this long for that end.
 pub const LANDING_TAIL: f64 = 0.25;
@@ -53,7 +58,13 @@ pub struct SourceFrame {
     pub pos: Vec3,
     /// Radians about up, zero facing north.
     pub yaw: f32,
+    /// The player's own velocity, without the ground's.
     pub vel: Vec3,
+    /// The velocity the ground under the player carries it at, which the sender adds to its own
+    /// (`GroundCarry`).
+    pub carry: Vec3,
+    /// How far the moving ground under the player has moved since the run began; `None` off one.
+    pub ground: Option<Vec3>,
     pub grounded: bool,
     /// What the movement scene's clip says of the motion (jumps and the glider): while
     /// [`Self::scene_clip`] is set, the sender reads it from the clip's file for the wire's
@@ -96,6 +107,11 @@ pub struct Scenario {
     /// The source's client is on a Pulse server that carries the scene-driven animation: its
     /// scene clips go in its Pulse inputs, and none in the animation packet.
     pub clips_over_pulse: bool,
+    /// How often the Pulse server sends the observer the source, which it picks by their distance.
+    pub tier: Tier,
+    /// How long from the start the measures leave out, seconds: a first play that warms the
+    /// server and the receiver up.
+    pub warm_up: f64,
 }
 
 /// What the script asks of the body for one frame.
@@ -110,6 +126,9 @@ struct Input {
     glide: bool,
     /// Under the movement scene.
     scene: bool,
+    /// The velocity of the moving ground the player stands on; `None` off one. The ground carries
+    /// the player only while it stands on it.
+    carrier: Option<Vec3>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,7 +144,10 @@ enum Air {
 
 struct Body {
     pos: Vec3,
+    /// The player's own velocity: the ground's carry is not in it.
     vel: Vec3,
+    /// How far the moving ground has moved, while there is one.
+    ground: Option<Vec3>,
     damped: Vec3,
     yaw: f32,
     air: Air,
@@ -199,7 +221,14 @@ impl Body {
         if self.air == Air::Rise && self.vel.y <= 0.0 {
             self.air = Air::Fall;
         }
-        self.pos += self.vel * dt;
+        let carry = match input.carrier {
+            Some(carrier) if self.air == Air::Ground => carrier,
+            _ => Vec3::ZERO,
+        };
+        if let Some(carrier) = input.carrier {
+            *self.ground.get_or_insert(Vec3::ZERO) += carrier * dt;
+        }
+        self.pos += (self.vel + carry) * dt;
         if self.air != Air::Ground && self.pos.y <= START.y && self.vel.y <= 0.0 {
             self.pos.y = START.y;
             self.vel.y = 0.0;
@@ -249,6 +278,8 @@ impl Body {
             pos: self.pos,
             yaw: self.yaw,
             vel: self.vel,
+            carry,
+            ground: self.ground,
             grounded,
             motion,
             move_kind,
@@ -271,11 +302,22 @@ impl Scenario {
     }
 
     /// This scenario with its script played `times` over, back to back: each play starts with the
-    /// body where and as the one before left it.
+    /// body where and as the one before left it. It keeps its server, tier and warm-up.
     pub fn repeated(&self, times: usize) -> Self {
         Self {
             clips_over_pulse: self.clips_over_pulse,
+            tier: self.tier,
+            warm_up: self.warm_up,
             ..Self::play(self.name, self.period, times, self.script.clone())
+        }
+    }
+
+    /// This scenario played twice over and measured over the second play only ([`Self::warm_up`]):
+    /// by then the Pulse server and the receiver have the scene files of its clips registered.
+    pub fn warmed(&self) -> Self {
+        Self {
+            warm_up: self.period,
+            ..self.repeated(2)
         }
     }
 
@@ -288,6 +330,11 @@ impl Scenario {
         }
     }
 
+    /// This scenario seen by an observer the Pulse server sends the source at `tier`.
+    pub fn at_tier(self, tier: Tier) -> Self {
+        Self { tier, ..self }
+    }
+
     /// Run `script`, `period` seconds long, `times` over at the source's frame rate.
     fn play(
         name: &'static str,
@@ -298,6 +345,7 @@ impl Scenario {
         let mut body = Body {
             pos: START,
             vel: Vec3::ZERO,
+            ground: None,
             damped: Vec3::ZERO,
             yaw: 0.0,
             air: Air::Ground,
@@ -326,6 +374,8 @@ impl Scenario {
             script,
             period,
             clips_over_pulse: false,
+            tier: Tier::Near,
+            warm_up: 0.0,
         }
     }
 
@@ -451,6 +501,48 @@ impl Scenario {
         })
     }
 
+    /// P1: stand on a platform: still for 1 s, carried east 2 s, stopped 1 s, carried back west
+    /// 2 s and stopped; with the movement scene's clips or the velocity fallback's. The player
+    /// moves nothing itself: its own velocity is zero and its clip idle throughout.
+    pub fn platform_ride(scene: bool) -> Self {
+        let name = if scene {
+            "P1 ride a platform that starts, stops and turns round, movement scene"
+        } else {
+            "P1 ride a platform that starts, stops and turns round"
+        };
+        Self::record(name, 7.5, move |t| Input {
+            scene,
+            carrier: Some(if (1.0..3.0).contains(&t) {
+                Vec3::X * PLATFORM
+            } else if (4.0..6.0).contains(&t) {
+                Vec3::NEG_X * PLATFORM
+            } else {
+                Vec3::ZERO
+            }),
+            ..Default::default()
+        })
+    }
+
+    /// P2: walk north for 5 s across a platform that, from 1 s into the walk, carries the player
+    /// east 1.5 s, stops 0.5 s, carries it back west 1.5 s and stops; then stand.
+    pub fn platform_walk() -> Self {
+        Self::record(
+            "P2 walk on a platform that starts, stops and turns round",
+            7.0,
+            |t| Input {
+                want: Self::north_between(t, 1.0, 6.0, WALK),
+                carrier: Some(if (2.0..3.5).contains(&t) {
+                    Vec3::X * PLATFORM
+                } else if (4.0..5.5).contains(&t) {
+                    Vec3::NEG_X * PLATFORM
+                } else {
+                    Vec3::ZERO
+                }),
+                ..Default::default()
+            },
+        )
+    }
+
     /// S11: a jump and an air jump near its apex, under the movement scene, which has the air jump.
     pub fn double_jump() -> Self {
         Self::record("S11 double jump, movement scene", 4.0, |t| Input {
@@ -469,6 +561,7 @@ impl Scenario {
                 jump: Self::once(t, 1.0) || Self::once(t, 1.22),
                 glide: (1.5..3.9).contains(&t),
                 scene: true,
+                carrier: None,
             }
         })
     }
@@ -524,6 +617,37 @@ mod tests {
             .iter()
             .all(|f| ClipMotion::of_move_kind(f.move_kind).jumps() <= 1));
         assert!(s.frames.iter().any(|f| f.move_kind == MoveKind::Jump));
+    }
+
+    /// a player standing on a platform goes where the platform takes it, with no velocity of its
+    /// own and the idle clip throughout; one walking on it goes as far again as its walk takes it
+    #[test]
+    fn the_platform_carries_its_rider() {
+        let s = Scenario::platform_ride(false);
+        for f in &s.frames {
+            assert_eq!(f.vel, Vec3::ZERO, "{f:?}");
+            assert_eq!(f.clip, Clip::Idle, "{f:?}");
+            assert!((f.pos - START - f.ground.unwrap()).length() < 1e-3, "{f:?}");
+        }
+        let at = |t: f64| &s.frames[(t / SOURCE_FRAME).round() as usize];
+        assert_eq!(at(2.0).carry, Vec3::X * PLATFORM);
+        assert_eq!(at(3.5).carry, Vec3::ZERO);
+        assert_eq!(at(5.0).carry, Vec3::NEG_X * PLATFORM);
+        assert!(
+            (at(3.5).pos.x - START.x - 2.0 * PLATFORM).abs() < 0.05,
+            "{:?}",
+            at(3.5)
+        );
+        assert!((s.frames.last().unwrap().pos - START).length() < 0.05);
+
+        let s = Scenario::platform_walk();
+        let f = s.frames.last().unwrap();
+        assert!(f.vel.length() < 0.01 && f.carry == Vec3::ZERO, "{f:?}");
+        assert!((f.pos.x - START.x).abs() < 0.05, "{f:?}");
+        assert!(f.pos.z < START.z - 6.0, "{f:?}");
+        let walking = &s.frames[(3.0 / SOURCE_FRAME) as usize];
+        assert_eq!(walking.clip, Clip::Walk, "{walking:?}");
+        assert_eq!(walking.carry, Vec3::X * PLATFORM, "{walking:?}");
     }
 
     #[test]

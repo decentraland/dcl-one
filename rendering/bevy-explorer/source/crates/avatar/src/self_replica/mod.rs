@@ -77,7 +77,7 @@ use crate::{
 use impair::{from_now, impairment_json, Changes, Impairment};
 use loopback::{Arrival, Loopback};
 use record::{FrameIo, PlayingClip, Selection, Side};
-use server::TICK_SECS;
+use server::{Tier, TICK_SECS};
 
 /// Lines kept for `drain` at most, about ten minutes of frames at 60 per second; past it the
 /// oldest go. The header is kept apart and never goes.
@@ -550,6 +550,8 @@ struct Run {
     start_real: f64,
     next_tick_ms: f64,
     offset_east: f32,
+    /// How often the server model sends the ghost the player.
+    tier: Tier,
     seed: u64,
     anim_state: RemoteAnimState,
     io: FrameIo,
@@ -689,6 +691,8 @@ pub(crate) struct SelfReplica {
 struct StartOptions {
     offset_east: f32,
     seed: u64,
+    /// How often the server model sends the ghost the player.
+    tier: Tier,
 }
 
 /// Hide the player's avatar (`hide-avatar`) or draw the ghost's trajectory (`gizmos`), or stop.
@@ -720,6 +724,7 @@ fn set_view(
 /// settings as they stand.
 fn header_json(
     seed: u64,
+    tier: Tier,
     offset_east: f32,
     settings: &GhostSettings,
     impairment: &Impairment,
@@ -731,6 +736,7 @@ fn header_json(
         "clock": "real seconds since the start",
         "tickMs": TICK_SECS * 1000.0,
         "seed": seed,
+        "tier": tier.name(),
         "offsetEast": offset_east,
         "tuning": settings.json(),
         "playback": playback.json(),
@@ -791,6 +797,7 @@ fn start(
     let wallet = wallet.unwrap_or(Address::ZERO);
     let header = header_json(
         options.seed,
+        options.tier,
         options.offset_east,
         &settings,
         impairment,
@@ -802,6 +809,7 @@ fn start(
         "ghost": format!("{ghost:?}"),
         "net": impairment_json(impairment),
         "seed": options.seed,
+        "tier": options.tier.name(),
         "offsetEast": options.offset_east,
         "tuning": settings.json(),
         "playback": playback.json(),
@@ -810,12 +818,13 @@ fn start(
     let net = from_now(&impairment.net, 0.0);
     replica.run = Some(Run {
         ghost,
-        loopback: Loopback::new(&net, options.seed, wallet, clock),
+        loopback: Loopback::new(&net, options.tier, options.seed, wallet, clock),
         start_real,
         // the server's first tick comes a tick after the start
         next_tick_ms: TICK_SECS * 1000.0,
         offset_east: options.offset_east,
         seed: options.seed,
+        tier: options.tier,
         anim_state: RemoteAnimState::default(),
         io: FrameIo::default(),
         clip_names: HashMap::default(),
@@ -927,6 +936,10 @@ struct SelfReplicaCommand {
     /// start: the seed of the network model's draws (1 by default)
     #[arg(long)]
     seed: Option<u64>,
+    /// start: how often the server model sends the ghost the player, as the Pulse server picks by
+    /// distance: `near` every 50 ms (the default), `mid` every 100 ms, `far` every 200 ms
+    #[arg(long, value_enum)]
+    tier: Option<Tier>,
     /// drain: the most lines one reply carries (500 by default, 5000 at most)
     #[arg(long)]
     max_lines: Option<usize>,
@@ -961,6 +974,7 @@ fn self_replica_command(
                 Ok(StartOptions {
                     offset_east,
                     seed: command.seed.unwrap_or(1),
+                    tier: command.tier.unwrap_or_default(),
                 })
             })();
             let result = options.and_then(|options| {
@@ -1052,6 +1066,7 @@ fn status(
     let point =
         |point: Option<Point>| point.map(|point| record::point_json(&point, run.offset_east));
     report["seed"] = json!(run.seed);
+    report["tier"] = json!(run.tier.name());
     report["offsetEast"] = json!(run.offset_east);
     report["ghost"] = json!({
         "entity": format!("{:?}", run.ghost),
@@ -1821,6 +1836,7 @@ mod tests {
         StartOptions {
             offset_east,
             seed: 1,
+            tier: Tier::Near,
         }
     }
 
@@ -2292,6 +2308,56 @@ mod tests {
                 "{label} ({path}): {stopped}"
             );
         }
+    }
+
+    /// `/self_replica start --tier` takes each tier by the name the run reports, refuses any
+    /// other and leaves the tier unset without it (the near one); the run is served at it, so a
+    /// far ghost is sent the walking player at most every fourth tick, well under what a near one
+    /// is sent, and the reply and the header name it
+    #[test]
+    fn a_run_is_served_at_the_tier_its_start_names() {
+        let parse = |args: &[&str]| {
+            SelfReplicaCommand::try_parse_from(
+                ["/self_replica", "start"].iter().chain(args).copied(),
+            )
+            .map(|command| command.tier)
+        };
+        for tier in [Tier::Near, Tier::Mid, Tier::Far] {
+            assert_eq!(
+                parse(&["--tier", tier.name().as_str()]).unwrap(),
+                Some(tier)
+            );
+        }
+        assert!(parse(&["--tier", "farther"]).is_err());
+        assert_eq!(parse(&[]).unwrap(), None);
+        assert_eq!(Tier::default(), Tier::Near);
+
+        const WALKED_TICKS: f64 = 80.0;
+        let sent_down = |tier: Tier| {
+            let (mut app, player) = app();
+            let reply = try_start(
+                &mut app,
+                Net::N0,
+                StartOptions {
+                    tier,
+                    ..options(1.0)
+                },
+            )
+            .unwrap();
+            assert_eq!(reply["tier"], tier.name());
+            assert_eq!(status_now(&mut app)["tier"], tier.name());
+            walk(&mut app, player, WALKED_TICKS * TICK_SECS);
+            stop_run(&mut app);
+            let lines = drain_all(&mut app);
+            assert_eq!(lines[0]["tier"], tier.name());
+            let footer = lines.last().unwrap();
+            footer["links"]["pulseDown"]["sent"].as_u64().unwrap() as f64
+        };
+        let near = sent_down(Tier::Near);
+        let far = sent_down(Tier::Far);
+        // the join, then a state at most every fourth tick
+        assert!(far <= WALKED_TICKS / 4.0 + 2.0, "near {near}, far {far}");
+        assert!(near > 1.5 * far, "near {near}, far {far}");
     }
 
     /// the recording holds the header, then one frame a frame with the player and, once a state

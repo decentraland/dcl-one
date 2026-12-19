@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use alloy_core::primitives::Address;
 use bevy::{platform::time::Instant, prelude::*, time::TimeUpdateStrategy};
-use common::structs::{EmoteLifecycleEvent, ForeignAvatar, PlayerAddress, PrimaryUser};
+use common::{
+    sets::SceneSets,
+    structs::{EmoteLifecycleEvent, ForeignAvatar, PlayerAddress, PrimaryUser},
+};
 use comms::{
     global_crdt::{
         position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
@@ -124,11 +127,15 @@ impl CurrentReceiver {
             .add_event::<PlayerPositionEvent>()
             .add_event::<PlayerSceneAnimEvent>()
             .add_event::<EmoteLifecycleEvent>()
-            // the transport's events before the playback, the clip selection after it, as in
-            // production (`process_transport_updates`, then `foreign_dynamics`, then `animate`
-            // in `SceneSets::PostLoop`)
+            // the transport's events before the playback, as `process_transport_updates` raises
+            // them before `foreign_dynamics`
             .add_systems(PreUpdate, deliver)
-            .add_systems(PostUpdate, (animate, end_landing).chain());
+            // the clip selection in `SceneSets::PostLoop`, as the animation plugin places it: the
+            // playback runs before that set
+            .add_systems(
+                Update,
+                (animate, end_landing).chain().in_set(SceneSets::PostLoop),
+            );
         add_playback_systems(&mut app);
         // the ground the source stands on, where the Explorer finds its scenes' colliders
         add_flat_ground(&mut app, START.y);
@@ -228,6 +235,99 @@ mod tests {
             source::Scenario,
         },
     };
+
+    /// The avatar crate's systems of `app`'s `Update`, in the order they run, but for `leave_out`.
+    fn update_systems(app: &mut App, leave_out: &[&str]) -> Vec<String> {
+        let world = app.world_mut();
+        let mut update = world
+            .resource_mut::<Schedules>()
+            .remove(Update)
+            .expect("an Update schedule");
+        update
+            .initialize(world)
+            .expect("the Update schedule builds");
+        let names = update
+            .systems()
+            .expect("initialized")
+            .map(|(_, system)| system.name().to_string())
+            .filter(|name| name.starts_with("avatar::"))
+            .filter(|name| !leave_out.iter().any(|left| name.starts_with(left)))
+            .collect();
+        world.add_schedule(update);
+        names
+    }
+
+    /// The avatar crate's `Update` systems of the movement and animation plugins and of the rig,
+    /// in the order each runs them, but for those the rig leaves out, each with its reason.
+    fn plugin_and_rig_systems() -> (Vec<String>, Vec<String>) {
+        let mut production = App::new();
+        production.add_plugins((
+            crate::foreign_dynamics::PlayerMovementPlugin,
+            crate::animate::AvatarAnimationPlugin,
+        ));
+        let production = update_systems(
+            &mut production,
+            &[
+                // console commands
+                "avatar::foreign_dynamics::movement_profile",
+                "avatar::foreign_dynamics::foreign_movement",
+                "avatar::foreign_dynamics::remote_playback::remote_playback_command",
+                "avatar::animate::emote_console_command",
+                // moves a run-on through the scenes' colliders; the rig's flat ground stands in
+                "avatar::foreign_dynamics::slide_remote_run_ons",
+                // the clip player and the downloads it waits on, which the crossfade stands in for
+                "avatar::animate::file_emote_downloads",
+                "avatar::animate::play_current_emote",
+                "avatar::animate::play_masked_emote",
+                "avatar::animate::play_scene_driven_sounds",
+                "avatar::animate::preload_equipped_emotes",
+                // the observer's own player: its emotes and its props on the camera's layer
+                "avatar::animate::handle_trigger_emotes",
+                "avatar::animate::broadcast_emote",
+                "avatar::animate::sync_local_prop_layers",
+            ],
+        );
+        let rig = update_systems(
+            &mut CurrentReceiver::new(SOURCE_WALLET).app,
+            &[
+                // the rig's stand-ins: the flat ground and the clip player's end of a clip
+                "avatar::foreign_dynamics::add_flat_ground",
+                "avatar::replication_sim::current::end_landing",
+            ],
+        );
+        (production, rig)
+    }
+
+    /// Where the system named `name` (its last path segment) runs among `systems`.
+    fn place(systems: &[String], name: &str) -> usize {
+        systems
+            .iter()
+            .position(|system| system.rsplit("::").next() == Some(name))
+            .unwrap_or_else(|| panic!("{name} does not run: {systems:?}"))
+    }
+
+    /// The rig runs every receive system the movement and animation plugins add. A system either
+    /// plugin gains fails this until the rig runs it or it is left out above with its reason.
+    #[test]
+    fn the_rig_runs_every_receive_system_of_the_plugins() {
+        let (mut production, mut rig) = plugin_and_rig_systems();
+        production.sort();
+        rig.sort();
+        assert_eq!(rig, production);
+    }
+
+    /// The rig selects the clip in the frame the playback writes the poses, after it, as the
+    /// animation plugin places `animate` in `SceneSets::PostLoop` and the playback before that set.
+    #[test]
+    fn the_rig_selects_the_clip_after_the_playback_writes_the_poses() {
+        let (production, rig) = plugin_and_rig_systems();
+        for systems in [&production, &rig] {
+            assert!(
+                place(systems, "write_remote_poses") < place(systems, "animate"),
+                "{systems:?}"
+            );
+        }
+    }
 
     /// A Pulse state as it came in: its kind, sequence, clock epoch and time of receipt, seconds.
     type Receipt = (PulseSampleKind, u32, u32, f64);
