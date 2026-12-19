@@ -399,17 +399,23 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
             Ok(())
         }
     });
-    let pool = state.pool.clone();
-    let cfg = PeriodicCfg::every(Duration::from_secs(300))
-        .with_jitter(Duration::from_secs(30))
-        .with_error_backoff(Duration::from_secs(900));
-    jobs.register_expiry("community-nonce-sweep", cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let deleted =
-                crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
-            ctx.progress(format!("{deleted} expired nonces deleted"));
-            Ok(())
-        }
-    });
+    register_nonce_cleanup(jobs, &state.pool);
+}
+
+fn register_nonce_cleanup(jobs: &crate::jobs::Jobs, pool: &PgPool) {
+    crate::fed::register_nonce_sweep(jobs, pool, "community-nonce-sweep", NONCES);
+}
+
+#[tokio::test]
+async fn nonce_sweep_uses_the_social_table() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    crate::fed::test_support::assert_nonce_sweep(
+        &pool,
+        "social.community_seen_nonces",
+        "community-nonce-sweep",
+        register_nonce_cleanup,
+    )
+    .await;
 }

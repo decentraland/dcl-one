@@ -603,6 +603,33 @@ impl<'a> Rpc<'a> {
         }
     }
 
+    /// Read one bounded batch without retrying missing entries. The caller
+    /// validates requested heights and hashes before counting any progress.
+    pub async fn block_header_batch(&self, chunk: &[u64]) -> Result<Vec<BlockHeader>, RpcError> {
+        if chunk.len() > HEADER_BATCH {
+            return Err(RpcError::Transport("header batch exceeds limit".into()));
+        }
+        let body: Vec<Value> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                crate::http::jsonrpc::request(
+                    i as u64,
+                    "eth_getBlockByNumber",
+                    json!([format!("0x{n:x}"), false]),
+                )
+            })
+            .collect();
+        let items = self
+            .batch(&body)
+            .await
+            .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
+        Ok(items
+            .iter()
+            .filter_map(|item| batch_header(item.get("result")?))
+            .collect())
+    }
+
     /// `eth_getBlockByNumber` for many blocks, in JSON-RPC batches of at
     /// most [`HEADER_BATCH`] (one HTTP request each), keyed by number, and
     /// the requests it took. A batch the endpoint answers without an element
@@ -617,32 +644,10 @@ impl<'a> Rpc<'a> {
         let mut out = std::collections::HashMap::new();
         let mut requests = 0usize;
         for chunk in numbers.chunks(HEADER_BATCH) {
-            let body: Vec<Value> = chunk
-                .iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    crate::http::jsonrpc::request(
-                        i as u64,
-                        "eth_getBlockByNumber",
-                        json!([format!("0x{n:x}"), false]),
-                    )
-                })
-                .collect();
-            let items = self
-                .batch(&body)
-                .await
-                .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
-            requests += 1;
-            {
-                for item in items {
-                    let Some(block) = item.get("result").filter(|r| !r.is_null()) else {
-                        continue;
-                    };
-                    if let Some(header) = batch_header(block) {
-                        out.insert(header.number, header);
-                    }
-                }
+            for header in self.block_header_batch(chunk).await? {
+                out.insert(header.number, header);
             }
+            requests += 1;
             for n in chunk {
                 if !out.contains_key(n) {
                     let header = self.block_header(*n).await?;
