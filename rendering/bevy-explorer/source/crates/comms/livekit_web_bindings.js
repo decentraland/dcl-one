@@ -31,7 +31,7 @@ const GESTURE_EVENTS = ["pointerdown", "pointerup", "touchend", "keydown", "clic
 /**
  * Plays a stream's audio element (`TrackSubscribed`). A refusal by the autoplay policy is
  * retried on every later gesture until it plays, as the media host does for scene media
- * (`crates/media/src/html/host.rs`). The voice rigs' elements stay muted and are not played
+ * (`crates/media-player/src/html/host.rs`). The voice rigs' elements stay muted and are not played
  * here: their sound goes through the panner and gain graph.
  * @param {livekit.Room} room
  * @param {livekit.RemoteAudioTrack} track

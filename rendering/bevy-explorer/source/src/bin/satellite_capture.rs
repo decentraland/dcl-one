@@ -283,7 +283,6 @@ fn run(args: Args) -> Result<AppExit> {
     app.add_plugins((
         bevy_kira_audio::AudioPlugin,
         livestream_manager::plugin::LivestreamManagerPlugin,
-        media::plugin::MediaPlugin,
         av::plugin::AVPlayerPlugin,
         collectibles::CollectiblesPlugin,
         avatar::AvatarPlugin,

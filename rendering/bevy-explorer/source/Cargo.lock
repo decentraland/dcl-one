@@ -1374,15 +1374,15 @@ dependencies = [
  "dcl_component",
  "dcl_types",
  "disqualified",
- "ffmpeg-next",
  "futures-channel",
  "futures-lite",
  "ipfs",
  "js-sys",
  "kira",
  "livestream_manager",
- "media",
+ "media-player",
  "once_cell",
+ "platform",
  "reqwest",
  "scene_runner",
  "serde_json",
@@ -3653,7 +3653,7 @@ dependencies = [
  "livekit",
  "livekit-signaling",
  "livestream_manager",
- "media",
+ "media-player",
  "multihash-codetable",
  "multipart",
  "once_cell",
@@ -4830,7 +4830,7 @@ dependencies = [
  "livestream_manager",
  "log",
  "log-panics",
- "media",
+ "media-player",
  "mimalloc",
  "naga_oil",
  "nft",
@@ -8756,11 +8756,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "media"
+name = "media-player"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bevy",
+ "bevy_kira_audio",
  "common",
  "dcl_component",
  "ffmpeg-next",
@@ -8770,6 +8771,7 @@ dependencies = [
  "js-sys",
  "kira",
  "once_cell",
+ "platform",
  "reqwest",
  "thiserror 2.0.18",
  "tokio",

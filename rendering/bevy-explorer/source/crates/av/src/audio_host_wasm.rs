@@ -221,7 +221,7 @@ impl Graph {
 /// another `start()`, so resume the context explicitly on page gestures.
 fn resume_on_gesture(context: &AudioContext) {
     let context = context.clone();
-    media::html::on_page_gesture(move || {
+    platform::on_page_gesture(move || {
         if matches!(
             context.state(),
             AudioContextState::Running | AudioContextState::Closed

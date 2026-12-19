@@ -17,13 +17,15 @@ use common::util::ReportErr;
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_lite::StreamExt;
 use js_sys::{Function, Reflect};
+use platform::on_page_gesture;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AddEventListenerOptions, HtmlMediaElement, HtmlVideoElement, VideoFrame, Worker};
+use web_sys::{HtmlMediaElement, HtmlVideoElement, VideoFrame, Worker};
 
 use super::{HOST, HostCommand, HostHandle, MediaEvent, MediaId};
 use crate::{
-    AVCommand, first_reopen_delay,
+    AVCommand,
+    retry::first_reopen_delay,
     source_state::{
         ElementObservation, ElementSnapshot, MediaFailureKind, MediaReopenPolicy, MediaSourceCmd,
         MediaSourceMsg, MediaSourceState, MediaSourceView, init, update, view,
@@ -109,29 +111,6 @@ pub fn media_host_main(render_worker: Worker) {
             }
         }
     });
-}
-
-/// Registers `on_gesture` on `document` in the capture phase for user gestures (`pointerdown`,
-/// `keydown`, `touchend`), so handlers that call `stopPropagation()` do not hide them. The
-/// listener lives for the page's lifetime.
-pub fn on_page_gesture(on_gesture: impl FnMut() + 'static) {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return;
-    };
-    let options = AddEventListenerOptions::new();
-    options.set_capture(true);
-    options.set_passive(true);
-    let callback = Closure::<dyn FnMut()>::new(on_gesture);
-    for event in ["pointerdown", "keydown", "touchend"] {
-        document
-            .add_event_listener_with_callback_and_add_event_listener_options(
-                event,
-                callback.as_ref().unchecked_ref(),
-                &options,
-            )
-            .report();
-    }
-    callback.forget();
 }
 
 /// Registers an existing page `<video>` element (e.g. one a livekit track is attached to) as the

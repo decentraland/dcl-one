@@ -1,7 +1,6 @@
 use bevy::{
     ecs::{error::debug, relationship::Relationship, system::entity_command},
     prelude::*,
-    render::render_resource::Extent3d,
 };
 #[cfg(target_arch = "wasm32")]
 use common::structs::AudioSettings;
@@ -13,7 +12,7 @@ use livestream_manager::{
     TransmissionImageResized, TransmitterKind, VideoTrackSource,
 };
 #[cfg(target_arch = "wasm32")]
-use media::VideoData;
+use media_player::{MediaImageSizing, MediaPlayer};
 #[cfg(not(target_arch = "wasm32"))]
 use {
     bevy::ecs::world::OnDespawn,
@@ -755,21 +754,14 @@ fn start_video_outputs(
         return;
     };
     let adopt = |output: &ActiveTransmitter| {
-        let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (video_sender, video_receiver) = tokio::sync::mpsc::channel(10);
-        let (state_sender, state_receiver) = tokio::sync::watch::channel(VideoState::VsLoading);
-        let media_id =
-            media::adopt_video(command_receiver, video_sender, state_sender, &output.image);
+        let (player, media_id) = MediaPlayer::adopt(output.image.clone());
         info!(
             "cast-switch: attaching video track {} ({entity}) to media {media_id}",
             track.sid()
         );
         video.attach(media_id);
         HtmlMediaEntity {
-            _commands: command_sender,
-            video: video_receiver,
-            element_state: state_receiver,
-            image: output.image.clone(),
+            player,
             got_frame: false,
             last_frame: None,
         }
@@ -888,35 +880,23 @@ fn queue_frame_copy(
                       transmitter: Option<&ActiveTransmitter>,
                       sizes_image: bool| {
         if let Some(transmitter) = transmitter {
-            if output.element_state.has_changed().unwrap_or(false) {
-                let element_state = *output.element_state.borrow_and_update();
+            let element_state = output.player.state_mut();
+            if element_state.has_changed().unwrap_or(false) {
+                let element_state = *element_state.borrow_and_update();
                 apply_element_state(transmitter, element_state);
             }
         }
-        let mut frame = false;
-        while let Ok(data) = output.video.try_recv() {
-            // the render world copies the frames into the image itself; only its size is
-            // followed here
-            let info = match data {
-                VideoData::Info(info) if sizes_image => info,
-                VideoData::Info(_) => continue,
-                VideoData::Frame(..) => {
-                    output.got_frame = true;
-                    frame = true;
-                    continue;
-                }
-            };
-            let Some(image) = images.get_mut(output.image.id()) else {
-                continue;
-            };
-            image.data = None;
-            image.texture_descriptor.size = Extent3d {
-                width: info.width,
-                height: info.height,
-                depth_or_array_layers: 1,
-            };
+        let sizing = if sizes_image {
+            MediaImageSizing::FollowSource
+        } else {
+            MediaImageSizing::KeepCurrentSize
+        };
+        let update = output.player.update_image(&mut images, sizing);
+        if update.image_resized {
             resized.write(TransmissionImageResized);
         }
+        let frame = update.frame_arrived;
+        output.got_frame |= frame;
         // the element can start playing before the page adopts it, and then reports no state
         if let Some(transmitter) = transmitter {
             transmitter.report_frames(frame, &mut output.last_frame, now);
@@ -1206,7 +1186,7 @@ fn copy_frame(
                     continue;
                 };
                 if image.width() != frame.width() || image.height() != frame.height() {
-                    image.resize(Extent3d {
+                    image.resize(bevy::render::render_resource::Extent3d {
                         width: frame.width(),
                         height: frame.height(),
                         depth_or_array_layers: 1,

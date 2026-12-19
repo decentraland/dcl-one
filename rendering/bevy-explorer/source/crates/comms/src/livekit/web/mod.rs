@@ -35,7 +35,7 @@ use std::{
 use bevy::{platform::collections::HashMap, prelude::*};
 use common::structs::{MicrophoneDevices, MicrophoneInput};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use media::MediaId;
+use media_player::MediaId;
 use once_cell::sync::OnceCell;
 use tokio::sync::{mpsc, oneshot};
 

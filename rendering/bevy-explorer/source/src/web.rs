@@ -315,7 +315,11 @@ pub fn report_pointer_lock(locked: bool) {
 /// `render_worker`. Before the engine worker starts.
 #[wasm_bindgen]
 pub fn media_host_main(render_worker: web_sys::Worker) {
-    media::html::host::media_host_main(render_worker);
+    #[cfg(feature = "media-player")]
+    media_player::page::media_host_main(render_worker);
+    // without a player there are no media elements to host
+    #[cfg(not(feature = "media-player"))]
+    drop(render_worker);
 }
 
 /// Page: starts the WebAudio host for scene audio sources. Before the engine worker starts.

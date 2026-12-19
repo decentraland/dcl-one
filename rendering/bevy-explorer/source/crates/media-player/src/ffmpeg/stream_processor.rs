@@ -15,8 +15,8 @@ use crate::{
     },
 };
 
-/// The stream's audio output: the kira sound the engine spawns once the stream's sound data
-/// reaches it, handed here so the backend applies `AVCommand::Volume` itself.
+/// The stream's audio output: the kira sound the main thread starts once the stream's sound data
+/// reaches it ([`super::sound`]), handed here so the thread applies `AVCommand::Volume` itself.
 pub struct AudioOutput {
     handle: tokio::sync::oneshot::Receiver<AudioHandle>,
     sound: Option<AudioHandle>,
