@@ -10851,8 +10851,10 @@ a busy pass, a pending retry (even when due) or an explicit drain bypasses
 this check.
 
 The check and each depth read have separate five-second deadlines including
-pool checkout. On timeout the worker closes the connection so the pool can
-replace it. A failed or timed-out check falls back to both locked drains.
+pool checkout. Each read sets a four-second lock timeout and a 4.5-second
+statement timeout in the same round trip. The limits apply only to that
+implicit transaction. If the client deadline expires first, the worker
+closes the connection. A failed check falls back to both locked drains.
 A failed depth read leaves the last gauge value in place and prevents the
 next tick from skipping drains.
 

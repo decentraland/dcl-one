@@ -560,17 +560,22 @@ async fn note_pass<'e>(
     Ok(())
 }
 
-/// Bound a single read without opening a transaction. After a timeout the
-/// server may still be waiting on a lock. Closing the connection lets the
-/// pool replace it without waiting for the query to finish on release.
-async fn journal_read<T>(
+/// The limits and the single-row read share a simple-query message and an
+/// implicit transaction. Bound server work even if the client disconnects.
+/// Consume all results so the session has restored its settings on return.
+async fn journal_read(
     pool: &PgPool,
-    read: impl AsyncFnOnce(&mut sqlx::PgConnection) -> sqlx::Result<T>,
-) -> anyhow::Result<T> {
+    select: sqlx::AssertSqlSafe<String>,
+) -> anyhow::Result<sqlx::postgres::PgRow> {
+    let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+        "SET LOCAL lock_timeout = '4s'; SET LOCAL statement_timeout = '4500ms'; ",
+    );
+    query.push(select.0);
     let deadline = tokio::time::Instant::now() + JOURNAL_READ_TIMEOUT;
     let mut conn = tokio::time::timeout_at(deadline, pool.acquire()).await??;
-    match tokio::time::timeout_at(deadline, read(&mut conn)).await {
-        Ok(result) => Ok(result?),
+    let read = sqlx::raw_sql(query.into_sql()).fetch_all(&mut *conn);
+    match tokio::time::timeout_at(deadline, read).await {
+        Ok(result) => Ok(result?.pop().ok_or(sqlx::Error::RowNotFound)?),
         Err(error) => {
             conn.close_on_drop();
             Err(error.into())
@@ -581,16 +586,13 @@ async fn journal_read<T>(
 /// The journal entries owed on each network, up to [`REBUILD_PAST`] + 1 (a
 /// network past it reads live and rebuilds): the depth the drain exports.
 async fn owed_depth(pool: &PgPool, net: ChainNet) -> anyhow::Result<i64> {
-    journal_read(pool, async |conn| {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_dirty WHERE network = $1 LIMIT {}) d",
-            REBUILD_PAST + 1
-        )))
-        .bind(net.db_name())
-        .fetch_one(conn)
-        .await
-    })
-    .await
+    // The network is a fixed enum label and the limit is an integer.
+    let select = sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_dirty WHERE network = '{}' LIMIT {}) d",
+        net.db_name(),
+        REBUILD_PAST + 1
+    ));
+    Ok(journal_read(pool, select).await?.try_get(0)?)
 }
 
 /// Scheduler state. Only a completely idle pass under the same acquisition
@@ -641,25 +643,23 @@ struct IdleCheck {
 /// One snapshot for both networks. The ordered lookup can stop at the first
 /// (network, kind) key even when the other network has a large backlog.
 /// A later commit stays journaled for readers and the next pass.
-async fn can_skip(conn: &mut sqlx::PgConnection) -> sqlx::Result<IdleCheck> {
+async fn can_skip(pool: &PgPool) -> anyhow::Result<IdleCheck> {
     let (ethereum, matic) = super::catalog::served_chains();
-    sqlx::query_as(
+    // Simple queries have no bind parameters. Only integer IDs, the version
+    // and a fixed heartbeat duration enter this statement.
+    let select = sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FILTER (WHERE n.network = 'ethereum') > 0 AS ethereum,
                 count(*) FILTER (WHERE n.network = 'matic') > 0 AS matic
-         FROM (VALUES ('ethereum', $1::bigint), ('matic', $2::bigint)) AS n(network, chain)
+         FROM (VALUES ('ethereum', {ethereum}::bigint), ('matic', {matic}::bigint)) AS n(network, chain)
          JOIN shop.trade_listing_state s USING (network)
-         WHERE s.predicate_version = $3 AND s.served_chain_id = n.chain
-           AND s.drained_at > timezone('UTC', statement_timestamp()) - make_interval(secs => $4)
+         WHERE s.predicate_version = {PREDICATE_VERSION} AND s.served_chain_id = n.chain
+           AND s.drained_at > timezone('UTC', statement_timestamp()) - make_interval(secs => {})
            AND s.drained_at <= timezone('UTC', statement_timestamp())
            AND NOT EXISTS (SELECT FROM (SELECT kind FROM shop.trade_listing_dirty d
                                         WHERE d.network = n.network ORDER BY kind LIMIT 1) first_key)",
-    )
-    .bind(ethereum)
-    .bind(matic)
-    .bind(PREDICATE_VERSION)
-    .bind(HEARTBEAT_EVERY.as_secs_f64())
-    .fetch_one(conn)
-    .await
+        HEARTBEAT_EVERY.as_secs_f64()
+    ));
+    Ok(sqlx::FromRow::from_row(&journal_read(pool, select).await?)?)
 }
 
 /// One pass over the networks.
@@ -776,7 +776,7 @@ async fn job_pass(
     let checked = if schedule.quiet_owner.take() == Some(owner) && schedule.until.is_empty() {
         let started = std::time::Instant::now();
         let result = cancel
-            .run_until_cancelled(journal_read(pool, can_skip))
+            .run_until_cancelled(can_skip(pool))
             .await
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Interrupted))?;
         IDLE_CHECK_SECONDS
@@ -1489,10 +1489,7 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        assert_eq!(
-            journal_read(&pool, can_skip).await.unwrap(),
-            IdleCheck::default()
-        );
+        assert_eq!(can_skip(&pool).await.unwrap(), IdleCheck::default());
         drain_all(&pool).await.unwrap();
         let version = PREDICATE_VERSION;
         let chain = served_chain(ChainNet::Matic);
@@ -1515,7 +1512,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                journal_read(&pool, can_skip).await.unwrap(),
+                can_skip(&pool).await.unwrap(),
                 IdleCheck {
                     ethereum: true,
                     matic: false
@@ -1530,7 +1527,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            journal_read(&pool, can_skip).await.unwrap(),
+            can_skip(&pool).await.unwrap(),
             IdleCheck {
                 ethereum: false,
                 matic: true
@@ -1589,6 +1586,36 @@ mod tests {
         job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
         assert_eq!(checkouts(), 4, "full pass after deferring");
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn journal_reads_release_server_locks_and_restore_the_pooled_session() {
+        let Some(db) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut migration = db.begin().await.unwrap();
+        let session = || {
+            sqlx::query_as::<_, (i32, String, String)>(
+            "SELECT pg_backend_pid(), current_setting('lock_timeout'), current_setting('statement_timeout')",
+        ).fetch_one(&db)
+        };
+        let before = session().await.unwrap();
+        can_skip(&db).await.unwrap();
+        owed_depth(&db, ChainNet::Matic).await.unwrap();
+        assert_eq!(session().await.unwrap(), before);
+        sqlx::query("LOCK TABLE shop.trade_listing_dirty IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *migration)
+            .await
+            .unwrap();
+        let error = owed_depth(&db, ChainNet::Matic).await.unwrap_err();
+        let database_error = error
+            .downcast_ref::<sqlx::Error>()
+            .unwrap()
+            .as_database_error()
+            .unwrap();
+        assert_eq!(database_error.code().as_deref(), Some("55P03"));
+        assert_eq!(session().await.unwrap(), before);
+        migration.rollback().await.unwrap();
     }
 
     #[tokio::test]
