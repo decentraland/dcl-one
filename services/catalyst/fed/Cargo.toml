@@ -17,10 +17,11 @@ hex.workspace = true
 sha2.workspace = true
 rand.workspace = true
 alloy = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
-# Signing helpers for dependents' federation tests.
+# Signing and nonce cleanup helpers for dependents' federation tests.
 [features]
-test-support = ["dep:alloy"]
+test-support = ["dep:alloy", "dep:tokio"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

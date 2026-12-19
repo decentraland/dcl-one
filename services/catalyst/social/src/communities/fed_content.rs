@@ -400,5 +400,23 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
             Ok(())
         }
     });
-    crate::fed::register_nonce_sweep(jobs, &state.pool, "community-nonce-sweep", NONCES);
+    register_nonce_cleanup(jobs, &state.pool);
+}
+
+fn register_nonce_cleanup(jobs: &crate::jobs::Jobs, pool: &PgPool) {
+    crate::fed::register_nonce_sweep(jobs, pool, "community-nonce-sweep", NONCES);
+}
+
+#[tokio::test]
+async fn nonce_sweep_uses_the_social_table() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    crate::fed::test_support::assert_nonce_sweep(
+        &pool,
+        "social.community_seen_nonces",
+        "community-nonce-sweep",
+        register_nonce_cleanup,
+    )
+    .await;
 }

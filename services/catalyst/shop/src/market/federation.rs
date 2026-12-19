@@ -1004,7 +1004,25 @@ pub async fn changes(State(state): State<SharedState>, Query(q): Query<ChangesQu
 
 /// `market-fed-nonce-sweep`: drops the nonces whose replay window closed.
 pub fn spawn_job(state: &std::sync::Arc<MarketplaceState>, jobs: &Jobs) {
-    crate::fed::register_nonce_sweep(jobs, &state.pool, "market-fed-nonce-sweep", NONCES);
+    register_nonce_cleanup(jobs, &state.pool);
+}
+
+fn register_nonce_cleanup(jobs: &crate::jobs::Jobs, pool: &PgPool) {
+    crate::fed::register_nonce_sweep(jobs, pool, "market-fed-nonce-sweep", NONCES);
+}
+
+#[tokio::test]
+async fn nonce_sweep_uses_the_shop_table() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    crate::fed::test_support::assert_nonce_sweep(
+        &pool,
+        "shop.fed_seen_nonces",
+        "market-fed-nonce-sweep",
+        register_nonce_cleanup,
+    )
+    .await;
 }
 
 #[cfg(test)]
