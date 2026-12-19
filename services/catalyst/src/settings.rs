@@ -78,9 +78,12 @@ pub fn refuse_tree_overlap(
 /// Opens the blob store the storage settings name ([`storage_layout`]): `serve` and every
 /// operator command that reads or collects blobs, so none opens another tree.
 pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::Storage> {
-    storage::Storage::from_layout(storage_layout(settings)?)
-        .await
-        .with_context(|| format!("opening the blob store ({})", settings.describe()))
+    storage::Storage::open_layout(
+        storage_layout(settings)?,
+        settings.storage_require_available,
+    )
+    .await
+    .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
 
 /// The blob store as `serve` holds it ([`open_storage`]), its denylist reading `pool` for byte

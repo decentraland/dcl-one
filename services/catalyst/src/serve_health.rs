@@ -2,6 +2,7 @@
 //! dependency state without withdrawing every replica from service: the
 //! database, the blob store's volume and the NATS link are shared by the
 //! node's processes, so losing one would fail every replica at once.
+//! STORAGE_REQUIRE_AVAILABLE opts into withdrawing replicas on blob store failures.
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
@@ -226,11 +227,19 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
         let pool = pool.clone();
         async move { database_ready(&pool).await }
     });
-    let trees = store_trees(&routes.content.storage);
-    let probing = Arc::new(AtomicBool::new(false));
-    checks.register("storage", Diagnostic, move || {
-        store_ready(trees.clone(), probing.clone())
-    });
+    if config.node.storage.storage_require_available {
+        let storage = routes.content.storage.clone();
+        checks.register("storage", Required, move || {
+            let storage = storage.clone();
+            async move { storage.require_available().await.is_ok() }
+        });
+    } else {
+        let trees = store_trees(&routes.content.storage);
+        let probing = Arc::new(AtomicBool::new(false));
+        checks.register("storage", Diagnostic, move || {
+            store_ready(trees.clone(), probing.clone())
+        });
+    }
     // Without a broker (`SERVE_STANDALONE`) there is no link to report.
     let bus = routes.gatekeeper.bus.clone();
     if bus.is_enabled() {

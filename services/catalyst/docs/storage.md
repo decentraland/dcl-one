@@ -17,6 +17,30 @@ opens the same paths it always has. The upload spools keep their names under
 the scratch root: `content-uploads`, `worlds-uploads` and `item-videos`.
 `UPLOAD_SPOOL_FOLDER` still overrides the content upload spool.
 
+### Runtime availability checks
+
+Set `STORAGE_REQUIRE_AVAILABLE=true` consistently on serving replicas and
+maintenance commands to require writable blob trees. Provision content,
+item files and any configured report evidence directory before startup.
+Opening these trees has a five-second deadline. A missing directory stops
+startup. Writers can create shards but cannot recreate the tree root.
+
+With this setting each process shares a one-second check across readiness,
+blob mutations and collection. The check lists each root and creates,
+writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
+Results are reused for 250 ms from the start of the check. A blocked probe
+keeps its slot until the filesystem call returns. A failure or timeout
+makes `/health/ready` and `/health/connector` return 503 and refuses new
+mutations and collection. `/health` includes the required storage check
+in its one-second snapshot. Liveness stays independent. After storage
+recovers the next successful check restores admission automatically.
+
+A shared outage can withdraw every guarded replica. The probe cannot
+verify volume identity, prevent a failure after admission or cancel an
+in-flight filesystem call. Scratch spools have separate capacity and
+cleanup policies. The default setting keeps the diagnostic directory
+check and automatic creation of missing ordinary directories.
+
 The report-evidence tree exists only when `STORAGE_REPORT_EVIDENCE_DIR` names
 it. New player-report attachments then go there, and only the moderator
 evidence route reads them, so knowing a CID reveals nothing through the

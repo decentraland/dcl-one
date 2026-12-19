@@ -29,6 +29,7 @@ pub(crate) use catalyst_db as db;
 pub(crate) use catalyst_shared as shared;
 pub(crate) use dcl_auth as auth;
 
+mod availability;
 mod content;
 const COPY_FALLBACKS: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
     "storage_store_file_copy_fallbacks",
@@ -140,11 +141,21 @@ pub(crate) async fn ensure_file_path(
     root: &Path,
     id: &str,
     known: &KnownShards,
+    require_root: bool,
 ) -> Result<PathBuf, StorageError> {
     let file_path = resolve_file_path(root, id)?;
 
     if let Some(dir) = file_path.parent() {
-        tokio::fs::create_dir_all(dir).await?;
+        if require_root {
+            // A missing root must stay missing even if it disappeared after the probe.
+            if let Err(error) = tokio::fs::create_dir(dir).await
+                && error.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(error.into());
+            }
+        } else {
+            tokio::fs::create_dir_all(dir).await?;
+        }
     }
     known.remember_parent(&file_path);
 

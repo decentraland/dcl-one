@@ -1270,6 +1270,7 @@ pub async fn unlink_orphans_on(
     scan: &SceneScan,
 ) -> Result<Unlinked, GcError> {
     let started = Instant::now();
+    pins.storage.require_available().await?;
     let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
@@ -1308,6 +1309,7 @@ pub async fn collect(
     global_scenes_urn: &[String],
     options: GcOptions,
 ) -> Result<GcReport, GcError> {
+    storage.require_available().await?;
     check_json_sources(pool).await?;
     let mut trees = Vec::new();
     for tree in storage.cid_trees() {
@@ -1421,6 +1423,7 @@ async fn unlink_held(
     report: &mut GcReport,
 ) -> Result<usize, GcError> {
     let storage = pins.storage;
+    storage.require_available().await?;
     let mut lock = lock_store_exclusive(pool).await?;
     let started = std::time::Instant::now();
     let referenced_now = referenced_since(&mut lock, pins, survivors, fence).await?;
