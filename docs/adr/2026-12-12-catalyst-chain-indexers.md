@@ -139,6 +139,13 @@ timeout prevents the walk from starting. Neither timer limits the walk
 after admission. Preserve committed progress and revalidate mutable
 prerequisites at the write boundary when required for correctness.
 
+A solo Collections gate gives each splittable RPC batch half the idle
+interval (30 seconds). A timeout follows the refusal path, which tries
+smaller groups in order and ultimately individual requests. This leaves
+time for fallback after a stall at the start of an idle interval. The
+outer deadlines still apply and timeouts never count as progress.
+Only headers at requested heights count toward revalidation.
+
 Collections normally commits up to 200 factory hints together. After each
 response, the reader saves any pending answers if another request with
 the same latency would reach the 30-second target. A chunk with no valid
@@ -159,8 +166,11 @@ remaining requests. The 45-second RPC timeout applies to one page. Five
 serial replies taking 9.2 seconds each can span pages and still commit
 within the 60-second idle window. Partial answers never renew that window.
 
-Creation work gets at most two minutes, leaving 30 seconds of the solo
-total for curation when available. Both optional phases yield a second
+Creation reads and curation repair run concurrently inside the gate task.
+A stalled creation query cannot prevent repair from starting. Cancellation
+drops both futures. Creation gets at most two minutes and stops 30 seconds
+before the solo total limit. Repair gets up to 30 seconds and stops one
+second before that limit. Both optional phases yield a second
 before the solo idle deadline, including during SQL and lock waits. The
 fold still limits its own reads to 10 seconds and waits for missing seeds
 before publishing.

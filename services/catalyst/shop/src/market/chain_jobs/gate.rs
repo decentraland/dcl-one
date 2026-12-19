@@ -35,6 +35,17 @@ pub(crate) fn completed(step: &'static str) {
     });
 }
 
+/// Leave time to split a stalled batch. No progress is recorded here.
+/// Shared attempts and readers outside admission retain the RPC timeout.
+pub(crate) async fn splittable<T>(request: impl Future<Output = T>) -> Option<T> {
+    let Ok(idle) = PROGRESS.try_with(|state| state.get().idle) else {
+        return Some(request.await);
+    };
+    // Two healthy size reads run back to back before the first checkpoint.
+    // Give each the same allowance even when the first took most of its half.
+    tokio::time::timeout(idle / 2, request).await.ok()
+}
+
 /// Give optional work a fixed budget within the solo limit. Recheck the
 /// moving idle deadline after each wake so only completed steps extend it.
 /// Shared gates remain subject to their existing outer deadline.
@@ -111,6 +122,27 @@ mod tests {
     use tokio::time::sleep;
 
     const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn two_slow_batches_can_fit_before_progress_and_a_timeout_never_renews_idle() {
+        solo(IDLE, async {
+            for _ in 0..2 {
+                assert!(splittable(sleep(Duration::from_secs(25))).await.is_some());
+            }
+            assert_eq!(last_step(), "start");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        solo(IDLE, async {
+            assert!(splittable(sleep(IDLE)).await.is_none());
+            assert_eq!(last_step(), "start");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(splittable(sleep(IDLE)).await.is_some());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn optional_stalls_leave_admission_time_after_a_failed_read() {

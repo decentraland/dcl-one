@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use super::casts::{self, RowCount};
-use super::chain_jobs::gate::{completed, optional};
+use super::chain_jobs::gate::{completed, optional, splittable};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
 use super::collections_fold::IMAGE_BASE;
 use crate::chain_index::curations;
@@ -1040,8 +1040,8 @@ impl<'a> PendingCalls<'a> {
                     json!({ "jsonrpc": "2.0", "id": i, "method": method, "params": params })
                 })
                 .collect();
-            let refused = match rpc.batch(&body).await {
-                Ok(answers) if answers.is_empty() => {
+            let refused = match splittable(rpc.batch(&body)).await.and_then(Result::ok) {
+                Some(answers) if answers.is_empty() => {
                     self.todo
                         .extend((start..start + len).rev().map(RequestGroup::Single));
                     if !out.is_empty() && due() {
@@ -1049,7 +1049,7 @@ impl<'a> PendingCalls<'a> {
                     }
                     continue;
                 }
-                Ok(answers) => {
+                Some(answers) => {
                     let mut got: Vec<Option<Value>> = vec![None; len];
                     for answer in answers {
                         let Some(id) = answer.get("id").and_then(Value::as_u64) else {
@@ -1070,7 +1070,7 @@ impl<'a> PendingCalls<'a> {
                         true
                     }
                 }
-                Err(_) => true,
+                None => true,
             };
             if refused && len > 1 {
                 let half = len / 2;
@@ -1637,9 +1637,11 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
         h.len() == 66 && h.starts_with("0x") && h[2..].bytes().all(|c| c.is_ascii_hexdigit())
     };
     let mut out = HashMap::new();
-    if let Ok((headers, _)) = rpc.block_headers(heights).await {
-        for (number, header) in headers {
-            if header.number == number && hash_like(&header.hash) {
+    if let Ok((mut headers, _)) = rpc.block_headers(heights).await {
+        // The RPC map is keyed by the response height. An unrelated
+        // well-formed header is neither a witness nor gate progress.
+        for &number in heights {
+            if let Some(header) = headers.remove(&number).filter(|h| hash_like(&h.hash)) {
                 out.insert(number, header.hash);
             }
         }
@@ -1909,16 +1911,13 @@ pub async fn gate(
             hinted.remaining
         )));
     }
-    // Leave room for attestation and curation even with a cold backlog.
-    // The bounds include SQL and lock waits as well as RPCs.
-    use std::time::Duration;
-    match optional(
-        Duration::from_secs(120),
-        Duration::from_secs(30),
-        read_seeds(pool, rpc, Unread::All),
+    // Keep the two large SQL/RPC futures off the supervisor's stack.
+    let (seeds, repaired) = optional_reads(
+        Box::pin(read_seeds(pool, rpc, Unread::All)),
+        Box::pin(repair_curations(pool, rpc, graph, finalized.number)),
     )
-    .await
-    {
+    .await;
+    match seeds {
         None => tracing::warn!("collections matic: creation budget spent; retrying next pass"),
         Some(Ok(seeded)) => {
             completed("creation reads");
@@ -1930,17 +1929,24 @@ pub async fn gate(
             tracing::warn!(error = %format!("{e:#}"), "collections matic: reading creation state failed; the next attempt retries")
         }
     }
-    if optional(
-        Duration::from_secs(30),
-        Duration::from_secs(1),
-        repair_curations(pool, rpc, graph, finalized.number),
-    )
-    .await
-    .is_none()
-    {
+    if repaired.is_none() {
         tracing::warn!("collections matic: curation budget spent; retrying next pass");
     }
     Ok(None)
+}
+
+/// Curation does not depend on seed reads. Poll both in the gate task
+/// so even a stalled creation query cannot consume curation's turn.
+/// Dropping the gate cancels both futures.
+async fn optional_reads<T>(
+    seeds: impl std::future::Future<Output = T>,
+    repair: impl std::future::Future<Output = ()>,
+) -> (Option<T>, Option<()>) {
+    use std::time::Duration;
+    tokio::join!(
+        optional(Duration::from_secs(120), Duration::from_secs(30), seeds),
+        optional(Duration::from_secs(30), Duration::from_secs(1), repair),
+    )
 }
 
 async fn repair_curations(
@@ -6428,6 +6434,8 @@ mod tests {
         /// with the first request's id.
         Geth(usize),
         FailSingleAfter(usize),
+        StallFullBatch,
+        UnrequestedHeader,
     }
 
     /// The fake endpoint's `eth_call` answers by (to, data hex, block): a
@@ -6537,7 +6545,15 @@ mod tests {
             State((calls, batches, seen, delay_ms, due)): State<Shared>,
             Json(body): Json<Value>,
         ) -> axum::response::Response {
-            if let Some(due) = due {
+            if matches!(batches, Batches::StallFullBatch) {
+                if body
+                    .as_array()
+                    .is_some_and(|requests| requests.len() == CALLS_PER_BATCH)
+                {
+                    due.unwrap().wait(62_000).await;
+                    return StatusCode::GATEWAY_TIMEOUT.into_response();
+                }
+            } else if let Some(due) = due {
                 let serial = body["params"][0]["to"].as_str() == Some(CREATED);
                 let batch = body.as_array().is_some_and(|requests| requests.len() >= 5)
                     && !matches!(batches, Batches::Refused);
@@ -6561,6 +6577,13 @@ mod tests {
                     "jsonrpc": "2.0", "id": reqs[0]["id"], "error": { "code": -32600, "message": "batch too large" }
                 }]))
                 .into_response(),
+                (Value::Array(reqs), Batches::UnrequestedHeader) => {
+                    let mut replies:Vec<_> = reqs.iter().map(|r| answer(&calls, r, &seen)).collect();
+                    replies.push(json!({"jsonrpc":"2.0","id":99,"result":{
+                        "number":"0x65","hash":header(101).hash,"timestamp":"0x5f5e1000"
+                    }}));
+                    Json(Value::Array(replies)).into_response()
+                }
                 (Value::Array(reqs), _) => {
                     Json(Value::Array(reqs.iter().map(|r| answer(&calls, r, &seen)).collect())).into_response()
                 }
@@ -6577,6 +6600,79 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         format!("http://{addr}")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn curation_runs_even_when_creation_reaches_the_idle_cutoff() {
+        use std::time::Duration;
+        super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
+            let start = tokio::time::Instant::now();
+            let (seeds, repair) = optional_reads(std::future::pending::<()>(), async {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            })
+            .await;
+            assert_eq!(start.elapsed(), Duration::from_secs(59));
+            assert_eq!((seeds, repair), (None, Some(())));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_full_factory_batch_splits_before_solo_idle_timeout() {
+        use std::time::Duration;
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
+        let size = Factory::collectionsSizeCall {}.abi_encode();
+        let mut calls = HashMap::new();
+        for block in ["0x64", "latest"] {
+            calls.insert(call_key(v2, size.clone(), block), word(U256::from(100)));
+            calls.insert(call_key(v3, size.clone(), block), word(U256::ZERO));
+        }
+        for i in 0..100 {
+            calls.insert(
+                call_key(v2, nth(i), "0x64"),
+                addr(&format!("0x{:040x}", 0x1000 + i)),
+            );
+        }
+        let due = Arc::new(Due::default());
+        let url = timed_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::StallFullBatch,
+            Arc::default(),
+            0,
+            Some(due.clone()),
+        )
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *due.0.lock().unwrap() = Some(tx);
+        // Advance to the split deadline while the full request is still
+        // held. The two half batches get immediate replies.
+        let (result, elapsed) = held_clock(
+            &mut rx,
+            |start, at| {
+                assert_eq!(at - start, Duration::from_secs(62));
+                Duration::from_millis(30_001)
+            },
+            super::super::chain_jobs::gate::solo(
+                Duration::from_secs(60),
+                gate(POLYGON, &pool, &rpc, None),
+            ),
+        )
+        .await;
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(elapsed, Duration::from_millis(30_001));
+        let saved: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM shop.collection_hint WHERE finalized")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(saved, 100);
     }
 
     // A production-duration replay of the old fixed timeout and the solo
@@ -7172,11 +7268,15 @@ mod tests {
     async fn invalid_fallback_headers_cannot_refresh_the_gate() {
         use super::super::chain_jobs::gate;
         let http = crate::http::Outbound::for_tests();
-        for reply in [format!("0x65 0x{:064x}", 101), "0x64 0x1234".to_owned()] {
+        for (batches, reply) in [
+            (Batches::Refused, format!("0x65 0x{:064x}", 101)),
+            (Batches::Refused, "0x64 0x1234".to_owned()),
+            (Batches::UnrequestedHeader, "0x64 0x1234".to_owned()),
+        ] {
             let calls = HashMap::from([(("block".into(), "0x64".into(), String::new()), reply)]);
             let url = fake_rpc(
                 Arc::new(std::sync::Mutex::new(calls)),
-                Batches::Refused,
+                batches,
                 Arc::default(),
             )
             .await;
