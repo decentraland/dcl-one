@@ -10798,8 +10798,8 @@ of its statement. A pass that consumes entries or rebuilds records itself; a
 pass that changes nothing (nothing owed, or a deferred rebuild) records
 itself only once `drained_at` is a minute old
 (`trade_listing::HEARTBEAT_EVERY`), so an idle pass commits no write. The
-record's only reader is an older version's stand-down (ten minutes, below),
-which the interval stays well under.
+scheduler checks this timestamp before skipping an idle drain. An older
+version stands down for ten minutes after this timestamp (below).
 
 The index worker's `market-listings` scheduler polls three offer and trade
 operations plus the account listing build and recompute on mainnet.
@@ -10837,7 +10837,21 @@ the lease returns the handler to standby without claiming a completed pass. It r
 (`spawn_index_jobs`), and that process installs the same served chains as
 the readers (`catalog::install_served_chains`), so the legs record the
 chain the readers require; a deployment without that role has no consumer,
-which the journal-depth metric below shows. Per network, each on its own:
+which the journal-depth metric below shows.
+
+After an idle pass with both depths zero, the same lease holder checks both
+networks in one read-only statement on the next tick. It matches the stored
+predicate version and served chain, requires `drained_at` within the last
+minute and no later than the database clock, and looks up the first journal
+entry in `trade_listing_dirty_network` order (`network`, `kind`). For each
+network that meets these conditions and has no entry, it records an idle
+pass with zero depth and the check's duration. The check consumes nothing.
+A later commit stays journaled for readers and the next tick. Each tick
+takes a fresh snapshot. An error falls back to both drains. A new lease,
+a busy pass, a network in backoff or an explicit drain bypasses this check.
+
+The worker drains each remaining due network independently.
+
 1. In a READ COMMITTED transaction (set first, whatever the pool's
    default), it takes the network's advisory lock and reads the state. While
    a newer predicate version's drain has recorded a pass in the last ten
