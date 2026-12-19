@@ -2378,9 +2378,42 @@ performs this extra query; the measurement does not claim source performance par
 
 ## Community ranking and compliance cache
 
-A disposable PostgreSQL 18.6 database uses the schema and query text in
-`services/catalyst/social/src/communities/ranking.rs` and `compliance.rs`,
-including the cache expiry recheck. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
+### Scoring a page in PostgreSQL
+
+A disposable PostgreSQL 18 database ran alternating prepared statements
+under concurrent builds. Each pair read the same 100 communities. The
+baseline measured the former facts query alone, excluding the Rust
+calculation and the subsequent update. The new statement groups the facts,
+calculates the scores and performs the conditional update. The first pair
+warmed each fixture and populated the scores. The remaining pairs measured
+unchanged scores with `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`.
+
+| Communities | Memberships | Posts | Places | Measured pairs | Median previous read | Median current statement |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | 100,000 | 10,000 | 1,000 | 11 | 156.079 ms | 36.847 ms |
+| 1,000 | 1,000,000 | 1,000,000 | 10,000 | 5 | 387.069 ms | 98.322 ms |
+
+The fixtures used simplified child tables indexed by community, including
+a composite membership index on community and member. Every membership
+was recent, the thumbnail table was empty and each community had the same
+number of child rows. These measurements describe those synthetic page
+queries. Production distributions, changed-score writes, database queueing
+and request latencies can differ. With leases enabled, each page also
+performs a generation check before commit. These statement timings exclude
+that check, transaction setup and commit.
+
+For the generation check alone, a disposable PostgreSQL 18 instance with
+500 synthetic leases used the primary key of `ops.job_lease_fence`. After
+one warmup, 100 uncontended prepared `SELECT ... FOR SHARE` statements
+measured with `EXPLAIN (ANALYZE, TIMING OFF, BUFFERS, WAL)` took a median
+0.007 ms and a 95th percentile of 0.028 ms of server execution. Each
+reported one 54-byte WAL record for locking the row. These numbers exclude
+connection latency, commit and any waiting during a takeover.
+
+### Earlier measurements
+
+The historical PostgreSQL 18.6 sample used a separate ranking facts query.
+It also measured photo processing and compliance cache expiry. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
 1,000 community places, 100,000 photos, 100,000 ended local event occurrences and
 100,000 compliance results. These are single `EXPLAIN (ANALYZE, BUFFERS)` samples
 from a developer machine during a concurrent build, with uncontrolled cache state.

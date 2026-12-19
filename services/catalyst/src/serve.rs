@@ -1423,6 +1423,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             market.clone(),
             signatures.clone(),
             shop::mana::Settings {
+                idle_interval: Duration::from_secs(
+                    config.marketplace.marketplace_executions_idle_secs,
+                ),
                 writes_enabled: config.writes.data_writes_enabled,
                 track_interval: Duration::from_secs(
                     config

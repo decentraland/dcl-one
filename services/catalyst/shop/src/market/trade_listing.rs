@@ -649,8 +649,9 @@ pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
 /// One pass of the job. While every network waits out a failure, it first
 /// waits for the earliest to become eligible, so a shared outage neither
 /// completes a pass nor reads the database until a network may run; then
-/// [`drain_due`]. It fails when every network it ran failed, and when the
-/// wait is cancelled (shutdown or a lost lease): it drained nothing.
+/// [`drain_due`]. It fails when every network it ran failed. Cancellation
+/// before any drain returns an error. The dispatcher treats lease loss as
+/// an interruption and returns to standby.
 async fn job_pass(
     pool: &PgPool,
     backoff: &mut Backoff,
@@ -677,31 +678,31 @@ async fn job_pass(
     }
 }
 
-/// Spawns the drain as the fleet-wide job `trade-listing-legs`, every
+/// Registers the fleet-wide drain. It runs as `trade-listing-legs`, every
 /// [`DRAIN_EVERY`]. A network whose drain fails waits [`NETWORK_BACKOFF`]
 /// on its own ([`drain_due`]) while the other drains on time; while every
 /// network waits, the next pass waits for the first ([`job_pass`]).
 /// Meanwhile the journaled trades are read live. The process installs its
 /// served chains first (`catalog::install_served_chains`): without them the
 /// legs are built for mainnet's.
-pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
+pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
     if !super::catalog::served_chains_installed() {
         tracing::warn!(
             "trade listing legs: this process installed no served chains; the legs are built for mainnet (1, 137)"
         );
     }
-    spawn_with(jobs, pool, DRAIN_EVERY, NETWORK_BACKOFF);
+    register_drain(group, pool, DRAIN_EVERY, NETWORK_BACKOFF);
 }
 
-/// [`spawn`] at `every`, with `network_backoff` after a network's failure.
-fn spawn_with(
-    jobs: &crate::jobs::Jobs,
+/// [`register`] at `every`, with `network_backoff` after a network's failure.
+fn register_drain(
+    group: &mut crate::jobs::PeriodicGroup<'_>,
     pool: PgPool,
     every: Duration,
     network_backoff: Duration,
-) -> tokio_util::sync::CancellationToken {
+) {
     let backoff = std::sync::Arc::new(tokio::sync::Mutex::new(Backoff::new(network_backoff)));
-    jobs.spawn_periodic_leased(
+    group.register(
         "trade-listing-legs",
         crate::jobs::PeriodicCfg::every(every).with_error_backoff(network_backoff),
         move |ctx| {
@@ -1245,9 +1246,112 @@ mod tests {
         assert_eq!(journal("matic").await, 0);
     }
 
-    /// The job named `trade-listing-legs` in `jobs`' report.
+    #[tokio::test]
+    async fn busy_listing_refreshes_reuse_the_probe_checkout() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(db) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild')")
+            .execute(&db)
+            .await
+            .unwrap();
+        count.store(0, Ordering::Relaxed);
+        crate::market::land_listing::refresh(&pool).await.unwrap();
+        assert_eq!(count.swap(0, Ordering::Relaxed), 1);
+        crate::market::item_offer::refresh(&pool).await.unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn listing_group_runs_siblings_while_land_waits_for_its_lock() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        // With LAND unpublished, an empty journal would skip the transaction.
+        sqlx::query("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('shop.land_listing:ethereum', 0))",
+        )
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        crate::market::chain_jobs::spawn_listings(&jobs, pool.clone());
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "market-listings");
+        let reports = jobs.group_reports();
+        assert_eq!(reports.len(), 3);
+        assert!(reports.iter().all(|r| r.fleet_wide));
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))"
+                ).bind(blocker).fetch_one(&pool).await.unwrap();
+                if waiting && jobs.group_reports().iter().all(|r| {
+                    r.name == "land-listing-refresh" || (r.passes > 0 && r.last_error.is_none())
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        held.rollback().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while jobs
+                .group_reports()
+                .iter()
+                .any(|r| r.passes == 0 || r.last_error.is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    fn spawn_with(
+        jobs: &crate::jobs::Jobs,
+        pool: PgPool,
+        every: Duration,
+        network_backoff: Duration,
+    ) {
+        jobs.spawn_leased_group("market-listings", |group| {
+            register_drain(group, pool, every, network_backoff);
+        });
+    }
+
+    /// The drain has its own progress and error history under the group.
     fn drain_job(jobs: &crate::jobs::Jobs) -> crate::jobs::JobReport {
-        jobs.report()
+        jobs.group_reports()
             .into_iter()
             .find(|r| r.name == "trade-listing-legs")
             .expect("the job runs")
@@ -1344,7 +1448,7 @@ mod tests {
             drain_job(&jobs)
                 .progress
                 .as_deref()
-                .is_some_and(|p| p.starts_with("pass 2 ok")),
+                .is_some_and(|p| p.contains(" success in ")),
             "{:?}",
             drain_job(&jobs).progress
         );
@@ -1380,7 +1484,7 @@ mod tests {
             .await
             .unwrap();
         let jobs = crate::jobs::Jobs::new();
-        let cancel = spawn_with(
+        spawn_with(
             &jobs,
             pool.clone(),
             Duration::from_millis(100),
@@ -1390,13 +1494,13 @@ mod tests {
         // Pass 2 is waiting for the first network's deadline.
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(drain_job(&jobs).passes, 1);
-        cancel.cancel();
+        jobs.root_token().cancel();
         passes_reach(&jobs, 2, Duration::from_secs(2)).await;
         let job = drain_job(&jobs);
         assert!(
             job.progress
                 .as_deref()
-                .is_some_and(|p| p.starts_with("pass 2 failed")),
+                .is_some_and(|p| p.starts_with("pass 2 error in ")),
             "{:?}",
             job.progress
         );
