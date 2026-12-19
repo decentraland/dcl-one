@@ -17619,3 +17619,21 @@ checkpoints and retries. Keep existing fields readable, deploy compatible writer
 before backfilling, reconcile writes made during the backfill, and switch readers
 only after verifying agreement. Keep the expanded layout during application rollback.
 Remove obsolete fields in a separate release after old readers and writers have retired.
+
+### Testing the schema upgrade from a pull request base
+
+For schema changes, the Rust CI job renders the trusted base commit's
+schema and migration ledger using its own build script. The rollout test
+bootstraps an isolated database with that layout, leaves a writer connected
+during the upgrade, exercises both reservation formats and checks a fresh
+rollback connection. Run the same test locally with a trusted base and a
+disposable PostgreSQL server in `CATALYST_TEST_DATABASE_URL`.
+
+```sh
+base_dir=$(mktemp -d)
+bash tooling/catalyst-test-rollout-base.sh origin/main "$base_dir"
+(cd services/catalyst && CATALYST_TEST_ROLLOUT_BASE="$base_dir" cargo test --locked -p catalyst --test node_1 schema_rollout::)
+```
+
+This tests SQL compatibility with the prior layout. Run the two pinned
+application binaries through the rollout preflight before a release.

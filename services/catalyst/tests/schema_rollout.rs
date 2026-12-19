@@ -80,3 +80,92 @@ async fn serve_preflight_refuses_read_only_sessions_on_a_current_layout() {
     );
     db.drop().await;
 }
+
+/// Exercise the PR's actual common-schema upgrade with a live session using
+/// the incumbent reservation format. The base renderer comes from HEAD^1.
+#[tokio::test]
+async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
+    use catalyst::db::schema_migrate::{fresh_steps, parse_steps, record_steps};
+    let Some(base) = std::env::var_os("CATALYST_TEST_ROLLOUT_BASE") else {
+        return;
+    };
+    let base = std::path::PathBuf::from(base);
+    let prior = std::fs::read_to_string(base.join("schema.sql")).unwrap();
+    let ledger = std::fs::read_to_string(base.join("migrations.sql")).unwrap();
+    let db = OwnedDatabase::new("relay_roll", Schema::Blank, 4)
+        .await
+        .expect("set CATALYST_TEST_DATABASE_URL for the rollout check");
+    let mut old = db.pool.acquire().await.unwrap();
+    let mut tx = old.begin().await.unwrap();
+    // Only the trusted base revision supplies this fixture.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(prior.clone()))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let steps = fresh_steps(parse_steps(&ledger)).unwrap();
+    record_steps(&mut *tx, &steps, true).await.unwrap();
+    tx.commit().await.unwrap();
+    let reserve = "INSERT INTO economy.transactions
+        (session_id,user_address,chain_id,contract_address,free_call)
+        VALUES ($1,'buyer',137,'contract',true) RETURNING id";
+    sqlx::query_scalar::<_, i64>(reserve)
+        .bind("old")
+        .fetch_one(&mut *old)
+        .await
+        .unwrap();
+    assert_eq!(
+        status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
+        0
+    );
+    migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
+    for (schema, migrations) in [(&*prior, &*ledger), (SCHEMA_SQL, MIGRATIONS_SQL)] {
+        assert_eq!(
+            status(&db.pool, schema, migrations)
+                .await
+                .unwrap()
+                .exit_code(),
+            0
+        );
+    }
+    let id: i64 = sqlx::query_scalar(reserve)
+        .bind("new")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO economy.relay_recovery (transaction_id,next_attempt,accepted_hash)
+                 VALUES ($1,now(),'0x' || repeat('a',64))",
+    )
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    // Execute the incumbent's cached query after expansion, then switch back
+    // to a fresh connection with no knowledge of the new lookup table.
+    sqlx::query_scalar::<_, i64>(reserve)
+        .bind("overlap")
+        .fetch_one(&mut *old)
+        .await
+        .unwrap();
+    old.close().await.unwrap();
+    let mut rollback = sqlx::PgConnection::connect(&db.url).await.unwrap();
+    let sessions: Vec<String> = sqlx::query_scalar(
+        "SELECT session_id FROM economy.transactions
+        WHERE user_address='buyer' AND free_call ORDER BY id",
+    )
+    .fetch_all(&mut rollback)
+    .await
+    .unwrap();
+    assert_eq!(sessions, ["old", "new", "overlap"]);
+    sqlx::query("DELETE FROM economy.transactions WHERE session_id='new'")
+        .execute(&mut rollback)
+        .await
+        .unwrap();
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM economy.relay_recovery")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
+    rollback.close().await.unwrap();
+    db.drop().await;
+}

@@ -126,6 +126,8 @@ jobs:
           fi
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
@@ -189,6 +191,16 @@ jobs:
         with:
           version: v0.19.0
           disable_annotations: true
+      - name: Render the pull request base for rolling schema tests
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          if ! git diff --quiet "$BASE_SHA" HEAD -- schemas services/catalyst/db services/catalyst/tests/schema_rollout.rs tooling/catalyst-test-rollout-base.sh; then
+            bash tooling/catalyst-test-rollout-base.sh "$BASE_SHA" "$RUNNER_TEMP/rollout-base"
+            echo "CATALYST_TEST_ROLLOUT_BASE=$RUNNER_TEMP/rollout-base" >> "$GITHUB_ENV"
+          fi
       - name: Run backend tests with PostgreSQL and isolated NATS
         timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
