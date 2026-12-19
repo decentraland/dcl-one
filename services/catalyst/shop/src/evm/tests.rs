@@ -3573,10 +3573,12 @@ async fn the_relay_refuses_use_credits_on_a_resale_a_crafted_batch_a_hybrid_resa
     assert_eq!(row_count(&pool, &user).await, 2);
 
     clear_items_pass(&pool).await;
+    let mut fresh = buy;
+    fresh.itemsToBuy[0].prices[0] += U256::from(1);
     let (status, body) = relay(use_credits(
         routes.collection_store,
         buyCall::SELECTOR,
-        call_args(&buy),
+        call_args(&fresh),
         U256::ZERO,
     ))
     .await;

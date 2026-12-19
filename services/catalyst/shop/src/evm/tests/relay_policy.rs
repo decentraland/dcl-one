@@ -256,6 +256,8 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
         200
     );
+    // A retry would return the accepted hash before looking up the flag.
+    let calldata = signed_combined_calldata(&key, FS);
     flags.set_variant_for_tests("max-gas-price-allowed", json!("100000000"));
     assert_eq!(
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
@@ -397,7 +399,8 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
     assert_eq!(status, 200, "store-minter setup passes the ceiling: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
-    let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
+    let fresh = signed_combined_calldata(&creator, &set_minters(vec![store]));
+    let (status, body) = post_transaction(&app, &from, COLLECTION, &fresh).await;
     assert_eq!(status, 429, "the wallet quota still applies: {body}");
 
     let outsider = user();
@@ -441,7 +444,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
             Some(tx_body(
                 &from,
                 COLLECTION,
-                &signed_split_calldata(&revoker, &revoke),
+                &signed_combined_calldata(&revoker, &revoke),
             )),
             &[],
         )
