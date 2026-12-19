@@ -25,13 +25,14 @@ import { setIntentMismatchReporter, type IntentMismatchReport } from "@shop/mark
 import type { BidIntent, SigningIntent } from "@shop/market/lib/signingIntent";
 import { collectionV2, COLLECTION_V2_ABI, COUPON_MANAGER_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { executeMetaTransactionData, MetaTransactionError, metaTransactionTypedData, normalizeV, sendMetaTransaction } from "./metaTx";
-import { signTypedData } from "./tx";
+import { ReadTimeoutError, signTypedData, WalletAccountChangedError } from "./tx";
 import {
   cancelTrade,
   createBidTrade,
   createManaListing,
   createPrimaryUsdPeggedListing,
   createUsdPeggedListing,
+  ApprovalNotShownError,
   ensureApproval,
   GaslessCancelFailedError,
   generateTradeValues,
@@ -440,6 +441,68 @@ describe("approvals", () => {
       globalThis.fetch = original;
     }
     expect(relayed!.slice(0, 10)).toBe("0x0c53c51c");
+  });
+
+  /** A missing approval on a Polygon collection, and what the relay was handed for it. */
+  function missing() {
+    restore = fakeChain({ contracts: { [COLLECTION]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "getNonce" ? 0n : false) } } });
+    const posts: unknown[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      posts.push(init?.body);
+      return new Response(JSON.stringify({ ok: true, txHash: `0x${"d".repeat(64)}` }));
+    }) as typeof fetch;
+    const back = restore;
+    restore = () => {
+      globalThis.fetch = original;
+      back?.();
+    };
+    return posts;
+  }
+
+  it.each<[string, (wallet: ReturnType<typeof fakeWallet>) => string]>([
+    ["another account", () => "0x00000000000000000000000000000000000000aa"],
+    ["no account", () => ""],
+  ])("asks nothing of a wallet when the owner who confirmed it is %s", async (_who, account) => {
+    const wallet = fakeWallet();
+    const posts = missing();
+    let asked = 0;
+    await expect(ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: account(wallet), onAsk: () => asked++ })).rejects.toBeInstanceOf(WalletAccountChangedError);
+    expect([posts.length, wallet.signed.length, wallet.sent.length, asked]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("asks nothing for a missing one that the owner wasn't told of", async () => {
+    const wallet = fakeWallet();
+    const posts = missing();
+    let asked = 0;
+    await expect(ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: wallet.address, shown: false, onAsk: () => asked++ })).rejects.toBeInstanceOf(ApprovalNotShownError);
+    expect([posts.length, wallet.signed.length, asked]).toEqual([0, 0, 0]);
+  });
+
+  it("says that the wallet is about to be asked only when one is missing", async () => {
+    const wallet = fakeWallet();
+    let approved = true;
+    restore = fakeChain({ contracts: { [COLLECTION]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "getNonce" ? 0n : approved) } } });
+    let asked = 0;
+    expect(await ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: wallet.address, onAsk: () => asked++ })).toBeNull();
+    expect(asked).toBe(0);
+    approved = false;
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true, txHash: `0x${"d".repeat(64)}` }))) as unknown as typeof fetch;
+    try {
+      await ensureApproval({ review: reviewAttempt(), provider: wallet, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: noWait, account: wallet.address, onAsk: () => asked++ });
+    } finally {
+      globalThis.fetch = original;
+    }
+    expect([asked, wallet.signed.length]).toEqual([1, 1]);
+  });
+
+  it("gives up on a wallet that never says its account, with nothing sent", async () => {
+    const wallet = fakeWallet();
+    const posts = missing();
+    const silent = { request: (req: { method: string }) => (req.method === "eth_accounts" ? new Promise(() => {}) : wallet.request(req as never)) };
+    await expect(ensureApproval({ review: reviewAttempt(), provider: silent as never, contractAddress: COLLECTION, chainId: CHAIN.POLYGON, wait: { ...noWait, readTimeoutMs: 5 } })).rejects.toBeInstanceOf(ReadTimeoutError);
+    expect([posts.length, wallet.signed.length]).toEqual([0, 0]);
   });
 });
 
