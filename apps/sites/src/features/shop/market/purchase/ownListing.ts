@@ -2,10 +2,11 @@
 // that the answer names, so each of them is checked against the token on screen first: null when it isn't that listing.
 
 import type { ShopClient } from "@shop/api/shop";
-import { fetchLegacyOrders, type MyAsset, type Order } from "@shop/market/lib/api";
-import { LEGACY_MARKETPLACE, marketplaceForTrade } from "@shop/market/lib/contracts";
+import { type MyAsset, type Order } from "@shop/market/lib/api";
+import { LEGACY_MARKETPLACE_ABI, isOrderMarketplace, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { sameAddress } from "@shop/model/address";
-import type { ChainId } from "@shop/model/chain";
+import { type ChainId, isPolygon } from "@shop/model/chain";
+import { readContract } from "../lib/rpc";
 import { fetchTrade, TRADE_ASSET, TradeNotFoundError, type Trade } from "../lib/trades";
 
 type ListedToken = { chainId: number; contractAddress: string; tokenId: string };
@@ -25,8 +26,8 @@ export function listingOf(token: Pick<MyAsset, "isOnSale" | "listing">, dead: (t
 export const sameListing = (a: ListingRef | null, b: ListingRef | null): boolean => a?.kind === b?.kind && a?.id === b?.id;
 
 /** `seller`'s signed listing `id` of `token`, at one of its chain's marketplaces. */
-export async function fetchOwnTrade(id: string, seller: string, token: ListedToken): Promise<Trade | null> {
-  const trade = await fetchTrade(id).catch((e: unknown) => {
+export async function fetchOwnTrade(id: string, seller: string, token: ListedToken, signal?: AbortSignal): Promise<Trade | null> {
+  const trade = await fetchTrade(id, signal).catch((e: unknown) => {
     // Gone from the node: it was sold, or taken down.
     if (e instanceof TradeNotFoundError) return null;
     throw e;
@@ -40,11 +41,81 @@ export async function fetchOwnTrade(id: string, seller: string, token: ListedTok
   return isIt ? trade : null;
 }
 
-/** `seller`'s classic order `id` for `token`, at its chain's own marketplace. */
-export async function fetchOwnOrder(client: ShopClient, id: string, seller: string, token: ListedToken): Promise<Order | null> {
-  const venue = LEGACY_MARKETPLACE[token.chainId as ChainId]?.address;
-  if (!venue || !id) return null;
-  const orders = await fetchLegacyOrders(client, { contractAddress: token.contractAddress, tokenId: token.tokenId, owner: seller });
-  const order = orders.find((open) => open.id === id && sameAddress(open.owner, seller) && sameToken(open, token) && (!open.marketplaceAddress || sameAddress(open.marketplaceAddress, venue)));
-  return order ? { ...order, marketplaceAddress: venue } : null;
+export type SellerOrder = Pick<Order, "owner" | "id" | "price" | "chainId" | "contractAddress" | "tokenId" | "marketplaceAddress" | "tradeId"> & {
+  expiresAt: number | null;
+};
+
+export type RecoveryOrder = SellerOrder & { rawExpiry: string; tokenId: string; tradeId: null };
+
+/** A refusal identifies a possible order. Only the matching contract read can put it on the removal screen. */
+export function recoveryOrder(body: unknown, token: ListedToken & { owner: string }): RecoveryOrder | undefined {
+  const hint = (body as { legacyOrder?: Record<string, unknown> } | null)?.legacyOrder;
+  if (!hint) return;
+  const { marketplaceAddress, orderId, price, expiresAt } = hint;
+  if (typeof marketplaceAddress !== "string" || !isOrderMarketplace(token.chainId, marketplaceAddress) ||
+      typeof orderId !== "string" || !/^0x[0-9a-f]{64}$/i.test(orderId) || /^0x0+$/i.test(orderId) ||
+      typeof price !== "string" || !/^[1-9][0-9]{0,77}$/.test(price) ||
+      typeof expiresAt !== "string" || !/^[1-9][0-9]{0,77}$/.test(expiresAt)) return;
+  // Above the catalogue's millisecond threshold the UI cannot give a reliable calendar date.
+  // Keep the exact contract value for the two live checks and omit the date in this case.
+  const seconds = BigInt(expiresAt);
+  return {
+    id: orderId.toLowerCase(), marketplaceAddress: marketplaceAddress.toLowerCase(),
+    chainId: token.chainId, contractAddress: token.contractAddress, tokenId: token.tokenId, owner: token.owner,
+    tradeId: null, price, rawExpiry: expiresAt, expiresAt: seconds < 100_000_000_000n ? Number(seconds) * 1000 : null,
+  };
+}
+
+async function stillOpen(order: RecoveryOrder, seller: string, token: ListedToken): Promise<boolean> {
+  if (!sameToken(order, token) || !sameAddress(order.owner, seller) || !isOrderMarketplace(token.chainId, order.marketplaceAddress)) return false;
+  const [id, owner, nft, price, expiry] = await readContract({
+    chainId: token.chainId as ChainId,
+    address: order.marketplaceAddress,
+    abi: LEGACY_MARKETPLACE_ABI,
+    functionName: "orderByAssetId",
+    args: [token.contractAddress, BigInt(token.tokenId)],
+  }) as [string, string, string, bigint, bigint];
+  return id.toLowerCase() === order.id && sameAddress(owner, seller) && sameAddress(nft, token.contractAddress)
+    && price.toString() === order.price && expiry.toString() === order.rawExpiry && expiry > BigInt(Math.floor(Date.now() / 1000));
+}
+
+export function orderRef(order: SellerOrder): ListingRef {
+  return order.tradeId ? { kind: "trade", id: order.tradeId } : { kind: "order", id: order.id };
+}
+
+export function orderKey(order: SellerOrder): string {
+  return [order.chainId, order.marketplaceAddress.toLowerCase(), order.tradeId ? "trade" : "order", order.tradeId || order.id].join(":");
+}
+
+/** Exclude receipts already confirmed on this page even while the index still shows a signed listing. */
+export function liveOrders(orders: SellerOrder[], dead: (tradeId: string) => boolean, removed?: ListingRef | null): SellerOrder[] {
+  return orders.filter((row) => !(row.tradeId && dead(row.tradeId)) && !(removed && sameListing(orderRef(row), removed)));
+}
+
+/** The index may omit a still-open order on another marketplace. An empty book alone cannot prove the token is off sale. */
+export async function fetchOwnListings(client: ShopClient, seller: string, token: ListedToken, recovery?: RecoveryOrder, signal?: AbortSignal): Promise<SellerOrder[]> {
+  const { data, total } = await client.market.orders({
+    network: isPolygon(token.chainId) ? "MATIC" : "ETHEREUM",
+    contractAddress: token.contractAddress.toLowerCase(),
+    tokenId: token.tokenId,
+    owner: seller.toLowerCase(),
+    status: "open",
+    first: 100,
+  }, { signal });
+  const seen = new Set<string>();
+  if (Number(total) !== data.length) throw new Error("Incomplete listings");
+  for (const order of data) {
+    if (!sameToken(order, token) || !sameAddress(order.owner, seller) || !order.id || order.status !== "open" || !order.marketplaceAddress ||
+        !(order.tradeId ? marketplaceForTrade({ contract: order.marketplaceAddress, chainId: order.chainId }) : isOrderMarketplace(order.chainId, order.marketplaceAddress)) ||
+        seen.has(orderKey(order))) throw new Error("Cannot verify listing");
+    seen.add(orderKey(order));
+  }
+  if (!recovery) return data;
+  // A raw expiry stored in milliseconds may already be hidden by the catalogue.
+  const others = data.filter((order) => orderKey(order) !== orderKey(recovery));
+  return await stillOpen(recovery, seller, token) ? [recovery, ...others] : others;
+}
+
+export function sameOrder(a: SellerOrder, b: SellerOrder): boolean {
+  return orderKey(a) === orderKey(b) && a.price === b.price && a.expiresAt === b.expiresAt;
 }

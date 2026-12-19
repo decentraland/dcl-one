@@ -419,6 +419,13 @@ describe("listing import is restricted to eligible primary inventory", () => {
     sleep.mockClear();
     expect(await postListingWithRetry(signed, { review: reviewAttempt(), cancelledOrder, post: settling, sleep })).toEqual({ id: "accepted" });
     expect(sleep.mock.calls).toEqual([[3000], [3000], [4000]]);
+
+    const review = reviewAttempt();
+    const stopped = vi.fn().mockRejectedValue(refusal);
+    const endReview = vi.fn(async () => review.revoke());
+    await expect(postListingWithRetry(signed, { review, cancelledOrder, post: stopped, sleep: endReview })).rejects.toBe(refusal);
+    expect(endReview.mock.calls).toEqual([[3000]]);
+    expect(stopped).toHaveBeenCalledTimes(1);
   });
 
   it("postListingWithRetry returns a listing the Shop accepted, even when its signal aborts meanwhile", async () => {
