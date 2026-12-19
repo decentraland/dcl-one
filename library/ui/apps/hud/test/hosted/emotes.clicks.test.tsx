@@ -94,7 +94,7 @@ describe('emotes wheel keys', () => {
 })
 
 describe('emotes wheel slot hover', () => {
-  const rim = (slot: HTMLElement): string | null | undefined => slot.querySelector('svg > path[stroke]')?.getAttribute('stroke')
+  const rim = (slot: HTMLElement): string | null | undefined => slot.querySelector('svg path[stroke]')?.getAttribute('stroke')
 
   it('a slot that holds an emote is highlighted under the pointer, and names its emote in the centre', () => {
     const s = fakeSession()

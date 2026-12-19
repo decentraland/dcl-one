@@ -166,6 +166,7 @@ pub async fn get_active_scenes(State(state): State<SharedState>, headers: Header
 }
 
 async fn active_scenes_response(state: &SharedState, headers: &HeaderMap) -> AppResult<Response> {
+    state.sync.refresh().await;
     if !state.holds_every_scene() {
         return Err(AppError::ServiceUnavailable(
             "This node does not hold every scene".to_string(),

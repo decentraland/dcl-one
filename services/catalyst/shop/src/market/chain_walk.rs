@@ -101,6 +101,9 @@ pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
 
 pub use crate::chain_index::catalogue::READY_WINDOW;
 
+/// Bound idle fold age well inside the reader's READY_WINDOW.
+const PUBLICATION_REUSE: ChronoDuration = ChronoDuration::minutes(1);
+
 /// The two chains the marketplace indexes walk; the `network` column's spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChainNet {
@@ -1266,7 +1269,8 @@ pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Re
 }
 
 /// On a missed update distinguish a moved or ineligible cursor from a
-/// lost claim. A successful conditional write already checked this fence.
+/// lost claim. Propagate a lost generation so the supervisor discards its
+/// cached claim. A successful conditional write already checked this fence.
 async fn cursor_after_miss(pool: &PgPool, owner: &Owner) -> anyhow::Result<i64> {
     let mut conn = pool.acquire().await?;
     owner.verify(&mut conn, true).await
@@ -1302,11 +1306,11 @@ pub async fn mark_folded(
         // fence on the UPDATE itself after any concurrent row lock wait.
         // A legacy order rebuild keeps legacy_order pending while applying,
         // so NFT publication still renews every pass during that phase.
-        let published: bool = sqlx::query_scalar(concat!(
+        let (standing, renewed): (bool, bool) = sqlx::query_as(concat!(
             "WITH standing AS (SELECT 1 FROM shop.chain_cursor WHERE ",
             publication_eligible!(),
             " AND folded_block = $5
-              AND folded_at > timezone('UTC', now()) - interval '1 minute'
+              AND folded_at > timezone('UTC', now()) - make_interval(secs => $6)
               AND folded_at <= timezone('UTC', now())
               AND NOT EXISTS (SELECT FROM shop.projection_write
                               WHERE indexer = $1 AND network = $2 AND pending)
@@ -1317,19 +1321,22 @@ pub async fn mark_folded(
                 WHERE NOT EXISTS (SELECT FROM standing) AND ",
             publication_eligible!(),
             " RETURNING 1)
-             SELECT EXISTS (SELECT FROM standing) OR EXISTS (SELECT FROM renewed)"
+             SELECT EXISTS (SELECT FROM standing), EXISTS (SELECT FROM renewed)"
         ))
         .bind(owner.indexer)
         .bind(owner.net.db_name())
         .bind(owner.generation)
         .bind(owner.chain_id)
         .bind(block)
+        .bind(PUBLICATION_REUSE.as_seconds_f64())
         .fetch_one(pool)
         .await?;
-        if !published {
+        if renewed {
+            wake_publication(pool, owner).await;
+        } else if !standing {
             cursor_after_miss(pool, owner).await?;
         }
-        return Ok(published);
+        return Ok(standing || renewed);
     }
     let update = sqlx::query(concat!(
         "UPDATE shop.chain_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) WHERE ",
@@ -1364,12 +1371,18 @@ pub async fn mark_folded(
         owner.check(&mut tx).await?;
     }
     tx.commit().await?;
-    // An empty range can advance evidence another projection was waiting
-    // for, or the published clock used by rentals and tip expiry.
-    if published && let Some(topic) = publication_topic(owner.indexer, owner.net) {
-        crate::jobs::notify(pool, topic).await;
+    if published {
+        wake_publication(pool, owner).await;
     }
     Ok(published)
+}
+
+async fn wake_publication(pool: &PgPool, owner: &Owner) {
+    // An empty range can advance evidence another projection was waiting
+    // for, or the published clock used by rentals and tip expiry.
+    if let Some(topic) = publication_topic(owner.indexer, owner.net) {
+        crate::jobs::notify(pool, topic).await;
+    }
 }
 
 fn publication_topic(indexer: &str, net: ChainNet) -> Option<&'static str> {
@@ -1635,7 +1648,7 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
         return block;
     }
     // `t < time`, so the gap is positive.
-    let gap = u128::try_from(time - t).unwrap_or(0);
+    let gap = u128::from(time.abs_diff(t));
     let blocks =
         u64::try_from((gap * 1000).div_ceil(u128::from(net.min_block_ms()))).unwrap_or(u64::MAX);
     block.saturating_sub(blocks)
@@ -1645,9 +1658,11 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
 /// at or before it: `anchor.timestamp + (block - anchor.number) * max_block`.
 pub fn time_at_most(net: ChainNet, anchor: (u64, i64), block: u64) -> i64 {
     let (at, time) = anchor;
-    let blocks = i64::try_from(block.saturating_sub(at)).unwrap_or(i64::MAX);
-    let max_block_ms = i64::try_from(net.max_block_ms()).unwrap_or(i64::MAX);
-    time + blocks.saturating_mul(max_block_ms) / 1000
+    // The entire u64 height range times either network bound fits in i128.
+    // Saturate only after conversion to seconds and addition of the anchor.
+    let blocks = i128::from(block.saturating_sub(at));
+    let seconds = blocks * i128::from(net.max_block_ms()) / 1000;
+    i64::try_from(i128::from(time) + seconds).unwrap_or(i64::MAX)
 }
 
 /// A pass's outcome, for the job trace, the tests and the measurement.
@@ -1883,6 +1898,7 @@ pub trait ChainIndex: Send + Sync {
     /// Opt in to publishing with a single fenced cursor update. This skips
     /// [`Self::publish`], so implementations that override that hook must keep
     /// the default here. Post-commit hooks still run on either path.
+    /// Only a newly written publication wakes subscribers.
     fn cursor_only_publication(&self) -> bool {
         false
     }
@@ -3710,6 +3726,19 @@ mod tests {
         assert_eq!(
             time_at_most(ChainNet::Ethereum, anchor, 1_000_100),
             1_700_000_000 + 3_000
+        );
+    }
+
+    #[test]
+    fn time_bounds_cover_the_full_timestamp_and_height_ranges() {
+        for net in [ChainNet::Ethereum, ChainNet::Matic] {
+            assert_eq!(block_at_or_before(net, (1, i64::MAX), i64::MIN), 0);
+            assert_eq!(time_at_most(net, (0, i64::MAX), 1), i64::MAX);
+            assert_eq!(time_at_most(net, (0, i64::MIN), u64::MAX), i64::MAX);
+        }
+        assert_eq!(
+            time_at_most(ChainNet::Matic, (0, 0), 1_000_000_000_000_000_000),
+            6_000_000_000_000_000_000
         );
     }
 

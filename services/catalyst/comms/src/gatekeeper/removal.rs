@@ -421,6 +421,10 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
     } else {
         serde_json::from_value(row.scope.clone())?
     };
+    if row.cause_kind == "scene" {
+        let audiences = super::streaming::cast::audience_rooms(&state.pool, &rooms).await?;
+        rooms.extend(audiences);
+    }
     rooms.sort();
     rooms.dedup();
     let room = if !row.cursor_sid.is_empty() {

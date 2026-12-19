@@ -70,7 +70,7 @@ async function openMenu(user: User) {
   return screen.getAllByRole("menuitem").map((entry) => entry.textContent);
 }
 /** Opens the menu and waits for the block lists: Block, or Unblock, takes a press only then. */
-async function findBlockItem(user: User, name = "Block") {
+async function findBlockItem(user: User, name = "Block user") {
   await openMenu(user);
   await waitFor(() => expect(item(name)).toHaveProperty("disabled", false));
   return item(name);
@@ -103,7 +103,7 @@ describe("a member's header actions, signed out", () => {
     await user.click(button("Add friend"));
 
     expect(net.openSignIn).toHaveBeenCalledWith();
-    expect(await openMenu(user)).toEqual(["Share"]);
+    expect(await openMenu(user)).toEqual(["Share profile"]);
     expect(net.fetchFriendship).not.toHaveBeenCalled();
     expect(net.fetchBlocking).not.toHaveBeenCalled();
     expect(net.changeFriendship).not.toHaveBeenCalled();
@@ -116,7 +116,7 @@ describe("a member's header actions, signed out", () => {
     show();
 
     await openMenu(user);
-    await user.click(item("Share"));
+    await user.click(item("Share profile"));
 
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(button("More actions"));
@@ -193,11 +193,22 @@ describe("a member's header actions, friendship", () => {
     expect(net.changeFriendship).toHaveBeenCalledWith(identity, OTHER, "reject");
   });
 
+  it("uses the mobile friendship button on a narrow profile", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)" }));
+    net.fetchFriendship.mockResolvedValue("friends");
+    show();
+    const friend = await findButton("Friend Unfriend");
+    expect(friend.getAttribute("data-viewport")).toBe("mobile");
+    expect(friend.getAttribute("data-status")).toBe("friend");
+    expect(net.changeFriendship).not.toHaveBeenCalled();
+  });
+
   it("removes a friend from Unfriend", async () => {
     const user = userEvent.setup();
     net.fetchFriendship.mockResolvedValue("friends");
     show();
     const unfriend = await findButton("Friend Unfriend");
+    expect(unfriend.getAttribute("data-viewport")).toBe("desktop");
     net.fetchFriendship.mockResolvedValue("none");
 
     await user.click(unfriend);
@@ -246,7 +257,7 @@ describe("a member's header actions, block", () => {
 
     expect(net.setBlocked).toHaveBeenCalledWith(identity, OTHER, true);
     expect(await findButton("Blocked Unblock")).toBeTruthy();
-    expect(await openMenu(user)).toEqual(["Unblock", "Share"]);
+    expect(await openMenu(user)).toEqual(["Share profile", "Unblock user"]);
     expect(screen.getByText("Bob has been blocked.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add friend" })).toBeNull();
   });
@@ -269,14 +280,22 @@ describe("a member's header actions, block", () => {
     const user = userEvent.setup();
     net.fetchBlocking.mockResolvedValue({ blocked: [OTHER], blockedBy: [] });
     show();
-    const unblock = await findBlockItem(user, "Unblock");
+    const unblock = await findBlockItem(user, "Unblock user");
+    expect(unblock.className).not.toMatch(/itemDanger/);
     net.fetchBlocking.mockResolvedValue({ blocked: [], blockedBy: [] });
 
     await user.click(unblock);
 
     expect(net.setBlocked).toHaveBeenCalledWith(identity, OTHER, false);
     expect(await screen.findByText("Bob has been unblocked.")).toBeTruthy();
-    expect(await openMenu(user)).toEqual(["Block", "Share"]);
+    expect(await openMenu(user)).toEqual(["Share profile", "Block user"]);
+  });
+
+  it("draws Block user as the destructive row and Unblock user as an ordinary one", async () => {
+    const user = userEvent.setup();
+    show();
+    expect((await findBlockItem(user)).className).toMatch(/itemDanger/);
+    expect(item("Share profile").className).not.toMatch(/itemDanger/);
   });
 
   it("offers no friend action to a visitor the member blocked", async () => {
@@ -297,7 +316,7 @@ describe("a member's header actions, block", () => {
     await user.click(await findBlockItem(user));
 
     expect((await screen.findByRole("alert")).textContent).toBe("Bob could not be blocked. Try again.");
-    expect(await openMenu(user)).toEqual(["Block", "Share"]);
+    expect(await openMenu(user)).toEqual(["Share profile", "Block user"]);
   });
 
   it("says when the block lists cannot be read, with no dead Block item, and reads again on Try again", async () => {
@@ -306,7 +325,7 @@ describe("a member's header actions, block", () => {
     show();
 
     expect(await screen.findByText("Block unavailable")).toBeTruthy();
-    expect(await openMenu(user)).toEqual(["Share"]);
+    expect(await openMenu(user)).toEqual(["Share profile"]);
     // The friendship was read: its action stays.
     expect(await findButton("Add friend")).toBeTruthy();
     await user.click(button("Try again"));
@@ -324,7 +343,7 @@ describe("a member's header actions, block", () => {
 
     expect(await screen.findByText("Friendship unavailable")).toBeTruthy();
     await waitFor(() => expect(client.getQueryState(friendsKeys.blocking(ME))?.status).toBe("error"));
-    expect(await openMenu(user)).toEqual(["Share"]);
+    expect(await openMenu(user)).toEqual(["Share profile"]);
     expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
     await user.click(button("Try again"));
 
@@ -559,12 +578,14 @@ describe("the profile header", () => {
   });
 
   it("keeps the owner's call to action on their own profile, with their friends count and no friend actions", async () => {
+    const user = userEvent.setup();
     shell(true);
 
     expect(await screen.findByText("17 Friends")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Get a Unique Name" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add friend" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    // The owner's menu shares the profile and blocks no one.
+    expect(await openMenu(user)).toEqual(["Share profile"]);
     expect(net.fetchFriendship).not.toHaveBeenCalled();
   });
 });

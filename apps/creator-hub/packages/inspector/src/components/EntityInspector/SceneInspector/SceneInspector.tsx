@@ -188,10 +188,6 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   const dismissRejectedThumbnail = useCallback(() => setRejectedThumbnail(null), []);
 
-  if (!hasScene) {
-    return null;
-  }
-
   const hiddenSceneInspectorTabs = useAppSelector(getHiddenSceneInspectorTabs);
   const selectedSceneInspectorTab = useAppSelector(getSelectedSceneInspectorTab);
   const dispatch = useAppDispatch();
@@ -212,6 +208,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     },
     [componentValue],
   );
+
+  if (!hasScene) {
+    return null;
+  }
 
   return (
     <Container
@@ -297,7 +297,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           <Modal
             isOpen={rejectedThumbnail !== null}
             onRequestClose={dismissRejectedThumbnail}
-            className="ImportAssetModal"
+            className="ImportAssetModal Modal--glow"
             overlayClassName="ImportAssetModalOverlay"
           >
             <ImportError

@@ -251,6 +251,15 @@ impl ValidatedEvent {
         }
     }
 
+    fn cast_audience(&self) -> bool {
+        self.room
+            .as_deref()
+            .is_some_and(|room| room.starts_with("cast-view:"))
+            || self.participant().is_some_and(|p| {
+                p.identity.starts_with("watch:") && crate::rooms::parse_room(&p.room).is_some()
+            })
+    }
+
     pub(in crate::gatekeeper) fn joined(&self) -> bool {
         matches!(self.kind, EventKind::ParticipantJoined(_))
     }
@@ -319,7 +328,12 @@ pub async fn livekit_webhook(
     {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
-    if matches!(event.kind, EventKind::Ignored) {
+    // A hidden internal reader is never a player, presenter or attendance event.
+    if event
+        .participant()
+        .is_some_and(|p| p.identity.starts_with("cast-reader:"))
+        || matches!(event.kind, EventKind::Ignored)
+    {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
     tokio::time::timeout(
@@ -388,7 +402,9 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
         )
         .await?;
     }
-    if receipt.superseded {
+    // The audience carries broadcast media only. Run the join guard without
+    // initializing scene metadata or treating the relay as a scene presenter.
+    if receipt.superseded || event.cast_audience() {
         if let EventKind::ParticipantJoined(p) = &event.kind
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
@@ -419,7 +435,8 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                 });
             // A start hint cannot replace a stored incarnation. Before the
             // first projection, an exact signed finish ends initialization
-            // for that SID. It says nothing about provider room deletion.
+            // for that SID. Older replicas can leave only the finish receipt
+            // until compaction. Neither form proves provider room deletion.
             let skip_start = if matches!(event.kind, EventKind::RoomStarted)
                 && receipt.session.is_none()
                 && let Some(sid) = sid.filter(|sid| !sid.is_empty())
@@ -430,10 +447,16 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                     "SELECT COALESCE(
                         (SELECT room_sid <> $2 FROM social.room_metadata_projection WHERE room_name=$1),
                         EXISTS(SELECT 1 FROM social.livekit_webhook_rooms WHERE room=$1 AND sid=$2 AND finished)
+                        OR EXISTS(SELECT 1 FROM social.livekit_webhook_effects
+                                  WHERE event_id=$3 AND effect='room_finished' AND completed)
+                        OR EXISTS(SELECT 1 FROM social.livekit_webhook_events
+                                  WHERE session IS NULL AND payload->>'kind'='RoomFinished'
+                                    AND payload->>'room'=$1 AND payload->>'room_sid'=$2)
                     )",
                 )
                 .bind(room)
                 .bind(sid)
+                .bind(&event.id)
                 .fetch_one(&mut *tx)
                 .await?;
                 tx.commit().await?;
@@ -511,7 +534,7 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
 
 async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
     use crate::protocol::bus::room_events::RoomEvent;
-    if receipt.event.participant().is_none() {
+    if receipt.event.participant().is_none() || receipt.event.cast_audience() {
         return Ok(());
     }
     let saved =
@@ -587,15 +610,6 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
             async move { pass.await.map(drop) }
         });
     }
-    let pool = state.pool.clone();
-    jobs.spawn_periodic(
-        "comms-webhook-budget-sample",
-        cadence.clone(),
-        move |_ctx| {
-            let pool = pool.clone();
-            async move { Ok(durable::sample_budget(&pool).await?) }
-        },
-    );
     let state = state.clone();
     jobs.spawn_periodic(
         "comms-webhook-recovery",

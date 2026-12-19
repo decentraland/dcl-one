@@ -53,9 +53,8 @@ const RESTART: Needs = Needs {
     ..API
 };
 
-/// The interval at which the connector sweeps for bans: the server's default unless the stack
-/// file says the stack runs with another (`limits.ban_sweep_interval_ms`).
-fn ban_sweep(ctx: &Ctx) -> Duration {
+/// Allow for recovery after a missed hint, including a stack override of the delay.
+fn ban_recovery(ctx: &Ctx) -> Duration {
     Duration::from_millis(ctx.stack().limits.ban_sweep_interval_ms)
 }
 
@@ -574,7 +573,7 @@ pub static BAN_EVICTION: Scenario = Scenario {
     name: "ban-eviction",
     tags: &["connections", "moderation", "slow"],
     guards: &["Pulse 01095db", "dcl-one #1184"],
-    summary: "Banning a connected wallet disconnects it from Pulse with Banned and from archipelago within the sweep interval; a reconnect is refused; the ban is always lifted",
+    summary: "Banning a connected wallet disconnects it from Pulse with Banned and from archipelago by the next recovery check; a reconnect is refused; the ban is always lifted",
     needs: MODERATION,
     hostile: true,
     default_repeat: 1,
@@ -626,7 +625,7 @@ async fn ban_checks(
         .expect_disconnect_with(
             ctx,
             DisconnectReason::Banned,
-            ban_sweep(ctx) + Duration::from_secs(15),
+            ban_recovery(ctx) + Duration::from_secs(15),
         )
         .await?;
     ctx.note(
@@ -636,7 +635,7 @@ async fn ban_checks(
     expect_or(
         ctx,
         "the archipelago socket is closed after the ban",
-        ban_sweep(ctx) + Duration::from_secs(15),
+        ban_recovery(ctx) + Duration::from_secs(15),
         || {
             let view = device.archipelago.view();
             if view.closed || view.kicked.is_some() {

@@ -67,6 +67,9 @@ use dcl_deno_ipc::spawn_scene;
 #[cfg(target_arch = "wasm32")]
 use dcl_wasm::spawn_scene;
 
+/// What a scene is called that has no title.
+pub(crate) const UNTITLED: &str = "???";
+
 #[derive(Default)]
 pub struct CrdtLoader;
 
@@ -456,7 +459,7 @@ pub(crate) fn load_scene_javascript(
         let title = meta
             .display
             .and_then(|display| display.title)
-            .unwrap_or("???".to_owned());
+            .unwrap_or(UNTITLED.to_owned());
 
         let storage_root = storage_root(portable, || {
             let about_url = ipfas.ipfs().about_url().unwrap_or_default();

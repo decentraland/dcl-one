@@ -6099,6 +6099,90 @@ impl LateAdmission {
     }
 }
 
+#[tokio::test]
+async fn a_held_fold_keeps_the_backpack_profile_and_order_book_available() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    let (urn, _) = t.urns();
+    seed_item(
+        &t.db.pool,
+        "matic",
+        LateAdmission::C1,
+        0,
+        &urn,
+        "Hat",
+        "wearable_v2",
+        "hat",
+    )
+    .await;
+    super::owned_items::test_support::publish(
+        &t.db.pool,
+        &[ChainNet::Ethereum],
+        true,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    trade_events::tests::publish_cursors(&t.db.pool).await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT 'collections', network, source_url, last_complete_pass_at
+         FROM shop.mirror_state WHERE mirror = 'items'",
+    )
+    .execute(&t.db.pool)
+    .await
+    .unwrap();
+    super::lambdas_tests::deploy(
+        &t.db.pool,
+        "bafyprofile",
+        "profile",
+        ALICE,
+        json!({"avatars": [{"name": "Alice", "avatar": {
+            "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseFemale",
+            "wearables": [urn],
+            "emotes": []
+        }}]}),
+        &[],
+    )
+    .await;
+
+    let held = pass(&t.st, &t.url, &t.ix).await;
+    assert!(!held.published);
+    assert_eq!(t.owed().await, 1);
+
+    // Cold requests must see the standing publication, including only the first token.
+    let lambdas = super::router(t.st.clone());
+    // A node accepting local trades has a ready source for the orders route.
+    let market = super::market_router(state_over(
+        t.db.pool.clone(),
+        &t.url,
+        index_settings(64, 1_000),
+        true,
+    ));
+    let (code, body) = get_json(&lambdas, &format!("/lambdas/users/{ALICE}/wearables")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["elements"][0]["urn"], urn, "{body}");
+    let (code, body) = get_json(&lambdas, &format!("/lambdas/profiles/{ALICE}")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["avatars"][0]["avatar"]["wearables"],
+        json!([format!("{urn}:{}", t.t1)]),
+        "{body}"
+    );
+    let (code, body) = get_json(
+        &market,
+        &format!("/v1/owners?contractAddress={}&itemId=0", LateAdmission::C1),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["data"][0]["tokenId"], t.t1.to_string(), "{body}");
+    let (code, body) = get_json(&market, "/v1/orders?network=MATIC").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], "0", "{body}");
+    t.db.drop().await;
+}
+
 /// The source and message of the matic nft index's refusal of a profile read.
 async fn nft_refusal(pool: &PgPool) -> (super::Source, String) {
     let mut conn = pool.acquire().await.unwrap();
@@ -8243,7 +8327,7 @@ async fn the_coupon_routes_read_the_store_and_refuse_writes_while_disabled() {
 }
 
 struct FakeManager {
-    uses: i64,
+    uses: Option<i64>,
     reads: AtomicUsize,
 }
 
@@ -8276,7 +8360,9 @@ impl crate::coupons::CouponChainReader for FakeManager {
     ) -> Result<crate::coupons::types::CouponChainState, crate::coupons::ChainReadError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(crate::coupons::types::CouponChainState {
-            uses: self.uses,
+            uses: self
+                .uses
+                .ok_or_else(|| crate::coupons::ChainReadError::Rpc("state unavailable".into()))?,
             cancelled: false,
         })
     }
@@ -8299,7 +8385,7 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     .await
     .unwrap();
     let manager = Arc::new(FakeManager {
-        uses: 0,
+        uses: Some(0),
         reads: AtomicUsize::new(0),
     });
     let component = crate::coupons::CouponsComponent::new(db.pool.clone(), manager.clone());
@@ -8321,7 +8407,7 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
     assert_eq!(listed.len(), 1);
     // The state reader: a used-up coupon reads exhausted after a refresh.
     let exhausted = Arc::new(FakeManager {
-        uses: 10,
+        uses: Some(10),
         reads: AtomicUsize::new(0),
     });
     sqlx::query("UPDATE shop.coupons SET effective_since = timezone('UTC', now()) - interval '1 hour', expires_at = timezone('UTC', now()) + interval '1 day'").execute(&db.pool).await.unwrap();
@@ -8351,6 +8437,97 @@ async fn a_coupon_is_stored_once_for_its_collections_creator_and_its_state_refre
         .await
         .unwrap();
     assert_eq!(kept, (11, false), "the newer state is kept");
+
+    // A full batch of older, unreadable coupons must not starve this one.
+    // None of the failed rows has a state observation.
+    sqlx::query("INSERT INTO shop.coupons
+            (network,chain_id,signer,signature,hashed_signature,state_key,coupon_manager,
+             coupon_address,checks,discount_type,discount_ppm,root,collections,effective_since,expires_at)
+         SELECT network,chain_id,signer,'bad-'||n,'hash-'||n,'key-'||n,'unknown',
+             coupon_address,checks,discount_type,discount_ppm,root,collections,effective_since,expires_at
+         FROM shop.coupons CROSS JOIN generate_series(1,200) n")
+        .execute(&db.pool).await.unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    let failed: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_refresh_failure")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(failed, 200);
+    assert_eq!(component.refresh_state().await.unwrap(), 1);
+    let states: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_state")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(states, 1);
+    sqlx::query(
+        "UPDATE shop.coupon_refresh_failure SET attempted_at=attempted_at - interval '2 minutes'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    let retried: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_refresh_failure WHERE attempted_at > timezone('UTC', now()) - interval '1 minute'")
+        .fetch_one(&db.pool).await.unwrap();
+    assert_eq!(retried, 200);
+
+    // A successful observation supersedes an older failure even inside
+    // the one-minute retry delay. The other 200 rows are still deferred.
+    sqlx::query(
+        "INSERT INTO shop.coupon_refresh_failure (coupon_id, attempted_at)
+                 SELECT coupon_id, checked_at - interval '1 second' FROM shop.coupon_state",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let deferred_attempts = || async {
+        sqlx::query_as::<_, (uuid::Uuid, chrono::NaiveDateTime)>(
+            "SELECT f.coupon_id, f.attempted_at FROM shop.coupon_refresh_failure f
+             WHERE NOT EXISTS (SELECT 1 FROM shop.coupon_state s WHERE s.coupon_id = f.coupon_id)
+             ORDER BY f.coupon_id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = deferred_attempts().await;
+    assert_eq!(before.len(), 200);
+    assert_eq!(component.refresh_state().await.unwrap(), 1);
+    assert_eq!(deferred_attempts().await, before);
+
+    // On a tie the successful observation wins, so this coupon stays eligible.
+    // Put that millisecond in the past to make the next failure strictly newer
+    // even when both refreshes run within one clock tick.
+    let tied = sqlx::query(
+        "WITH observed AS (
+             UPDATE shop.coupon_state SET checked_at = timezone('UTC', now()) - interval '1 second'
+             RETURNING coupon_id, checked_at
+         )
+         UPDATE shop.coupon_refresh_failure f SET attempted_at = s.checked_at
+         FROM observed s WHERE f.coupon_id = s.coupon_id",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(tied.rows_affected(), 1);
+
+    // A recognised manager can also fail after its indexes have been read.
+    let unavailable = Arc::new(FakeManager {
+        uses: None,
+        reads: AtomicUsize::new(0),
+    });
+    let offline = crate::coupons::CouponsComponent::new(db.pool.clone(), unavailable.clone());
+    assert_eq!(offline.refresh_state().await.unwrap(), 0);
+    assert_eq!(unavailable.reads.load(Ordering::SeqCst), 1);
+    let deferred: bool = sqlx::query_scalar(
+        "SELECT f.attempted_at > s.checked_at FROM shop.coupon_refresh_failure f
+         JOIN shop.coupon_state s USING (coupon_id)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(deferred);
+    assert_eq!(component.refresh_state().await.unwrap(), 0);
+    assert_eq!(deferred_attempts().await, before);
     db.drop().await;
 }
 
@@ -10198,6 +10375,22 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
     }
     let worker = crate::jobs::Jobs::new().with_fleet_jobs(false);
     state.spawn_index_jobs(&worker, None);
+    let expiry = worker.expiry_names();
+    assert_eq!(
+        expiry,
+        ["account-listings-missing", "account-listings-prune"]
+    );
+    assert!(
+        api.expiry_names()
+            .iter()
+            .all(|name| !name.starts_with("account-listings-"))
+    );
+    assert!(
+        worker
+            .report()
+            .iter()
+            .all(|job| !expiry.contains(&job.name))
+    );
     let names: Vec<_> = worker.report().into_iter().map(|j| j.name).collect();
     for required in [
         "chain-walk-ethereum",
@@ -12010,6 +12203,39 @@ mod supervisor {
         assert!(within(20, 25, check).await, "timed out waiting: {what}");
     }
 
+    async fn expect_polygon_observation(pool: &PgPool, url: &str, head: u64) {
+        eventually(
+            "the walk recorded its verified Polygon RPC head",
+            || async {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT height FROM meta.index_head WHERE endpoint=$1 AND chain_id=137",
+                )
+                .bind(crate::chain_index::observation::endpoint(url))
+                .fetch_optional(pool)
+                .await
+                .unwrap()
+                    == Some(i64::try_from(head).unwrap())
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn single_projection_records_its_verified_head() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let url = serve(FakeChain::new(100, vec![], 1000, 1000)).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let net = ChainNet::Matic;
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let job = projection("mana-transfers-index", net, &url, mana(net));
+        chain_jobs::spawn(&jobs, network_config(&st, net, vec![job]));
+        expect_polygon_observation(&db.pool, &url, 100).await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+    }
+
     async fn cursor(pool: &PgPool, indexer: &str, net: ChainNet) -> Option<chain_walk::Cursor> {
         chain_walk::cursor(pool, indexer, net).await.unwrap()
     }
@@ -12943,6 +13169,7 @@ mod supervisor {
             admission.as_deref(),
         )
         .await;
+        expect_polygon_observation(&together.pool, &url, s + 1_500).await;
         let sent = counted.load(Ordering::SeqCst);
         for (slot, end) in ends {
             let chain_group::MemberEnd::Walked {

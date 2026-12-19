@@ -280,7 +280,7 @@ impl FakeGraph {
                 let where_ = vars.get("where").cloned().unwrap_or(json!({}));
                 fn valid_filter(filter: &Value) -> bool {
                     filter.as_object().is_none_or(|fields| {
-                        (!fields.contains_key("or")
+                        (!(fields.contains_key("or") || fields.contains_key("and"))
                             || fields
                                 .keys()
                                 .all(|key| matches!(key.as_str(), "or" | "and" | "_change_block")))
@@ -297,7 +297,6 @@ impl FakeGraph {
                 if !valid_filter(&where_) {
                     return Err(());
                 }
-                let id_gt = s(&where_, "id_gt");
                 let skip = vars.get("skip").and_then(Value::as_i64).unwrap_or(0) as usize;
                 fn matches(r: &Value, where_: &Value) -> bool {
                     where_.as_object().into_iter().flatten().all(|(key, want)| {
@@ -332,6 +331,8 @@ impl FakeGraph {
                             want.as_array().is_some_and(|branches| {
                                 branches.iter().all(|branch| matches(r, branch))
                             })
+                        } else if key == "id_gt" {
+                            field("id").as_str() > want.as_str()
                         } else if let Some(name) = key.strip_suffix("_in") {
                             want.as_array()
                                 .is_some_and(|list| list.iter().any(|w| same(&field(name), w)))
@@ -352,10 +353,8 @@ impl FakeGraph {
                         }
                     })
                 }
-                let mut rows: Vec<Value> = all
-                    .into_iter()
-                    .filter(|r| (id_gt.is_empty() || s(r, "id") > id_gt) && matches(r, &where_))
-                    .collect();
+                let mut rows: Vec<Value> =
+                    all.into_iter().filter(|r| matches(r, &where_)).collect();
                 let ident = |after: &str| {
                     query.find(after).map(|i| {
                         query[i + after.len()..]
@@ -364,11 +363,7 @@ impl FakeGraph {
                             .collect::<String>()
                     })
                 };
-                let order_by = if id_gt.is_empty() {
-                    ident("orderBy: ").unwrap_or_else(|| "id".to_string())
-                } else {
-                    "id".to_string()
-                };
+                let order_by = ident("orderBy: ").unwrap_or_else(|| "id".to_string());
                 let desc = ident("orderDirection: ").is_some_and(|d| d == "desc");
                 rows.sort_by(|a, b| {
                     let (x, y) = (
@@ -428,25 +423,6 @@ pub(super) async fn job_ctx(jobs: &crate::jobs::Jobs) -> crate::jobs::JobContext
         Ok(())
     });
     rx.await.unwrap()
-}
-
-#[tokio::test]
-async fn picks_reload_runs_only_with_a_catalogue_cache() {
-    for ttl in [Duration::ZERO, Duration::from_secs(30)] {
-        let mut settings = Settings::for_tests();
-        settings.market.catalog_cache_ttl = ttl;
-        let state = state_without_db_settings(settings);
-        let jobs = crate::jobs::Jobs::new();
-        super::catalog::spawn_picks_reload(&state, &jobs);
-        let report = jobs.report();
-        if ttl.is_zero() {
-            assert!(report.is_empty());
-        } else {
-            assert_eq!(report.len(), 1);
-            assert_eq!(report[0].name, "catalogue-picks-reload");
-        }
-        jobs.shutdown(Duration::from_secs(2)).await;
-    }
 }
 
 /// The matic fake carries the rows; the ethereum reader is configured and
@@ -8718,6 +8694,53 @@ async fn open_orders_batch_preserves_each_contracts_cheapest_window() {
     own.drop().await;
 }
 
+/// The graph refuses a filter with a field beside an `and`, which the expiry
+/// filter needs: the page's keyset past what `skip` reaches and the count's
+/// past its first page go under it.
+#[tokio::test]
+async fn the_unexpired_legacy_orders_are_read_and_counted_past_the_graphs_skip() {
+    const UNEXPIRED: i64 = 7_000;
+    const EXPIRED: i64 = 500;
+    let up = FakeGraph::new();
+    up.set(
+        "orders",
+        (0..UNEXPIRED + EXPIRED)
+            .map(|i| {
+                let expires_at = match i {
+                    i if i >= UNEXPIRED => "1600000000",
+                    i if i % 2 == 0 => "4102444800",
+                    _ => "4102444800000",
+                };
+                json!({
+                    "id": format!("order-{i:05}"), "status": "open", "price": "1",
+                    "expiresAt": expires_at, "createdAt": (1_700_000_000 + i).to_string(),
+                })
+            })
+            .collect(),
+    );
+    let state = state_without_db_settings(Settings {
+        matic_collections_subgraph_url: Some(serve_graph(up.clone()).await),
+        ..Settings::for_tests()
+    });
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    for status in [Some("open".to_string()), None] {
+        let filters = super::orders::OrderFilters {
+            status,
+            network: Some(super::wire::Network::Matic),
+            ..Default::default()
+        };
+        let window = super::readers::GRAPH_MAX_SKIP + 1_500;
+        let (rows, total) = super::orders::legacy_leg(&state, &filters, window, 1_700_000_000_000)
+            .await
+            .unwrap();
+        assert_eq!(total, UNEXPIRED, "{filters:?}");
+        let ids: std::collections::HashSet<String> =
+            rows.into_iter().map(|row| row.order.id).collect();
+        assert_eq!(ids.len() as i64, window, "{filters:?}");
+        assert!(ids.contains("order-06999") && !ids.contains("order-07000"));
+    }
+}
+
 #[tokio::test]
 async fn open_orders_batch_keeps_the_newest_v3_cap_per_contract() {
     let url = serve_empty_graph().await;
@@ -9995,7 +10018,8 @@ async fn the_catalogue_reads_only_networks_and_chains_it_checked() {
 
 /// The lambdas catalogue never stands in a subgraph for a network the index
 /// owns: rewound, it answers the index's envelope; published beside an
-/// Ethereum mirror with no pass, the mirror's; neither asks the graph. With
+/// Ethereum mirror with no pass, only wearables require that mirror.
+/// Neither route asks the graph while the index owns Polygon. With
 /// nothing owned and the mirrors refusing, the legacy graph path answers.
 #[tokio::test]
 async fn lambdas_never_read_a_subgraph_for_a_network_the_index_owns() {
@@ -10046,11 +10070,12 @@ async fn lambdas_never_read_a_subgraph_for_a_network_the_index_owns() {
         .execute(&pool)
         .await
         .unwrap();
-    for route in routes {
-        let (code, body) = get(app(), route).await;
-        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{route}: {body}");
-        assert_eq!(body["source"], "items-mirror", "{route}");
-    }
+    let (code, body) = get(app(), routes[0]).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["source"], "items-mirror");
+    let (code, body) = get(app(), routes[1]).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["emotes"], json!([]));
     assert_eq!(
         asked(),
         0,

@@ -173,7 +173,26 @@ export function requestUrl(path: string, opts: RequestOpts = {}): string {
   return `${resolveBase(opts)}${cleanPath}${buildQuery(opts.query)}`;
 }
 
+/** What the server says about the population behind a live count (`X-Population-State`): `unavailable`
+ *  means the counts in the body are not a reading, so a surface shows none. `null`: the route sent no state.
+ *  The same reading as `library/explorer-core/features/places/population.ts`, which this library may not import
+ *  (`boundary.test.ts`): keep the two in step (`apps/sites/src/data/lib/catalyst/population.test.ts` runs both). */
+export type PopulationState = "fresh" | "stale" | "unavailable";
+
+export function populationState(headers: Pick<Headers, "get">): PopulationState | null {
+  const value = headers.get("x-population-state");
+  return value === "fresh" || value === "stale" || value === "unavailable" ? value : null;
+}
+
 export async function getJSON<T = unknown>(path: string, opts: RequestOpts = {}): Promise<T> {
+  return (await getJSONWithState<T>(path, opts)).body;
+}
+
+/** `getJSON` that also returns the population state of the answer. */
+export async function getJSONWithState<T = unknown>(
+  path: string,
+  opts: RequestOpts = {},
+): Promise<{ body: T; population: PopulationState | null }> {
   const url = requestUrl(path, opts);
   const doFetch = opts.fetchImpl ?? fetch;
 
@@ -199,7 +218,7 @@ export async function getJSON<T = unknown>(path: string, opts: RequestOpts = {})
   }
 
   try {
-    return (await res.json()) as T;
+    return { body: (await res.json()) as T, population: populationState(res.headers) };
   } catch (err) {
     throw new CatalystError(
       `Catalyst returned invalid JSON: ${errMessage(err, "parse error")}`,

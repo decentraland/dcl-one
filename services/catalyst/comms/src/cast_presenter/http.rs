@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use super::files::{self, MAX_FILE_SIZE, MAX_JSON_BODY_SIZE};
 use super::session::{CreateError, Presenter, Slot};
 use super::ssrf::{self, DownloadError};
-use super::wire::FileType;
 
 /// The router state: no presenter when no bot binary is configured.
 pub type PresenterState = Option<Arc<Presenter>>;
@@ -285,18 +284,11 @@ pub async fn create_presentation(
             file_type.as_str().to_uppercase()
         ));
     }
-    if file_type == FileType::Pptx {
-        // Not rendered by this node yet: answered as a slide upstream cannot render.
-        tracing::warn!("PPTX presentations are not rendered by this node");
-        return error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Unable to render the presentation",
-        );
-    }
     tracing::info!(
         file_name,
         size = parsed.file.len(),
-        "Creating presentation from pdf file"
+        file_type = file_type.as_str(),
+        "Creating presentation"
     );
     let identity = parsed.presenter_identity;
     let created = match parsed.slot {

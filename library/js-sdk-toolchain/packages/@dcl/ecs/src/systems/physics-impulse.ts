@@ -22,20 +22,20 @@ export enum KnockbackFalloff {
  */
 export interface PushOptions {
   /**
-   * Under the legacy push rules (the default), the ones deployed scenes rely on: an impulse adds to a push velocity
-   * of its own that fades over time, and a force's vertical part acts against gravity. `false`: a push that changes
-   * the player's velocity as a physical one would, alongside gravity. An explorer that does not read the physics
-   * pushes applies only legacy ones.
+   * Physics 1 (default) adds impulses to a separate push velocity that fades over time.
+   * The vertical component of a force acts against gravity.
+   * Physics 2 changes the player's velocity directly alongside gravity.
+   * Explorers that only support Physics 1 ignore Physics 2 pushes.
    */
-  legacy?: boolean
+  physics?: 1 | 2
 }
 
 /** @internal */
-export type PushField = 'vector' | 'physicsVector'
+export type PushField = 'vector' | 'vector2'
 
 /** @internal */
 export function pushField(options?: PushOptions): PushField {
-  return options?.legacy === false ? 'physicsVector' : 'vector'
+  return options?.physics === 2 ? 'vector2' : 'vector'
 }
 
 /** @internal the magnitude and options of a call whose magnitude may be left out */
@@ -108,7 +108,7 @@ export function createPhysicsImpulseHelper(engine: IEngine): PhysicsImpulseHelpe
 
     lastWrittenTick = currentTick
 
-    const value = { vector: tickSoFar?.vector, physicsVector: tickSoFar?.physicsVector, eventId: lastWrittenEventId }
+    const value = { vector: tickSoFar?.vector, vector2: tickSoFar?.vector2, eventId: lastWrittenEventId }
     value[field] = finalVector
     PhysicsCombinedImpulse.createOrReplace(engine.PlayerEntity, value)
   }

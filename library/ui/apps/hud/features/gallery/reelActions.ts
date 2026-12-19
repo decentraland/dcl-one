@@ -1,6 +1,7 @@
 import { createElement, type ReactNode } from 'react'
-import { showConfirm, showToast, topPopupOrder } from '../../design'
+import { showConfirmation, showToast, topPopupOrder } from '../../design'
 import { DownloadedToast } from './DownloadedToast'
+import deleteImage from '../../assets/confirmation/delete.png'
 import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
 import warningIcon from '../../assets/startup/warning.png'
 import { isNativeHud, serviceUrl } from '@hud-host'
@@ -9,10 +10,21 @@ import { worldOfRealm } from '@explorer-core/features/lobby/goto'
 import type { MapState, TravelOutcome } from '../session/useEngineSession'
 import { MaskIcon } from '@dcl/one-ui'
 
+/** The photos a NAME adds to the Gallery's storage, offered to a signed-in player who holds none. */
+export const NAME_EXTRA_PHOTOS = 500
+
+/** What a full Gallery offers this player: the photos a NAME adds, or nothing for one who holds a NAME or a guest. */
+export function nameExtraFor(profile: { hasClaimedName?: boolean; isGuest?: boolean } | null | undefined): number | undefined {
+  return profile == null || profile.hasClaimedName === true || profile.isGuest === true ? undefined : NAME_EXTRA_PHOTOS
+}
+
 export const REEL_MESSAGES = {
   shareToX: 'Happening right now in @decentraland.\n\nCome hang out 👋\n\n',
   deleted: 'Photo successfully deleted',
   updated: 'Photo successfully updated',
+  updatedMany: (n: number) => `${n} photos successfully updated`,
+  updateFailed: (n: number) => (n === 1 ? "1 photo couldn't be updated." : `${n} photos couldn't be updated.`),
+  publicHint: '✨ Set your photos as public to make them visible in your Profile & Places ✨',
   downloaded: 'Photo successfully downloaded',
   linkCopied: 'Link copied!',
   failure: 'There was an error while trying to process your request. Please try again!',
@@ -27,7 +39,9 @@ export const REEL_MESSAGES = {
   downloadedNone: 'None of the photos could be downloaded.',
   confirmLargeZip: (n: number) => `Download ${n} photos?`,
   largeZipBody: 'A download this large is built in memory first and can take a while.',
-  loadAllFailed: "Couldn't load all your photos. Please try again!"
+  loadAllFailed: "Couldn't load all your photos. Please try again!",
+  infoFailed: "Couldn't load this photo's details. Please try again!",
+  wearablesFailed: "Couldn't load the wearables. Please try again!"
 } as const
 
 const TOAST_MS = 3000
@@ -121,10 +135,12 @@ export function reelFileName(url: string): string {
   }
 }
 
+const PHOTO_FETCH_TIMEOUT_MS = 60_000
+
 /** The photo's bytes. Fetched rather than linked: a cross-origin link's `download` is ignored, so the
  *  browser would open the image instead of saving it. */
-export async function fetchReelBlob(url: string, signal?: AbortSignal): Promise<Blob> {
-  const res = await (signal == null ? fetch(url) : fetch(url, { signal }))
+export async function fetchReelBlob(url: string): Promise<Blob> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(PHOTO_FETCH_TIMEOUT_MS) })
   if (!res.ok) {
     // Release the unread error body rather than leave the connection holding it.
     await res.body?.cancel()
@@ -188,7 +204,7 @@ export function reelZipName(now = new Date()): string {
 
 export function confirmReelDelete(count = 1): Promise<boolean> {
   const title = count > 1 ? REEL_MESSAGES.confirmDeleteMany(count) : REEL_MESSAGES.confirmDelete
-  return showConfirm({ title, cancelLabel: 'CANCEL', confirmLabel: 'DELETE' })
+  return showConfirmation({ text: title, image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'DELETE' })
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']

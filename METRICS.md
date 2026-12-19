@@ -1,5 +1,9 @@
 # Measured query workloads
 
+## Presence archive passes skipped while the population view is unavailable (2026-12-11)
+
+`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot, still runs the roll-up and the retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable`.
+
 ## Explore mirror starts and derived-row reads (2026-12-08)
 
 A start no longer repeats a catalogue mirror's pass that completed within its interval, and the reads of the rows derived from this node's scenes have indexes (DATABASE.md, "Place catalogue mirror starts and derived-row reads").
@@ -2927,13 +2931,21 @@ each lookup.
 
 ## Durable webhook receipts
 
-Every serve samples the shared PostgreSQL budget after its independent webhook
-cleanup pass, scheduled every five seconds after the preceding pass.
+Scraping `/metrics` requests a sample of the shared PostgreSQL budget at most
+once every five seconds per serve replica. Only the first scrape waits for
+the initial sample. Later scrapes can return the previous values while a
+refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
+sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
-Both describe one database and are duplicated by replicas: do not sum replica
-samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
-or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+These values exclude PostgreSQL table, index and WAL overhead and process memory.
+`comms_webhook_pending_receipts` counts all unfinished receipts, including active
+claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+elapsed time since the oldest unfinished receipt was created. It reads zero
+when none are pending. Retries do not reset the age.
+
+Each replica reports the same database. Do not sum these gauges across replicas.
+`comms_webhook_budget_sample_ok` is one after a successful
 sample and zero after a failed sample; failure retains the previous gauge values,
 which must not be treated as a fresh observation.
 
@@ -3483,15 +3495,19 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - `content_deleter_checked_total{source}`: queue rows (`queue`) and older
   rows (`older_rows`) whose chains a chunk read;
 - `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
-  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
-  "The deleter queue"); under `older_rows`, a row the old whole-table pass
-  left active;
+  For `queue`, check for skipped pointer locks and old unpublish callers.
+  For `older_rows`, check the rows the previous repair left active.
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
   process draining it before and after every pass, and once per tick during
   a pass that runs longer (the repair of older rows runs for about 45 minutes
   on dev, and before this the gauges kept their value from before the pass
   for all of it). They are `NaN` in a process that does not drain.
+
+After explicit retirement (DATABASE.md, "Retiring and resuming the queue"),
+the job is absent and the gauges stay `NaN`. The stuck-queue alert cannot
+detect re-enabled producers on a running retired fleet. Check the database
+directly after a restore or a mode change.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -3694,3 +3710,9 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 **What to read after the deploy.**
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
 - Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
+
+## Connector and index observations
+
+The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.
+
+The index exporter reads durable progress on scrape. `catalyst_index_head_age_seconds{source,network}` measures time since a verified height request. A successful database sample updates `catalyst_index_sample_timestamp_seconds` even if a height is unavailable. Lag becomes unknown when its observation expires. See the [alert and rollout guide](infra/monitoring/README.md#index-alerts).

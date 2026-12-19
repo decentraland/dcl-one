@@ -2,18 +2,21 @@ import { useCallback, type ReactNode, type Ref, type RefObject } from 'react'
 
 import { Button } from '../../../components/Button/Button'
 import { KebabMenu, type MenuTriggerProps } from '../../../components/ContextMenu/KebabMenu'
-import { EditorKebabSmall, MenusShare } from '../../../foundations/icons'
+import { GeneralMenu, MenusShare } from '../../../foundations/icons'
 
 export type MoreAction = {
   label: string
   icon: ReactNode
   disabled?: boolean
+  /** Figma's destructive menu row (Block user). */
+  danger?: boolean
   onSelect: () => void
 }
 
 /**
- * The three-dot button of another member's header, or the labelled Share button of the referrals
- * invite, and the shared menu it opens below it.
+ * The three-dot button of a profile header (another member's: Share profile and Block user; the
+ * owner's: Share profile), or the labelled Share button of the referrals invite, and the shared menu
+ * it opens below it.
  */
 export function ProfileMoreActions({
   actions,
@@ -32,6 +35,7 @@ export function ProfileMoreActions({
           label: action.label,
           icon: action.icon,
           disabled: action.disabled,
+          danger: action.danger,
           onClick: () => {
             close()
             action.onSelect()
@@ -67,8 +71,9 @@ function Trigger({
       trailingIcon={<MenusShare size={18} aria-hidden="true" />}
     />
   ) : (
-    <Button {...props} ref={merged} size="md" variant="iconOnly">
-      <EditorKebabSmall size={30} aria-hidden="true" />
+    // Figma's button-icon, Squared Dark at md, with general/menu.
+    <Button {...props} ref={merged} square="md" iconOnly variant="translucent">
+      <GeneralMenu size={24} aria-hidden="true" />
     </Button>
   )
 }

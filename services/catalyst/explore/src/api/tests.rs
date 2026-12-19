@@ -726,7 +726,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     .await
     .expect("the real snapshot query must reach PostgreSQL and wait for the table lock");
     let report = || {
-        jobs.report()
+        jobs.cache_reports()
             .into_iter()
             .find(|job| job.name == "explorer-denylist-reload")
             .unwrap()
@@ -1887,7 +1887,7 @@ async fn registry_profiles_are_composed_from_the_shared_profile_service() {
 }
 
 #[tokio::test]
-async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
+async fn map_district_routes_keep_their_empty_catalogue_contract() {
     let node = node_without_db(Settings::for_tests(sources_at(
         "127.0.0.1:1".parse().unwrap(),
     )))
@@ -1896,53 +1896,30 @@ async fn map_district_documents_are_served_from_the_embedded_upstream_data() {
 
     let (status, all) = call_json(&app, "GET", "/api/v2/districts", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(all["ok"], true);
-    assert_eq!(all["data"].as_array().unwrap().len(), 42);
+    assert_eq!(all, json!({"ok": true, "data": []}));
 
-    let (status, one) = call_json(
-        &app,
-        "GET",
-        "/api/v2/districts/ea2c3a3e-bbd6-49d9-814c-3b64b37b057a",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(one["data"]["name"], "SciArt Lab");
-    assert_eq!(one["data"]["totalParcels"], 208);
-    assert_eq!(
-        key_set(&one["data"]),
-        ["description", "id", "name", "parcels", "totalParcels"]
-            .into_iter()
-            .map(String::from)
-            .collect()
-    );
+    for id in ["ea2c3a3e-bbd6-49d9-814c-3b64b37b057a", "no-such-district"] {
+        let (status, headers, body) =
+            call(&app, "GET", &format!("/api/v2/districts/{id}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(body, b"Not found");
+    }
 
-    let (status, headers, body) =
-        call(&app, "GET", "/api/v2/districts/no-such-district", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
-    assert_eq!(body, b"Not found");
-
-    let (status, rows) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x004398361d0fad60d7fcf5533d94398ee9fc8ddc/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        rows["data"][0]["districtId"],
-        "219ac351-e6ce-4e17-8b84-eb008afddf69"
-    );
-    let (_, none) = call_json(
-        &app,
-        "GET",
-        "/api/v2/addresses/0x8d6f63e382d73cf53858864f673f39e9ff915a1e/contributions",
-        None,
-    )
-    .await;
-    assert_eq!(none, json!({"ok": true, "data": []}));
+    for address in [
+        "0x004398361d0fad60d7fcf5533d94398ee9fc8ddc",
+        "0x8d6f63e382d73cf53858864f673f39e9ff915a1e",
+    ] {
+        let (status, rows) = call_json(
+            &app,
+            "GET",
+            &format!("/api/v2/addresses/{address}/contributions"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(rows, json!({"ok": true, "data": []}));
+    }
 }
 
 #[tokio::test]
@@ -2046,34 +2023,48 @@ async fn lists_mirror_only_fetches_policy_and_pois_use_local_rows() {
     assert_eq!(lists_row["complete"], true);
     assert!(lists_row["lastError"].is_null());
 
-    mock.banned.lock().clear();
-    let err = lists::run_pass(&node.state, &ctx)
+    lists::set_local(&db.pool, "banned-names", "localban", true)
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("empty list"), "{err}");
-    let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
-    assert_eq!(banned, json!({"data": ["anotherbadname"]}));
-    assert_eq!(mock.hits("pois"), 1);
-    let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
-    let lists_row = report["mirrors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["mirror"] == "lists")
-        .unwrap()
-        .clone();
-    assert_eq!(
-        lists_row["complete"], false,
-        "started after the last completion"
-    );
-    assert_eq!(lists_row["passes"], 2);
-    assert!(
-        lists_row["lastError"]
-            .as_str()
+        .unwrap();
+    for names in [
+        vec![],
+        vec![""],
+        vec!["  \t"],
+        vec!["newname", " "],
+        vec![" padded"],
+        vec!["padded\u{a0}"],
+        vec!["\u{200b}"],
+        vec!["\u{2060}"],
+        vec!["\u{feff}"],
+        vec!["newname", "a\u{200b}b"],
+        vec!["a\u{0007}b"],
+        vec!["a\u{fe0f}b"],
+    ] {
+        let reason = if names.is_empty() {
+            "empty list"
+        } else {
+            "blank or malformed name"
+        };
+        *mock.banned.lock() = names.into_iter().map(String::from).collect();
+        let err = lists::run_pass(&node.state, &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(reason), "{err}");
+        let (_, banned) = call_json(&app, "POST", "/dcl-lists/banned-names", None).await;
+        assert_eq!(banned, json!({"data": ["anotherbadname", "localban"]}));
+        let (_, report) = call_json(&app, "GET", "/mirrors", None).await;
+        let row = report["mirrors"]
+            .as_array()
             .unwrap()
-            .contains("empty list")
-    );
+            .iter()
+            .find(|m| m["mirror"] == "lists")
+            .unwrap();
+        assert_eq!(row["complete"], false);
+        assert_eq!(row["passes"], 2);
+        assert_eq!(row["lastError"], err);
+    }
+    assert_eq!(mock.hits("pois"), 1);
 
     let mut offline = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
     offline.sources.lists.clear();
@@ -2192,7 +2183,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
     second.state.spawn_jobs(&second_jobs);
     for jobs in [&first_jobs, &second_jobs] {
         assert!(
-            jobs.report()
+            jobs.cache_reports()
                 .iter()
                 .any(|j| j.name == "explorer-denylist-reload")
         );
@@ -2209,7 +2200,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if jobs.iter().all(|jobs| {
-                    jobs.report().iter().any(|job| {
+                    jobs.cache_reports().iter().any(|job| {
                         job.name == "explorer-denylist-reload"
                             && job.passes >= expected_passes
                             && job.last_error.is_none()
@@ -2638,6 +2629,7 @@ impl map::LandMarket for FixedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         let answer = self.0.lock().clone();
         Box::pin(async move {
@@ -2702,6 +2694,7 @@ impl map::LandMarket for RewindingLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
@@ -2783,6 +2776,7 @@ impl map::LandMarket for ScriptedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         use std::sync::atomic::Ordering::SeqCst;
         let unready = *self.answer.lock();
@@ -2867,6 +2861,7 @@ impl map::LandMarket for GatedLandMarket {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         Box::pin(async move {
             Ok(map::build::Marks {
@@ -2937,6 +2932,7 @@ impl map::LandMarket for ParcelDataStub {
         _land: &'a str,
         _estate: &'a str,
         _now: chrono::DateTime<chrono::Utc>,
+        _snapshot_price: Option<&'a str>,
     ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
         unreachable!("the parcel documents never read the marks")
     }
@@ -3063,6 +3059,160 @@ fn estate_order(settings: &crate::land_authz::Settings, mana: u64) -> map::build
         created_at: 1_700_000_100,
         updated_at: 1_700_000_100,
     }
+}
+
+#[tokio::test]
+async fn map_grid_observers_follow_a_failed_build_before_recovery() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (jobs, ctx) = job_ctx().await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    let mut readers = Vec::new();
+    for _ in 0..2 {
+        let pool = db.second_pool().await;
+        let follower = node_with_db(Settings::for_tests(Sources::defaults()), pool.clone()).await;
+        let observer = Jobs::new().with_fleet_jobs(false).with_wake_pool(pool);
+        follower
+            .state
+            .spawn_projection_reload(&observer, Duration::from_secs(600));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !observer
+                .report()
+                .iter()
+                .any(|r| r.progress.as_deref() == Some("listening"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        readers.push((observer, follower));
+    }
+    assert!(map::run_pass(&builder.state, &ctx).await.is_err());
+    for (observer, follower) in readers {
+        let app = router(follower.state.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, body) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
+                if body["source"] == "land-authz-index" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        observer.shutdown(Duration::from_secs(2)).await;
+        follower.state.pool.close().await;
+    }
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_grid_observer_retries_bad_bytes_and_follows_an_unchanged_revision() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let follower = node_with_db(
+        Settings::for_tests(Sources::defaults()),
+        db.second_pool().await,
+    )
+    .await;
+    let (jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    publish_land(&db.pool, &settings).await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    builder.state.attach_land_authz(land_authz_on(&db.pool));
+    builder
+        .state
+        .attach_land_market(Arc::new(FixedLandMarket(Mutex::new(
+            Ok(Default::default()),
+        ))));
+    map::run_pass(&builder.state, &ctx).await.unwrap();
+    let bytes: Vec<u8> = sqlx::query_scalar("SELECT body_gzip FROM explore_api.map_grid")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip='bad'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let observer = Jobs::new().with_fleet_jobs(false);
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_millis(100));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .cache_reports()
+            .iter()
+            .any(|r| r.name == "explorer-map-grid-reload" && r.last_error.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!follower.state.map.is_ready());
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip=$1")
+        .bind(bytes)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !follower.state.map.is_ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    observer.shutdown(Duration::from_secs(2)).await;
+    let observer = Jobs::new()
+        .with_fleet_jobs(false)
+        .with_wake_pool(follower.state.pool.clone());
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_secs(600));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .report()
+            .iter()
+            .any(|r| r.progress.as_deref() == Some("listening"))
+            || observer.cache_reports().iter().any(|r| r.passes == 0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stored = map::stored_revision(&db.pool).await.unwrap().unwrap();
+    let current = map::Current {
+        stamp: stored.stamp,
+        etag: stored.etag,
+    };
+    let checked = chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1);
+    assert!(
+        map::confirm_current(&builder.state, &ctx, &current, checked)
+            .await
+            .unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while follower.state.map.checked_at() != checked.and_utc().timestamp_millis() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        follower.state.map.last_updated_at(),
+        builder.state.map.last_updated_at()
+    );
+    observer.shutdown(Duration::from_secs(2)).await;
+    jobs.shutdown(Duration::from_secs(2)).await;
+    follower.state.pool.close().await;
+    db.teardown().await;
 }
 
 async fn stored_grid(pool: &PgPool) -> Option<(i64, i32, chrono::NaiveDateTime)> {
@@ -4345,13 +4495,14 @@ async fn a_continued_map_land_read_is_a_whole_read() {
                     }
                     _ => {
                         sqlx::query(
-                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
-                             VALUES ($1, 0, $2, $3, $4)",
+                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+                             VALUES ($1, 0, $2, $3, $4, $5)",
                         )
                         .bind(block)
                         .bind(&estate)
                         .bind(estate_id)
                         .bind(format!("Estate {estate_id} at {block}"))
+                        .bind(format!("Description at {block}"))
                         .execute(&db.pool)
                         .await
                         .unwrap();
@@ -4420,13 +4571,14 @@ async fn a_continued_map_land_read_is_a_whole_read() {
             "step {step}: the continued rows are the whole read's"
         );
         for now_ms in [NOW_MS, NOW_MS + 120_000] {
+            let body = |rows: &map::build::LandSnapshot| {
+                let (tiles, docs) =
+                    map::build::compose_grid(&land, &estate, rows, &market, now_ms, published);
+                map::build::canonical_body_with_estates(&tiles, &docs)
+            };
             assert_eq!(
-                map::build::canonical_body(&map::build::compose(
-                    &land, &estate, &next, &market, now_ms
-                )),
-                map::build::canonical_body(&map::build::compose(
-                    &land, &estate, &whole, &market, now_ms
-                )),
+                body(&next),
+                body(&whole),
                 "step {step} at {now_ms}: the same grid"
             );
         }
@@ -4673,6 +4825,71 @@ async fn continued_map_passes_publish_what_a_fresh_process_builds() {
         Some(second),
         "its whole read builds the stored body byte for byte: no new revision"
     );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_pass_uses_shop_for_an_estate_missing_its_land_history() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    sqlx::query("DELETE FROM land_authz.estate_data_event WHERE estate_id = 7")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    publish_land(&db.pool, &settings).await;
+
+    let mut config = Settings::for_tests(Sources::defaults());
+    config.map_min_publish_interval = Duration::ZERO;
+    let node = node_with_db(config, db.pool.clone()).await;
+    node.state.attach_land_authz(land_authz_on(&db.pool));
+    let market = map::LandMarketSnapshot {
+        data: vec![map::build::LandData {
+            contract_address: settings.estate_registry.clone(),
+            token_id: "7".into(),
+            name: Some("Seven".into()),
+            estate_description: Some("Estate document".into()),
+            updated_at: None,
+            updated_block: 91,
+        }],
+        ..Default::default()
+    };
+    node.state
+        .attach_land_market(Arc::new(FixedLandMarket(Mutex::new(Ok(market)))));
+    map::run_pass(&node.state, &ctx).await.unwrap();
+
+    let app = router(node.state.clone());
+    let (status, estate) = call_json(&app, "GET", "/api/v2/estates/7", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(estate["name"], "Seven");
+    assert_eq!(estate["description"], "Estate document");
+    let (status, tiles) =
+        call_json(&app, "GET", "/api/v2/tiles?x1=10&x2=11&y1=13&y2=13", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tiles["data"]["10,13"]["name"], "Seven");
+    assert_eq!(tiles["data"]["11,13"]["name"], "Seven");
+    assert!(tiles.get("estateNames").is_none());
+    assert!(tiles.get("estateDescriptions").is_none());
+
+    // A published clear is a document, even when both fields are NULL.
+    sqlx::query("INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) VALUES (101, 0, $1, 7, NULL, NULL)")
+        .bind(&settings.estate_registry)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&node.state, &ctx).await.unwrap();
+    let (status, cleared) = call_json(&app, "GET", "/api/v2/estates/7", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["name"], "");
+    assert_eq!(cleared["description"], "");
     db.teardown().await;
 }
 
@@ -5597,6 +5814,71 @@ async fn live_upstream_passes_complete_and_the_boot_routes_answer() {
     db.teardown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn opensea_expiry_runs_on_start_then_hourly() {
+    let jobs = Jobs::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.register_expiry(
+        "opensea-cache-expiry",
+        super::opensea_expiry_schedule(),
+        move |_| {
+            tx.send(()).unwrap();
+            async { Ok(()) }
+        },
+    );
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(59 * 60)).await;
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err());
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+}
+
+#[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    let mut node = node_without_db(Settings::for_tests(sources_at(
+        "127.0.0.1:1".parse().unwrap(),
+    )))
+    .await;
+    std::fs::create_dir_all(node._tmp.0.join("published")).unwrap();
+    Arc::get_mut(&mut node.state).unwrap().ab_cdn = Arc::new(
+        ab_cdn::Cache::new(
+            node._tmp.0.join("cache"),
+            u64::MAX,
+            Some(node._tmp.0.join("published")),
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap(),
+    );
+    ab_cdn::spawn_jobs(&node.state, &jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     // The satellite mirror is optional (no upstream, no job); this node configures it so the
@@ -5608,26 +5890,30 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
     node.state.spawn_jobs(&jobs);
+    let mut files = crate::jobs::file_maintenance::FileMaintenance::default();
+    node.state.register_file_maintenance(&mut files);
+    files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
+    assert_eq!(
+        jobs.expiry_names(),
+        ["auth-api-identity-sweep", "opensea-cache-expiry"]
+    );
+    jobs.start_expiry_dispatcher();
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
         [
-            "ab-cdn-maintenance",
-            "auth-api-identity-sweep",
+            "file-maintenance",
             "auth-api-socket-push",
             "feature-flags-publish",
             "explorer-denylist-mirror",
-            "explorer-denylist-reload",
+            "job-wakes",
             "explorer-lists-mirror",
-            "explorer-manifest-reload",
             "explorer-map-grid",
-            "explorer-map-grid-reload",
             "explorer-satellite-mirror",
-            "explorer-satellite-reload",
             "explorer-world-manifest",
             "explorer-world-manifest-mirror",
-            "opensea-cache-expiry",
+            "expiry-dispatch",
         ]
         .into_iter()
         .map(String::from)
@@ -5642,6 +5928,25 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
 /// With the mirrors on but no source named (no posture, or an island), no
 /// mirror job runs and nothing reaches an upstream: a blank source is none,
 /// never a built-in decentraland.org endpoint.
+#[test]
+fn historical_posters_can_be_fetched_without_a_catalogue_importer() {
+    let config = crate::config::Config::parse_for_tests(&[
+        "x",
+        "--database-url",
+        "postgres:///catalyst",
+        "--events-mirror-upstream",
+        "false",
+        "--events-poster-upstream-url",
+        "https://images.example.org",
+    ])
+    .unwrap();
+    let settings = Settings::from_config(&config, Sources::from_config(&config));
+    assert_eq!(
+        settings.poster_upstream.as_deref(),
+        Some("https://images.example.org")
+    );
+}
+
 #[tokio::test]
 async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
     let config = crate::config::Config::parse_for_tests(&[
@@ -6708,6 +7013,8 @@ async fn retired_onboarding_routes_are_not_mounted() {
     for (method, path) in [
         ("POST", "/onboarding/checkpoint"),
         ("GET", "/onboarding/pending-nudges?sequence=1"),
+        ("POST", "/auth-api/onboarding/checkpoint"),
+        ("GET", "/auth-api/onboarding/pending-nudges"),
     ] {
         let (status, _, _) = call(&app, method, path, Some(json!({}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");

@@ -9,7 +9,7 @@
 //! base is `scene.base`, else the first metadata parcel; a base outside the footprint names no
 //! scene. The scene insights server derives a scene's key by the same rule.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -97,18 +97,19 @@ impl ContentClient {
     /// `/about` (read once, at startup: it also names Genesis City's rooms). An about without
     /// one is an error, never a guess.
     pub async fn realm_name(&self, location: &str) -> Result<String, Unavailable> {
-        let genesis = location == GENESIS_REALM;
-        let url = if genesis {
-            self.genesis_about_url.clone()
+        let (operation, url) = if location == GENESIS_REALM {
+            ("genesis_about", self.genesis_about_url.clone())
         } else {
-            format!(
-                "{}/world/{}/about",
-                self.worlds_url,
-                urlencoding_path(location)
+            (
+                "world_about",
+                format!(
+                    "{}/world/{}/about",
+                    self.worlds_url,
+                    urlencoding_path(location)
+                ),
             )
         };
-        let about = self
-            .get(&url)
+        let about = read(operation, self.http.get(url))
             .await?
             .ok_or_else(|| Unavailable("the realm has no about".into()))?;
         match about
@@ -162,12 +163,13 @@ impl ContentClient {
         hash: &str,
     ) -> Result<Option<SceneEntity>, Unavailable> {
         if realm == GENESIS_REALM {
-            let list = self
-                .post(
-                    &format!("{}/entities/active", self.content_url),
-                    &json!({ "ids": [hash] }),
-                )
-                .await?;
+            let list = read(
+                "genesis_entity",
+                self.http
+                    .post(format!("{}/entities/active", self.content_url))
+                    .json(&json!({ "ids": [hash] })),
+            )
+            .await?;
             let entity = list.and_then(|v| {
                 v.as_array()?
                     .iter()
@@ -176,9 +178,12 @@ impl ContentClient {
             });
             return Ok(entity.and_then(|e| scene_entity(&e, &parcels_of(e.get("pointers")))));
         }
-        let Some(entity) = self
-            .get(&format!("{}/contents/{hash}", self.worlds_url))
-            .await?
+        let Some(entity) = read(
+            "world_entity",
+            self.http
+                .get(format!("{}/contents/{hash}", self.worlds_url)),
+        )
+        .await?
         else {
             return Ok(None);
         };
@@ -200,11 +205,15 @@ impl ContentClient {
             self.worlds_url,
             urlencoding_path(realm)
         );
-        Ok(self
-            .post(&url, &json!({ "coordinates": [base.to_string()] }))
-            .await?
-            .and_then(|v| v.get("scenes")?.as_array().cloned())
-            .unwrap_or_default())
+        Ok(read(
+            "world_scenes",
+            self.http
+                .post(url)
+                .json(&json!({ "coordinates": [base.to_string()] })),
+        )
+        .await?
+        .and_then(|v| v.get("scenes")?.as_array().cloned())
+        .unwrap_or_default())
     }
 
     /// `hash`'s entry among the world scenes holding `base`.
@@ -230,9 +239,11 @@ impl ContentClient {
     ) -> Result<Activity, Unavailable> {
         // The entity held at `base`: its id and footprint.
         let current: Option<(String, Vec<Parcel>)> = if realm == GENESIS_REALM {
-            self.post(
-                &format!("{}/entities/active", self.content_url),
-                &json!({ "pointers": [base.to_string()] }),
+            read(
+                "genesis_activity",
+                self.http
+                    .post(format!("{}/entities/active", self.content_url))
+                    .json(&json!({ "pointers": [base.to_string()] })),
             )
             .await?
             .and_then(|v| {
@@ -261,16 +272,6 @@ impl ContentClient {
             None => Activity::Vacant,
         })
     }
-
-    async fn get(&self, url: &str) -> Result<Option<Value>, Unavailable> {
-        let response = self.http.get(url).send().await;
-        counted(read(response).await)
-    }
-
-    async fn post(&self, url: &str, body: &Value) -> Result<Option<Value>, Unavailable> {
-        let response = self.http.post(url).json(body).send().await;
-        counted(read(response).await)
-    }
 }
 
 /// A world name in a path segment: the names `comms::world_identity` admits carry no `/`, but
@@ -292,17 +293,31 @@ pub fn is_realm_name(name: &str) -> bool {
     (1..=255).contains(&name.len()) && !name.chars().any(char::is_control)
 }
 
-fn counted<T>(result: Result<T, Unavailable>) -> Result<T, Unavailable> {
-    if result.is_err() {
-        crate::metrics::read_failure("content");
-    }
-    result
+async fn read(
+    operation: &'static str,
+    request: reqwest::RequestBuilder,
+) -> Result<Option<Value>, Unavailable> {
+    send(operation, request)
+        .await
+        .inspect_err(|_| crate::metrics::read_failure("content"))
 }
 
-async fn read(
-    response: Result<reqwest::Response, reqwest::Error>,
+async fn send(
+    operation: &'static str,
+    request: reqwest::RequestBuilder,
 ) -> Result<Option<Value>, Unavailable> {
-    let response = response.map_err(|e| Unavailable(e.without_url().to_string()))?;
+    let start = Instant::now();
+    let failure = |error: reqwest::Error| {
+        let error = error.without_url();
+        Unavailable(format!(
+            "{error} operation={operation} elapsed_ms={} is_timeout={} is_connect={} is_dns={}",
+            start.elapsed().as_millis(),
+            error.is_timeout(),
+            error.is_connect(),
+            error.is_dns(),
+        ))
+    };
+    let response = request.send().await.map_err(failure)?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
@@ -310,11 +325,7 @@ async fn read(
     if !status.is_success() {
         return Err(Unavailable(format!("status {status}")));
     }
-    response
-        .json::<Value>()
-        .await
-        .map(Some)
-        .map_err(|e| Unavailable(e.without_url().to_string()))
+    response.json::<Value>().await.map(Some).map_err(failure)
 }
 
 /// `true` as JavaScript reads a value: the legacy service checks `metadata.authoritativeMultiplayer`
@@ -386,6 +397,125 @@ pub fn scene_entity(entity: &Value, footprint: &[Parcel]) -> Option<SceneEntity>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::dns::{Name, Resolve, Resolving};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct FailedDns;
+
+    impl Resolve for FailedDns {
+        fn resolve(&self, _: Name) -> Resolving {
+            Box::pin(async { Err("private resolver detail".into()) })
+        }
+    }
+
+    fn client() -> reqwest::Client {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(FailedDns)
+            .timeout(TIMEOUT)
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn distinguishes_dns_from_connection_refusal_without_logging_the_url_or_cause() {
+        let http = client();
+        let url = "http://private.invalid";
+        let content = ContentClient {
+            http: http.clone(),
+            ..ContentClient::new(url, url).unwrap()
+        };
+        let error = content
+            .entity(GENESIS_REALM, "private")
+            .await
+            .unwrap_err()
+            .0;
+        assert!(error.contains("operation=genesis_entity elapsed_ms="));
+        assert!(error.contains("is_timeout=false is_connect=true is_dns=true"));
+        assert!(!error.contains("private"));
+        let error = content
+            .activity(GENESIS_REALM, "private", Parcel { x: 0, y: 0 })
+            .await
+            .unwrap_err()
+            .0;
+        assert!(error.contains("operation=genesis_activity "));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = http.get(format!("http://{}", listener.local_addr().unwrap()));
+        drop(listener);
+        let error = read("world_about", request).await.unwrap_err().0;
+        assert!(
+            error.contains("is_timeout=false is_connect=true is_dns=false"),
+            "{error}"
+        );
+    }
+
+    async fn reply(bytes: &[u8], timeout: Duration) -> Result<Option<Value>, Unavailable> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/private", listener.local_addr().unwrap());
+        let request = client().get(url).timeout(timeout);
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.read_exact(&mut [0; 3]).await.unwrap();
+            stream.write_all(bytes).await.unwrap();
+            stream
+        };
+        let (result, _stream) = tokio::time::timeout(TIMEOUT * 2, async {
+            tokio::join!(read("world_entity", request), serve)
+        })
+        .await
+        .unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn measures_timeouts_before_headers_and_during_the_body() {
+        for (response, message) in [
+            (b"".as_slice(), "error sending request"),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{".as_slice(),
+                "error decoding response body",
+            ),
+        ] {
+            let error = reply(response, Duration::from_millis(500))
+                .await
+                .unwrap_err()
+                .0;
+            assert!(error.contains("is_timeout=true"));
+            assert!(error.starts_with(message), "{error}");
+            assert!(!error.contains("private"));
+            let elapsed = error
+                .split_once("elapsed_ms=")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            assert!(elapsed.parse::<u64>().unwrap() >= 400);
+        }
+    }
+
+    #[tokio::test]
+    async fn distinguishes_invalid_json_and_preserves_http_status_handling() {
+        let error = reply(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n{", TIMEOUT)
+            .await
+            .unwrap_err()
+            .0;
+        assert!(error.contains("is_timeout=false"));
+        assert!(!error.contains("private"));
+        assert_eq!(
+            reply(b"HTTP/1.1 404 Not Found\r\n\r\n", TIMEOUT)
+                .await
+                .unwrap(),
+            None
+        );
+        let error = reply(b"HTTP/1.1 503 Service Unavailable\r\n\r\n", TIMEOUT)
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, "status 503 Service Unavailable");
+    }
 
     #[test]
     fn the_genesis_about_is_the_content_urls_node_and_names_its_realm() {

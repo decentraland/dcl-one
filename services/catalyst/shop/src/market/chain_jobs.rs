@@ -1364,6 +1364,7 @@ async fn attempt(
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),
             }
         }
+        let recorder = crate::chain_index::observation::Recorder::new(&network_config.pool);
         let cost = RpcCost::new(index.indexer(), index.net().db_name(), "solo");
         let source = Shadowed::new(
             AdmittedPortal::new(
@@ -1371,7 +1372,8 @@ async fn attempt(
                     crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
                         .with_cooldowns(&network_config.cooldowns)
                         .with_cost(&cost),
-                ),
+                )
+                .recording(&recorder),
                 network_config.portal.as_deref(),
             ),
             network_config.shadow.as_deref(),
@@ -1426,6 +1428,31 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         s.clone()
     } else {
         "non-string panic payload".to_string()
+    }
+}
+
+/// Per gate, retain at most one bounded publication. Dropping the gate
+/// cancels it. The chain group never awaits the publication.
+#[derive(Default)]
+struct RepairPublication {
+    next: Option<Instant>,
+    task: JoinSet<()>,
+}
+
+impl RepairPublication {
+    fn schedule(&mut self, mainnet: bool, work: impl Future<Output = ()> + Send + 'static) {
+        if !mainnet {
+            return;
+        }
+        if let Some(Err(error)) = self.task.try_join_next() {
+            tracing::warn!(%error, "curation repair publication task failed");
+        }
+        let now = Instant::now();
+        if !self.task.is_empty() || self.next.is_some_and(|due| now < due) {
+            return;
+        }
+        self.next = Some(now + Duration::from_secs(30));
+        self.task.spawn(work);
     }
 }
 
@@ -1591,10 +1618,23 @@ fn visit_projections(
         }
         let url = state.polygon_index_rpc_url();
         let gate: Gate = {
+            let publication = Arc::new(std::sync::Mutex::new(RepairPublication::default()));
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
+                let publication = publication.clone();
                 async move {
+                    let pool = state.pool.clone();
+                    publication
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .schedule(mainnet, async move {
+                            if let Err(error) =
+                                super::curation_attestation::publish_debt(&pool).await
+                            {
+                                tracing::warn!(%error, "curation repair projection refresh failed");
+                            }
+                        });
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                     let graph = state
@@ -1778,13 +1818,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 portal: admission,
             },
         );
-    }
-    // The curation repair's status summary that `/v1/indexes` serves, on a
-    // job of its own: the collections walk never waits for it, and an RPC
-    // outage that stops the walk's gate doesn't stop it.
-    let indexes = &state.settings.market.indexes;
-    if indexes.collections_enabled && indexes.serves_mainnet(ChainNet::Matic) {
-        super::curation_attestation::spawn_summary(jobs, state.pool.clone());
     }
 }
 
@@ -1995,6 +2028,39 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn only_mainnet_publishes_repairs_at_most_once_per_thirty_seconds() {
+        let mut publication = RepairPublication::default();
+        publication.schedule(false, async {});
+        assert!(publication.task.is_empty());
+        publication.schedule(true, async {});
+        publication.task.join_next().await.unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(29)).await;
+        publication.schedule(true, async {});
+        assert!(publication.task.is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        publication.schedule(true, async {});
+        assert_eq!(publication.task.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_repair_is_single_flight_and_cancelled_with_the_gate() {
+        let mut publication = RepairPublication::default();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (cancelled, stopped) = tokio::sync::oneshot::channel::<()>();
+        publication.schedule(true, async move {
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+            drop(cancelled);
+        });
+        ready.await.unwrap();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        publication.schedule(true, async {});
+        assert_eq!(publication.task.len(), 1);
+        drop(publication);
+        assert!(stopped.await.is_err());
+    }
+
     /// A process with the index off says its ownership list takes nothing,
     /// whatever the list holds (a posture lists both networks when only a
     /// CLI flag turned the index off), and never warns about an Ethereum
@@ -2138,9 +2204,8 @@ mod tests {
                 config.settings.idle_backoff = enabled;
                 let job = &config.projections[0];
                 let mut slot = slot(job, Some(checkpoint(99)), Instant::now());
-                let mut series = Vec::new();
-                for _ in 0..4 {
-                    let attempt = Attempt::Ran(Ok(PassOutcome {
+                let idle = || {
+                    Attempt::Ran(Ok(PassOutcome {
                         stable_tip: true,
                         published: true,
                         folded: true,
@@ -2148,12 +2213,9 @@ mod tests {
                         from_block: 100,
                         head: 101,
                         ..Default::default()
-                    }));
-                    let finish = if grouped {
-                        Done::Closed
-                    } else {
-                        Done::Attempted
-                    };
+                    }))
+                };
+                let mut poll = async |done: Done| {
                     slot.phase = Phase::Running;
                     let now = Instant::now();
                     settle_one(
@@ -2162,13 +2224,44 @@ mod tests {
                         std::slice::from_ref(&job.cfg),
                         &mut slot,
                         0,
-                        finish(attempt, Some(checkpoint(99)), alone),
+                        done,
                         &None,
                         false,
                     )
                     .await;
-                    series.push((slot.due - now).as_secs());
+                    let delay = slot.due - now;
                     tokio::time::sleep_until(slot.due).await;
+                    delay.as_secs()
+                };
+                let finish = if grouped {
+                    Done::Closed
+                } else {
+                    Done::Attempted
+                };
+                let mut series = Vec::new();
+                for _ in 0..4 {
+                    series.push(poll(finish(idle(), Some(checkpoint(99)), alone)).await);
+                }
+                if enabled && !grouped && !alone && !registry {
+                    // Start each interruption at the cap. Check the next idle passes
+                    // too: the interruption alone can set due without clearing cadence.
+                    for interruption in [
+                        Done::Attempted(
+                            Attempt::Ran(Err(anyhow::anyhow!("RPC failed"))),
+                            None,
+                            false,
+                        ),
+                        Done::Attempted(Attempt::Waiting("gate".into()), None, false),
+                        Done::Closed(idle(), Some(checkpoint(99)), false),
+                    ] {
+                        assert_eq!(poll(interruption).await, 5);
+                        for expected in [5, 5, 10, 15] {
+                            assert_eq!(
+                                poll(Done::Attempted(idle(), Some(checkpoint(99)), false)).await,
+                                expected
+                            );
+                        }
+                    }
                 }
                 delays.push(series);
             }

@@ -74,9 +74,11 @@ fn equipped(metadata: &Value) -> Vec<String> {
     out
 }
 
-pub(super) async fn run(pass: &Pass) -> anyhow::Result<u64> {
-    let passed = super::drain(|| batch(pass)).await?;
-    super::report_id_lag(&pass.pool, &READ).await;
+pub(super) async fn run(pass: &Pass, cancel: &super::CancellationToken) -> anyhow::Result<u64> {
+    let passed = super::drain(cancel, 0, || batch(pass)).await?;
+    if !cancel.is_cancelled() {
+        super::report_id_lag(&pass.pool, &READ).await;
+    }
     Ok(passed)
 }
 

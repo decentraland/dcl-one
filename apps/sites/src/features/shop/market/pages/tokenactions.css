@@ -1,8 +1,6 @@
-/* from: marketplace@3bf3662f webapp/src/components/{AssetAction/AssetAction.css, TransferPage/TransferPage.css,
-   ConfirmInputValueModal/ConfirmInputValueModal.css}. */
+/* from: marketplace@3bf3662f webapp/src/components/{AssetAction/AssetAction.css, TransferPage/TransferPage.css}. */
 
 .shop-ta {
-  --ta-danger: #ff2d55;
   --ta-text: #fcfcfc;
   --ta-secondary: #cfcdd4;
   --ta-muted: #a09ba8;
@@ -39,8 +37,7 @@
   font-size: 17px;
   line-height: 26px;
 }
-.shop-ta .assetaction__subtitle b,
-.shop-ta .shop-ta-subtitle b {
+.shop-ta .assetaction__subtitle b {
   color: var(--ta-text);
   font-weight: 700;
 }
@@ -52,54 +49,7 @@
   background: none;
 }
 
-.shop-ta .shop-ta-subtitle {
-  margin: 0 0 32px;
-  color: var(--ta-secondary);
-  font-size: 17px;
-  line-height: 26px;
-}
-.shop-ta .shop-ta-subtitle--error,
-.shop-ta .shop-ta-subtitle--error b {
-  color: var(--ta-danger);
-}
-
-.shop-ta .shop-ta-form {
-  max-width: 420px;
-}
-.shop-ta .shop-ta-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 420px;
-  max-width: 100%;
-  margin-bottom: 24px;
-}
-
-.shop-ta .shop-ta-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-top: 20px;
-}
-.shop-ta .shop-ta-done {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 16px;
-  color: var(--ta-secondary);
-  font-size: 16px;
-  line-height: 24px;
-}
-.shop-ta .shop-ta-done a {
-  color: var(--ta-danger);
-  text-decoration: none;
-  font-weight: 600;
-}
 .shop-ta .mk-write {
-  margin: 16px 0 0;
-}
-
-.shop-ta-confirm .mk-write {
   margin: 16px 0 0;
 }
 
@@ -107,48 +57,4 @@
   .shop-ta .mk-action-layout__media {
     width: 100%;
   }
-  .shop-ta .shop-ta-fields,
-  .shop-ta .shop-ta-form {
-    width: 100%;
-    max-width: none;
-  }
-  .shop-ta .shop-ta-buttons > * {
-    flex: 1 1 0;
-  }
-}
-
-.shop-ta-confirm .shop-ta-confirm__hint {
-  margin: 8px 0;
-  font-size: 14px;
-  opacity: 0.75;
-}
-
-.shop-ta-signin .shop-land-signin {
-  padding: 40px 0;
-}
-.shop-ta-signin .shop-land-signin__header {
-  font-weight: 400;
-}
-.shop-ta-signin .shop-land-signin__icon {
-  background-color: #2a1238;
-}
-.shop-ta-signin .shop-land-signin__icon svg {
-  stroke: #fff;
-}
-.shop-ta-signin .shop-land-signin__message {
-  margin: 0 0 16px;
-  font-size: 16px;
-}
-.shop-ta-signin .shop-land-signin__message a {
-  color: #fff;
-  text-decoration: underline;
-}
-.shop-ta-signin .shop-land-signin__connect {
-  min-width: 128px;
-  height: 44px;
-  padding: 13px 32px;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
-  letter-spacing: 0.6px;
 }

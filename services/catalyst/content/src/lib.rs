@@ -68,8 +68,7 @@ pub mod sync_deployer;
 pub mod write_deployer;
 
 // The local write path: the multipart deploy, the LAND publish rules and the
-// unpublish, the operator's durable denylist and the CONTENT_WRITES_ENABLED gate;
-// the upstream forwarding of local deploys (CONTENT_FORWARD_UPSTREAM_URL).
+// unpublish, the durable denylist and the CONTENT_WRITES_ENABLED gate.
 pub mod create_entity;
 pub mod denylist;
 pub mod failed_deployments_store;
@@ -476,7 +475,7 @@ pub struct SyncStatus {
     state: RwLock<SyncState>,
     frontier_ms: AtomicI64,
     heartbeat_ms: AtomicI64,
-    authority: AtomicBool,
+    follower: sync::status_mirror::Follower,
     unsynced_copy: AtomicBool,
     /// `SERVE_UNSYNCED_DEPLOY_TYPES`: what an unsynced copy still takes.
     copy_deploy_types: RwLock<Vec<String>>,
@@ -488,7 +487,7 @@ impl Default for SyncStatus {
             state: RwLock::new(SyncState::Bootstrapping),
             frontier_ms: AtomicI64::new(-1),
             heartbeat_ms: AtomicI64::new(-1),
-            authority: AtomicBool::new(false),
+            follower: Default::default(),
             unsynced_copy: AtomicBool::new(false),
             copy_deploy_types: RwLock::new(Vec::new()),
         }
@@ -499,11 +498,11 @@ impl SyncStatus {
     /// True while this process owns the state: it runs the sync orchestrator
     /// or serves unsynced. False: the state is mirrored from the database.
     pub fn is_authority(&self) -> bool {
-        self.authority.load(Ordering::Relaxed)
+        self.follower.is_authority()
     }
 
     pub fn set_authority(&self, authority: bool) {
-        self.authority.store(authority, Ordering::Relaxed);
+        self.follower.set_authority(authority);
     }
 
     pub fn state(&self) -> SyncState {
@@ -863,12 +862,6 @@ impl ContentState {
     /// The deployer, only while writes are enabled.
     pub fn deployer(&self) -> Option<&Arc<write_deployer::WriteDeployer>> {
         self.writes.get().filter(|w| w.enabled).map(|w| &w.deployer)
-    }
-
-    /// The upstream forwarder (`CONTENT_FORWARD_UPSTREAM_URL`), writes enabled
-    /// or not: its worker drains what earlier deploys queued either way.
-    pub fn forwarder(&self) -> Option<&Arc<forward::Forwarder>> {
-        self.writes.get().and_then(|w| w.deployer.forwarder())
     }
 }
 

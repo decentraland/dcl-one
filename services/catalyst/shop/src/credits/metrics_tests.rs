@@ -21,7 +21,7 @@ use crate::http::Outbound;
 use crate::shared::notifications::SendFailure;
 
 /// A recorder with the credits families declared, and its exposition.
-fn recorder() -> (
+pub(super) fn recorder() -> (
     dcl_metrics::PrometheusRecorder,
     dcl_metrics::PrometheusHandle,
 ) {
@@ -35,7 +35,7 @@ fn recorder() -> (
 }
 
 /// The value of one rendered series (`name{labels}`), 0 when absent.
-fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
+pub(super) fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
     handle
         .render()
         .lines()
@@ -44,6 +44,16 @@ fn value(handle: &dcl_metrics::PrometheusHandle, series: &str) -> f64 {
             rest.starts_with(' ').then(|| rest.trim().parse().unwrap())
         })
         .unwrap_or(0.0)
+}
+
+#[test]
+fn wallet_flags_distinguish_legacy_ingress_from_ignored_messages() {
+    let (recorder, handle) = recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    super::wallet_flags::observe_stray();
+    super::wallet_flags::observe_stray();
+    assert_eq!(value(&handle, "credits_wallet_flags_received_total"), 0.0);
+    assert_eq!(value(&handle, "credits_wallet_flags_ignored_total"), 2.0);
 }
 
 fn paid_session(session: &str, pi: &str, cents: i64, currency: &str) -> String {

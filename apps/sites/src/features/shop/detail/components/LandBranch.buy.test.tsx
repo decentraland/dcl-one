@@ -214,7 +214,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       throw new TxPendingError(SALE, "The purchase");
     });
     const before = await openBuy();
-    expect(await within(await screen.findByTestId("order-pending")).findByText(/The purchase was sent and is still confirming/)).toBeTruthy();
+    expect(await within(await screen.findByTestId("order-pending")).findByText(/Your purchase was sent, and the network hasn't confirmed it yet/)).toBeTruthy();
     // Not read under the notice: a read empties the page until it answers, and would take the dialog with it.
     expect(reads).toEqual(before);
 
@@ -265,7 +265,7 @@ describe.each<Listing>(["trade", "legacy order"])("a LAND bought from its page t
       throw new TxPendingError(`0x${"a".repeat(64)}`, "The MANA approval");
     });
     const before = await openBuy();
-    expect(await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING)).toBeTruthy();
+    expect(await within(await screen.findByTestId("order-pending")).findByText(APPROVAL_STILL_PENDING, { exact: false })).toBeTruthy();
 
     close();
     // A read would empty the page until it answers: its Buy is still there at once, and nothing was asked for.
@@ -339,6 +339,20 @@ describe("an email account on a LAND for sale", () => {
     page({ nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 2, parcels, description: null } } }, order: { ...order, contractAddress: estate }, rental: null }, estate);
     fireEvent.click(await screen.findByTestId("land-buy"));
     expect(await screen.findByTestId("ethereum-pay")).toHaveTextContent(`${BOUGHT} for ${PRICE} | This Estate | Estate | order-${BOUGHT} | ${JSON.stringify(parcels)}`);
+  });
+
+  it("sells no Estate with no parcels and takes no offer on it, as the registry doesn't transfer one", async () => {
+    capability.on = true;
+    listing = "legacy order";
+    const { nft, order } = parcel(BOUGHT);
+    const estate = landNetwork(1).estate;
+    page({ nft: { ...nft, category: "estate", contractAddress: estate, name: "Dragon City", data: { estate: { size: 0, parcels: [], description: null } } }, order: { ...order, contractAddress: estate }, rental: null }, estate);
+    expect(await screen.findByTestId("land-price")).toBeTruthy();
+    expect(screen.queryByTestId("land-buy")).toBeNull();
+    expect(screen.getByTestId("make-offer")).toHaveAttribute("aria-disabled", "true");
+    const why = "This Estate has no parcels, so it can't be bought or receive offers.";
+    expect(screen.getByTestId("make-offer")).toHaveAccessibleDescription(why);
+    expect(screen.getByText(why, { selector: ".shop-landpdp__note" })).toBeInTheDocument();
   });
 
   it.each([
