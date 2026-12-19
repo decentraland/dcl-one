@@ -2220,13 +2220,42 @@ The indexes, built `CONCURRENTLY` on this seed:
 
 ## Credits metrics snapshot
 
-The `credits-settlement` pass sets the settlement gauges (`credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`, `credits_revocations_pending`) from one statement, `shop::credits::metrics::SNAPSHOT_SQL`, every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). It was measured on a synthetic seed on a laptop with PostgreSQL 17.6, three runs of `EXPLAIN (ANALYZE, BUFFERS)`:
+Every credits writer registers `credits-settlement-report` with the shared
+expiry dispatcher. The lease holder reads `shop::credits::metrics::SNAPSHOT_SQL`
+every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). That statement sets
+`credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`
+and `credits_revocations_pending`. The gauges persist between passes and
+clear on lease loss or release. The separate `credits-settlement` job sends
+revocations and requires a configured revoker.
 
-| Rows | Live pledges | Unpaid uses | Pending revocations | Time |
-| --- | ---: | ---: | ---: | ---: |
-| 100,000 authorizations, 90,000 indexed uses (all but 25 settled), 90,000 revocations | 2,000 | 25 | 9,000 | 42 to 45 ms |
+The report has a 60 s deadline for the snapshot and the daily count of
+stale processing orders together. A timeout can defer the count to the
+next pass. Check the report handler for `expiry pass timed out` if its
+last successful snapshot is stale.
 
-The live pledges and their cents are read through the partial `authorizations_expiry_idx` (2,000 rows), and the pending revocations through `revocations_due_idx`. Each is bounded by what is live, not by the table. The unpaid count costs most of the time: a parallel hash anti-join of every indexed use at or below the fold against `usage_settlements`, then a primary key probe of the authorization for each unsettled use. It grows linearly with the uses the index has stored, about 0.5 ms per 1,000.
+A disposable PostgreSQL 18.7 database used the schema and indexes from
+`schemas/60_ops.sql`. Its synthetic data held 100,000 authorizations
+(1,000 authorized, 1,000 retired and 98,000 consumed), 90,000 indexed
+uses on one chain at or below its published fold, 89,975 settlements
+and 90,000 revocations. Both statements returned 2,000 live pledges
+worth 200,000 cents, 25 unpaid uses and 9,000 pending revocations.
+
+After `VACUUM ANALYZE` and a warm-up, eight runs of each statement
+alternated in order using `EXPLAIN (ANALYZE, BUFFERS)`.
+
+| Pledge calculation | Median execution | Range | Median shared buffer accesses |
+| --- | ---: | ---: | ---: |
+| Separate count and sum | 26.77 ms | 25.17–38.47 ms | 4,882 |
+| Combined count and sum (`SNAPSHOT_SQL`) | 26.48 ms | 24.62–36.07 ms | 4,878 |
+
+The combined aggregate scans `authorizations_expiry_idx` once for the
+2,000 live rows. This saves four buffer accesses on this fixture. The
+timings overlap. The unpaid count dominates both plans because it checks
+every indexed use against `usage_settlements` in a parallel hash anti-join,
+then probes the authorization primary key for each unpaid use.
+`revocations_due_idx` covers the pending revocations. These figures measure
+warm database reads only. Production latency depends on the indexed
+history, data distribution and competing work.
 
 ## Marketplace sales day rollups
 

@@ -1302,7 +1302,9 @@ mod tests {
             .await
             .unwrap();
         let jobs = crate::jobs::Jobs::new();
-        crate::market::chain_jobs::spawn_listings(&jobs, pool.clone());
+        jobs.spawn_leased_group("market-listings", |group| {
+            crate::market::chain_jobs::register_listings(group, pool.clone());
+        });
         assert_eq!(jobs.report().len(), 1);
         assert_eq!(jobs.report()[0].name, "market-listings");
         let reports = jobs.group_reports();

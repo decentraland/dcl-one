@@ -270,7 +270,7 @@ pub struct IndexSettings {
     pub chain_id_ethereum: i64,
     pub chain_id_matic: i64,
     /// `ACCOUNT_LISTINGS` (serve): what the index role does with the Account
-    /// on-sale rows (`account_listing::spawn_build`).
+    /// on-sale rows (`account_listing::register_build`).
     pub account_listings: super::account_listing::Switch,
 }
 

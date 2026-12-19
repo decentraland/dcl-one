@@ -1810,9 +1810,9 @@ async fn seller_parity(
 /// The index role's jobs on a mainnet catalogue (the Account page reads the
 /// rows there only): [`ensure`] every [`BUILD_INTERVAL`], and [`recompute`]
 /// every [`RECOMPUTE_INTERVAL`].
-pub(super) fn spawn_build(
+pub(super) fn register_build(
     state: &std::sync::Arc<super::MarketplaceState>,
-    jobs: &crate::jobs::Jobs,
+    group: &mut crate::jobs::PeriodicGroup<'_>,
 ) {
     if state.settings.catalogue() != super::nft_index::Catalogue::Mainnet {
         return;
@@ -1820,7 +1820,7 @@ pub(super) fn spawn_build(
     let switch = state.settings.market.indexes.account_listings;
     let pool = state.pool.clone();
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-build",
         crate::jobs::PeriodicCfg::every(BUILD_INTERVAL)
             .with_jitter(Duration::from_secs(60))
@@ -1830,7 +1830,7 @@ pub(super) fn spawn_build(
             async move { ensure(&state, switch).await }
         },
     );
-    jobs.spawn_periodic_leased(
+    group.register(
         "account-listings-recompute",
         crate::jobs::PeriodicCfg::every(RECOMPUTE_INTERVAL)
             .with_error_backoff(Duration::from_secs(60)),
