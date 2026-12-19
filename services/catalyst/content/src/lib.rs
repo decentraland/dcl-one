@@ -350,7 +350,7 @@ impl Settings {
             // maximum-size upload where the configured value does.
             max_concurrent_uploads_per_source: u32::try_from(fleet_share::share_among(
                 u64::from(config.content.max_concurrent_uploads_per_source),
-                config.node.fleet_api_processes,
+                config.node.fleet.api_processes,
             ))
             .unwrap_or(config.content.max_concurrent_uploads_per_source),
             max_in_flight_upload_bytes_per_source: fleet_share::share_among_at_least(
@@ -358,7 +358,7 @@ impl Settings {
                     .content
                     .max_in_flight_upload_bytes_per_source
                     .unwrap_or(config.content.max_upload_total_size as u64),
-                config.node.fleet_api_processes,
+                config.node.fleet.api_processes,
                 config.content.max_upload_total_size as u64,
             ),
             multipart_upload_timeout: Duration::from_millis(

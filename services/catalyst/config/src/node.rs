@@ -18,6 +18,45 @@ pub enum FleetRequirement {
     CreditsUsageCollect,
 }
 
+/// The process count and standby role also govern blob-store safety in
+/// maintenance commands that do not otherwise need a node configuration.
+#[derive(Args, Clone, Copy, Debug)]
+pub struct FleetTopology {
+    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for eligible
+    /// fleet-wide job leases, so those jobs can resume here when the primary
+    /// stops. Connector candidacy is separate.
+    /// Needs job leases and NATS, and the settings,
+    /// keys and storage mounts of the primary: a job that takes its lease
+    /// here runs with this process's configuration.
+    #[arg(long = "fleet-jobs-standby", env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub jobs_standby: bool,
+
+    /// How many API processes (`catalyst serve`, the primary included) the
+    /// node runs behind its gateway. The limits on one identity that stay in
+    /// process memory are divided by it, rounded up and never below 1, so the
+    /// node's total is about the configured value: charge lookups per wallet,
+    /// and uploads and upload bytes in flight per client address. The byte
+    /// share is never below one maximum-size upload, so the default byte
+    /// budgets are not divided and the node's total for them is this count
+    /// times the budget. The gateway does not pin a client to a process, so a
+    /// divided limit is a ceiling, and a process that is down takes its share
+    /// with it. Every process of the node sets the same value; change it
+    /// together with the process count.
+    #[arg(
+        long = "fleet-api-processes",
+        env = "FLEET_API_PROCESSES",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=1024)
+    )]
+    pub api_processes: u32,
+}
+
+impl FleetTopology {
+    pub fn is_multi_instance(&self) -> bool {
+        self.jobs_standby || self.api_processes > 1
+    }
+}
+
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
 #[derive(Args, Clone)]
 pub struct NodeConfig {
@@ -215,14 +254,8 @@ pub struct NodeConfig {
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
-    /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for eligible
-    /// fleet-wide job leases, so those jobs can resume here when the primary
-    /// stops. Connector candidacy is separate.
-    /// Needs job leases and NATS, and the settings,
-    /// keys and storage mounts of the primary: a job that takes its lease
-    /// here runs with this process's configuration.
-    #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
-    pub fleet_jobs_standby: bool,
+    #[command(flatten)]
+    pub fleet: FleetTopology,
     /// Comma-separated capabilities required on each serve that runs fleet jobs.
     /// Use the same list on primary and standby. Leased standbys and nodes
     /// with multiple API processes must declare a single world source or a
@@ -280,25 +313,6 @@ pub struct NodeConfig {
     #[arg(long, env = "JOB_LEASE_POLL_MS", default_value_t = 15000)]
     pub job_lease_poll_ms: u64,
 
-    /// How many API processes (`catalyst serve`, the primary included) the
-    /// node runs behind its gateway. The limits on one identity that stay in
-    /// process memory are divided by it, rounded up and never below 1, so the
-    /// node's total is about the configured value: charge lookups per wallet,
-    /// and uploads and upload bytes in flight per client address. The byte
-    /// share is never below one maximum-size upload, so the default byte
-    /// budgets are not divided and the node's total for them is this count
-    /// times the budget. The gateway does not pin a client to a process, so a
-    /// divided limit is a ceiling, and a process that is down takes its share
-    /// with it. Every process of the node sets the same value; change it
-    /// together with the process count.
-    #[arg(
-        long,
-        env = "FLEET_API_PROCESSES",
-        default_value_t = 1,
-        value_parser = clap::value_parser!(u32).range(1..=1024)
-    )]
-    pub fleet_api_processes: u32,
-
     /// Run every periodic job's first pass at startup, without jitter or a
     /// first interval. For tests that must see each job's first pass (and
     /// what it sends) within seconds; a fleet keeps the spread.
@@ -319,7 +333,7 @@ impl NodeConfig {
     /// Whether this process contends for the fleet-wide jobs: the primary, and
     /// an API replica that stands by for them.
     pub fn runs_fleet_jobs(&self) -> bool {
-        self.fleet_jobs_enabled || self.fleet_jobs_standby
+        self.fleet_jobs_enabled || self.fleet.jobs_standby
     }
 
     /// Check the constructed provider before registering its job. API-only
@@ -344,9 +358,7 @@ impl NodeConfig {
     // Explicit capabilities are always checked separately, including during
     // a rolling replacement where both processes may report a count of one.
     fn requires_explicit_modes(&self) -> bool {
-        self.runs_fleet_jobs()
-            && self.job_leases_enabled
-            && (self.fleet_jobs_standby || self.fleet_api_processes > 1)
+        self.runs_fleet_jobs() && self.job_leases_enabled && self.fleet.is_multi_instance()
     }
 
     pub fn check_world_owner_sources(&self, names: bool, ens: bool) -> anyhow::Result<()> {
@@ -419,7 +431,7 @@ impl NodeConfig {
     /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
     pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
         let replica = self.pg_pool_size + SERVE_CONNECTIONS_BESIDE_POOLS;
-        let others = self.fleet_api_processes.saturating_sub(1);
+        let others = self.fleet.api_processes.saturating_sub(1);
         let needed = u64::from(own) + u64::from(others) * u64::from(replica);
         (needed > u64::from(admitted)).then(|| {
             format!(
@@ -561,7 +573,7 @@ mod tests {
         let mut cfg = node("credits-usage-fold,notification-mail").unwrap().node;
         for (primary, standby) in [(true, false), (false, true), (false, false)] {
             cfg.fleet_jobs_enabled = primary;
-            cfg.fleet_jobs_standby = standby;
+            cfg.fleet.jobs_standby = standby;
             for requirement in [CreditsUsageFold, NotificationMail] {
                 assert_eq!(
                     cfg.check_fleet_requirement(requirement, false).is_err(),
@@ -584,14 +596,14 @@ mod tests {
         cfg.node_posture = None;
         cfg.job_leases_enabled = false;
         cfg.fleet_jobs_enabled = true;
-        cfg.fleet_jobs_standby = false;
+        cfg.fleet.jobs_standby = false;
         cfg.check_usage_mode(true, false).unwrap();
         cfg.check_world_owner_sources(true, false).unwrap();
         cfg.job_leases_enabled = true;
         for (standby, processes) in [(false, 1), (false, 2), (true, 1)] {
             cfg.fleet_jobs_enabled = !standby;
-            cfg.fleet_jobs_standby = standby;
-            cfg.fleet_api_processes = processes;
+            cfg.fleet.jobs_standby = standby;
+            cfg.fleet.api_processes = processes;
             cfg.fleet_jobs_require.clear();
             let needs_mode = standby || processes > 1;
             assert_eq!(
@@ -626,7 +638,7 @@ mod tests {
             assert!(cfg.check_world_owner_sources(true, false).is_err());
             assert!(cfg.check_usage_mode(true, false).is_err());
         }
-        cfg.fleet_jobs_standby = false;
+        cfg.fleet.jobs_standby = false;
         cfg.check_world_owner_sources(true, false).unwrap();
         cfg.check_usage_mode(true, false).unwrap();
         cfg.check_world_owner_sources(false, false).unwrap();
@@ -645,9 +657,9 @@ mod tests {
             ])
         };
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
-        assert_eq!(cli.node.fleet_api_processes, 1);
-        assert_eq!(with("3").unwrap().node.fleet_api_processes, 3);
-        assert_eq!(with("1024").unwrap().node.fleet_api_processes, 1024);
+        assert_eq!(cli.node.fleet.api_processes, 1);
+        assert_eq!(with("3").unwrap().node.fleet.api_processes, 3);
+        assert_eq!(with("1024").unwrap().node.fleet.api_processes, 1024);
         for refused in ["0", "1025", "-1", "two"] {
             assert!(with(refused).is_err(), "{refused} is refused");
         }
@@ -686,7 +698,10 @@ mod tests {
         };
         let replica = super::NodeConfig {
             fleet_jobs_enabled: false,
-            fleet_api_processes: 4,
+            fleet: super::FleetTopology {
+                api_processes: 4,
+                ..primary.fleet
+            },
             ..primary.clone()
         };
         assert_eq!(cli.node.serve_pg_connections(), 65);
@@ -696,7 +711,10 @@ mod tests {
         // A fleet-jobs standby can hold the sync lease, so it opens the pool,
         // but it is never the connector primary.
         let standby = super::NodeConfig {
-            fleet_jobs_standby: true,
+            fleet: super::FleetTopology {
+                jobs_standby: true,
+                ..replica.fleet
+            },
             ..replica.clone()
         };
         assert!(standby.runs_fleet_jobs() && !standby.connector_primary());
@@ -722,7 +740,10 @@ mod tests {
         assert_eq!(replica.index_pg_connections(), 64);
         // One primary and three replicas: 81 + 3 * 65.
         let primary = super::NodeConfig {
-            fleet_api_processes: 4,
+            fleet: super::FleetTopology {
+                api_processes: 4,
+                ..primary.fleet
+            },
             ..primary
         };
         assert_eq!(primary.pg_budget_warning(81, 276), None);
