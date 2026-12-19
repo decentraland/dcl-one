@@ -89,7 +89,8 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
 | `GATEWAY_PRIMARY_UPSTREAMS` | empty | One API process serving Cast presentations. Also handles connector sockets unless overridden. Falls back to the API pool when unset, so set it when running multiple API processes |
 | `GATEWAY_CONNECTOR_UPSTREAMS` | empty | One filtered service or two stable connector candidates (`host:port`). Requires a separate primary setting. Available on the full gateway only |
-| `GATEWAY_DNS_VALID_SECONDS` | `10` | Positive integer seconds to cache upstream DNS answers in either gateway mode |
+| `GATEWAY_DNS_VALID_SECONDS` | `10` | Positive integer seconds for nginx to cache upstream DNS answers |
+| `GATEWAY_CAST_DNS_GRACE_SECONDS` | `60` | Positive integer seconds an active gateway may keep probing a cached Cast primary during temporary DNS failures |
 | `GATEWAY_SCENE_INSIGHTS_UPSTREAMS` | empty | Scene insights API destinations (its port 5000); empty leaves `/multiplayer-scenes-insights-service/` and its host unrouted |
 | `GATEWAY_ADMIN_CIDRS` | empty | Operator networks; empty denies all |
 | `GATEWAY_TRUSTED_PROXY_CIDRS` | empty | Proxies trusted for client IP and scheme |
@@ -125,7 +126,7 @@ returns multiple distinct addresses in one family, the supervisor logs
 the exclusion and drops the address. During a slow lookup or a temporary
 resolver failure, it keeps probing the last address. Cast accepts a lookup
 from the current sampling round or a cached answer no older than
-`GATEWAY_DNS_VALID_SECONDS` (default 10). An expired cached answer
+`GATEWAY_CAST_DNS_GRACE_SECONDS` (default 60). An expired cached answer
 withdraws only Cast at the next membership update, even
 when a single API serves all roles. A changed address
 must qualify before it can receive traffic.
@@ -165,10 +166,12 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   sessions should reconnect.
 - Alert on `gateway nginx worker count high` in the supervisor log. On Linux
   with procfs available, the supervisor warns once when the nginx master's
-  child count reaches four times the startup count. It counts serving and
+  child count reaches eight times the startup count. It counts serving and
   draining workers together and rearms below that threshold. Check for
   flapping peers and long-lived sockets before shortening the drain time.
-  Where procfs is unavailable, monitor the worker count externally.
+  If procfs is unavailable or the initial worker count is zero, the supervisor
+  logs `gateway nginx worker monitoring disabled` once at startup. Use
+  external worker monitoring in that case.
 
 During rollout, send continuous reads and uniquely identifiable writes
 through each gateway. Withdraw A, confirm new requests go to B, then

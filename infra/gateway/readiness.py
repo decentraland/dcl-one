@@ -107,7 +107,7 @@ class Membership:
     def __init__(self, cfg):
         self.apis = cfg["apis"]
         self.primary = cfg["primary"]
-        self.primary_ttl = cfg["dns_valid"]
+        self.primary_ttl = cfg["cast_dns_grace"]
         self.primary_expires = None
         self.connectors = cfg["connector"] or self.primary or self.apis
         self.endpoints = set(self.apis + self.primary + self.connectors)
@@ -232,6 +232,9 @@ class WorkerWatch:
         self.pid = pid
         self.baseline = worker_count(pid)
         self.high = False
+        if not self.baseline:
+            reason = "procfs unavailable" if self.baseline is None else "zero workers at startup"
+            print(f"warning: gateway nginx worker monitoring disabled: {reason}", file=sys.stderr, flush=True)
 
     def sample(self):
         if not self.baseline:
@@ -239,7 +242,7 @@ class WorkerWatch:
         count = worker_count(self.pid)
         if count is None:
             return
-        high = count >= 4 * self.baseline
+        high = count >= 8 * self.baseline
         if high and not self.high:
             print(f"warning: gateway nginx worker count high: workers={count} startup={self.baseline}",
                   file=sys.stderr, flush=True)
@@ -270,16 +273,16 @@ def supervise(cfg, command, conf, render):
         workers = None
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
-            if workers is not None:
-                workers.sample()
             members = membership.sample(samples)
+            # The first worker can answer confirm() while nginx is still
+            # forking the rest. Sample the baseline after the first probe round.
+            if workers is None:
+                workers = WorkerWatch(nginx.pid)
+            else:
+                workers.sample()
             if members != current and not stopped.is_set() and (
                 last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members)
             ):
-                # The first worker can answer confirm() while nginx is still
-                # forking the rest. Measure the baseline just before the first HUP.
-                if workers is None:
-                    workers = WorkerWatch(nginx.pid)
                 revision += 1
                 candidate = conf.with_suffix(".next")
                 candidate.write_text(render(members, revision))

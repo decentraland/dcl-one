@@ -49,7 +49,7 @@ class ReadinessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
                 patch.object(signal, "signal", side_effect=handlers.__setitem__), patch.object(socket, "socket"), \
                 patch.object(health.Membership, "sample", return_value={"apis": [A]}), \
-                patch.object(health, "HTTPConnection") as client:
+                patch.object(health, "worker_count", return_value=2), patch.object(health, "HTTPConnection") as client:
             nginx = popen.return_value
             nginx.poll.return_value = None
             nginx.wait.return_value = 0
@@ -74,7 +74,8 @@ class ReadinessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
                 patch.object(signal, "signal"), patch.object(health, "confirm"), patch.object(health, "time") as clock, \
                 patch.object(health.Membership, "sample") as sample, patch.object(health, "threading") as events, \
-                patch.object(health.sys, "stderr", io.StringIO()):
+                patch.object(health, "worker_count", return_value=None) as children, \
+                patch.object(health.sys, "stderr", io.StringIO()) as log:
             events.Event.return_value.is_set.return_value = False
             popen.return_value.poll.side_effect = [None] * len(rounds) + [0, 0]
             checks = iter(rounds)
@@ -90,6 +91,8 @@ class ReadinessTest(unittest.TestCase):
             sample.side_effect = check
             clock.monotonic.return_value = 0
             health.supervise(config(), ["nginx"], Path(folder) / "nginx.conf", render)
+        children.assert_called_once_with(popen.return_value.pid)
+        self.assertEqual(log.getvalue().count("worker monitoring disabled"), 1)
         self.assertEqual(published, [(0, [A, B]), (2, [B]), (12, [A, B]), (14, []), (16, [A])])
 
     def test_invalid_modes_and_ambiguous_cast(self):
@@ -275,10 +278,24 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(membership.sample(samples)["apis"], [])
             self.assertIn("a:5210: multiple addresses", log.getvalue())
 
+    def test_cast_grace_survives_a_resolver_restart_independently_of_nginx_dns_cache(self):
+        cfg = config(GATEWAY_APIS_UPSTREAMS="a:1", GATEWAY_DNS_VALID_SECONDS="2")
+        membership = health.Membership(cfg)
+        samples = Mock()
+        healthy = {(A, path): True for path in (health.READY, health.REPORT, health.CONNECTOR)}
+        lookup = {("a:1",): A}
+        with patch.object(health, "time") as clock, patch.object(health.sys, "stderr", io.StringIO()):
+            for now, expected in [(0, []), (1, [A]), (16, [A]), (60, [A]), (61, [])]:
+                clock.monotonic.return_value = now
+                samples.collect.side_effect = [lookup if now < 2 else {}, healthy]
+                self.assertEqual(membership.sample(samples)["primary"], expected)
+        with self.assertRaisesRegex(ValueError, "GATEWAY_CAST_DNS_GRACE_SECONDS"):
+            config(GATEWAY_CAST_DNS_GRACE_SECONDS="0")
+
     def test_stale_primary_expires_without_losing_api_or_connector(self):
         for primary in ["a:1", ""]:
             cfg = config(GATEWAY_APIS_UPSTREAMS="a:1", GATEWAY_PRIMARY_UPSTREAMS=primary,
-                         GATEWAY_DNS_VALID_SECONDS="5")
+                         GATEWAY_CAST_DNS_GRACE_SECONDS="5")
             membership = health.Membership(cfg)
             lookup = {("a:1",): A}
             pending = {}
@@ -303,19 +320,30 @@ class ReadinessTest(unittest.TestCase):
                 self.assertIn("proxy_pass http://primary;", rendered)
 
     def test_worker_alert_rearms_after_old_workers_exit(self):
-        with patch.object(health, "worker_count", side_effect=[2, 7, 8, None, 9, 2, 10]), \
+        with patch.object(health, "worker_count", side_effect=[2, 10, 15, 16, None, 17, 2, 18]), \
                 patch.object(health.sys, "stderr", io.StringIO()) as log:
             watch = health.WorkerWatch(123)
-            for _ in range(6):
+            for _ in range(2):
+                watch.sample()
+            self.assertEqual(log.getvalue(), "")
+            for _ in range(5):
                 watch.sample()
             self.assertEqual(log.getvalue().count("nginx worker count high"), 2)
-            self.assertIn("workers=8 startup=2", log.getvalue())
-            self.assertIn("workers=10 startup=2", log.getvalue())
+            self.assertIn("workers=16 startup=2", log.getvalue())
+            self.assertIn("workers=18 startup=2", log.getvalue())
 
     def test_worker_count_tolerates_missing_procfs(self):
         with patch("builtins.open", side_effect=FileNotFoundError):
             self.assertIsNone(health.worker_count(123))
-            health.WorkerWatch(123).sample()
+        for count, reason in [(None, "procfs unavailable"), (0, "zero workers at startup")]:
+            with patch.object(health, "worker_count", return_value=count) as read, \
+                    patch.object(health.sys, "stderr", io.StringIO()) as log:
+                watch = health.WorkerWatch(123)
+                watch.sample()
+                watch.sample()
+                read.assert_called_once_with(123)
+                self.assertEqual(log.getvalue().count("worker monitoring disabled"), 1)
+                self.assertIn(reason, log.getvalue())
         with patch("builtins.open", return_value=io.BytesIO(b"101 202 303 ")):
             self.assertEqual(health.worker_count(123), 3)
 

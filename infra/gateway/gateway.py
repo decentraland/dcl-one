@@ -231,6 +231,7 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
         "worker_drain": count(env.get("GATEWAY_WORKER_DRAIN_SECONDS", "600"), "GATEWAY_WORKER_DRAIN_SECONDS"),
         "mode": mode,
         "connector": connector, "dns_valid": dns_valid,
+        "cast_dns_grace": count(env.get("GATEWAY_CAST_DNS_GRACE_SECONDS", "60"), "GATEWAY_CAST_DNS_GRACE_SECONDS"),
         "domain": domain, "hosts": aliases, "resolvers": " ".join(resolvers),
         "read_rate": read_rate, "read_burst": read_burst,
         "apis": apis,
