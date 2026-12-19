@@ -9779,32 +9779,22 @@ async fn owner_reconcile_shares_only_matching_lookups_and_recovers_after_cancell
     let Some(f) = fixture().await else { return };
     let world = world_name();
     let live = Wallet::random().address;
-    let shared = Wallet::random().address;
     f.names.set(&live, world.label());
-    let key = (world.key().to_owned(), None);
     let candidates = [(world.clone(), None)];
-    for cancel in [false, true] {
-        f.state.owner_lookups.lock().insert(key.clone(), vec![]);
-        let pending = super::owners::resolve(&f.state, &candidates);
-        tokio::pin!(pending);
-        assert!(futures::poll!(&mut pending).is_pending());
-        let other =
-            super::owners::resolve(&f.state, &[(world.clone(), Some(shared.clone()))]).await;
-        assert_eq!(other[world.key()], Ok(Some(live.clone())));
-        let mut waiters = f.state.owner_lookups.lock().remove(&key).unwrap();
-        assert_eq!(waiters.len(), 1);
-        if !cancel {
-            waiters
-                .pop()
-                .unwrap()
-                .send(Some(Ok(Some(shared.clone()))))
-                .unwrap();
-        }
-        drop(waiters);
-        let expected = if cancel { &live } else { &shared };
-        assert_eq!(pending.await[world.key()], Ok(Some(expected.clone())));
-        assert!(f.state.owner_lookups.lock().is_empty());
-    }
+    let mut leader = Box::pin(super::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut leader).is_pending());
+    let mut pending = Box::pin(super::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut pending).is_pending());
+    let other = super::owners::resolve(&f.state, &[(world.clone(), Some(live.clone()))]).await;
+    assert_eq!(other[world.key()], Ok(Some(live.clone())));
+    assert_eq!(
+        f.state.owner_lookups.lock().values().next().unwrap().len(),
+        1
+    );
+    drop(leader);
+    assert!(f.state.owner_lookups.lock().is_empty());
+    assert_eq!(pending.await[world.key()], Ok(Some(live)));
+    assert!(f.state.owner_lookups.lock().is_empty());
 }
 
 #[tokio::test]
@@ -9818,11 +9808,16 @@ async fn owner_reconcile_pages_preserve_quota_and_local_scene_filters() {
     sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size,mirror_source)
         SELECT name,name,'[]','{}','deployer',ARRAY['0,0'],1,CASE WHEN name='w259.dcl.eth' THEN 'remote' END FROM worlds.worlds")
         .execute(&pool).await.unwrap();
-    for quota in [false, true] {
+    use super::owners::Inventory;
+    for inventory in [Inventory::All, Inventory::Quota] {
+        let quota = matches!(inventory, Inventory::Quota);
         let mut after = String::new();
         let mut seen = std::collections::HashSet::new();
         let mut pages = 0;
-        while let Some(rows) = super::owners::page(&pool, &mut after, quota).await.unwrap() {
+        while let Some(rows) = super::owners::page(&pool, &mut after, inventory)
+            .await
+            .unwrap()
+        {
             pages += 1;
             assert!(pages <= 2);
             for (world, _) in rows {

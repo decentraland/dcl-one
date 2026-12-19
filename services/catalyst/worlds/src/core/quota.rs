@@ -531,7 +531,10 @@ impl CoreState {
             crate::jobs::notify(&self.pool, crate::shared::notifications::wake::DELIVERY).await;
         }
         if !rows.is_empty() {
-            tracing::info!(lifted = rows.len(), "stale quota blocks lifted");
+            tracing::info!(
+                lifted = rows.len(),
+                "quota blocks lifted for wallets within allowance"
+            );
         }
         Ok(rows.len() as u64)
     }
@@ -539,7 +542,8 @@ impl CoreState {
     /// With unlimited allowances and no existing blocks, the twelve-hourly pass
     /// ends after one existence check. Otherwise it checks stored owners and live
     /// holders of local DCL worlds with scenes, blocking those over their allowance.
-    /// It lifts stale blocks except for owners it could not evaluate.
+    /// It lifts blocks only for wallets verified within allowance, preserving
+    /// any block refreshed since this pass began.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
         // Successive pages see different snapshots. A wallet transferring
@@ -557,7 +561,9 @@ impl CoreState {
             return Ok(());
         }
         let mut after = String::new();
-        while let Some(mut worlds) = super::owners::page(&self.pool, &mut after, true).await? {
+        while let Some(mut worlds) =
+            super::owners::page(&self.pool, &mut after, super::owners::Inventory::Quota).await?
+        {
             worlds.retain(|(world, _)| counts_against_allowance(world));
             for owner in worlds.iter().filter_map(|(_, owner)| owner.clone()) {
                 owners.entry(owner).or_insert(false);
@@ -570,7 +576,7 @@ impl CoreState {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        tracing::warn!(%world,%error,"quota pass: live holder unresolved; stored owner used")
+                        tracing::warn!(%world, %error, "quota pass: live holder unresolved; stored owner used")
                     }
                 }
             }

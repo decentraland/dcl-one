@@ -19,9 +19,9 @@ pub struct ReconcileReport {
     pub unresolved: usize,
 }
 
-type Holder = Result<Option<Address>, String>;
+use crate::policy::ReconciledHolder;
 type Key = (String, Option<Address>);
-type Waiter = tokio::sync::oneshot::Sender<Option<Holder>>;
+type Waiter = tokio::sync::oneshot::Sender<Option<ReconciledHolder>>;
 type InFlightMap = std::collections::HashMap<Key, Vec<Waiter>>;
 pub(super) type InFlight = parking_lot::Mutex<InFlightMap>;
 
@@ -46,7 +46,7 @@ pub(super) type Candidate = (WorldName, Option<Address>);
 pub(super) async fn resolve(
     state: &CoreState,
     worlds: &[Candidate],
-) -> std::collections::HashMap<String, Holder> {
+) -> std::collections::HashMap<String, ReconciledHolder> {
     // Only DCL NAME lookups overlap with the quota pass. Finish ENS
     // first so a slow RPC cannot hold a quota lookup behind its batch.
     let ens: Vec<_> = worlds
@@ -106,21 +106,32 @@ pub(super) async fn resolve(
     answers
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Inventory {
+    All,
+    Quota,
+}
+
 /// Advance by the raw key even when a name cannot be parsed. Each fetch
 /// releases its checkout before the name authority or any revocation runs.
 pub(super) async fn page(
     pool: &sqlx::PgPool,
     after: &mut String,
-    quota: bool,
+    inventory: Inventory,
 ) -> Result<Option<Vec<Candidate>>, sqlx::Error> {
     // A merge semi join needs the lower bound on both indexes. Without
     // it, every page can walk all earlier scene keys again.
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT w.name,w.owner FROM worlds.worlds w
-         WHERE w.name > $1 AND (NOT $2 OR w.mirror_source IS NULL)
-         AND EXISTS (SELECT FROM worlds.world_scenes s WHERE s.world_name=w.name AND s.world_name > $1 AND s.mirror_source IS NULL)
-         ORDER BY w.name LIMIT 256"
-    ).bind(after.as_str()).bind(quota).fetch_all(pool).await?;
+        "SELECT w.name, w.owner FROM worlds.worlds w \
+         WHERE w.name > $1 AND (NOT $2 OR w.mirror_source IS NULL) \
+           AND EXISTS (SELECT FROM worlds.world_scenes s \
+                       WHERE s.world_name = w.name AND s.world_name > $1 AND s.mirror_source IS NULL) \
+         ORDER BY w.name LIMIT 256",
+    )
+    .bind(after.as_str())
+    .bind(matches!(inventory, Inventory::Quota))
+    .fetch_all(pool)
+    .await?;
     let Some(last) = rows.last() else {
         return Ok(None);
     };
@@ -140,7 +151,7 @@ pub(super) async fn page(
 pub async fn reconcile_owners(state: &CoreState) -> Result<ReconcileReport, sqlx::Error> {
     let mut report = ReconcileReport::default();
     let mut after = String::new();
-    while let Some(worlds) = page(&state.pool, &mut after, false).await? {
+    while let Some(worlds) = page(&state.pool, &mut after, Inventory::All).await? {
         reconcile_page(state, worlds, &mut report).await?;
     }
     Ok(report)
