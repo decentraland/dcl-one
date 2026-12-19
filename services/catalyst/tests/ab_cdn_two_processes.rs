@@ -189,6 +189,7 @@ fn serve_command(
 ) -> (Command, PathBuf) {
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
+    crate::serve::provision_store(&home.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()

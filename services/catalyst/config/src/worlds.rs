@@ -5,9 +5,7 @@ use clap::Args;
 /// Worlds: the worlds content server mirror and what every world loads.
 #[derive(Args, Clone, Debug)]
 pub struct WorldsContentConfig {
-    // worlds: the worlds content server mirror (scenes and files). The
-    // `WORLDS_CONTENT_MIRROR_*` family names the worlds-content-server
-    // upstream; `WORLDS_MIRROR_UPSTREAM` above is the places API world list.
+    /// Legacy option. Scheduled world content imports are disabled.
     #[arg(long, env = "WORLDS_CONTENT_MIRROR_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub worlds_content_mirror_enabled: bool,
 
@@ -345,7 +343,8 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub scene_host_enabled: bool,
 
-    /// A local `game.js` served as `localScene` (development).
+    /// A local `game.js` loaded once alongside HTTP startup as `localScene`
+    /// (development). A load error is logged and the server keeps running.
     #[arg(long, env = "SCENE_HOST_LOCAL_SCENE_PATH")]
     pub scene_host_local_scene_path: Option<String>,
 

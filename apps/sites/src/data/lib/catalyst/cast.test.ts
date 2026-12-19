@@ -54,9 +54,10 @@ describe("Cast 2.0 client (upstream gatekeeper contract)", () => {
 
   it("signs the watcher token with the viewer's identity and sends parcel only when given", async () => {
     const identity = { signer: "0xabc" } as unknown as AuthIdentity;
-    postJSON.mockResolvedValue({ url: "wss://lk", token: "jwt", roomId: "r", identity: "watch:r:u", placeName: "P" });
+    postJSON.mockResolvedValue({ url: "wss://lk", token: "jwt", roomId: "r", identity: "0xabc", isolated: true, placeName: "P" });
     const creds = await getWatcherToken(identity, { location: "name.dcl.eth", displayName: "Guest#0abc" });
     expect(creds.placeName).toBe("P");
+    expect(creds.isolated).toBe(true);
     expect(postJSON).toHaveBeenLastCalledWith(
       "/cast/watcher-token",
       { location: "name.dcl.eth", identity: "Guest#0abc" },

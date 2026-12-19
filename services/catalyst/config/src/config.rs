@@ -8,7 +8,7 @@ pub use crate::{
     create::CreateConfig,
     explore::{AbCdnConfig, ExploreConfig, ImpostersConfig},
     land_authz::LandAuthzConfig,
-    node::{FleetRequirement, NodeConfig, WritesConfig},
+    node::{FleetRequirement, FleetTopology, NodeConfig, WritesConfig},
     ops::{AdminConfig, OpsConfig, RpcConfig},
     presence::PresenceConfig,
     price::PriceConfig,
@@ -462,13 +462,17 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 95] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
             (
                 "CATALYRST_CONTENT_ADMIN_TOKEN",
                 &mut self.writes.catalyrst_content_admin_token,
+            ),
+            (
+                "DRIVE_VIDEO_ALLOWED_FILE_IDS",
+                &mut self.social.drive_video_allowed_file_ids,
             ),
             ("LIVEKIT_API_KEY", &mut self.social.livekit_api_key),
             ("LIVEKIT_API_SECRET", &mut self.social.livekit_api_secret),
@@ -504,6 +508,10 @@ impl Config {
                 &mut self.social.catalyrst_badges_admin_token,
             ),
             ("SENDGRID_API_KEY", &mut self.social.sendgrid_api_key),
+            (
+                "SENDGRID_ACCOUNT_API_KEY",
+                &mut self.social.sendgrid_account_api_key,
+            ),
             ("SIGNING_KEY", &mut self.social.signing_key),
             ("SLACK_WEBHOOK", &mut self.explore.events_slack_webhook),
             (
@@ -909,21 +917,27 @@ impl Config {
 
     /// A single Serve process may use local messaging if its configured roles allow it.
     pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.node.connector_primary()
+                || self.node.fleet_jobs_enabled
+                || self.node.connector_role_leased,
+            "CONNECTOR_ENABLED=true on an API replica requires CONNECTOR_ROLE_LEASED=true"
+        );
+        anyhow::ensure!(
+            !self.node.connector_primary() || self.node.job_leases_enabled,
+            "Every connector candidate requires JOB_LEASES_ENABLED=true. Set CONNECTOR_ENABLED=false to run without job leases."
+        );
         if self.node.connector_role_leased {
             anyhow::ensure!(
-                self.node.fleet_jobs_enabled,
-                "CONNECTOR_ROLE_LEASED is for the primary: it requires FLEET_JOBS_ENABLED=true"
-            );
-            anyhow::ensure!(
-                self.node.job_leases_enabled,
-                "CONNECTOR_ROLE_LEASED requires JOB_LEASES_ENABLED=true"
+                self.node.connector_primary(),
+                "CONNECTOR_ROLE_LEASED requires CONNECTOR_ENABLED=true or the FLEET_JOBS_ENABLED default"
             );
             anyhow::ensure!(
                 Self::non_empty(&self.worlds.nats_url).is_some(),
                 "CONNECTOR_ROLE_LEASED requires NATS_URL"
             );
         }
-        if self.node.fleet_jobs_standby {
+        if self.node.fleet.jobs_standby {
             anyhow::ensure!(
                 !self.node.fleet_jobs_enabled,
                 "FLEET_JOBS_STANDBY is for an API replica: set FLEET_JOBS_ENABLED=false, or unset it on the primary"
@@ -945,7 +959,7 @@ impl Config {
                 "COMMS_CLEANUP_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(
-                !self.node.fleet_jobs_standby,
+                !self.node.fleet.jobs_standby,
                 "FLEET_JOBS_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(
@@ -1257,6 +1271,7 @@ mod tests {
         "WAREHOUSE_TOKEN",
         "FORUM_API_KEY",
         "EVENTS_FEATURE_FLAGS_USER_ID",
+        "DRIVE_VIDEO_ALLOWED_FILE_IDS",
         "LIVEKIT_API_KEY",
         "LIVEKIT_API_SECRET",
         "SLACK_BOT_TOKEN",
@@ -1264,6 +1279,7 @@ mod tests {
         "ANALYTICS_API_TOKEN",
         "OPEN_AI_API_KEY",
         "SENDGRID_API_KEY",
+        "SENDGRID_ACCOUNT_API_KEY",
         "MAGIC_SECRET_KEY",
         "SIGNING_KEY",
         "SLACK_WEBHOOK",

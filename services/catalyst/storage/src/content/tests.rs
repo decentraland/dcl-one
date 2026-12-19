@@ -2478,3 +2478,73 @@ async fn a_rekey_keeps_an_intact_file_under_the_new_key() {
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
+
+#[tokio::test]
+async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover() {
+    let root = std::env::temp_dir().join(format!("guarded-{}", uuid::Uuid::new_v4()));
+    let evidence = root.join("evidence");
+    let layout =
+        StorageLayout::legacy(&root).with_report_evidence(Some(TreeBinding::any(evidence.clone())));
+    assert!(Storage::open_layout(layout.clone(), true).await.is_err());
+    assert!(!root.exists());
+    for tree in [
+        layout.content(),
+        layout.item_files(),
+        layout.report_evidence().unwrap(),
+    ] {
+        std::fs::create_dir_all(&tree.dir).unwrap();
+    }
+    let storage = Storage::open_layout(layout, true).await.unwrap();
+    let data = Bytes::from_static(b"kept");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let displaced = root.join("displaced");
+    std::fs::rename(storage.root(), &displaced).unwrap();
+    // Exercise the shard creation path directly, independent of probe timing.
+    assert!(
+        ensure_file_path(storage.root(), OTHER, &storage.known_shards, true)
+            .await
+            .is_err()
+    );
+    assert!(storage.store(OTHER, data.clone()).await.is_err());
+    assert!(!storage.root().exists());
+    std::fs::rename(displaced, storage.root()).unwrap();
+
+    // A hold that outlives the probe cache must not probe again. Only the
+    // next hold is refused when an unrelated tree has disappeared.
+    let storage = Storage::open_layout(storage.layout().clone(), true)
+        .await
+        .unwrap();
+    let items = storage.item_files().unwrap();
+    storage.store(OTHER, data.clone()).await.unwrap();
+    let pins = crate::gc::Pins::new(&storage, &[]);
+    let batch = pins.admit_unlink().await.unwrap();
+    std::fs::remove_dir(&evidence).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(pins.admit_unlink().await.is_err());
+    batch.delete(OTHER).await.unwrap();
+    assert!(!storage.exist(OTHER).await.unwrap());
+    assert!(storage.set_aside(HASH).await.is_err());
+    let aside = batch.set_aside(HASH).await.unwrap().unwrap();
+    assert!(!storage.exist(HASH).await.unwrap());
+    assert_eq!(aside.restore().await.unwrap(), Restored::PutBack);
+    assert!(items.store(HASH, data.clone()).await.is_err());
+    assert!(storage.touch(HASH).await.is_err());
+    assert!(storage.delete_strict(HASH).await.is_err());
+    let pool = sqlx::PgPool::connect_lazy("postgres:///unused").unwrap();
+    pool.close().await;
+    let options = crate::gc::GcOptions {
+        dry_run: false,
+        min_age: std::time::Duration::ZERO,
+        allow_empty_reference_set: true,
+    };
+    assert!(matches!(
+        crate::gc::collect(&pool, &storage, &[], options).await,
+        Err(crate::gc::GcError::Store(_))
+    ));
+    std::fs::create_dir(&evidence).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(storage.require_available().await.is_ok());
+    assert_eq!(storage.retrieve(HASH).await.unwrap(), Some(data.clone()));
+    items.store(HASH, data).await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

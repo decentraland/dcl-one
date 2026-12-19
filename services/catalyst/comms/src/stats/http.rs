@@ -2,7 +2,6 @@
 //! router owns its complete fallback, methods and CORS contract.
 use super::{Reader, content, render};
 use crate::population::Population;
-use crate::protocol::bus::statistics::Snapshot;
 use axum::{
     Router,
     body::Body,
@@ -489,18 +488,20 @@ async fn dispatch_scoped(state: State, request: Request, shared_root: bool) -> R
 /// What the people routes render: heartbeat-shaped records (the routes' pinned shapes) and the
 /// core status. Production builds it from the population view; see [`Legacy::of`].
 pub(super) struct Legacy {
-    snapshot: Snapshot,
+    roster: render::Roster,
     /// Only `/core-status` renders it.
     core: Option<render::Core>,
     /// Requested ids are matched as lower-case wallets, which is how the records are keyed.
     fold_ids: bool,
 }
 impl Legacy {
+    /// A fixed answer for the shape tests: the roster as given, ids matched exactly, and the
+    /// core status read from a discovery beacon as the archipelago statistics service did.
     #[cfg(test)]
-    pub(super) fn heartbeat(snapshot: Snapshot, now: i64) -> Self {
+    pub(super) fn fixture(roster: render::Roster, discovery: &[u8], now: i64) -> Self {
         Self {
-            core: Some(render::core(&snapshot, now)),
-            snapshot,
+            core: Some(render::core(discovery, now)),
+            roster,
             fold_ids: false,
         }
     }
@@ -510,24 +511,22 @@ impl Legacy {
     /// reader snapshot, so a roster is never matched against members of another update; the
     /// islands that keep no listed member are dropped.
     fn of(state: &State, route: Option<&Route>, population: &Population) -> Self {
-        let mut snapshot = Snapshot::default();
+        let mut roster = render::Roster::default();
         let mut core = None;
         match route {
             Some(Route::Peers | Route::Peer(_) | Route::Parcels | Route::HotScenes) => {
-                snapshot.peers =
+                roster.peers =
                     render::genesis_peers(population.members(), population.genesis_realm());
             }
             Some(Route::Islands | Route::Island(_)) => {
-                let retained = state.reader.snapshot();
-                snapshot.peers =
-                    render::genesis_peers(&retained.members, population.genesis_realm());
-                snapshot.islands = render::islands_of_listed(&retained.islands, &snapshot.peers);
+                roster =
+                    render::Roster::genesis(&state.reader.snapshot(), population.genesis_realm());
             }
             Some(Route::CoreStatus) => core = Some(render::population_core(population)),
             _ => {}
         }
         Self {
-            snapshot,
+            roster,
             core,
             fold_ids: true,
         }
@@ -574,7 +573,7 @@ async fn handle(
             Arc::new(Legacy::of(state, route, &population))
         }
     };
-    let snapshot = &legacy.snapshot;
+    let roster = &legacy.roster;
     let fold = |id: &str| {
         if legacy.fold_ids {
             id.to_ascii_lowercase()
@@ -583,19 +582,19 @@ async fn handle(
         }
     };
     Ok(match route {
-        Some(Route::Parcels) => Reply::json(200, render::parcels(snapshot)),
+        Some(Route::Parcels) => Reply::json(200, render::parcels(roster)),
         Some(Route::Peers) => {
             let ids = url::form_urlencoded::parse(request.uri.query().unwrap_or("").as_bytes())
                 .filter_map(|(k, v)| (k == "id").then(|| fold(&v)))
                 .collect::<Vec<_>>();
-            Reply::json(200, render::peers(snapshot, &ids))
+            Reply::json(200, render::peers(roster, &ids))
         }
         Some(Route::Peer(id)) => {
-            let (status, body) = render::peer(snapshot, &fold(id));
+            let (status, body) = render::peer(roster, &fold(id));
             Reply::json(status, body)
         }
-        Some(Route::Islands) => Reply::json(200, render::islands(snapshot)),
-        Some(Route::Island(id)) => render::island(snapshot, id)
+        Some(Route::Islands) => Reply::json(200, render::islands(roster)),
+        Some(Route::Island(id)) => render::island(roster, id)
             .map_or_else(|| Reply::empty(404), |body| Reply::json(200, body)),
         Some(Route::CoreStatus) => Reply::json(
             200,
@@ -607,7 +606,7 @@ async fn handle(
             ),
         ),
         Some(Route::HotScenes) => {
-            let tiles = render::tiles(snapshot);
+            let tiles = render::tiles(roster);
             let scenes = content::tile_documents(state.content.as_ref(), &tiles).await?;
             Reply::json(
                 200,

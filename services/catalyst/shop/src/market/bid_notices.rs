@@ -54,7 +54,7 @@ use super::trade_events::{self, AssetMeta};
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::collections::ITEM_HOLD_MAX_SECS;
 use crate::shared::identity::Address;
-use crate::shared::notifications::{NewNotification, format_mana, queue_notifications};
+use crate::shared::notifications::{NewNotification, format_mana, queue_shop_notifications};
 
 pub const KIND: &str = "bid_received";
 const PRODUCER: &str = notice_cursor::BID_RECEIVED;
@@ -344,7 +344,7 @@ async fn pages(pool: &PgPool, settings: &Settings, now: DateTime<Utc>) -> anyhow
                 notice(settings, r, asset)
             })
             .collect();
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
         emitted += added;
         notice_cursor::advance(&mut txn, PRODUCER, None, done_block, done_log).await?;
         txn.commit().await?;

@@ -279,9 +279,15 @@ fn mirrors_default(lookup: &Lookup) -> Option<String> {
 }
 
 /// Decentraland's marketplace subgraph, off mainnet: a mainnet node reads
-/// LAND and DCL NAMEs from its own indexes.
+/// LAND and DCL NAMEs from its own indexes. It follows `ETH_NETWORK`, as
+/// names and LAND do: Sepolia's on Sepolia, the mainnet graph otherwise.
 fn marketplace_subgraph(lookup: &Lookup) -> Option<String> {
-    (!mainnet(lookup)).then(|| "https://subgraph.decentraland.org/marketplace".into())
+    let graph = if sepolia(lookup) {
+        "marketplace-sepolia"
+    } else {
+        "marketplace"
+    };
+    (!mainnet(lookup)).then(|| format!("https://subgraph.decentraland.org/{graph}"))
 }
 
 fn credits_manager(lookup: &Lookup) -> Option<String> {
@@ -320,11 +326,11 @@ const ROWS: &[Row] = &[
     mirrored("sync", "CONTENT_HISTORY_PRUNE_ENABLED"),
     mirrored("mirrors", "EXPLORER_MIRRORS_ENABLED"),
     same("mirrors", "PLACES_MIRROR_UPSTREAM", "false"),
-    mirrored("mirrors", "EVENTS_MIRROR_UPSTREAM"),
+    same("mirrors", "EVENTS_MIRROR_UPSTREAM", "false"),
     same("mirrors", "WORLDS_MIRROR_UPSTREAM", "false"),
-    mirrored("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED"),
+    same("mirrors", "WORLDS_CONTENT_MIRROR_ENABLED", "false"),
     mirrored("mirrors", "WORLDS_READ_THROUGH_TRUST_UPSTREAM_GRANTS"),
-    mirrored("mirrors", "COMMUNITIES_MIRROR_UPSTREAM"),
+    same("mirrors", "COMMUNITIES_MIRROR_UPSTREAM", "false"),
     same("mirrors", "PLACES_UPSTREAM_URL", ""),
     same("mirrors", "WORLDS_UPSTREAM_URL", ""),
     upstream(
@@ -332,11 +338,7 @@ const ROWS: &[Row] = &[
         "EVENTS_UPSTREAM_URL",
         "https://events.decentraland.org",
     ),
-    upstream(
-        "mirrors",
-        "EVENTS_POSTER_UPSTREAM_URL",
-        "https://events-assets-099ac00.decentraland.org",
-    ),
+    same("mirrors", "EVENTS_POSTER_UPSTREAM_URL", ""),
     upstream(
         "mirrors",
         "WORLDS_CONTENT_MIRROR_SOURCE",
@@ -488,7 +490,7 @@ const ROWS: &[Row] = &[
         "mirrors",
         "MARKETPLACE_SUBGRAPH_URL",
         From(
-            "Decentraland's marketplace subgraph off mainnet",
+            "Decentraland's marketplace subgraph off mainnet, Sepolia's on Sepolia",
             marketplace_subgraph,
         ),
         Is(""),
@@ -1556,6 +1558,11 @@ const THIRD_PARTY_SECRETS: &[(&str, Option<&str>, &str)] = &[
         "SENDGRID_API_KEY",
         Some("SENDGRID_API_URL"),
         "SendGrid's mail API",
+    ),
+    (
+        "SENDGRID_ACCOUNT_API_KEY",
+        Some("SENDGRID_API_URL"),
+        "SendGrid's Account confirmation API",
     ),
     ("SLACK_BOT_TOKEN", None, "Slack Web API"),
     ("SHOP_SLACK_BOT_TOKEN", None, "Shop Slack Web API"),

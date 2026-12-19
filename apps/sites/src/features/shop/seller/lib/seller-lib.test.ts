@@ -217,7 +217,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       ["signs, and the relay's answer is lost with a revert's name", { relay: () => Promise.reject(Object.assign(new Error("lost"), { name: "TxRevertedError" })) }, ["may-be-sent"]],
       ["declines to sign", { declines: "eth_signTypedData_v4" }, []],
       ["signs, and the relay never answers", { relay: noAnswer }, ["may-be-sent"]],
-      ["signs, the relay fails and they decline to send it themselves", { relay: answered(null, 502), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
+      ["signs, the relay sends nothing and they decline to send it themselves", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
       ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
       ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
     ])("when the creator %s", async (_, { relay = noAnswer, declines, reverts }, expected) => {
@@ -530,6 +530,22 @@ describe("creations and sale state", () => {
     const all = await fetchPublishableItems(BOOK.creator, builderInventoryReads({ signer, base: "https://node.test", fetchImpl, includeSoldOut: true }));
     expect(all).toHaveLength(2);
     expect(isPublishable(all[1]!)).toBe(false);
+  });
+
+  it("shows the approved thumbnail, which anyone can read, while the item has changes not sent to review", async () => {
+    const changed = { collection_id: "col-1", rarity: "legendary", total_supply: 0, is_published: true, is_approved: true, thumbnail: "thumbnail.png", contents: { "thumbnail.png": "bafunsent" }, unsent_changes: "visible" };
+    const fetchImpl = (async (url: string) =>
+      Response.json({
+        data: new URL(url).pathname.endsWith("/collections")
+          ? [{ id: "col-1", name: "Neon", eth_address: BOOK.creator, contract_address: BOOK.collection, is_published: true, is_approved: true }]
+          : [
+              { ...changed, id: "i1", blockchain_item_id: "0", name: "Jacket", approved_thumbnail: "bafapproved" },
+              { ...changed, id: "i2", blockchain_item_id: "1", name: "Never deployed" },
+            ],
+      })) as typeof fetch;
+    const signer = { address: BOOK.creator, sign: async () => ({}) };
+    const items = await fetchPublishableItems(BOOK.creator, builderInventoryReads({ signer, base: "https://node.test", fetchImpl }));
+    expect(items.map((i) => i.thumbnail)).toEqual(["https://node.test/builder-api/v1/storage/contents/bafapproved", ""]);
   });
 
   it("reads the node's on-chain item rows, which carry the contract and index but name the date and image differently", async () => {

@@ -1,13 +1,13 @@
 From 0000000000000000000000000000000000000000
 Subject: Resolve active animation clips once per player per frame
-Date: 2026-12-15T13:12:13+00:00
+Date: 2026-12-18T18:08:27+00:00
 
 ---
 diff --git a/crates/bevy_animation/src/graph.rs b/crates/bevy_animation/src/graph.rs
-index 76e4ad09a4dd32019b6b6afcc16b3a3d602aeb56..354ac6a42c859e1a139c69c68ee6440f53ead47f 100644
+index 76e4ad09a4dd32019b6b6afcc16b3a3d602aeb56..9f68fe37e6cd498dc984446f3283294454599f17 100644
 --- a/crates/bevy_animation/src/graph.rs
 +++ b/crates/bevy_animation/src/graph.rs
-@@ -943,3 +943,74 @@ impl ThreadedAnimationGraph {
+@@ -943,3 +943,83 @@ impl ThreadedAnimationGraph {
          self.threaded_graph.push(node_index);
      }
  }
@@ -38,7 +38,14 @@ index 76e4ad09a4dd32019b6b6afcc16b3a3d602aeb56..354ac6a42c859e1a139c69c68ee6440f
 +        let mut clips = Assets::default();
 +        let mut graph = AnimationGraph::new();
 +        graph.add_target_to_mask_group(foot, 0);
-+        let node = graph.add_clip_with_mask(clips.add(clip), 1, 1.0, graph.root);
++        #[derive(Component)]
++        struct Hit(f32);
++
++        clip.add_event_fn_to_target(hand, 0.5, |commands, target, _, weight| {
++            commands.entity(target).insert(Hit(weight));
++        });
++        let mix = graph.add_additive_blend(1.0, graph.root);
++        let node = graph.add_clip_with_mask(clips.add(clip), 1, 0.5, mix);
 +        let mut threaded = ThreadedAnimationGraphs::default();
 +        let mut graphs = Assets::default();
 +        let handle = graphs.add(graph);
@@ -50,7 +57,7 @@ index 76e4ad09a4dd32019b6b6afcc16b3a3d602aeb56..354ac6a42c859e1a139c69c68ee6440f
 +
 +        let mut spawn = |time| {
 +            let mut player = AnimationPlayer::default();
-+            player.play(node).set_seek_time(time);
++            player.play(node).set_weight(0.5).seek_to(time);
 +            let player = app
 +                .world_mut()
 +                .spawn((player, AnimationGraphHandle(handle.clone())))
@@ -67,9 +74,11 @@ index 76e4ad09a4dd32019b6b6afcc16b3a3d602aeb56..354ac6a42c859e1a139c69c68ee6440f
 +        let position =
 +            |app: &App, entity| app.world().get::<Transform>(entity).unwrap().translation;
 +        app.update();
-+        assert_eq!(position(&app, a), Vec3::X * 0.25);
-+        assert_eq!(position(&app, b), Vec3::X * 0.75);
++        assert_eq!(position(&app, a), Vec3::X * 0.0625);
++        assert_eq!(position(&app, b), Vec3::X * 0.1875);
 +        assert_eq!(position(&app, masked), Vec3::ZERO);
++        assert!(app.world().get::<Hit>(a).is_none());
++        assert_eq!(app.world().get::<Hit>(b).unwrap().0, 0.5);
 +
 +        app.world_mut()
 +            .get_mut::<AnimationPlayer>(player)
@@ -77,16 +86,16 @@ index 76e4ad09a4dd32019b6b6afcc16b3a3d602aeb56..354ac6a42c859e1a139c69c68ee6440f
 +            .play(node)
 +            .set_seek_time(0.5);
 +        app.update();
-+        assert_eq!(position(&app, a), Vec3::X * 0.5);
-+        assert_eq!(position(&app, b), Vec3::X * 0.75);
++        assert_eq!(position(&app, a), Vec3::X * 0.125);
++        assert_eq!(position(&app, b), Vec3::X * 0.1875);
 +        assert_eq!(position(&app, masked), Vec3::ZERO);
 +    }
 +}
 diff --git a/crates/bevy_animation/src/lib.rs b/crates/bevy_animation/src/lib.rs
-index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f84224a4775e2 100644
+index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..e96e4b0283dd02969fd6af412f8537a28c2ab79a 100644
 --- a/crates/bevy_animation/src/lib.rs
 +++ b/crates/bevy_animation/src/lib.rs
-@@ -1026,10 +1026,56 @@ pub fn animate_targets(
+@@ -1026,10 +1026,58 @@ pub fn animate_targets(
      clips: Res<Assets<AnimationClip>>,
      graphs: Res<Assets<AnimationGraph>>,
      threaded_animation_graphs: Res<ThreadedAnimationGraphs>,
@@ -101,9 +110,11 @@ index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f8422
 +        Add(&'a [AnimationNodeIndex]),
 +        Clip(&'a AnimationClip, &'a ActiveAnimation, u64),
 +    }
-+    let mut plans = bevy_ecs::entity::EntityHashMap::default();
-+    let mut steps = Vec::with_capacity(players.iter().len());
++    let player_count = players.iter().len();
++    let mut plans = bevy_ecs::entity::EntityHashMap::with_capacity(player_count);
++    let mut steps = Vec::with_capacity(player_count);
 +    for (entity, player, handle) in &players {
++        // The graph might not have loaded yet.
 +        let Some(graph) = graphs.get(handle.id()) else {
 +            continue;
 +        };
@@ -144,7 +155,7 @@ index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f8422
      // Evaluate all animation targets in parallel.
      targets
          .par_iter_mut()
-@@ -1039,31 +1085,10 @@ pub fn animate_targets(
+@@ -1039,31 +1087,16 @@ pub fn animate_targets(
                  player: player_id,
              } = target;
  
@@ -165,7 +176,13 @@ index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f8422
 -            // The graph might not have loaded yet. Safely bail.
 -            let Some(animation_graph) = graphs.get(animation_graph_id) else {
 +            let Some((animation_graph, range)) = plans.get(&player_id) else {
-+                trace!("No animation graph available for player {player_id} on target {entity}");
++                trace!(
++                    "Either an animation player {} or a graph was missing for the target \
++                     entity {} ({:?}); no animations will play this frame",
++                    player_id,
++                    entity_mut.id(),
++                    entity_mut.get::<Name>(),
++                );
                  return;
              };
 -
@@ -178,7 +195,7 @@ index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f8422
              // Determine which mask groups this animation target belongs to.
              let target_mask = animation_graph
                  .mask_groups
-@@ -1074,80 +1099,29 @@ pub fn animate_targets(
+@@ -1074,80 +1107,29 @@ pub fn animate_targets(
              let mut evaluation_state = animation_evaluation_state.get_or_default().borrow_mut();
              let evaluation_state = &mut *evaluation_state;
  
@@ -199,7 +216,6 @@ index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f8422
 -                            if let Err(err) = evaluation_state.blend_all(
 -                                threaded_animation_graph.sorted_edges[edge_index as usize],
 -                            ) {
--                                warn!("Failed to blend animation: {:?}", err);
 +            for &(animation_graph_node_index, node_weight, ref op) in &steps[range.clone()] {
 +                match *op {
 +                    Op::Blend(children) | Op::Add(children) => {
@@ -210,7 +226,7 @@ index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f8422
 +                                evaluation_state.add_all(child)
 +                            };
 +                            if let Err(err) = result {
-+                                warn!("Animation blending failed: {:?}", err);
+                                 warn!("Failed to blend animation: {:?}", err);
                              }
                          }
 -
@@ -274,12 +290,20 @@ index 0849c67f2f8d620453e4c85a0c47b4ad2fd5bf23..2f2ab121f8d29d3000bd12a4823f8422
                          if !active_animation.paused {
                              // Trigger all animation events that occurred this tick, if any.
                              if let Some(triggered_events) = TriggeredEvents::from_animation(
-@@ -1176,7 +1150,7 @@ pub fn animate_targets(
+@@ -1176,7 +1158,6 @@ pub fn animate_targets(
                              continue;
                          };
  
 -                        let weight = active_animation.weight * animation_graph_node.weight;
-+                        let weight = node_weight;
                          let seek_time = active_animation.seek_time;
  
                          for curve in curves {
+@@ -1200,7 +1181,7 @@ pub fn animate_targets(
+                                 &*curve.0,
+                                 curve_evaluator,
+                                 seek_time,
+-                                weight,
++                                node_weight,
+                                 animation_graph_node_index,
+                             ) {
+                                 warn!("Animation application failed: {:?}", err);

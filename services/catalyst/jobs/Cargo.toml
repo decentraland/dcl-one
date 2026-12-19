@@ -17,6 +17,9 @@ uuid.workspace = true
 tokio-util.workspace = true
 parking_lot.workspace = true
 
+[features]
+test-support = []
+
 [dev-dependencies]
 tracing-subscriber.workspace = true
 catalyst-db = { path = "../db", features = ["scratch"] }

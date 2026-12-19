@@ -359,13 +359,19 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ('0,0', 'projection-genesis', 'scene')")
         .execute(&fixture.db.pool).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while fixture.state.statistics.snapshot().peers.is_empty() {
+        loop {
+            let snapshot = fixture.state.statistics.snapshot();
+            if snapshot.members.iter().any(|m| *m.wallet == *address)
+                && !snapshot.islands.is_empty()
+            {
+                break;
+            }
             fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("complete statistics publication follows authenticated observation");
+    .expect("complete statistics publication carries the native member and the topology");
     assert_eq!(fixture.get("/hot-scenes").await, json!([]));
     assert_eq!(fixture.get("/peers").await["peers"], json!([]));
     let islands = fixture.get("/islands").await;
@@ -447,7 +453,7 @@ async fn baseline_livekit_only_client_has_expected_online_projection() {
             .state
             .gatekeeper
             .presence
-            .world_participant_count("foo.dcl.eth"),
+            .livekit_lobby_count("foo.dcl.eth"),
         1
     );
     assert_eq!(
@@ -512,8 +518,13 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     .expect("a produced empty member set clears within the social deadline");
     assert!(empty_started.elapsed() < catalyst::comms::topology::STATUS_DELIVERY_DEADLINE);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !catalyst::comms::stats::render::public_islands(&fixture.state.statistics.snapshot())
-            .is_empty()
+        while !catalyst::comms::stats::render::public_islands(
+            &catalyst::comms::stats::render::Roster {
+                peers: Vec::new(),
+                islands: fixture.state.statistics.snapshot().islands.clone(),
+            },
+        )
+        .is_empty()
         {
             fixture.world.pass_with_members();
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -576,7 +587,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
             .state
             .gatekeeper
             .presence
-            .world_participant_count("foo.dcl.eth"),
+            .livekit_lobby_count("foo.dcl.eth"),
         1
     );
     assert_eq!(

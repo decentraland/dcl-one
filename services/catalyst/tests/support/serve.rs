@@ -4,6 +4,13 @@ use std::{path::Path, time::Duration};
 use reqwest::StatusCode;
 use tokio::process::{Child, Command};
 
+/// A declared fleet expects the store roots to already exist at startup.
+pub fn provision_store(root: &Path) {
+    for tree in ["contents", "item-files"] {
+        std::fs::create_dir_all(root.join(tree)).unwrap();
+    }
+}
+
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()

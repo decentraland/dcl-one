@@ -256,6 +256,22 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     ));
     activate(pool, epoch).await.unwrap();
     assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    // A partial restore can leave a clean surviving network.
+    exec(
+        &mut *conn,
+        "BEGIN; DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "DELETE FROM shop.account_listing_network").await;
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    exec(&mut *conn, "ROLLBACK").await;
     // Constants that are not this binary's turn the reader off.
     exec(
         &mut *conn,
@@ -1748,6 +1764,73 @@ async fn a_build_waits_for_a_captured_writer_that_read_before_a_start_window_wri
     db.drop().await;
 }
 
+#[tokio::test]
+async fn scheduled_listing_batches_resume_after_commit_conflicts_and_idle_when_drained() {
+    let Some(db) = OwnDb::create("listing_expiry_conflict").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    // No capture yet. The scheduled prune must leave the watermark alone.
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL)
+    );
+    build(pool).await.unwrap();
+    exec(pool, "
+        INSERT INTO shop.account_listing_missing VALUES ('matic:0x0000000000000000000000000000000000000001:9');
+        CREATE SEQUENCE shop.expiry_attempts;
+        CREATE FUNCTION shop.retry_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF nextval('shop.expiry_attempts') NOT IN (10, 12) THEN
+              RAISE EXCEPTION 'identity ordering' USING ERRCODE = '40001';
+            END IF;
+            RETURN NEW;
+          END $$;
+        CREATE CONSTRAINT TRIGGER retry_expiry_prune AFTER INSERT OR UPDATE ON shop.account_listing_pruned
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry();
+        CREATE CONSTRAINT TRIGGER retry_expiry_missing AFTER INSERT ON shop.account_listing_commit_marker
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.retry_expiry()").await;
+    // Sequences survive rollback. Each handler first exhausts the initial
+    // attempt and all three retries. The next pass succeeds on its first retry.
+    for error in [
+        scheduled_prune(pool).await.unwrap_err(),
+        scheduled_missing(pool).await.unwrap_err(),
+    ] {
+        assert_eq!(
+            sql_code(error.downcast_ref::<sqlx::Error>().unwrap()).as_deref(),
+            Some("40001")
+        );
+    }
+    let attempts = || {
+        sqlx::query_scalar::<_, i64>("SELECT last_value FROM shop.expiry_attempts").fetch_one(pool)
+    };
+    assert_eq!(attempts().await.unwrap(), 8);
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(PRUNE_INTERVAL)
+    );
+    assert_eq!(
+        scheduled_missing(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(MISSING_INTERVAL)
+    );
+    assert_eq!(attempts().await.unwrap(), 12);
+    let mut calls = 0;
+    assert!(
+        listing_batch_schedule(
+            || {
+                calls += 1;
+                std::future::ready(Err(sqlx::Error::PoolClosed))
+            },
+            MISSING_INTERVAL
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls, 1);
+    db.drop().await;
+}
+
 /// Prune and the missing-set sweep cut each batch at the collection bound,
 /// mark no network dirty, and drop everything over their batches: 300
 /// collections, each with a token on an expired order and an unreferenced
@@ -1777,15 +1860,10 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
     build(pool).await.unwrap();
     assert_eq!(rows(pool).await.0.len(), 300);
     let before = Utc::now().naive_utc();
-    let mut tx = pool.begin().await.unwrap();
-    let first: (i32, bool) =
-        sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, 512)")
-            .bind(before)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(first, (256, true));
+    assert_eq!(
+        scheduled_prune(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::More
+    );
     assert_eq!(prune(pool, before).await.unwrap(), 44);
     assert_eq!(rows(pool).await.0.len(), 0);
 
@@ -1795,15 +1873,19 @@ async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound()
          SELECT 'matic:0x' || lpad(to_hex(8192 + g), 40, '0') || ':9' FROM generate_series(1, 300) g",
     )
     .await;
-    let mut tx = pool.begin().await.unwrap();
-    let first: (i32, bool) =
-        sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(first, (256, true));
-    recompute_missing(pool).await.unwrap();
+    assert_eq!(
+        scheduled_missing(pool).await.unwrap(),
+        crate::jobs::RetentionBatch::More
+    );
+    // The scheduled prune leaves missing entries to the separate handler.
+    assert_eq!(prune_batch(pool, before).await.unwrap(), (0, false));
+    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(pending, 44);
+    // Manual prune still drains both queues, even with no expired listings.
+    assert_eq!(prune(pool, before).await.unwrap(), 0);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")
         .fetch_one(pool)
         .await
@@ -3286,4 +3368,80 @@ async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap(
         authz_event_guard_step!(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn recompute_snapshot_requires_complete_active_state() {
+    let Some(db) = OwnDb::create("account_snapshot").await else {
+        return;
+    };
+    let pool = &db.pool;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='matic'",
+    )
+    .await;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=false",
+    )
+    .await;
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=true",
+    )
+    .await;
+    assert!(export_network_gauges(pool).await.unwrap());
+    exec(pool, "UPDATE shop.account_listing_network SET clean=dirty").await;
+    recompute(pool).await.unwrap();
+    assert!(!export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='ethereum'",
+    )
+    .await;
+    assert!(export_network_gauges(pool).await.unwrap());
+    exec(
+        pool,
+        "DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    exec(pool,"INSERT INTO shop.account_listing_network(network) VALUES ('matic'); DELETE FROM shop.account_listing_state").await;
+    assert_eq!(
+        recompute(pool).await.unwrap_err().to_string(),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_missing_network_prevents_activation() {
+    let Some(db) = OwnDb::create("account_activation").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET serving=false, held=false;
+                DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    let serving: bool =
+        sqlx::query_scalar("SELECT serving FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!serving);
+    db.drop().await;
 }

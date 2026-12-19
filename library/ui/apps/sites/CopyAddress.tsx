@@ -4,7 +4,17 @@ import { GeneralCheck, GeneralCopy } from '../../foundations/icons'
 
 import styles from './CopyAddress.module.css'
 
-export function CopyAddress({ address }: { address: string }) {
+/**
+ * `align="end"` anchors the copied note to the button's end, for a button that sits at the right edge of a narrow
+ * container (a phone dialog), where a centred note would overflow it.
+ */
+export function CopyAddress({
+  address,
+  align = 'center'
+}: {
+  address: string
+  align?: 'center' | 'end'
+}) {
   return (
     <CopyFeedback
       value={address}
@@ -26,7 +36,7 @@ export function CopyAddress({ address }: { address: string }) {
             <GeneralCopy aria-hidden="true" />
           </Button>
           {state !== 'idle' ? (
-            <span className={styles.copied} aria-hidden="true">
+            <span className={styles.copied} data-align={align} aria-hidden="true">
               {state === 'copied' ? (
                 <>
                   <GeneralCheck size={14} aria-hidden="true" /> Address copied!

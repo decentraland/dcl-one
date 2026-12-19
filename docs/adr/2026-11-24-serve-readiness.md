@@ -2,15 +2,16 @@
 
 ## Decision
 
-Use `GET /health` on each `catalyst serve` replica to decide whether to send it traffic. HTTP 200 and a top-level `status` of `pass` mean all required checks passed. A required check that fails or times out produces HTTP 503 and `fail`. Each entry in `details` reports its own `status` and a boolean `required`. A 200 response can contain failed diagnostics.
+Use `GET /health/ready` for HTTP routing and `GET /health/connector` for connector upgrades. Use `GET /health` on each `catalyst serve` replica for the HTTP snapshot and dependency diagnostics. HTTP 200 and a top-level `status` of `pass` mean all required checks passed. A required check that fails or times out produces HTTP 503 and `fail`. Each entry in `details` reports its own `status` and a boolean `required`. A 200 response can contain failed diagnostics.
 
-Each service owns its readiness predicate. Serve runs the applicable checks concurrently in process, with a two-second deadline per check. Concurrent probes share one evaluation and reuse the result for one second. Responses carry `Cache-Control: no-store`.
+Each service owns its readiness predicate. Serve runs the applicable checks concurrently in process, with a two-second deadline per check. Concurrent requests to `/health` share one evaluation and reuse the result for one second. The two routing probes bypass this snapshot. Responses carry `Cache-Control: no-store`.
 
 | Required check | When the replica can accept traffic |
 | --- | --- |
 | `server` | Its listener has started and is accepting requests. |
 | `social-rpc` | Its initial fanout subscription is ready to admit connections, or this process runs in explicit brokerless standalone mode. |
 | `map` | Its first grid is loaded. This check applies to replicas configured with the sources for a mainnet map. |
+| `storage` | HTTP only, when [storage protection](2026-12-18-storage-readiness.md) applies. Every configured blob tree passes its writable directory probe. |
 
 Serve requires `NATS_URL` at startup so that replicas cannot silently start independent Social socket populations. Set `SERVE_STANDALONE=true` (or pass `--serve-standalone`) only for a deployment with one Serve process. This permits brokerless local delivery. A configured broker still requires the initial subscription. A deployment with `ARCHIPELAGO_CONTROL_V4_AUDIENCE` always requires a broker for island assignments. Once the first subscription is ready, a later broker outage leaves socket admission open.
 
@@ -23,14 +24,14 @@ Moving a request to another replica helps when the failure is local. The followi
 | `content` | Sync reports bootstrap or failure. Followers mirror the leader's published state and can all report bootstrap during lease takeover. The same routing policy applies on both sides of the handoff. Nodes explicitly serving unsynced content omit this check. |
 | `comms` | The configured Pulse heartbeat appears unhealthy. A Pulse outage or clock skew can affect this observation across replicas. |
 | `postgres` | A query through the request pool failed or exceeded the deadline. This can indicate local pool saturation or a shared database outage. Withdrawing a busy replica would move its load onto peers. |
-| `storage` | The blob store's content or item-files tree could not be listed within the deadline: the volume is not mounted in this process, or it stopped answering. The replicas of a node share the volume, so its loss would fail all of them. While one probe has not returned, the check fails without starting another. |
+| `storage` | Diagnostic only when storage protection is disabled. A configured blob tree could not be listed within the deadline. |
 | `nats` | The link to the broker is down, as during a disconnect or reconnect. A process started with `SERVE_STANDALONE=true` and no broker omits this check. |
 
-A failed `storage` check on one replica while its peers pass points at that replica's mount; the routing decision still ignores it, so alert on it per replica. Alert on these diagnostics separately. During a database outage, database-backed requests can fail while the API stays in rotation and other routes continue serving.
+A failed `storage` check on one replica while its peers pass points at that replica's mount. Alert per replica. By default a declared fleet or standby withdraws that replica from the HTTP pool. The connector probe skips blob checks so that the lease holder can still accept upgrades. Alert on these diagnostics separately. During a database outage, database-backed requests can fail while the API stays in rotation and other routes continue serving.
 
-## One health endpoint per process
+## Process health endpoints
 
-Each process answers one health endpoint. A service hosted by `catalyst serve` registers its readiness as a check of the root `/health` (`services/catalyst/src/serve_health.rs`) and mounts no probe path of its own; a process of its own, such as `catalyst profile-images`, answers one `/health` on its own listener. The probes of the replaced services that the node does not serve are recorded as not carried in their parity records: the social API's `/health/live`, `/health/ready` and `/health/startup` (its readiness is the `social-rpc` check), the notifications service's `/health/*` and the badge processor's `/status`.
+Each process exposes its own health checks. A service hosted by `catalyst serve` registers its readiness as a check of the root `/health` (`services/catalyst/src/serve_health.rs`) and mounts no probe path of its own; a process of its own, such as `catalyst profile-images`, answers one `/health` on its own listener. The probes of the replaced services that the node does not serve are recorded as not carried in their parity records: the social API's `/health/live`, `/health/ready` and `/health/startup` (its readiness is the `social-rpc` check), the notifications service's `/health/*` and the badge processor's `/status`.
 
 A service adds a check only for readiness of its own beyond the shared dependencies above. Notifications and badges have none: their HTTP routes read the database, which `postgres` reports, and need no startup work to finish first. Their processors are leased jobs that run on one replica at a time, so a check that each replica holds the lease would withdraw every other replica; the jobs' state is on `/admin/api/jobs`.
 

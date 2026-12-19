@@ -13,7 +13,21 @@ export type CustomNotificationType =
   | { type: 'realm-server-stopped'; path: string }
   // The scene opened in Babylon because its SDK predates the Bevy editor.
   | { type: 'bevy-unsupported-sdk'; path: string }
+  // Smart items of the open scene have a newer version. `count` is of different items.
+  | { type: 'outdated-smart-items'; count: number }
   | { type: 'external-agent-access' };
+
+/** What the editor tells about the scene's smart items that are behind the catalog. */
+export type SmartItemsNotice = {
+  /**
+   * `half-updated`: it failed with some files changed, unlike `failed`. `up-to-date`: the creator
+   * asked for an update and no item needs one anymore.
+   */
+  status: 'outdated' | 'updating' | 'updated' | 'up-to-date' | 'failed' | 'half-updated';
+  count: number;
+  /** How many of the items an update left as they were. */
+  failed?: number;
+};
 
 export type Opts = {
   requestId?: string;

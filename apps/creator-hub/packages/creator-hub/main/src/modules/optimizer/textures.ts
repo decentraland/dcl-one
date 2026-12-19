@@ -61,7 +61,7 @@ const FORMAT_TO_MIME: Record<TextureFormat, string> = {
 // settings, against 8.72 MB (25%) for the `@wasm-codecs/oxipng` pass they replaced, in under half
 // the time. NOTE: do NOT add `effort` here — sharp turns that into `palette: true`, which
 // quantises to 256 colours and is lossy.
-const PNG_ENCODE = { compressionLevel: 9, adaptiveFiltering: true } as const;
+export const PNG_ENCODE = { compressionLevel: 9, adaptiveFiltering: true } as const;
 
 const DENOISE_SETTINGS: Record<
   DenoiseLevel,

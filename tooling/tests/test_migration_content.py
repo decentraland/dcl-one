@@ -1728,6 +1728,17 @@ class ContentMigrationCases(harness.PostgresCase):
                          'Curated\tLinked hat')
         self.assertEqual(self.adopted_rows(db), [])
 
+    def test_when_keeping_node_rows_an_item_upstream_also_holds_should_lose_its_unsent_files_with_its_files(self):
+        db = self.imported_world('content_builder_keep_unsent')
+        upstream = self.linked_rows(self.TP_ITEM, 'hats')[1]
+        self.content_load(db, 'builder-server', 'item', [upstream])
+        self.sql(db, f"""UPDATE builder.items SET name = 'Node', sent_files = '{{{self.HASH}}}'
+                          WHERE id = '{self.TP_ITEM}';\n""")
+        self.keep_untouched(db)
+        self.content_load(db, 'builder-server', 'item', [upstream], keep=True)
+        self.assertEqual(self.sql(db, f"""SELECT name, sent_files IS NULL FROM builder.items
+                                            WHERE id = '{self.TP_ITEM}';\n""").strip(), 'Linked hat\tt')
+
     def node_collection(self, db, collection, urn_part=None, contract='NULL', linked='NULL, NULL', item=None):
         """A collection (third-party when `urn_part`) and optionally an item, made on the node and never
         submitted for curation."""
