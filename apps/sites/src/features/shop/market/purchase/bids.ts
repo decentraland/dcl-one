@@ -8,7 +8,7 @@
 // option exists anywhere in this module.
 
 import { sameAddress } from "@shop/model/address";
-import type { ReviewToken } from "@shop/model/review";
+import { liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isPolygon, type ChainId } from "@shop/model/chain";
 import { parseManaWei, type ManaWei } from "@shop/model/money";
@@ -112,9 +112,25 @@ export class OfferMismatchError extends Error {
 /** The offer can't be accepted any more: it was withdrawn, taken or expired. Nothing was asked of the wallet. */
 export class OfferClosedError extends Error {
   override name = "OfferClosedError";
-  constructor() {
+  /** `permissionAnswered`: the wallet signed or sent the Marketplace's permission in this attempt, before the offer ran out. */
+  constructor(readonly permissionAnswered = false) {
     super("This offer isn't open any more, so nothing was sent.");
   }
+}
+
+/**
+ * `review`, live only while the offer is open: every write reads it after its own wallet and chain reads, right before the
+ * wallet is asked, and again before the relay is handed a signature. `expired` names the end of an open offer, so that the
+ * attempt doesn't read as a changed confirmation.
+ */
+function whileOpen(review: ReviewToken, closed: () => boolean, expired: () => OfferClosedError) {
+  return {
+    review: liveWhile(review, () => !closed()),
+    closing: <T>(run: Promise<T>) =>
+      run.catch((e: unknown) => {
+        throw e instanceof ReviewEndedError && review.live() && closed() ? expired() : e;
+      }),
+  };
 }
 
 /**
@@ -270,18 +286,23 @@ export async function acceptBid(opts: {
     // The marketplace would refuse it once the permission is paid for.
     if (hasOwnConditions(trade)) throw new OfferConditionsError();
     if (startsSoon(trade)) throw new OfferNotYetEffectiveError();
-    // The permission's read and its wait can be long. An offer that ran out meanwhile asks for no permission over the
-    // collection, and isn't sent, as it would revert.
+    // The permission's read and its wait can be long, and so can the wallet's own reads before each prompt. An offer that ran
+    // out meanwhile asks for no permission over the collection, and isn't sent, as it would revert.
+    let permissionAnswered = false;
+    const expired = () => new OfferClosedError(permissionAnswered);
+    const { review, closing } = whileOpen(opts.review, closed, expired);
     const ask = () => {
-      if (closed()) throw new OfferClosedError();
+      if (closed()) throw expired();
       opts.onStep?.("approve");
     };
-    await guardStep(opts.provider, (to) =>
-      ensureApproval({ ...to, review: opts.review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask }),
+    await guardStep(
+      opts.provider,
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask })),
+      () => void (permissionAnswered = true),
     );
-    if (closed()) throw new OfferClosedError();
+    if (closed()) throw expired();
     opts.onStep?.("accept");
-    return guardStep(opts.provider, (to) => acceptTrade({ provider: to.provider, review: opts.review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait, buyer: opts.account }));
+    return guardStep(opts.provider, (to) => closing(acceptTrade({ provider: to.provider, review, trade, onSubmitted: opts.onSubmitted, wait: opts.wait, buyer: opts.account })));
   }
   const owner = opts.account.toLowerCase();
   if ((await bounded(walletAccount(opts.provider), opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS)) !== owner) throw new WalletAccountChangedError();
@@ -291,9 +312,11 @@ export async function acceptBid(opts: {
   if (bid.bidAddress && !sameAddress(bid.bidAddress, bidContract)) throw new OfferMismatchError();
   const { tokenId, blockchainId } = bid;
   await checkLegacyBid(bid, bidContract);
+  // The Bid contract refuses a bid that ran out while the wallet was read: it isn't sent.
+  const legacy = whileOpen(opts.review, () => !Number.isSafeInteger(bid.expiresAt) || wholeSeconds(bid.expiresAt) <= wholeSeconds(Date.now()), () => new OfferClosedError());
   opts.onStep?.("accept");
   return guardStep(opts.provider, async (to) => {
-    const hash = await sendCall(to.provider, { review: opts.review,
+    const hash = await legacy.closing(sendCall(to.provider, { review: legacy.review,
       chainId: bid.chainId,
       to: bid.contractAddress,
       abi: LEGACY_ACCEPT_BID_ABI,
@@ -301,7 +324,7 @@ export async function acceptBid(opts: {
       args: [owner, bidContract, BigInt(tokenId), blockchainId],
       account: owner,
       readTimeoutMs: opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS,
-    });
+    }));
     opts.onSubmitted?.(hash);
     return waitForReceipt(bid.chainId, hash, "Accepting the bid", opts.wait);
   });

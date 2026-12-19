@@ -26,6 +26,7 @@ import type { BidIntent, SigningIntent } from "@shop/market/lib/signingIntent";
 import { collectionV2, COLLECTION_V2_ABI, COUPON_MANAGER_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { executeMetaTransactionData, MetaTransactionError, metaTransactionTypedData, normalizeV, sendMetaTransaction } from "./metaTx";
 import { ReadTimeoutError, signTypedData, WalletAccountChangedError } from "./tx";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import {
   cancelTrade,
   createBidTrade,
@@ -395,6 +396,15 @@ describe("cancelling a listing", () => {
     } finally {
       globalThis.fetch = original;
     }
+  });
+
+  it("sends no cancellation from a wallet that never says which network it is on, so it can be tried again", async () => {
+    const trade = await storedTrade();
+    const wallet = fakeWallet();
+    restore = fakeChain({ contracts: { [trade.contract]: { abi: MARKETPLACE_ABI, answer: () => 3n } } });
+    const stalled: Eip1193Provider = { request: (request) => (request.method === "eth_chainId" ? new Promise<never>(() => {}) : wallet.request(request)) };
+    await expect(cancelTrade({ review: reviewAttempt(), provider: stalled, trade, mode: "direct", wait: { ...noWait, readTimeoutMs: 5 } })).rejects.toBeInstanceOf(ReadTimeoutError);
+    expect([wallet.sent.length, wallet.signed.length]).toEqual([0, 0]);
   });
 
   it("gasless-only reports a failed relay instead of paying gas; a stranger cannot cancel", async () => {

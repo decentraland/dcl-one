@@ -9,7 +9,6 @@ import { encodeFunctionData, type Hex } from "viem";
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { isShopApiError } from "@shop/api/client";
 import { isPolygon, type ChainId } from "@shop/model/chain";
-import { requireChain } from "@shop/checkout/chain/wallet-network";
 import {
   COLLECTION_V2_ABI,
   collectionV2,
@@ -546,7 +545,7 @@ export async function cancelTrade(opts: { provider: Eip1193Provider; review: Rev
       if (!(e instanceof MetaTransactionError && e.notSent)) throw e;
     }
   }
-  await requireChain(provider, trade.chainId);
+  // sendCall reads the wallet's network itself, within the read bound: a wallet that never answers ends the cancellation unsent.
   const hash = await sendCall(provider, { review: opts.review, chainId: trade.chainId, to: marketplace.address, abi: MARKETPLACE_ABI, functionName: "cancelSignature", args, ...bound });
   return waitForReceipt(trade.chainId, hash, "The cancellation", opts.wait);
 }

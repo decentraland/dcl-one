@@ -18,7 +18,7 @@ import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { createBidTrade, type Trade } from "../lib/trades";
-import { WalletAccountChangedError } from "../lib/tx";
+import { WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet, legacyBidStub, noWait, type ContractStub } from "../testing";
@@ -300,6 +300,19 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
     });
 
+    it("should say that the wallet was asked nothing for an offer that ran out right before the permission", async () => {
+      const real = Date.now.bind(Date);
+      let read = false;
+      // An hour passes in the read of the permission's nonce, the last read before the wallet would be asked to sign it.
+      setChain({}, { [BOOK.collection]: { abi: [...ERC721_ABI, ...COLLECTION_V2_ABI], answer: (fn) => (fn === "getNonce" ? ((read = true), 0n) : fn === "isApprovedForAll" ? false : 0n) } });
+      const { wallet, locked } = await review((trade) => ({ ...trade, checks: { ...trade.checks, expiration: real() + 60_000 } }));
+      vi.spyOn(Date, "now").mockImplementation(() => real() + (read ? 3_600_000 : 0));
+      onTestFinished(() => void vi.restoreAllMocks());
+      await accept();
+      expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("It expired or was withdrawn before you confirmed. No wallet request was sent.");
+      expect([posts, wallet.signed.length, wallet.sent.length, locked()]).toEqual([0, 0, 0, false]);
+    });
+
     it("should read a decline of the acceptance as one, after the permission went through", async () => {
       const { wallet } = await review();
       wallet.failNext("eth_sendTransaction", Object.assign(new Error("User rejected the request."), { code: 4001 }));
@@ -444,11 +457,11 @@ describe("AcceptOfferDialog", () => {
 
 describe("CancelOfferDialog", () => {
   const asset = { name: "Neon Jacket", category: "wearable", image: "", rarity: "epic", issuedId: "12" };
-  async function review({ over = {}, managed = false, row }: { over?: Partial<Trade> | null; managed?: boolean; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid } = {}) {
+  async function review({ over = {}, managed = false, row, wait = noWait }: { over?: Partial<Trade> | null; managed?: boolean; row?: (wallet: ReturnType<typeof fakeWallet>) => Bid; wait?: WaitOptions } = {}) {
     const wallet = fakeWallet();
     const bid = row ? row(wallet) : await signedOffer(wallet, over);
     const onClose = vi.fn();
-    mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={noWait} />, managed ? "managed" : "web3");
+    mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={wait} />, managed ? "managed" : "web3");
     // Whether the page holds this offer's Cancel back: a cancellation is on its way, or went out, or may have.
     const locked = () => isOfferCancelLocked(offerKey(bid));
     return { wallet, onClose, locked, key: offerKey(bid) };
@@ -486,6 +499,18 @@ describe("CancelOfferDialog", () => {
     expect(await screen.findByTestId("shop-cancel-offer-done")).toBeInTheDocument();
     expect(locked()).toBe(true);
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("cancelSignature");
+  });
+
+  it("should let the fee be paid again, with the offer free, once the wallet never says which network it is on", async () => {
+    relay = refused;
+    const { wallet, locked } = await review({ wait: { ...noWait, readTimeoutMs: 5 } });
+    await cancel();
+    const pays = await screen.findByTestId("shop-cancel-offer-pays");
+    const answer = wallet.request.bind(wallet);
+    wallet.request = (request) => (request.method === "eth_chainId" ? new Promise<never>(() => {}) : answer(request));
+    fireEvent.click(within(pays).getByRole("button", { name: "Pay the fee and cancel" }));
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });
 
   it("should send nothing while another cancellation of the offer is on its way from the page", async () => {

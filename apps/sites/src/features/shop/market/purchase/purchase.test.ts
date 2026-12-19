@@ -517,7 +517,10 @@ describe("bids are MANA only", () => {
      * The owner accepts an 8 MANA offer made for `market`, whose trade the node answers as `over` makes it. `approved` are
      * the marketplaces the owner let move these tokens already. `onRead`: the approval was read.
      */
-    async function accept(over: (trade: Trade) => unknown, { market = NEWEST, approved = [NEWEST], fingerprint, steps, onRead }: { market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void } = {}) {
+    async function accept(
+      over: (trade: Trade) => unknown,
+      { market = NEWEST, approved = [NEWEST], fingerprint, steps, onRead, onWallet }: { market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void } = {},
+    ) {
       const asked: string[] = [];
       relayed = [];
       const bidder = fakeWallet({ key: `0x${"77".repeat(32)}` });
@@ -543,7 +546,9 @@ describe("bids are MANA only", () => {
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
       setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
-      const hash = await acceptBid({ review: reviewAttempt(), approvalShown: true, provider: owner, account: owner.address, bid: offer, token: TOKEN, wait: noWait, onStep: (step) => steps?.push(step) })
+      // Each request the owner's wallet is asked, as it starts.
+      const provider: Eip1193Provider = { request: (request) => (onWallet?.(request.method), owner.request(request)) };
+      const hash = await acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid: offer, token: TOKEN, wait: noWait, onStep: (step) => steps?.push(step) })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
       const approvals = relayed.map((tx) => decodeFunctionData({ abi: COLLECTION_V2_ABI, data: tx.params[1] }).args![1] as Hex).map((data) => lower(decodeFunctionData({ abi: ERC721_ABI, data }).args));
@@ -645,6 +650,38 @@ describe("bids are MANA only", () => {
       const ran = await accept((t) => ({ ...t, checks: { ...t.checks, expiration: real() + 2_000 } }), { approved, steps, onRead: () => reads++ });
       expect((ran as { error?: unknown }).error).toBeInstanceOf(OfferClosedError);
       expect([ran.sends, ran.signs, ran.approvals, ran.acceptedOn, steps]).toEqual([0, 0, [], [], []]);
+    });
+
+    it.each<[string, string[], string, number, AcceptStep[]]>([
+      ["reads its network before the acceptance, with the permission held", [NEWEST], "eth_chainId", 1, ["accept"]],
+      ["reads its account before it is asked to sign the missing permission", [], "eth_accounts", 2, ["approve"]],
+    ])("asks for nothing and sends nothing when the offer runs out while the wallet %s", async (_, approved, method, nth, expected) => {
+      const real = Date.now.bind(Date);
+      let seen = 0;
+      // Three seconds pass in that read, past an expiry two seconds away.
+      vi.spyOn(Date, "now").mockImplementation(() => real() + (seen >= nth ? 3_000 : 0));
+      onTestFinished(() => void vi.restoreAllMocks());
+      const steps: AcceptStep[] = [];
+      const ran = await accept((t) => ({ ...t, checks: { ...t.checks, expiration: real() + 2_000 } }), { approved, steps, onWallet: (m) => void (m === method && seen++) });
+      const { error } = ran as { error?: unknown };
+      expect(error).toBeInstanceOf(OfferClosedError);
+      expect((error as OfferClosedError).permissionAnswered).toBe(false);
+      expect([ran.sends, ran.signs, ran.approvals, ran.acceptedOn, steps]).toEqual([0, 0, [], [], expected]);
+    });
+
+    it("hands the relay no permission the wallet signed once the offer had run out", async () => {
+      const real = Date.now.bind(Date);
+      let signing = false;
+      // Three seconds pass while the owner signs the permission, past an expiry two seconds away.
+      vi.spyOn(Date, "now").mockImplementation(() => real() + (signing ? 3_000 : 0));
+      onTestFinished(() => void vi.restoreAllMocks());
+      const steps: AcceptStep[] = [];
+      const ran = await accept((t) => ({ ...t, checks: { ...t.checks, expiration: real() + 2_000 } }), { approved: [], steps, onWallet: (m) => void (m === "eth_signTypedData_v4" && (signing = true)) });
+      const { error } = ran as { error?: unknown };
+      expect(error).toBeInstanceOf(OfferClosedError);
+      // The wallet was asked: the owner is told that the offer ran out after it.
+      expect((error as OfferClosedError).permissionAnswered).toBe(true);
+      expect([ran.sends, ran.signs, ran.approvals, ran.acceptedOn, steps]).toEqual([0, 1, [], [], ["approve"]]);
     });
 
     it.each<[string, string[]]>([
