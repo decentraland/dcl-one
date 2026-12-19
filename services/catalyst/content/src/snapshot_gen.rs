@@ -1588,7 +1588,7 @@ mod tests {
         let content = Arc::new(ContentState::new(
             pool,
             crate::Settings::for_tests(),
-            node.storage.clone(),
+            node.state.storage.clone(),
         ));
         let generator = SnapshotGenerator::new(content, false, Settings::from_hours(6).unwrap());
         one_tick(generator.clone()).await.unwrap();
