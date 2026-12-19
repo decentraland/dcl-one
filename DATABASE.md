@@ -10765,8 +10765,13 @@ itself only once `drained_at` is a minute old
 record's only reader is an older version's stand-down (ten minutes, below),
 which the interval stays well under.
 
-The index worker's `market-listings` scheduler polls three independent
-operations. Each keeps its own lease, retry delay, cancellation and metrics.
+The index worker's `market-listings` scheduler polls three offer and trade
+operations plus the account listing build and recompute on mainnet.
+The `market-imports` scheduler runs the configured trades, collection and item
+mirrors. The `sales-accounting` scheduler runs receipt accounting for each
+enabled mainnet network. Serving processes group coupon import and refresh
+under `market-coupons`. Each operation keeps its own eligibility, lease,
+retry delay, cancellation and metrics.
 Older replicas running the operations separately still contend for those
 same leases. Each offer operation first checks its own journal and published
 state in one read-only statement. An empty journal and a current heartbeat
