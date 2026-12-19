@@ -749,8 +749,8 @@ impl DueQueues {
         replay: true,
     };
 
-    // A negative answer skips just this pass. Provider matching, ownership
-    // and deadlines are checked again by the claims and sweep.
+    // A negative answer can skip an idle queue until an earlier claim.
+    // The claims and sweep recheck provider matching, ownership and deadlines.
     async fn poll(pool: &sqlx::PgPool) -> sqlx::Result<Self> {
         use tokio::time::{Duration, Instant, timeout_at};
 
@@ -845,12 +845,16 @@ pub(crate) async fn recover_approvals(
             }
         }
     }
-    let extra = if due.unnamed {
+    // Provider reads can outlast a later queue's deadline. Once we claim
+    // work, check the remaining queues directly before sleeping.
+    let named_claimed = !pending.is_empty();
+    let extra = if due.unnamed || named_claimed {
         super::super::recovery::recover(state, ctx).await?
     } else {
         0
     };
-    let sweep_full = due.replay && super::super::replay::sweep(&state.pool).await?;
+    let sweep_full = (due.replay || named_claimed || extra > 0)
+        && super::super::replay::sweep(&state.pool).await?;
     ctx.progress(format!(
         "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed claimed {extra}",
         pending.len()

@@ -133,13 +133,9 @@ async fn a_full_page_of_parked_lookups_keeps_the_fast_poll_for_live_work() {
     assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }
 
-#[tokio::test]
-async fn relay_poll_skips_idle_queues_but_checks_all_after_a_full_sweep() {
-    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
-        return;
-    };
+async fn future_named_checkpoint(pool: &PgPool) {
     let id = seed_auth_request(
-        &pool,
+        pool,
         VICTIM,
         COLLECTION,
         FS,
@@ -151,16 +147,73 @@ async fn relay_poll_skips_idle_queues_but_checks_all_after_a_full_sweep() {
         "WITH claim AS (
             INSERT INTO explore_api.auth_request_relays
                 (request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until)
-            VALUES ($1,'call','review','verified','session','in_flight',
+            VALUES ($1,'call','review','verified','named','in_flight',
                     timezone('UTC',now()),timezone('UTC',now())+interval '5 minutes')
             RETURNING request_id, in_flight_until
          ) INSERT INTO explore_api.auth_relay_recovery(request_id,next_attempt,accepted_hash)
            SELECT request_id,in_flight_until,'0x'||repeat('c',64) FROM claim",
     )
     .bind(id)
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_claim_rechecks_later_queues_that_became_due_after_the_poll() {
+    for (named, unnamed) in [(true, true), (true, false), (false, true)] {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        if named {
+            future_named_checkpoint(&pool).await;
+            due(&pool).await;
+        }
+        if unnamed {
+            // With a named claim, the unnamed checkpoint starts outside the poll.
+            unnamed_checkpoint(&pool, 23, i32::from(named)).await;
+        }
+        // Make later work due as the first claim commits, without racing a timer.
+        sqlx::raw_sql(
+            "INSERT INTO economy.relay_requests(chain_id,signed_call,expires_at,retry)
+             VALUES (137,'0x'||repeat('b',64),timezone('UTC',now()) + interval '1 hour',false);
+             CREATE FUNCTION economy.advance_deadlines() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                IF TG_TABLE_SCHEMA = 'explore_api' THEN
+                    UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now());
+                END IF;
+                UPDATE economy.relay_requests SET expires_at=timezone('UTC',now());
+                RETURN NULL;
+             END $$;
+             CREATE TRIGGER advance AFTER UPDATE OF attempts ON explore_api.auth_relay_recovery
+                FOR EACH ROW EXECUTE FUNCTION economy.advance_deadlines();
+             CREATE TRIGGER advance AFTER UPDATE OF attempts ON economy.relay_recovery
+                FOR EACH ROW EXECUTE FUNCTION economy.advance_deadlines();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        recover(&state(pool.clone(), Settings::for_tests())).await;
+        if unnamed {
+            assert_eq!(
+                confirmed_hash(&pool, "buyer").await,
+                Some(format!("0x{}", "a".repeat(64)))
+            );
+        }
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM economy.relay_requests")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0, "named={named}, unnamed={unnamed}");
+    }
+}
+
+#[tokio::test]
+async fn relay_poll_skips_idle_queues_but_checks_all_after_a_full_sweep() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    future_named_checkpoint(&pool).await;
     unnamed_checkpoint(&pool, 0, 1).await;
     // Statement triggers also record a claim or sweep that finds no rows.
     sqlx::raw_sql(

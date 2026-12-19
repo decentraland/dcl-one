@@ -13341,8 +13341,10 @@ transaction, provider URL or credentials here.
 Shop uses `auth_relay_recovery_due_idx` to reserve up to eight due records
 with `SKIP LOCKED` for one minute. Every 15 seconds when idle, each enabled
 fleet worker checks the next attempts for named and unnamed checkpoints
-and the replay expiry in one indexed read. A negative result skips that
-queue for this pass only. The worker checks every queue if the read
+and the replay expiry in one indexed read. A negative result skips a
+queue for this pass only if no earlier queue claimed work. After a claim,
+the worker checks the remaining queues directly because rows can become
+due during provider reads. The worker checks every queue if the read
 fails or exceeds 500 ms. It also checks every queue on the one-second
 retry after a full page. The claims and expiry sweep recheck their own
 deadlines. Before the page limit, accept
