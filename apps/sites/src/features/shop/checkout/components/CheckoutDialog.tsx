@@ -142,7 +142,7 @@ export function DialogShell(props: {
    * Drawn as Figma's web-modal with a title bar (the Modal's `titled` layout: the bar's line from edge to edge, the children
    * 24px from the sides), as the offer dialogs are designed, instead of the purchase modal.
    */
-  web?: boolean;
+  titled?: boolean;
   phase?: string;
   method?: boolean;
   /**
@@ -193,7 +193,7 @@ export function DialogShell(props: {
   }, [repair]);
   return (
     <Modal
-      layout={props.web ? "titled" : "purchase"}
+      layout={props.titled ? "titled" : "purchase"}
       title={
         <>
           {props.title}
@@ -207,7 +207,7 @@ export function DialogShell(props: {
       }
       titleIcon={props.titleIcon}
       subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
-      className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
+      className={[styles.shell, props.titled ? styles.titled : null, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}

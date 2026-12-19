@@ -9,7 +9,7 @@ import { landNetwork } from "@shop/land/contracts";
 import type { BidAsset } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { LEGACY_BID_ROW, MADE_BIDS } from "../fixtures";
-import { markOfferCancelled, offerKey, resetCancelledOffersForTests } from "../store/cancelledOffers";
+import { markOfferCancelled, markOfferCancelSent, offerKey, resetCancelledOffersForTests } from "../store/cancelledOffers";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ capable: true, kind: "web2" }));
@@ -20,16 +20,18 @@ vi.mock("./CancelEthereumOffer", () => ({ CancelEthereumOffer: ({ bid, item }: {
 const { default: BidRow } = await import("./BidRow");
 
 const ON_ETHEREUM = { ...MADE_BIDS[0]!, bidder: ACCOUNT, chainId: 1 as const, network: "ETHEREUM", tradeContractAddress: latestOffChainMarketplace(1).address, contractAddress: landNetwork(1).land };
-const mount = (over: object = {}, asset?: BidAsset | null) =>
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter>
-        <ul>
-          <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} asset={asset} viewer={ACCOUNT} />
-        </ul>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+const client = new QueryClient();
+/** The row of the bid `over` makes of the Ethereum one, as My items draws it. */
+const row = (over: object = {}, asset?: BidAsset | null) => (
+  <QueryClientProvider client={client}>
+    <MemoryRouter>
+      <ul>
+        <BidRow bid={{ ...ON_ETHEREUM, ...over } as never} asset={asset} viewer={ACCOUNT} />
+      </ul>
+    </MemoryRouter>
+  </QueryClientProvider>
+);
+const mount = (over: object = {}, asset?: BidAsset | null) => render(row(over, asset));
 const cancel = () => screen.getByRole("button", { name: "Cancel bid" });
 
 describe("BidRow, for an email account's offer on Ethereum", () => {
@@ -80,6 +82,31 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
     mount();
     expect(screen.getByText("Cancelled")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel bid" })).not.toBeInTheDocument();
+  });
+
+  it("should say that its cancellation is pending, and offer no second one, while how it ended isn't known", () => {
+    onTestFinished(resetCancelledOffersForTests);
+    markOfferCancelSent(offerKey(ON_ETHEREUM));
+    mount();
+    expect(screen.getByText("Cancel pending")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).not.toBeInTheDocument();
+  });
+
+  it("should keep cancelling the bid it opened with when a refresh puts another one in its row", () => {
+    onTestFinished(resetCancelledOffersForTests);
+    // The next bid of the same bidder on the same token: My items keys its row by the same id.
+    const next = { tradeId: "t-next" };
+    const { rerender } = mount();
+    fireEvent.click(cancel());
+    rerender(row(next));
+    expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
+    expect(screen.queryByText("cancelling t-next")).not.toBeInTheDocument();
+    // The first one ends cancelled while the row shows the next, which stays open.
+    markOfferCancelled(offerKey(ON_ETHEREUM));
+    rerender(row(next));
+    expect(screen.queryByText("Cancelled")).not.toBeInTheDocument();
+    expect(cancel()).toBeEnabled();
+    expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
   });
 
   it.each([

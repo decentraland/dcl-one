@@ -22,7 +22,7 @@ import { acceptablePrice, bidPrice, isBidExpired } from "../purchase/bids";
 import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useShopProvider } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
 import { distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
-import { offerKey, useCancelledOffers } from "../store/cancelledOffers";
+import { offerKey, tokenKey, useCancelledOffers, useCancelSentOffers, useOfferAcceptSent } from "../store/cancelledOffers";
 import emptyBids from "./empty-bids.png";
 import "./acceptbid.css";
 
@@ -44,10 +44,14 @@ function dateAndMonth(ms: number): string {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
-/** A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. */
+/**
+ * A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. A cancellation that went out,
+ * or may have, isn't offered again: the row says so until the page is reloaded or the list drops the bid.
+ */
 function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void; onCancel: () => void }) {
   const provider = useShopProvider();
   const gone = useCancelledOffers().has(offerKey(bid));
+  const cancelSent = useCancelSentOffers().has(offerKey(bid));
   const price = bidPrice(bid);
   const offered = canAccept && !isBidExpired(bid);
   const unreadable = offered && acceptablePrice(bid) === null;
@@ -58,7 +62,8 @@ function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; ca
         {price === null ? "—" : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />}
         <span className="shop-bids__actions">
           {isMine && gone ? <span>Cancelled</span> : null}
-          {isMine && !gone ? (
+          {isMine && !gone && cancelSent ? <span>Cancel pending</span> : null}
+          {isMine && !gone && !cancelSent ? (
             <Button variant="secondary" size="sm" disabled={!provider} onClick={onCancel}>
               Cancel
             </Button>
@@ -85,8 +90,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const navigate = useNavigate();
   const [reviewing, setReviewing] = useState<Bid | null>(null);
   const [cancelling, setCancelling] = useState<Bid | null>(null);
-  /** Its token went to a bidder, or may have: the lists say so a little later, and no other offer can be accepted meanwhile. */
-  const [accepted, setAccepted] = useState(false);
+  /** Its token went to a bidder, or may have: the lists say so a little later, and no other offer is accepted from this page meanwhile. */
+  const accepted = useOfferAcceptSent(tokenKey(token));
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
   const bids = useInfiniteQuery({
     queryKey: ["bids-by-asset", token.contractAddress, token.tokenId, sortBy],
@@ -112,8 +117,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       return;
     }
     opened.current = true;
-    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
-  }, [owner, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+    if (bid && !accepted && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
+  }, [owner, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
     opened.current = true;
@@ -199,7 +204,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </>
           )}
         </section>
-        {reviewing ? <AcceptOfferDialog key={reviewing.id} token={token} bid={reviewing} onSent={() => setAccepted(true)} onClose={() => setReviewing(null)} /> : null}
+        {reviewing ? <AcceptOfferDialog key={reviewing.id} token={token} bid={reviewing} onClose={() => setReviewing(null)} /> : null}
         {cancelling ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={false} onClose={() => setCancelling(null)} /> : null}
       </div>
     </TokenActionRoot>

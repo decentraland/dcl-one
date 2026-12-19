@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -19,8 +19,8 @@ import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
 import { createBidTrade, type Trade } from "../lib/trades";
 import { WalletAccountChangedError } from "../lib/tx";
-import { acceptBid, cancelBid, OfferMismatchError } from "../purchase/bids";
-import { isOfferCancelled, offerKey, resetCancelledOffersForTests } from "../store/cancelledOffers";
+import { acceptBid, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
+import { isOfferAcceptSent, isOfferCancelled, isOfferCancelSent, offerKey, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
 import { fakeChain, fakeShop, fakeWallet, legacyBidStub, noWait, type ContractStub } from "../testing";
 import { AcceptOfferDialog } from "./AcceptOfferDialog";
 import { CancelOfferDialog } from "./CancelOfferDialog";
@@ -28,6 +28,8 @@ import { CancelOfferDialog } from "./CancelOfferDialog";
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
 const all = { has: () => true } as unknown as Set<string>;
 const refused = () => new Response(JSON.stringify({ ok: false, message: "no", error: "quota_reached", not_sent: true }), { status: 429 });
+/** The relay sent nothing because the call itself would fail, as one already done would. */
+const rejected = () => new Response(JSON.stringify({ ok: false, message: "execution reverted", code: "invalid_transaction", not_sent: true }), { status: 400 });
 const took = () => new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` }));
 const LOST: [string, () => Response | Promise<Response>][] = [
   ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
@@ -79,13 +81,14 @@ afterEach(() => {
 });
 
 const bidderWallet = () => fakeWallet({ key: `0x${"7".repeat(64)}` });
-/** A signed offer of `bidder`'s for token 105312, and its trade as the server has it (`over`). */
-async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | null = {}): Promise<Bid> {
-  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: 8n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+/** A signed offer of `bidder`'s of `mana` for token 105312, and its trade as the server has it (`over`, or what it makes of it). */
+async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | ((trade: Trade) => Trade) | null = {}, mana = 8): Promise<Bid> {
+  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(mana) * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
   bidder.signed.length = 0;
-  const stored = { ...trade, id: "t-1", contract: MARKET, ...over };
+  const own = { ...trade, id: "t-1", contract: MARKET };
+  const stored = typeof over === "function" ? over(own) : { ...own, ...over };
   setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-1$/, reply: () => (over === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: stored } }) }], { signer: bidder.address }).client);
-  return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, price: MANA(8), contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, expiresAt: Date.now() + 86_400_000, fingerprint: "0x" };
+  return { ...RECEIVED_BIDS[0]!, id: "b-1", tradeId: "t-1", tradeContractAddress: MARKET, bidder: bidder.address, price: MANA(mana), contractAddress: BOOK.collection, tokenId: "105312", chainId: CHAIN.POLYGON, expiresAt: Date.now() + 86_400_000, fingerprint: "0x" };
 }
 
 /** `client`: the page's query cache, kept across dialogs; a new one by default. */
@@ -112,12 +115,15 @@ function mount(wallet: ReturnType<typeof fakeWallet>, dialog: React.ReactNode, w
 const buttons = () => within(screen.getByRole("dialog")).getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"));
 
 describe("AcceptOfferDialog", () => {
-  async function review(over: Partial<Trade> | null = {}, wallet = fakeWallet()) {
-    const bid = await signedOffer(bidderWallet(), over);
+  async function review(over: Parameters<typeof signedOffer>[1] = {}, wallet = fakeWallet(), mana = 8) {
+    const bid = await signedOffer(bidderWallet(), over, mana);
     const row = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
-    const [onSent, onClose] = [vi.fn(), vi.fn()];
-    const page = mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onSent={onSent} onClose={onClose} wait={noWait} />);
-    return { wallet, onSent, onClose, ...page };
+    const token = { ...toMyAsset(row), owner: wallet.address };
+    const onClose = vi.fn();
+    const page = mount(wallet, <AcceptOfferDialog token={token} bid={bid} onClose={onClose} wait={noWait} />);
+    // Whether the page holds the token's offers back: an acceptance went out, or may have.
+    const locked = () => isOfferAcceptSent(tokenKey(token));
+    return { wallet, locked, onClose, ...page };
   }
   /** Types the offer's amount again, and accepts it. */
   const accept = async () => {
@@ -126,7 +132,7 @@ describe("AcceptOfferDialog", () => {
   };
 
   it("should ask the wallet once the price and the address were seen, and say that it's done", async () => {
-    const { wallet, onSent } = await review();
+    const { wallet, locked } = await review();
     expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("8 MANA");
     expect(screen.getByTestId("shop-accept-bidder")).toHaveTextContent(bidderWallet().address);
     // The amount is what the bidder pays; fees and royalties come out of it.
@@ -148,28 +154,46 @@ describe("AcceptOfferDialog", () => {
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent("You sold Neon Jacket for 8 MANA. Any fees and royalties came out of that amount before it reached your wallet.");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: wallet.sent[0]!.data as Hex }).functionName).toBe("accept");
-    expect([wallet.sent.length, onSent.mock.calls.length]).toEqual([1, 1]);
+    expect([wallet.sent.length, locked()]).toEqual([1, true]);
+  });
+
+  it("should take the amount back as the review shows it, with its thousands commas", async () => {
+    const { wallet } = await review({}, fakeWallet(), 1234);
+    expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("1,234 MANA");
+    const typed = screen.getByRole("textbox", { name: "Enter the offer amount to confirm" });
+    for (const wrong of ["1,23", "12,34", "1,2345", ",1234", "1,234,"]) {
+      fireEvent.change(typed, { target: { value: wrong } });
+      expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled();
+    }
+    for (const right of ["1234", "1,234", " 1,234.0 "]) {
+      fireEvent.change(typed, { target: { value: right } });
+      expect(screen.getByRole("button", { name: "Accept offer" })).toBeEnabled();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
   });
 
   it.each<[string, Error, string]>([
     ["the owner declines", Object.assign(new Error("User rejected the request."), { code: 4001 }), "The offer wasn't accepted. You cancelled the request in your wallet."],
     ["there is no POL for the fee", Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }), "The offer wasn't accepted. You don't have enough POL for the network fee."],
   ])("should offer another try when %s", async (_when, error, says) => {
-    const { wallet, onSent } = await review();
+    const { wallet, locked } = await review();
     wallet.failNext("eth_sendTransaction", error);
     await accept();
     expect(await screen.findByRole("alert")).toHaveTextContent(says);
+    expect(locked()).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
-    expect(onSent).toHaveBeenCalledOnce();
+    expect(locked()).toBe(true);
   });
 
   it.each<[string, Error]>([
     ["is lost", new Error("The message port closed before a response was received.")],
     ["is that it disconnected", Object.assign(new Error("Disconnected"), { code: 4900 })],
   ])("should never offer to send it again when the wallet's answer %s, whoever signs in meanwhile", async (_what, error) => {
-    const { wallet, onSent, signInAs } = await review();
+    const { wallet, locked, signInAs } = await review();
     wallet.failNext("eth_sendTransaction", error);
     await accept();
     expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the offer for Neon Jacket was accepted.");
@@ -178,22 +202,22 @@ describe("AcceptOfferDialog", () => {
     expect(screen.getByTestId("shop-accept-unknown")).toBeInTheDocument();
     expect(buttons()).toEqual(["Close", "Close"]);
     // It may have gone out: the page offers no acceptance of this token again.
-    expect(onSent).toHaveBeenCalledOnce();
+    expect(locked()).toBe(true);
   });
 
   it("should say where to check when the network rejects it: the item may have moved from another tab", async () => {
     setChain({ reverted: all });
-    const { onSent } = await review();
+    const { locked } = await review();
     await accept();
     expect(await screen.findByRole("alert")).toHaveTextContent("Check that Neon Jacket is still in your items before you try again.");
-    expect(onSent).not.toHaveBeenCalled();
+    expect(locked()).toBe(false);
   });
 
   it("should draw nothing while the same offer's price can't be read, and the review again once it can, asking the wallet nothing", async () => {
     const wallet = fakeWallet();
     const bid = await signedOffer(bidderWallet(), {});
     const token = { ...toMyAsset(nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address })), owner: wallet.address };
-    const dialog = (shown: Bid) => <AcceptOfferDialog key="one" token={token} bid={shown} onSent={vi.fn()} onClose={vi.fn()} wait={noWait} />;
+    const dialog = (shown: Bid) => <AcceptOfferDialog key="one" token={token} bid={shown} onClose={vi.fn()} wait={noWait} />;
     const { show } = mount(wallet, dialog(bid));
     expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("8 MANA");
     show(dialog({ ...bid, price: "0" }));
@@ -205,10 +229,10 @@ describe("AcceptOfferDialog", () => {
 
   it("should show the transaction of one that is still confirming, and not send it again", async () => {
     setChain({ pending: all });
-    const { wallet, onSent } = await review();
+    const { wallet, locked } = await review();
     await accept();
     const pending = await screen.findByTestId("shop-accept-pending");
-    expect(onSent).toHaveBeenCalledOnce();
+    expect(locked()).toBe(true);
     expect(pending).toHaveTextContent("You accepted the offer for Neon Jacket, and Polygon hasn't confirmed it yet.");
     expect(within(pending).getByRole("link", { name: /View transaction/ })).toBeInTheDocument();
     expect(buttons()).toEqual(["Close", "Close"]);
@@ -227,11 +251,24 @@ describe("AcceptOfferDialog", () => {
 
     it.each(LOST)("should stop after %s from the relay, with nothing accepted", async (_what, answer) => {
       relay = answer;
-      const { wallet } = await review();
+      const { wallet, locked } = await review();
       await accept();
       expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted.");
       expect(buttons()).toEqual(["Close", "Close"]);
       expect([posts, wallet.sent.length]).toEqual([1, 0]);
+      // No acceptance went out: the page may still accept an offer on the token.
+      expect(locked()).toBe(false);
+    });
+
+    it("should send no acceptance of an offer that ran out while the permission was confirming", async () => {
+      const real = Date.now.bind(Date);
+      const { wallet, locked } = await review((trade) => ({ ...trade, checks: { ...trade.checks, expiration: real() + 60_000 } }));
+      // An hour passes once the relay has the permission.
+      vi.spyOn(Date, "now").mockImplementation(() => real() + (posts > 0 ? 3_600_000 : 0));
+      onTestFinished(() => void vi.restoreAllMocks());
+      await accept();
+      expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("It expired while the Marketplace's permission was confirming, so the offer wasn't accepted.");
+      expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
     });
 
     it("should read a decline of the acceptance as one, after the permission went through", async () => {
@@ -329,7 +366,7 @@ describe("AcceptOfferDialog", () => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
       const open = (tokenId: string) => {
         const row = nftRow({ tokenId, itemId: "7", name: "Neon Jacket", owner: wallet.address });
-        return mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={{ ...bid, tokenId }} onSent={vi.fn()} onClose={vi.fn()} wait={noWait} />, "web3", client);
+        return mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={{ ...bid, tokenId }} onClose={vi.fn()} wait={noWait} />, "web3", client);
       };
       open("105312");
       await typeTheAmount();
@@ -347,14 +384,15 @@ describe("AcceptOfferDialog", () => {
       const wallet = fakeWallet();
       const bid = { ...LEGACY_BID_ROW, seller: wallet.address, expiresAt: Date.now() + 86_400_000 };
       const row = nftRow({ tokenId: bid.tokenId!, itemId: "7", name: "Neon Jacket", owner: wallet.address });
-      mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onSent={vi.fn()} onClose={vi.fn()} wait={noWait} />);
+      mount(wallet, <AcceptOfferDialog token={{ ...toMyAsset(row), owner: wallet.address }} bid={bid} onClose={vi.fn()} wait={noWait} />);
       expect(await screen.findByTestId("shop-accept-contract")).toHaveTextContent(LEGACY_BID[CHAIN.POLYGON]!.name);
       expect(screen.queryByTestId("shop-accept-approval")).toBeNull();
     });
   });
 
-  it.each<[string, Partial<Trade> | null, string]>([
+  it.each<[string, Parameters<typeof signedOffer>[1], string]>([
     ["is gone", null, "It expired or was withdrawn before you confirmed. No wallet request was sent."],
+    ["names the accounts that may take it", (trade) => ({ ...trade, checks: { ...trade.checks, allowedRoot: `0x${"12".repeat(32)}` } }), "It has conditions the Shop can't meet. No wallet request was sent."],
     ["is another one", { id: "t-2" }, "This offer isn't the one you confirmed, so nothing was sent."],
     ["is on another chain", { chainId: CHAIN.ETHEREUM, contract: latestOffChainMarketplace(CHAIN.ETHEREUM).address }, "This offer isn't the one you confirmed, so nothing was sent."],
   ])("should send nothing, and offer only to close, when the offer %s", async (_what, over, says) => {
@@ -382,7 +420,9 @@ describe("CancelOfferDialog", () => {
     const bid = row ? row(wallet) : await signedOffer(wallet, over);
     const onClose = vi.fn();
     mount(wallet, <CancelOfferDialog bid={bid} asset={asset} managed={managed} onClose={onClose} wait={noWait} />, managed ? "managed" : "web3");
-    return { wallet, onClose };
+    // Whether the page holds this offer's Cancel back: a cancellation went out, or may have.
+    const locked = () => isOfferCancelSent(offerKey(bid));
+    return { wallet, onClose, locked };
   }
   const cancel = async () => fireEvent.click(await screen.findByRole("button", { name: "Cancel offer" }));
 
@@ -392,13 +432,17 @@ describe("CancelOfferDialog", () => {
     expect(screen.getByTestId("shop-cancel-offer-confirm")).not.toHaveTextContent(/expire/);
     await cancel();
     const done = await screen.findByTestId("shop-cancel-offer-done");
+    expect(screen.getByRole("dialog", { name: /^Offer cancelled/ })).toBe(done.closest("dialog"));
     expect(done).toHaveTextContent("Your offer is no longer active. Your MANA stays in your account.");
     fireEvent.click(within(done).getByRole("button", { name: "Done" }));
     expect([posts, wallet.sent.length, onClose.mock.calls.length]).toEqual([1, 0, 1]);
   });
 
-  it("should ask before the wallet pays, once the relay says that it sent nothing", async () => {
-    relay = refused;
+  it.each<[string, () => Response]>([
+    ["its limits are reached", refused],
+    ["it is busy", () => new Response(JSON.stringify({ ok: false, message: "busy", code: "high_congestion", not_sent: true }), { status: 503 })],
+  ])("should ask before the wallet pays, once the relay says that it sent nothing because %s", async (_why, answer) => {
+    relay = answer;
     const { wallet } = await review();
     await cancel();
     const pays = await screen.findByTestId("shop-cancel-offer-pays");
@@ -419,13 +463,48 @@ describe("CancelOfferDialog", () => {
     expect(wallet.sent).toHaveLength(0);
   });
 
-  it.each(LOST)("should offer nothing more than to close after %s from the relay", async (_what, answer) => {
-    relay = answer;
-    const { wallet } = await review();
+  it("should not offer to pay for one that the relay refused because the network would reject it", async () => {
+    relay = rejected;
+    const { wallet, locked } = await review();
     await cancel();
-    expect(await screen.findByTestId("shop-cancel-offer-unknown")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The network would reject it, so nothing was sent. Your offer may have been accepted or cancelled already.");
+    expect(screen.queryByRole("button", { name: /fee|again/i })).toBeNull();
+    expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
+  });
+
+  it.each(LOST)("should offer nothing more than to close after %s from the relay, and say where to look", async (_what, answer) => {
+    relay = answer;
+    const { wallet, locked } = await review();
+    await cancel();
+    // A relayed cancellation never shows in the wallet's activity.
+    expect(await screen.findByTestId("shop-cancel-offer-unknown")).toHaveTextContent("We couldn't tell whether your offer for Neon Jacket was cancelled. Check whether it's still in My items before you try again.");
+    expect(screen.getByRole("dialog", { name: /^Check your offer/ })).toBeInTheDocument();
     expect(buttons()).toEqual(["Close", "Close"]);
     expect(wallet.sent).toHaveLength(0);
+    // It may have gone out: the page never offers it again.
+    expect(locked()).toBe(true);
+  });
+
+  it("should tell a wallet's lost answer to look in the wallet, and never offer it again", async () => {
+    const mine = (wallet: ReturnType<typeof fakeWallet>) => {
+      const row = { ...LEGACY_BID_ROW, bidder: wallet.address };
+      setChain({}, legacyBidStub(row));
+      return row;
+    };
+    const { wallet, locked } = await review({ row: mine });
+    wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    await cancel();
+    expect(await screen.findByTestId("shop-cancel-offer-unknown")).toHaveTextContent("Check your wallet's activity before you try again.");
+    expect(screen.getByRole("dialog", { name: /^Check your wallet/ })).toBeInTheDocument();
+    expect(locked()).toBe(true);
+  });
+
+  it("should never offer again one that is still confirming", async () => {
+    setChain({ pending: all });
+    const { locked } = await review();
+    await cancel();
+    expect(await screen.findByTestId("shop-cancel-offer-pending")).toBeInTheDocument();
+    expect([locked(), isOfferCancelled("t-1")]).toEqual([true, false]);
   });
 
   it("should not offer to pay for one that the network rejected", async () => {
@@ -464,6 +543,22 @@ describe("CancelOfferDialog", () => {
     // Marked by its id on the chain: the next bid of the same bidder on the same token has the same row id, and is still open.
     const cancelled = { ...LEGACY_BID_ROW, bidder: wallet.address };
     expect([isOfferCancelled(offerKey(cancelled)), isOfferCancelled(offerKey({ ...cancelled, blockchainId: `0x${"34".repeat(32)}` }))]).toEqual([true, false]);
+  });
+
+  it.each<[string, Parameters<typeof legacyBidStub>[1]]>([
+    ["the token has no bids left", { count: 0n }],
+    ["another bid sits where its own was", { id: `0x${"34".repeat(32)}` }],
+  ])("should say that a legacy offer is gone, and offer no other try, when %s", async (_when, held) => {
+    const gone = (wallet: ReturnType<typeof fakeWallet>) => {
+      const row = { ...LEGACY_BID_ROW, bidder: wallet.address };
+      setChain({}, legacyBidStub(row, held));
+      return row;
+    };
+    const { wallet, locked } = await review({ row: gone });
+    await cancel();
+    expect(await screen.findByRole("alert")).toHaveTextContent("This offer isn't open any more, so nothing was sent.");
+    expect(screen.queryByRole("button", { name: /again/i })).toBeNull();
+    expect([wallet.sent.length, locked()]).toEqual([0, false]);
   });
 
   it("should send nothing for a legacy offer that names another contract", async () => {
@@ -566,14 +661,14 @@ describe("a cancellation takes down the offer on screen and no other", () => {
     expect(posts).toBe(1);
   });
 
-  it.each<[string, (row: Bid) => Record<string, ContractStub>, (row: Bid) => Bid]>([
-    ["another offer of the same bidder took its place", (row) => legacyBidStub(row, { id: `0x${"34".repeat(32)}` }), (row) => row],
-    ["it names no id on chain", (row) => legacyBidStub(row), (row) => ({ ...row, blockchainId: undefined })],
-  ])("sends nothing for a legacy offer when %s", async (_when, stub, shown) => {
+  it.each<[string, (row: Bid) => Record<string, ContractStub>, (row: Bid) => Bid, unknown]>([
+    ["another offer of the same bidder took its place: its own is gone", (row) => legacyBidStub(row, { id: `0x${"34".repeat(32)}` }), (row) => row, OfferClosedError],
+    ["it names no id on chain", (row) => legacyBidStub(row), (row) => ({ ...row, blockchainId: undefined }), OfferMismatchError],
+  ])("sends nothing for a legacy offer when %s", async (_when, stub, shown, error) => {
     const bidder = A();
     const row = { ...LEGACY_BID_ROW, bidder: bidder.address };
     setChain({}, stub(row));
-    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid: shown(row), mode: "direct", wait: noWait })).rejects.toBeInstanceOf(OfferMismatchError);
+    await expect(cancelBid({ review: reviewAttempt(), provider: bidder, bid: shown(row), mode: "direct", wait: noWait })).rejects.toBeInstanceOf(error as typeof Error);
     expect(bidder.sent).toHaveLength(0);
   });
 });

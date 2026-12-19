@@ -38,6 +38,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: FIXTURE_NOW, shouldAdvanceTime: true });
   localStorage.clear();
   resetArchivedBidsForTests();
+  // What a page sent for offers lasts as long as the page: each test is a page of its own.
+  resetCancelledOffersForTests();
   resetShopQueries();
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -697,7 +699,6 @@ describe("Place a bid: MANA only", () => {
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: outer.args![1] as Hex }).functionName).toBe("cancelSignature");
     fireEvent.click(within(done).getByRole("button", { name: "Done" }));
     // Until the list learns of it, the row says so and can't be cancelled again.
-    onTestFinished(resetCancelledOffersForTests);
     expect(await screen.findByText("Cancelled")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
   });
@@ -1490,12 +1491,9 @@ describe("Accept a bid", () => {
     chain({ pending: ended === "shop-accept-pending" });
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
-    mountShop({
-      path: `/shop/token/${BOOK.collection}/105312/bids`,
-      who: "web3",
-      wallet,
-      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
-    });
+    const open = (path = `/shop/token/${BOOK.collection}/105312/bids`) =>
+      mountShop({ path, who: "web3", wallet, routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }] });
+    open();
     if (ended === "shop-accept-unknown") wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
     // The network's answer is waited for minutes: the clock moves past that wait at once.
     else vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
@@ -1511,6 +1509,15 @@ describe("Accept a bid", () => {
     await waitFor(() => expect(screen.queryByTestId("shop-accept")).toBeNull());
     // The list still has the offer until it learns how the acceptance ended: it can't be accepted again meanwhile.
     expect(within(screen.getByTestId("shop-token-bid").closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+    // Nor once the offers are opened again, by hand or from a link to this one.
+    const sends = wallet.sent.length;
+    for (const path of [`/shop/token/${BOOK.collection}/105312/bids`, `/shop/token/${BOOK.collection}/105312/bids?bid=${legacy.id}`]) {
+      cleanup();
+      open(path);
+      expect(within((await screen.findByTestId("shop-token-bid")).closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
+      expect(screen.queryByTestId("shop-accept")).toBeNull();
+    }
+    expect(wallet.sent).toHaveLength(sends);
   });
 
   /** The owner's offers page with one bid, by hand or from a link to it. */

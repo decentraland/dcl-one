@@ -90,16 +90,11 @@ export function WalletRequired({ what }: { what: string }) {
 }
 
 /**
- * A write signs with the wallet's CURRENT account, so it only proceeds when that is the signed-in account:
- * a web2 session is told to connect a wallet, and a wallet moved to another account is an explicit
- * switch (sign in again as it, or move the wallet back), never a silent signature for someone else.
+ * What stands in for a write's form when it cannot sign for the signed-in account; null when it can. A write signs with the
+ * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a web2 session is told to connect a
+ * wallet, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
+ * silent signature for someone else.
  */
-export function WalletGate({ what, managed = false, children }: { what: string; managed?: boolean; children: ReactNode }) {
-  const block = useWalletBlock(what, { managed });
-  return <>{block ?? children}</>;
-}
-
-/** What stands in for a write's form when it cannot sign for the signed-in account; null when it can. */
 export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
