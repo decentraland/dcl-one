@@ -434,6 +434,17 @@ impl Relayer {
         self.send_with_claim(tx, None).await
     }
 
+    // A reservation can only be confirmed with the same evidence recovery
+    // accepts. An invalid hash is ambiguous, so preserve the provider lookup.
+    fn broadcast_result(hash: String, claim: Option<Checkpoint<'_>>) -> Result<String, ApiError> {
+        if claim.is_some() && crate::shared::auth_relays::tx_hash(&hash).is_none() {
+            return Err(ApiError::RelayerTimeout(
+                "relayer reported a broadcast without a valid transaction hash".into(),
+            ));
+        }
+        Ok(hash)
+    }
+
     pub(super) async fn send_with_claim(
         &self,
         tx: &TransactionData,
@@ -497,12 +508,17 @@ impl Relayer {
         {
             return Err(err);
         }
-        let signed = tx_data.hash.flatten();
-        if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
-            && let Some(hash) = signed
+        let mut signed = tx_data.hash.flatten();
+        let malformed = if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
+            && let Some(hash) = signed.take()
         {
-            return Ok(hash);
-        }
+            match Self::broadcast_result(hash, claim) {
+                Ok(hash) => return Ok(hash),
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
         // Pending OZ submissions can only be looked up after the service
         // returns an ID. Never store a bearer token, URL or unchecked path.
         if let Some(claim) = claim
@@ -522,6 +538,9 @@ impl Relayer {
                     "could not checkpoint hosted approval lookup"
                 );
             }
+        }
+        if let Some(error) = malformed {
+            return Err(error);
         }
         self.wait_for_broadcast(&tx_data.id, signed, claim).await
     }
@@ -630,7 +649,7 @@ impl Relayer {
             }
             if let Some(Some(hash)) = data.hash {
                 if BROADCAST_STATUSES.contains(&data.status.as_str()) {
-                    return Ok(hash);
+                    return Self::broadcast_result(hash, claim);
                 }
                 signed = Some(hash);
             }
