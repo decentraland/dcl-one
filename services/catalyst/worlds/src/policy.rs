@@ -58,6 +58,8 @@ use crate::shared::identity::{
     Address, AuthorityNotEstablished, COMMUNITY_MEMBERSHIP_SQL, PermissionDecision,
 };
 
+pub(crate) type ReconciledHolder = Result<Option<Address>, String>;
+
 // The access vocabulary `Policy` returns and reads lives in `comms::access`.
 pub use crate::comms::access::{
     Access, AccessGrant, AccessType, Ban, LandOperators, SceneRef, WorldAdmission, world_blocked,
@@ -565,6 +567,11 @@ impl Policy {
     pub(crate) fn ownable(&self, world: &WorldName) -> bool {
         world.owner_label().is_some()
             || (world.is_ens_world() && self.ens_enabled() && crate::ens::resolvable(world.key()))
+    }
+
+    /// A replica without either source would hold the lease while skipping every name.
+    pub(crate) fn can_reconcile_owners(&self) -> bool {
+        self.ens_enabled() || self.names_reader().is_some()
     }
 
     /// Whether `world`'s owner comes from a live authority. Without one the
@@ -1102,7 +1109,7 @@ impl Policy {
     pub(crate) async fn reconcile_owners(
         &self,
         worlds: &[WorldName],
-    ) -> std::collections::HashMap<String, Result<Option<Address>, String>> {
+    ) -> std::collections::HashMap<String, ReconciledHolder> {
         let mut out = std::collections::HashMap::new();
         let mut dcl: Vec<(&WorldName, String)> = Vec::new();
         let mut ens: Vec<String> = Vec::new();
@@ -1892,6 +1899,19 @@ impl Policy {
 /// each answered by the inherent method of the same name.
 #[async_trait::async_trait]
 impl crate::comms::interfaces::AccessPolicy for Policy {
+    async fn block_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        sqlx::query_scalar(
+            "SELECT wallet FROM worlds.blocked_wallets WHERE wallet = ANY($1::text[])",
+        )
+        .bind(wallets)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| store_unavailable("worlds.blocked_wallets", &e))
+    }
+
     async fn access_type(
         &self,
         world: &WorldName,
@@ -3100,6 +3120,20 @@ mod tests {
         let p = Policy::new(pool, PersonalWorldsPolicy::disabled(), None)
             .with_name_authority(Some(indexed.clone() as Arc<dyn NameAuthority>));
         (p, indexed)
+    }
+
+    #[tokio::test]
+    async fn owner_reconciliation_requires_at_least_one_authority() {
+        let (policy, _) = indexed_policy();
+        assert!(policy.can_reconcile_owners());
+        let neither = policy.with_name_authority(None);
+        assert!(!neither.can_reconcile_owners());
+        let (resolver, _ens) = crate::ens::test_support::resolver().await;
+        assert!(
+            neither
+                .with_ens(Some(resolver), 1024)
+                .can_reconcile_owners()
+        );
     }
 
     /// The admission memo serves an indexed holder only under the

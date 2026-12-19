@@ -1,6 +1,6 @@
 //! The root probe on an actual serve replica and its configured service checks.
 #[path = "support/nats_broker.rs"]
-mod nats_broker;
+pub(crate) mod nats_broker;
 
 use std::{path::Path, time::Duration};
 
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
 pub(crate) fn serve_command(db: &OwnedDatabase, root: &Path) -> Command {
+    crate::serve::provision_store(&root.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
@@ -99,7 +100,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
                 "server": {"required": true, "status": "pass"},
                 "postgres": {"required": false, "status": "pass"},
                 "social-rpc": {"required": true, "status": "pass"},
-                "storage": {"required": false, "status": "pass"}
+                "storage": {"required": true, "status": "pass"}
             }
         });
         if !standalone {
@@ -133,10 +134,9 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// The Cast presenter keeps its sessions in one process's memory, so only the
-/// primary mounts its routes; an API replica has none.
+/// Cast defaults to the fleet primary and can move to a dedicated API replica.
 #[tokio::test]
-async fn only_the_primary_serves_the_cast_presenter() {
+async fn cast_presenter_defaults_to_the_primary_and_accepts_a_dedicated_host() {
     let Some(db) = OwnedDatabase::new("cast_primary", Schema::Full, 2).await else {
         return;
     };
@@ -145,17 +145,25 @@ async fn only_the_primary_serves_the_cast_presenter() {
         .timeout(Duration::from_secs(4))
         .build()
         .unwrap();
-    for primary in [true, false] {
-        let role = if primary { "primary" } else { "replica" };
-        let path = root.join(role);
+    for (primary, setting, hosts_cast) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some(false), false),
+        (false, Some(true), true),
+    ] {
+        let role = format!("primary-{primary}-cast-{hosts_cast}");
+        let path = root.join(&role);
         std::fs::create_dir_all(&path).unwrap();
         let mut cmd = serve_command(&db, &path);
         cmd.env("SERVE_STANDALONE", "true")
             .env("FLEET_JOBS_ENABLED", primary.to_string())
             .env("JOB_LEASE_NAMESPACE", db.name());
+        if let Some(enabled) = setting {
+            cmd.env("CAST_PRESENTER_ENABLED", enabled.to_string());
+        }
         let (mut child, base) = crate::serve::start(
             cmd,
-            role,
+            &role,
             &path.join("serve.log"),
             crate::serve::free_port(),
         )
@@ -166,15 +174,19 @@ async fn only_the_primary_serves_the_cast_presenter() {
             .await
             .unwrap()
             .status();
-        if primary {
+        if hosts_cast {
             // The handler answers: this node has no Cast presenter configured.
             assert_eq!(
                 status,
                 StatusCode::SERVICE_UNAVAILABLE,
-                "the primary has the route"
+                "the designated host has the route"
             );
         } else {
-            assert_eq!(status, StatusCode::NOT_FOUND, "a replica has no such route");
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "other processes have no such route"
+            );
         }
         child.kill().await.unwrap();
     }
@@ -420,6 +432,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .env("JOBS_FIRST_PASS_NOW", "true")
             .env("NATS_URL", &nats_url)
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", "jobs-standby-fixture")
+            .env("TRANSLATE_CACHE_TTL_DAYS", "1")
             .env("LIVEKIT_HOST", "http://127.0.0.1:1")
             .env("LIVEKIT_LIVE_PARTICIPANTS_API_URL", "http://127.0.0.1:1")
             .env("LIVEKIT_API_KEY", "jobs-standby-fixture")
@@ -433,8 +446,17 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     };
     // SQL-only jobs that no cleanup standby list names and whose pass cannot
     // fail in this fixture, so their lease stays where it was first taken.
-    let jobs = ["fleet-rate-limit-sweep", "storage-staging-sweep"];
-    // The backend holding both leases, and their generations in job name order.
+    // Each expiry handler must still move under its own lease alongside
+    // the independent storage sweep.
+    let jobs = [
+        "fleet-rate-limit-sweep",
+        "friendship-mutation-limit-expiry",
+        "community-compliance-cache",
+        "comms-secret-attempts-sweep",
+        "translation-cache-prune",
+        "storage-staging-sweep",
+    ];
+    // The backend holding all leases, and their generations in job name order.
     let holder = || async {
         sqlx::query_as::<_, (i32, Vec<i64>)>(
             "SELECT l.pid, array_agg(f.generation ORDER BY f.name) FROM pg_locks l
@@ -503,9 +525,17 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     // The standby polls for the leases the primary holds and takes none of these.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(holder().await, Some((original, generations.clone())));
-    // By lock key: every lease the primary holds once it has run for a while.
-    let on_primary = leases(original).await;
-    assert!(on_primary.len() > jobs.len());
+    // The default primary also owns the connector. A fleet-only standby
+    // must take every other lease without becoming a connector candidate.
+    let connector_key: i64 = sqlx::query_scalar("SELECT hashtext($1)::oid::bigint")
+        .bind(catalyst_comms::gatekeeper::CONNECTOR_ROLE_JOB)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let mut fleet_leases = leases(original).await;
+    assert!(fleet_leases.contains(&connector_key));
+    fleet_leases.retain(|key| *key != connector_key);
+    assert!(fleet_leases.len() > jobs.len());
 
     let started = tokio::time::Instant::now();
     primary.kill().await.unwrap();
@@ -572,15 +602,19 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "standby PID {successor} failed to advance both fences past {generations:?}, \
+            "standby PID {successor} failed to advance all fences past {generations:?}, \
              last (PID, generations) was {last:?}"
         )
     });
-    // Every lease the primary held, not only the cleanup leases, is taken here.
+    // Include all fleet jobs, even those outside the cleanup standby list.
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let held = leases(successor).await;
-            if on_primary.iter().all(|lease| held.contains(lease)) {
+            assert!(
+                !held.contains(&connector_key),
+                "fleet standby took the connector lease"
+            );
+            if fleet_leases.iter().all(|lease| held.contains(lease)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -589,7 +623,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "the standby holds every lease the primary held: {}",
+            "the standby did not take every fleet lease: {}",
             crate::serve::tail(&standby_log)
         )
     });

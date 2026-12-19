@@ -575,6 +575,7 @@ pub struct SceneHostState {
     loads: SceneLocks,
     /// The jobs' root token once `spawn_jobs` ran: every per-scene delegation
     /// renewal loop stops with it, not only when its scene is dropped.
+    local_startup: tokio::sync::watch::Sender<Option<&'static str>>,
     shutdown: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
     authority_wake: tokio::sync::Notify,
     authority_cursor: parking_lot::Mutex<Option<(String, u64)>>,
@@ -659,6 +660,7 @@ impl SceneHostState {
             fetch_http,
             eip1654,
             loads: SceneLocks::default(),
+            local_startup: tokio::sync::watch::channel(None).0,
             shutdown: std::sync::OnceLock::new(),
             authority_wake: tokio::sync::Notify::new(),
             authority_cursor: parking_lot::Mutex::new(None),
@@ -1160,19 +1162,43 @@ impl SceneHostState {
         summary
     }
 
-    /// The `scene-host-sweep` periodic job and, when configured, the one-shot
-    /// load of the local development scene.
+    /// Load the optional development scene once alongside server startup.
+    /// The server owns this future, so shutdown never leaves a detached load.
+    pub async fn preload_local(&self) {
+        if self.settings.local_scene_path.is_none() {
+            return;
+        }
+        let shutdown = self.shutdown_token();
+        let outcome = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => "cancelled",
+            result = crate::jobs::catch_panic(self.load(&SceneKey::Local)) => match result {
+                Ok(Ok(())) => "loaded",
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "failed to load SCENE_HOST_LOCAL_SCENE_PATH");
+                    "failed"
+                }
+                Err(error) => {
+                    tracing::error!(%error, "local development scene startup panicked");
+                    "panicked"
+                }
+            }
+        };
+        self.local_startup.send_replace(Some(outcome));
+    }
+
+    /// Only early development joins wait. A client cannot initiate a load.
+    async fn wait_local_startup(&self) {
+        if self.settings.local_scene_path.is_some() {
+            let mut status = self.local_startup.subscribe();
+            let _ = tokio::time::timeout(Duration::from_secs(3), status.wait_for(Option::is_some))
+                .await;
+        }
+    }
+
+    /// Start mandatory authority checks and the optional scene sweep.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let _ = self.shutdown.set(jobs.root_token());
-        if self.settings.local_scene_path.is_some() {
-            let state = self.clone();
-            jobs.spawn("scene-host-local-scene", move |_ctx| async move {
-                if let Err(e) = state.load(&SceneKey::Local).await {
-                    tracing::warn!(error = %e, "failed to load SCENE_HOST_LOCAL_SCENE_PATH");
-                }
-                Ok(())
-            });
-        }
         let state = self.clone();
         jobs.spawn("scene-host-authority", move |ctx| async move {
             let run = async {
@@ -1187,10 +1213,13 @@ impl SceneHostState {
                     tokio::time::sleep_until(next).await;
                     let began = std::time::Instant::now();
                     let summary = state.recheck_authority().await;
-                    ctx.progress(format!(
-                        "{summary:?}; pass {} ms",
-                        began.elapsed().as_millis()
-                    ));
+                    let mut progress =
+                        format!("{summary:?}; pass {} ms", began.elapsed().as_millis());
+                    if state.settings.local_scene_path.is_some() {
+                        let status = state.local_startup.borrow().unwrap_or("loading");
+                        progress.push_str(&format!("; local startup {status}"));
+                    }
+                    ctx.progress(progress);
                     next = tokio::time::Instant::now() + Duration::from_millis(250);
                 }
             };

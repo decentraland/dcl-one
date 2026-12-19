@@ -62,11 +62,13 @@ describe('processDraftFile', () => {
     category = 'hat',
     hides = [],
     replaces = [],
+    useVertexColor,
     ...extra
   }: {
     category?: string
     hides?: string[]
     replaces?: string[]
+    useVertexColor?: boolean | null
     utility?: string
     id?: string
     mapping?: unknown
@@ -88,7 +90,8 @@ describe('processDraftFile', () => {
               mainFile: 'model.glb',
               contents: ['model.glb']
             }
-          ]
+          ],
+          ...(useVertexColor === undefined ? {} : { useVertexColor })
         }
       })
     )
@@ -99,6 +102,13 @@ describe('processDraftFile', () => {
   it("keeps the hides a zip's wearable.json declares, unless the live preview set its own", async () => {
     expect((await processDraftFile(await manifestZip({ hides: ['hair'] }))).hides).toEqual(['hair'])
     expect((await processDraftFile(await manifestZip({ hides: ['hair'] }), ['head'])).hides).toEqual(['head'])
+  })
+
+  it("takes the vertex colour flag a zip's wearable.json declares, and turns it on otherwise", async () => {
+    expect((await processDraftFile(await manifestZip())).useVertexColor).toBe(true)
+    expect((await processDraftFile(await manifestZip({ useVertexColor: false }))).useVertexColor).toBe(false)
+    expect((await processDraftFile(await manifestZip({ useVertexColor: true }))).useVertexColor).toBe(true)
+    expect((await processDraftFile(await manifestZip({ useVertexColor: null }))).useVertexColor).toBe(false)
   })
 
   it("adds the slots a zip's wearable.json replaces to the hides, minus the item's own category", async () => {

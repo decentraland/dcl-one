@@ -25,7 +25,8 @@ import {
 import styles from './JumpCard.module.css'
 
 type JumpCardBadge =
-  | { kind: 'live'; count: number }
+  /** `count: null` is a live event whose occupancy is unknown: "LIVE" without a number. */
+  | { kind: 'live'; count: number | null }
   | { kind: 'attendees'; count: number }
   | { kind: 'players'; count: number }
 
@@ -57,7 +58,7 @@ function Badge({ badge }: { badge: JumpCardBadge }) {
     return (
       <span className={`${styles.badge} ${styles.live}`}>
         <LiveEventIcon />
-        <span>{`LIVE +${badge.count}`}</span>
+        <span>{badge.count === null ? 'LIVE' : `LIVE +${badge.count}`}</span>
       </span>
     )
   }

@@ -1,4 +1,6 @@
-//! Wallet flags over Postgres notifications. The `credits.wallet_flags`
+//! With CREDITS_WALLET_FLAGS_API_ONLY=true the shared listener only counts
+//! messages and warns about stray producers. The leased writer is disabled.
+//! Otherwise, wallet flags can arrive over Postgres notifications. The `credits.wallet_flags`
 //! channel carries `{action: "flag", addresses, source, ip}` (the
 //! events-notifier's `/flag` body) or `{action: "unflag", address}`; one
 //! leased listener per fleet applies them to `credits.wallet_flags` through
@@ -16,12 +18,12 @@
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use tokio_util::sync::CancellationToken;
 
 use super::admin::{FlagBody, normalize_address};
+use super::admin_store::WalletDecision;
 use super::errors::ApiError;
 use super::store::Credits;
 use crate::jobs::{Fence, Jobs};
@@ -37,8 +39,22 @@ enum Notification {
     Unflag { address: String },
 }
 
-/// The `credits-wallet-flags` job; stood down without writes.
-pub fn spawn(jobs: &Jobs, credits: Credits, writes_enabled: bool) {
+/// Record each message received in API-only mode without reading wallet data.
+/// Warn once per process so a noisy producer cannot flood the logs.
+pub fn observe_stray() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    super::metrics::stray_wallet_flag();
+    WARNED.call_once(|| {
+        tracing::warn!(channel = CHANNEL, "CREDITS_WALLET_FLAGS_API_ONLY=true: ignoring wallet flag notifications, check for remaining producers");
+    });
+}
+
+/// Register the leased writer only when writes and notifications are enabled.
+pub fn spawn(jobs: &Jobs, credits: Credits, writes_enabled: bool, api_only: bool) {
+    if api_only {
+        tracing::info!("CREDITS_WALLET_FLAGS_API_ONLY=true: wallet flags use the admin API only");
+        return;
+    }
     if !writes_enabled {
         tracing::info!("OPS_WRITES_ENABLED=false: the wallet flags listener stands down");
         return;
@@ -82,6 +98,9 @@ pub async fn run_fenced(
             _ = cancel.cancelled() => return Ok(()),
             notification = listener.recv() => notification?,
         };
+        // Count malformed commands too. Any traffic means a producer still
+        // uses this channel. Transaction retries must not inflate the count.
+        super::metrics::received_wallet_flag();
         let mut delay = Duration::from_millis(250);
         loop {
             match apply_fenced(credits, notification.payload(), fence).await {
@@ -138,20 +157,14 @@ pub async fn apply_fenced(
         Notification::Flag(body) => {
             let flag = body.validate()?;
             credits
-                .admin_flag_wallets_fenced(
-                    &flag.addresses,
-                    &flag.source,
-                    flag.ip.as_deref(),
-                    ACTOR,
-                    &flag.detail(),
-                    fence,
-                )
+                .wallet_decision(WalletDecision::Flag(&flag), ACTOR, None, fence)
                 .await
+                .map(drop)
         }
         Notification::Unflag { address } => {
             let address = normalize_address(&address)?;
             credits
-                .admin_unflag_wallet_fenced(&address, ACTOR, &json!({ "address": address }), fence)
+                .wallet_decision(WalletDecision::Unflag(&address), ACTOR, None, fence)
                 .await
                 .map(drop)
         }

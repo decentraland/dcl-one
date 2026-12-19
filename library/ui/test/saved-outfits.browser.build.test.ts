@@ -204,7 +204,7 @@ describe('when only the first row holds saved outfits', () => {
     async () => {
       await ready({ rows: 'single' })
       const slot = `document.querySelector('[aria-label="Save outfit in slot 6"]')`
-      const shown = `getComputedStyle(${slot}.querySelector('[class*="outfitSave"]')).display`
+      const shown = `getComputedStyle(${slot}.querySelector('[class*="_save_"]')).display`
       expect(await evaluate<string>(shown)).toBe('none')
       // Each of the five saved outfits takes three stops: its card, its delete button and its EQUIP.
       for (let n = 0; n < 16; n++) await tab()

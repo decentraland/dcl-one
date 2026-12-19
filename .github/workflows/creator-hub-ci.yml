@@ -51,6 +51,8 @@ on:
       - 'tooling/creator-hub-ci.py'
       - 'tooling/ci_paths.py'
       - 'tooling/tests/test_creator_hub_ci.py'
+      - 'tooling/smart-item-version-check.py'
+      - 'tooling/tests/test_smart_item_version_check.py'
   pull_request:
 
 permissions:
@@ -73,6 +75,7 @@ jobs:
       statuses: write
     outputs:
       creator-hub: ${{ steps.plan.outputs.creator-hub }}
+      smart-items: ${{ steps.plan.outputs.smart-items }}
       e2e: ${{ steps.plan.outputs.run }}
       e2e-inspector: ${{ steps.plan.outputs.inspector }}
       e2e-inspector-specs: ${{ steps.plan.outputs.inspector-specs }}
@@ -232,6 +235,29 @@ jobs:
     needs: [ changes ]
     if: needs.changes.outputs.creator-hub == 'true'
     uses: ./.github/workflows/creator-hub-lint.yml
+  # Only on a pull request that changes a file of a smart item (or the check itself).
+  smart_item_versions:
+    name: smart item versions
+    needs: [ changes ]
+    if: needs.changes.outputs.smart-items == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # The pull request's merge commit and its first parent, the tip of the target branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            tooling
+            apps/creator-hub/packages/asset-packs/packs/smart_items
+      - name: Validate that every changed smart item has a higher version
+        run: |
+          python3 -m unittest discover -s tooling/tests -p test_smart_item_version_check.py
+          python3 tooling/smart-item-version-check.py --base HEAD^1
   typechecking:
     needs: [ build ]
     uses: ./.github/workflows/creator-hub-typechecking.yml
@@ -405,7 +431,7 @@ jobs:
   result:
     name: Creator Hub CI
     if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
-    needs: [ changes, build, lint, typechecking, tests, e2e, drop_pre_release, asset-packs, inspector, creator-hub, asset-packs-pr, inspector-pr, creator-hub-pr, prune_pre_releases ]
+    needs: [ changes, build, lint, smart_item_versions, typechecking, tests, e2e, drop_pre_release, asset-packs, inspector, creator-hub, asset-packs-pr, inspector-pr, creator-hub-pr, prune_pre_releases ]
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     permissions: {}
     steps:

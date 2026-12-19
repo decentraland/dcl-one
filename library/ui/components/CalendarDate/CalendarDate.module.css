@@ -1,0 +1,92 @@
+@layer dcl.reset, dcl.foundations, dcl.components;
+
+/* Figma calendar-date (type=today | day): a 140x40 pill with a heading/4 label. Today's gold fill
+   (Brand/Gold to Transparencies/Gold 40), its glow's Brand/Gold Light ring and its Brand/Gold Dark label
+   have no token yet. Its pressed state is its default one. */
+@layer dcl.components {
+  .root {
+    position: relative;
+    isolation: isolate;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 140px;
+    height: 40px;
+    padding: 0 var(--dcl-space-8);
+    border: 0;
+    border-radius: var(--dcl-radius-full);
+    background: transparent;
+    color: var(--dcl-text-primary);
+    font: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 100ms ease-out;
+  }
+
+  .label {
+    position: relative;
+    z-index: 1;
+    font-size: var(--dcl-font-size-heading-4);
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .root[data-type='today'] {
+    background: linear-gradient(to bottom, #ffe380, #ffe38066);
+    color: #9a524b;
+  }
+
+  .glow {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    box-sizing: border-box;
+    border: 2px solid #fff280;
+    border-radius: inherit;
+    background: #ffe380;
+    filter: blur(2px);
+    pointer-events: none;
+  }
+
+  /* state=hover and pressed: a day takes the gold fill at 40 %; Today, a 10 % black shade under the same blur. */
+  .root[data-type='day']:active {
+    background: linear-gradient(to bottom, #ffe38066, #ffe38029);
+  }
+
+  .root[data-type='today']::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: rgb(0 0 0 / 10%);
+    filter: blur(2px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 100ms ease-out;
+  }
+
+  @media (hover: hover) {
+    .root[data-type='day']:hover {
+      background: linear-gradient(to bottom, #ffe38066, #ffe38029);
+    }
+
+    .root[data-type='today']:hover::after {
+      opacity: 1;
+    }
+  }
+
+  .root:focus-visible {
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .root,
+    .root::after {
+      transition: none;
+    }
+  }
+}

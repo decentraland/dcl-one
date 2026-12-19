@@ -50,6 +50,9 @@ pub async fn regenerate(session: AdminSession, State(state): State<SnapshotsStat
             })
         })
         .await;
+    if outcome.is_ok() && state.generator.is_some() {
+        state.admin.content.sync.refresh().await;
+    }
     match outcome {
         Ok(intent) => AdminEnvelope::success(json!({
             "regeneration": "queued", "mode": "rebuild",

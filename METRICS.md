@@ -1,5 +1,9 @@
 # Measured query workloads
 
+## Presence archive passes skipped while the population view is unavailable (2026-12-11)
+
+`presence_passes_skipped_total{reason="view_unavailable"}` counts collector passes that recorded nothing because the population view was `Unavailable` (nothing received yet, or silent for over 30 s). Such a pass writes no snapshot, still runs the roll-up and the retention sweep, and the job reports success, so the counter is the only signal. At the 60 s default a healthy node adds none; alert when it rises for several minutes while `DATA_WRITES_ENABLED` (or `PRESENCE_COLLECTOR_ENABLED`) is on, since Places then keeps serving the last archived snapshot. Pinned by `a_pass_while_the_view_is_unavailable_records_nothing` and `the_scheduled_job_keeps_the_upkeep_going_while_the_view_is_unavailable`.
+
 ## Explore mirror starts and derived-row reads (2026-12-08)
 
 A start no longer repeats a catalogue mirror's pass that completed within its interval, and the reads of the rows derived from this node's scenes have indexes (DATABASE.md, "Place catalogue mirror starts and derived-row reads").
@@ -2216,13 +2220,42 @@ The indexes, built `CONCURRENTLY` on this seed:
 
 ## Credits metrics snapshot
 
-The `credits-settlement` pass sets the settlement gauges (`credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`, `credits_revocations_pending`) from one statement, `shop::credits::metrics::SNAPSHOT_SQL`, every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). It was measured on a synthetic seed on a laptop with PostgreSQL 17.6, three runs of `EXPLAIN (ANALYZE, BUFFERS)`:
+Every credits writer registers `credits-settlement-report` with the shared
+expiry dispatcher. The lease holder reads `shop::credits::metrics::SNAPSHOT_SQL`
+every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). That statement sets
+`credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`
+and `credits_revocations_pending`. The gauges persist between passes and
+clear on lease loss or release. The separate `credits-settlement` job sends
+revocations and requires a configured revoker.
 
-| Rows | Live pledges | Unpaid uses | Pending revocations | Time |
-| --- | ---: | ---: | ---: | ---: |
-| 100,000 authorizations, 90,000 indexed uses (all but 25 settled), 90,000 revocations | 2,000 | 25 | 9,000 | 42 to 45 ms |
+The report has a 60 s deadline for the snapshot and the daily count of
+stale processing orders together. A timeout can defer the count to the
+next pass. Check the report handler for `expiry pass timed out` if its
+last successful snapshot is stale.
 
-The live pledges and their cents are read through the partial `authorizations_expiry_idx` (2,000 rows), and the pending revocations through `revocations_due_idx`. Each is bounded by what is live, not by the table. The unpaid count costs most of the time: a parallel hash anti-join of every indexed use at or below the fold against `usage_settlements`, then a primary key probe of the authorization for each unsettled use. It grows linearly with the uses the index has stored, about 0.5 ms per 1,000.
+A disposable PostgreSQL 18.7 database used the schema and indexes from
+`schemas/60_ops.sql`. Its synthetic data held 100,000 authorizations
+(1,000 authorized, 1,000 retired and 98,000 consumed), 90,000 indexed
+uses on one chain at or below its published fold, 89,975 settlements
+and 90,000 revocations. Both statements returned 2,000 live pledges
+worth 200,000 cents, 25 unpaid uses and 9,000 pending revocations.
+
+After `VACUUM ANALYZE` and a warm-up, eight runs of each statement
+alternated in order using `EXPLAIN (ANALYZE, BUFFERS)`.
+
+| Pledge calculation | Median execution | Range | Median shared buffer accesses |
+| --- | ---: | ---: | ---: |
+| Separate count and sum | 26.77 ms | 25.17–38.47 ms | 4,882 |
+| Combined count and sum (`SNAPSHOT_SQL`) | 26.48 ms | 24.62–36.07 ms | 4,878 |
+
+The combined aggregate scans `authorizations_expiry_idx` once for the
+2,000 live rows. This saves four buffer accesses on this fixture. The
+timings overlap. The unpaid count dominates both plans because it checks
+every indexed use against `usage_settlements` in a parallel hash anti-join,
+then probes the authorization primary key for each unpaid use.
+`revocations_due_idx` covers the pending revocations. These figures measure
+warm database reads only. Production latency depends on the indexed
+history, data distribution and competing work.
 
 ## Marketplace sales day rollups
 
@@ -2374,9 +2407,42 @@ performs this extra query; the measurement does not claim source performance par
 
 ## Community ranking and compliance cache
 
-A disposable PostgreSQL 18.6 database uses the schema and query text in
-`services/catalyst/social/src/communities/ranking.rs` and `compliance.rs`,
-including the cache expiry recheck. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
+### Scoring a page in PostgreSQL
+
+A disposable PostgreSQL 18 database ran alternating prepared statements
+under concurrent builds. Each pair read the same 100 communities. The
+baseline measured the former facts query alone, excluding the Rust
+calculation and the subsequent update. The new statement groups the facts,
+calculates the scores and performs the conditional update. The first pair
+warmed each fixture and populated the scores. The remaining pairs measured
+unchanged scores with `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`.
+
+| Communities | Memberships | Posts | Places | Measured pairs | Median previous read | Median current statement |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | 100,000 | 10,000 | 1,000 | 11 | 156.079 ms | 36.847 ms |
+| 1,000 | 1,000,000 | 1,000,000 | 10,000 | 5 | 387.069 ms | 98.322 ms |
+
+The fixtures used simplified child tables indexed by community, including
+a composite membership index on community and member. Every membership
+was recent, the thumbnail table was empty and each community had the same
+number of child rows. These measurements describe those synthetic page
+queries. Production distributions, changed-score writes, database queueing
+and request latencies can differ. With leases enabled, each page also
+performs a generation check before commit. These statement timings exclude
+that check, transaction setup and commit.
+
+For the generation check alone, a disposable PostgreSQL 18 instance with
+500 synthetic leases used the primary key of `ops.job_lease_fence`. After
+one warmup, 100 uncontended prepared `SELECT ... FOR SHARE` statements
+measured with `EXPLAIN (ANALYZE, TIMING OFF, BUFFERS, WAL)` took a median
+0.007 ms and a 95th percentile of 0.028 ms of server execution. Each
+reported one 54-byte WAL record for locking the row. These numbers exclude
+connection latency, commit and any waiting during a takeover.
+
+### Earlier measurements
+
+The historical PostgreSQL 18.6 sample used a separate ranking facts query.
+It also measured photo processing and compliance cache expiry. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
 1,000 community places, 100,000 photos, 100,000 ended local event occurrences and
 100,000 compliance results. These are single `EXPLAIN (ANALYZE, BUFFERS)` samples
 from a developer machine during a concurrent build, with uncontrolled cache state.
@@ -2927,13 +2993,21 @@ each lookup.
 
 ## Durable webhook receipts
 
-Every serve samples the shared PostgreSQL budget after its independent webhook
-cleanup pass, scheduled every five seconds after the preceding pass.
+Scraping `/metrics` requests a sample of the shared PostgreSQL budget at most
+once every five seconds per serve replica. Only the first scrape waits for
+the initial sample. Later scrapes can return the previous values while a
+refresh runs. The query has a 500 ms deadline. A timeout counts as a failed
+sample. Cleanup continues independently of scrapes.
 `comms_webhook_receipts` counts retained receipts and
 `comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
-Both describe one database and are duplicated by replicas: do not sum replica
-samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
-or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+These values exclude PostgreSQL table, index and WAL overhead and process memory.
+`comms_webhook_pending_receipts` counts all unfinished receipts, including active
+claims and delayed retries. `comms_webhook_oldest_pending_age_seconds` measures
+elapsed time since the oldest unfinished receipt was created. It reads zero
+when none are pending. Retries do not reset the age.
+
+Each replica reports the same database. Do not sum these gauges across replicas.
+`comms_webhook_budget_sample_ok` is one after a successful
 sample and zero after a failed sample; failure retains the previous gauge values,
 which must not be treated as a fresh observation.
 
@@ -3483,15 +3557,19 @@ inserted row. That is about 2,000 rows a day, deleted by the drain.
 - `content_deleter_checked_total{source}`: queue rows (`queue`) and older
   rows (`older_rows`) whose chains a chunk read;
 - `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
-  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
-  "The deleter queue"); under `older_rows`, a row the old whole-table pass
-  left active;
+  For `queue`, check for skipped pointer locks and old unpublish callers.
+  For `older_rows`, check the rows the previous repair left active.
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
   process draining it before and after every pass, and once per tick during
   a pass that runs longer (the repair of older rows runs for about 45 minutes
   on dev, and before this the gauges kept their value from before the pass
   for all of it). They are `NaN` in a process that does not drain.
+
+After explicit retirement (DATABASE.md, "Retiring and resuming the queue"),
+the job is absent and the gauges stay `NaN`. The stuck-queue alert cannot
+detect re-enabled producers on a running retired fleet. Check the database
+directly after a restore or a mode change.
 
 **Job progress** (`deleter-drain`):
 - each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
@@ -3694,3 +3772,9 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 **What to read after the deploy.**
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
 - Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
+
+## Connector and index observations
+
+The serving exporter publishes `dcl_connector_start_time_seconds` alongside monotonic uptime. Connector and population gauges read current local state at most once every five seconds on scrape. Snapshot expiry and loss of a known population are independent of scrapes.
+
+The index exporter reads durable progress on scrape. `catalyst_index_head_age_seconds{source,network}` measures time since a verified height request. A successful database sample updates `catalyst_index_sample_timestamp_seconds` even if a height is unavailable. Lag becomes unknown when its observation expires. See the [alert and rollout guide](infra/monitoring/README.md#index-alerts).

@@ -5,6 +5,7 @@
 // buyer sets, then the MANA approval, the signature and the publication, then "Offer sent!". The page that opens it
 // owns the item; this owns the offer's reads and its write.
 
+import { CLEARING_FIRST } from "@shop/market/lib/allowance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { useLinkClickHandler, useLocation } from "react-router";
@@ -26,12 +27,13 @@ import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
 import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
 import { useManaRate } from "../../credits/hooks";
 import ManaGuidance from "../../wallet/ManaGuidance";
-import { parseManaInput, readManaBalance } from "../lib/mana";
+import { parseTypedMana, readManaBalance, typedManaProblem } from "../lib/mana";
 import { declined } from "../lib/tx";
 import { DEFAULT_BID_DAYS, placeBid, type BidPhase, type BidTarget } from "../purchase/bids";
 import { offerTotal, OfferTermsChangedError, OfferUnderWayError, readOfferTerms } from "../purchase/offerAllowance";
 import { dateInputMs, dateInputValue, manaNetwork } from "../pages/tokenActionUi";
 import { LoadFailure, NetworkNotice, shortAddr, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "./kit";
+import { useOfferedEstate } from "./useOfferedEstate";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 const DAY = 86_400_000;
@@ -39,6 +41,7 @@ const DAY = 86_400_000;
 export const WALLETS_HREF = "/account/wallets";
 
 const PHASE_TEXT: Record<BidPhase, string> = {
+  clearing: CLEARING_FIRST,
   approving: "Allowing the marketplace to take the MANA if your bid is accepted…",
   signing: "Sign your bid in your wallet…",
   publishing: "Publishing your bid…",
@@ -73,19 +76,6 @@ export type OfferPrice = { kind: "credits"; credits: number } | { kind: "mana"; 
  */
 export function itemPrice(item: Pick<CreditCatalogItem, "isOnSale"> & Partial<Pick<CreditCatalogItem, "priceCredits">>): OfferPrice | null {
   return item.isOnSale && item.priceCredits && item.priceCredits > 0 ? { kind: "credits", credits: item.priceCredits } : null;
-}
-
-/** What is typed, as exact MANA. "2." and ".5" are amounts too, on the way to "2.5" or whole; anything else is not. */
-export function typedMana(text: string): ManaWei | null {
-  return parseManaInput(text.trim().replace(/^(\d+)\.$/, "$1").replace(/^\.(?=\d)/, "0."));
-}
-
-/** What is wrong with a price that isn't an amount; nothing while it is still zero, as "0." on the way to "0.5". */
-export function priceProblem(text: string): string | undefined {
-  const typed = text.trim();
-  if (/^0*\.?0*$/.test(typed)) return undefined;
-  if (/^\d*\.\d{19,}$/.test(typed)) return "MANA has up to 18 decimals.";
-  return "Enter a MANA amount, with a point for decimals, such as 2.5.";
 }
 
 /**
@@ -151,6 +141,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     enabled: signs && !isOwner && !!account,
   });
   const mine = existing.data?.total ?? 0;
+  const already = `You already have ${mine === 1 ? "a bid" : `${mine} bids`} on this item.`;
   const balanceRead = {
     queryKey: ["mana-balance", chainId, account],
     queryFn: () => readManaBalance(chainId, account!),
@@ -162,13 +153,14 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
     queryFn: () => readOfferTerms(account!, chainId),
   };
   const terms = useQuery({ ...termsRead, enabled: relayed && signs && !isOwner && !!account, staleTime: 30_000 });
+  const estate = useOfferedEstate(subject.target, signs && !isOwner);
   const creator = useProfile(subject.creator ?? null);
   const rate = useManaRate().data;
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
   const write = useWrite(isOwner || !signs || !!block);
-  const amount = useMemo(() => typedMana(price), [price]);
+  const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !(expiresAtMs > now());
   const short = amount !== null && balance.isSuccess && balance.data < amount;
@@ -180,7 +172,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   // What sending it also approves: nothing while the allowance already covers every open offer.
   const approves = offers && total !== null && offers.allowance < total ? total : null;
   const beyond = total !== null && balance.isSuccess && total > balance.data ? total : null;
-  const ready = covered && (!relayed || total !== null);
+  const ready = covered && (!relayed || total !== null) && estate.ready;
   // Held from the click, before the write's own state is drawn, so a second click can't start a second offer.
   const sending = useRef(false);
   const myOffersHref = `${shopPath("myItems")}?section=bids`;
@@ -201,13 +193,14 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
       // The warning that the open offers add up to more than the balance comes before the offer, never after it.
       if (total !== null && beyond === null && held < total) throw new Error("Your MANA balance changed, so nothing was sent. Check the amounts and send the offer again.");
       if (!(expiresAtMs > now())) throw new Error("The expiration date has already passed. Nothing was sent.");
+      const fingerprint = await estate.fingerprint();
       if (!review.live()) throw new ReviewEndedError("This offer changed before it was signed. Nothing was sent.");
       // The wallet signs this bid and no other: the item, the MANA and the expiry confirmed here.
       const confirmed = confirmIntent({
         kind: "bid",
         account: account ?? "",
         chainId: target.chainId,
-        asset: "tokenId" in target ? { kind: "token", contract: target.contractAddress, tokenId: BigInt(target.tokenId) } : { kind: "item", contract: target.contractAddress, itemId: BigInt(target.itemId) },
+        asset: "tokenId" in target ? { kind: "token", contract: target.contractAddress, tokenId: BigInt(target.tokenId), ...(fingerprint ? { extra: fingerprint } : {}) } : { kind: "item", contract: target.contractAddress, itemId: BigInt(target.itemId) },
         priceWei: amount,
         expiresAtMs,
       });
@@ -217,7 +210,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         phases.push(phase);
         progress(phase === "approving" && approves !== null ? `Allowing the marketplace to take up to ${formatMana(approves, { group: true })} MANA…` : PHASE_TEXT[phase]);
       };
-      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, onPhase }).catch(async (e: unknown) => {
+      const trade = await placeBid({ provider: bound, review, target, priceWei: amount, expiresAtMs, terms: shown, fingerprint, onPhase }).catch(async (e: unknown) => {
         // The amounts on screen are read again before the buyer is told they changed.
         if (e instanceof OfferTermsChangedError) await qc.fetchQuery({ ...termsRead, staleTime: 0 }).catch(() => {});
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
@@ -257,14 +250,23 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
           ? { kind: "message", message: <BidGuidance subject={subject} amount={null} /> }
           : block
             ? { kind: "message", message: block }
+            : estate.empty
+            ? {
+                kind: "message",
+                message: (
+                  <>
+                    <p role="alert">{estate.empty}</p>
+                    {mine > 0 ? <p>{already} You can still cancel from My items.</p> : null}
+                  </>
+                ),
+              }
             : {
                 kind: "form",
                 network: manaNetwork(chainId),
                 price,
                 priceInUsd: manaInUsd(amount, rate),
-                // Kept as typed: dropping a character could turn one amount into another ("2,5" into 25).
                 onPrice: setPrice,
-                priceError: short ? "You don't have enough MANA." : amount === null ? priceProblem(price) : undefined,
+                priceError: short ? "You don't have enough MANA." : amount === null ? typedManaProblem(price) : undefined,
                 expiresAt,
                 minExpiresAt: dateInputValue(tomorrow(now())),
                 onExpiresAt: setExpiresAt,
@@ -293,6 +295,17 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
                         }
                       >
                         We couldn&apos;t check your other open offers, so this one can&apos;t go out yet.
+                      </Alert>
+                    ) : estate.retry ? (
+                      <Alert
+                        tone="error"
+                        control={
+                          <Button size="sm" variant="secondary" onClick={estate.retry}>
+                            Try again
+                          </Button>
+                        }
+                      >
+                        We couldn&apos;t read this Estate&apos;s parcels, so the offer can&apos;t go out yet.
                       </Alert>
                     ) : balance.isPending ? (
                       <p role="status">Checking your MANA balance…</p>
@@ -324,7 +337,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         {existing.isError ? <LoadFailure error={existing.error} what="Your existing bids" onRetry={() => void existing.refetch()} /> : null}
         {mine > 0 ? (
           <p role="status">
-            You already have {mine === 1 ? "a bid" : `${mine} bids`} on this item. A new bid does not replace it; cancel the old one from My items if you like.
+            {already} A new bid does not replace it; cancel the old one from My items if you like.
           </p>
         ) : null}
       </>
@@ -338,6 +351,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         image: subject.image,
         rarity: cardRarity(subject.rarity),
         creator: creatorName ? { name: creatorName, picture: creator?.picture ?? undefined } : undefined,
+        detail: estate.detail,
         ...(subject.price?.kind === "credits"
           ? { price: <ShopCreditsAmount credits={subject.price.credits} size={20} /> }
           : subject.price
