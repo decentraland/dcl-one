@@ -19,6 +19,12 @@ Socket upgrades do not need blobs, and a standby cannot accept upgrades
 until the lease transfers. Keep checking the listener, the shared required
 services, the connector term and the broker before routing upgrades.
 
+The [profile image worker](2026-12-01-profile-image-worker.md) takes work
+from PostgreSQL even when HTTP routing has stopped. A failed probe makes
+it unready and pauses claims. If an image read or write fails and the
+probe confirms an outage, return the unfinished jobs under that claim
+without spending a retry. A healthy worker can take them immediately.
+
 A shared outage can remove the whole fleet from the HTTP pool.
 Provision all roots before deploying. An explicit
 `STORAGE_REQUIRE_AVAILABLE=false` permits a coordinated rollback.
