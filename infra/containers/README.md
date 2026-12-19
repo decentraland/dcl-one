@@ -302,8 +302,11 @@ of `serve` processes the gateway spreads API requests over. It defaults to 1. Ch
 in the same rollout that changes the replica count.
 
 Before increasing the count or enabling a jobs standby, provision the content,
-item files and any configured evidence roots on all replicas. Declare the
-same API count for `profile-images` and storage maintenance commands.
+item files and any configured evidence roots on all replicas. Check write
+access as the service user. A missing root prevents startup and an unwritable
+root keeps a new replica unready. Use a surge rollout and wait for the new
+replica's `/health/ready` to return 200 before draining an existing one.
+Declare the same API count for `profile-images` and storage maintenance commands.
 A count above one or `FLEET_JOBS_STANDBY=true` makes writable storage
 required by default. When replacing a single process with a temporary
 overlap, set `STORAGE_REQUIRE_AVAILABLE=true` on both. See

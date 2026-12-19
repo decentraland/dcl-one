@@ -249,16 +249,17 @@ async fn prune_batch(
 /// Unlinks `key`, answering the bytes it held (0 when the size could not be
 /// read; a missing file is not an error).
 async fn unlink(
-    storage: &Storage,
+    batch: &gc::UnlinkBatch<'_>,
     conn: &mut sqlx::PgConnection,
     key: &str,
 ) -> Result<u64, crate::storage::StorageError> {
-    let size = storage
+    let size = batch
+        .storage()
         .file_info_on(conn, key)
         .await?
         .map(|info| info.size)
         .unwrap_or(0);
-    storage.delete_strict(key).await?;
+    batch.delete(key).await?;
     Ok(size)
 }
 
@@ -283,13 +284,13 @@ async fn unlink_unreferenced(
     }
     // Holds as the collector's: each ends once spent and takes at most twice what the last settled.
     let (mut rest, mut size) = (keys, gc::UNLINK_BATCH);
+    let pins = gc::Pins::new(storage, global_scenes_urn);
     while !rest.is_empty() {
+        let batch = pins.admit_unlink().await?;
         let mut lock = gc::lock_store_exclusive_within(pool, store_lock_wait).await?;
         let started = std::time::Instant::now();
         let held = &rest[..rest.len().min(size)];
-        let referenced: HashSet<String> =
-            gc::referenced_among_on(&mut lock, gc::Pins::new(storage, global_scenes_urn), held)
-                .await?;
+        let referenced: HashSet<String> = gc::referenced_among_on(&mut lock, pins, held).await?;
         let mut settled = 0;
         for key in held {
             if gc::hold_spent(started, settled) {
@@ -300,7 +301,7 @@ async fn unlink_unreferenced(
                 report.blobs_kept += 1;
                 continue;
             }
-            match unlink(storage, &mut lock, key).await {
+            match unlink(&batch, &mut lock, key).await {
                 Err(crate::storage::StorageError::Authority(error)) => return Err(error.into()),
                 Ok(bytes) => {
                     report.blobs += 1;
@@ -1033,6 +1034,34 @@ mod tests {
         .execute(&admin)
         .await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_tree_stops_pruning_before_the_store_lock() {
+        let dir = std::env::temp_dir().join(format!("prune-guard-{}", uuid::Uuid::new_v4()));
+        let layout = crate::storage::StorageLayout::legacy(&dir);
+        std::fs::create_dir_all(&layout.content().dir).unwrap();
+        std::fs::create_dir_all(&layout.item_files().dir).unwrap();
+        let storage = Storage::open_layout(layout, true).await.unwrap();
+        std::fs::remove_dir(&storage.layout().item_files().dir).unwrap();
+        // Any attempt to acquire the exclusive lock would return PoolClosed.
+        let pool = PgPool::connect_lazy("postgres:///unused").unwrap();
+        pool.close().await;
+        let error = unlink_unreferenced(
+            &pool,
+            &storage,
+            &[],
+            gc::STORE_LOCK_TIMEOUT,
+            &["key".into()],
+            &mut PruneReport::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref(), Some(gc::GcError::Store(_))),
+            "{error:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A pass whose unlink batch finds the exclusive store lock held past its wait (a

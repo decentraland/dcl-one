@@ -17,11 +17,17 @@ const DEADLINE: Duration = Duration::from_secs(1);
 const RECHECK: Duration = Duration::from_millis(250);
 
 pub(super) const DURATION: dcl_metrics::HistogramFamily<1> = dcl_metrics::HistogramFamily::new(
-    "dcl_storage_probe_duration_seconds",
+    "storage_probe_duration_seconds",
     "Time to a shared storage probe verdict, counted once per probe.",
-    None,
+    Some(dcl_metrics::Unit::Seconds),
     &["outcome"],
     &[0.001, 0.005, 0.025, 0.1, 0.25, 0.5, 1.0],
+);
+pub(super) const AVAILABLE: dcl_metrics::GaugeFamily<0> = dcl_metrics::GaugeFamily::new(
+    "storage_available",
+    "Whether the latest guarded storage probe passed before its deadline.",
+    None,
+    &[],
 );
 
 struct Flight {
@@ -97,6 +103,15 @@ impl Availability {
             DURATION
                 .handle([outcome])
                 .record((finished.min(deadline) - started).as_secs_f64());
+            // A delayed waiter on a retired flight must never overwrite a
+            // newer verdict. A hung probe keeps its zero until recovery.
+            let slot = self.0.lock();
+            if slot
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(&recorded, &current.recorded))
+            {
+                AVAILABLE.handle([]).set(f64::from(available && !timed_out));
+            }
         });
         available && !timed_out && finished.elapsed() < RECHECK
     }
@@ -118,11 +133,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_timed_out_worker_keeps_its_slot_and_cannot_publish_a_late_pass() {
+        let recorder = dcl_metrics::Registry::new(&[crate::FAMILIES])
+            .and_then(|registry| registry.build_recorder(dcl_metrics::PrometheusBuilder::new()))
+            .unwrap();
+        let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
         let guard = Availability::default();
         let (release, paused) = std::sync::mpsc::channel();
         let stalled = guard.check(move || paused.recv_timeout(Duration::from_secs(10)).is_ok());
         assert!(!stalled.await);
         assert!(!guard.check(|| true).await);
+        let text = recorder.handle().render();
+        assert!(text.contains("storage_available 0"), "{text}");
+        assert!(
+            text.contains(r#"storage_probe_duration_seconds_count{outcome="timeout"} 1"#),
+            "{text}"
+        );
         release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             // A late successful result must be discarded. The next fresh
@@ -138,7 +163,9 @@ mod tests {
         })
         .await
         .unwrap();
+        assert!(recorder.handle().render().contains("storage_available 0"));
         tokio::time::sleep(RECHECK).await;
         assert!(guard.check(|| true).await);
+        assert!(recorder.handle().render().contains("storage_available 1"));
     }
 }
