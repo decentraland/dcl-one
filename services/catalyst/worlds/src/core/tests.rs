@@ -9773,3 +9773,36 @@ async fn deploy_form_and_auth_chain_refusals_answer_upstreams_texts() {
         refused("Deployment failed: must be equal to one of the allowed values".into())
     );
 }
+
+#[tokio::test]
+async fn owner_reconcile_shares_only_matching_lookups_and_recovers_after_cancellation() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let live = Wallet::random().address;
+    let shared = Wallet::random().address;
+    f.names.set(&live, world.label());
+    let key = (world.key().to_owned(), None);
+    let candidates = [(world.clone(), None)];
+    for cancel in [false, true] {
+        f.state.owner_lookups.lock().insert(key.clone(), vec![]);
+        let pending = super::owners::resolve(&f.state, &candidates);
+        tokio::pin!(pending);
+        assert!(futures::poll!(&mut pending).is_pending());
+        let other =
+            super::owners::resolve(&f.state, &[(world.clone(), Some(shared.clone()))]).await;
+        assert_eq!(other[world.key()], Ok(Some(live.clone())));
+        let mut waiters = f.state.owner_lookups.lock().remove(&key).unwrap();
+        assert_eq!(waiters.len(), 1);
+        if !cancel {
+            waiters
+                .pop()
+                .unwrap()
+                .send(Some(Ok(Some(shared.clone()))))
+                .unwrap();
+        }
+        drop(waiters);
+        let expected = if cancel { &live } else { &shared };
+        assert_eq!(pending.await[world.key()], Ok(Some(expected.clone())));
+        assert!(f.state.owner_lookups.lock().is_empty());
+    }
+}

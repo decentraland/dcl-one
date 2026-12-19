@@ -550,36 +550,24 @@ impl CoreState {
             tracing::debug!("skipping quota scan with unlimited allowances and no blocks");
             return Ok(());
         }
-        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT w.name, w.owner FROM worlds.worlds w \
-              WHERE w.mirror_source IS NULL \
-                AND EXISTS (SELECT 1 FROM worlds.world_scenes s \
-                             WHERE s.world_name = w.name AND s.mirror_source IS NULL)",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let rows: Vec<(WorldName, Option<String>)> = rows
-            .into_iter()
-            .filter_map(|(name, owner)| Some((WorldName::parse(&name).ok()?, owner)))
-            .filter(|(world, _)| counts_against_allowance(world))
-            .collect();
-        let mut owners: Vec<Address> = rows
-            .iter()
-            .filter_map(|(_, owner)| Address::parse(owner.as_deref()?).ok())
-            .collect();
-        // The live holders too, so a NAME's new holder is evaluated before the owner reconcile.
-        let worlds: Vec<WorldName> = rows.into_iter().map(|(w, _)| w).collect();
-        for (world, holder) in self.policy.reconcile_owners(&worlds).await {
-            match holder {
-                Ok(Some(holder)) => owners.push(holder),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%world, %error, "quota pass: live holder unresolved; stored owner used")
+        let mut after = String::new();
+        let mut owners = std::collections::BTreeSet::new();
+        while let Some(mut worlds) = super::owners::page(&self.pool, &mut after, true).await? {
+            worlds.retain(|(world, _)| counts_against_allowance(world));
+            owners.extend(worlds.iter().filter_map(|(_, owner)| owner.clone()));
+            // Include live holders even before reconciliation commits a transfer.
+            for (world, holder) in super::owners::resolve(self, &worlds).await {
+                match holder {
+                    Ok(Some(holder)) => {
+                        owners.insert(holder);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%world,%error,"quota pass: live holder unresolved; stored owner used")
+                    }
                 }
             }
         }
-        owners.sort();
-        owners.dedup();
         let mut failed = Vec::new();
         let mut consecutive = 0;
         for owner in owners {
