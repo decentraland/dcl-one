@@ -543,7 +543,8 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let (chain, raws) = spawn_fake_chain().await;
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, raws) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let (rpc, seen) = recording_rpc(chain).await;
     let relayer_key = PrivateKeySigner::random();
     let app = router(state(
@@ -572,8 +573,14 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
     assert_eq!(body["deduplicated"], true);
     assert!(seen.lock().unwrap().is_empty());
     // A distinct signed execution is still subject to the wallet quota.
-    let (status, body) =
-        post_transaction(&app, &user, COLLECTION, &signed_combined_calldata(&key, FS)).await;
+    nonce.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata_at(&key, FS, U256::ONE),
+    )
+    .await;
     assert_eq!(status, 429, "{body}");
     assert_eq!(body["code"], "quota_reached");
     assert_eq!(body["quota"], 1);
