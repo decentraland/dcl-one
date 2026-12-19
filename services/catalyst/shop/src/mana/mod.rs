@@ -135,6 +135,7 @@ fn settlement_book_for(
 }
 
 pub struct State {
+    execution_hint: Arc<tokio::sync::Notify>,
     pub pool: PgPool,
     pub http: Outbound,
     pub settings: Settings,
@@ -160,6 +161,7 @@ impl State {
     ) -> anyhow::Result<Self> {
         let venues = settlement_book(settings.collections_chain_id, &market)?;
         Ok(Self {
+            execution_hint: Arc::default(),
             pool,
             http,
             settings,
@@ -180,6 +182,7 @@ impl State {
         venues: venues::Book,
     ) -> Self {
         Self {
+            execution_hint: Arc::default(),
             pool,
             http,
             settings,

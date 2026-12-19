@@ -2107,6 +2107,12 @@ impl PeriodicCfg {
         self
     }
 
+    /// Wake a longer idle sleep without shortening the active interval.
+    pub fn with_idle_wake(mut self, topic: &'static str) -> Self {
+        self.wake_min_gap = self.interval;
+        self.with_wake(topic)
+    }
+
     /// Batch high-rate source changes. Limit early passes to four per
     /// recovery interval. Low-volume queues keep the one-second default.
     pub fn with_batched_wakes(mut self) -> Self {

@@ -716,11 +716,7 @@ pub async fn post_execution(
             // The insert or proven replacement has committed. Losing a hint
             // must never change the response to the successful submission.
             if claimed && state.settings.idle_interval > state.settings.track_interval {
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_millis(50),
-                    crate::jobs::notify(&state.pool, super::tracker::WAKE),
-                )
-                .await;
+                state.execution_hint.notify_one();
             }
             (
                 if claimed {

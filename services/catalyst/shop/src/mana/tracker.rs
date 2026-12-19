@@ -882,6 +882,15 @@ async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<Duration> {
 /// Attaches `executions-track` when at least one chain of the book has a
 /// JSON-RPC endpoint to read receipts from.
 pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
+    // A writer can lack RPC access and still need to wake another replica.
+    if state.settings.idle_interval > state.settings.track_interval {
+        jobs.forward_wakes(
+            state.execution_hint.clone(),
+            state.pool.clone(),
+            WAKE,
+            state.settings.track_interval,
+        );
+    }
     if !state.venues.chains().any(|c| c.rpc_url.is_some()) {
         tracing::info!(
             "executions tracker not started: no chain has a JSON-RPC endpoint (TRADE_RPC_URLS / ETH_RPC_URL)"
@@ -893,7 +902,7 @@ pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
         .with_jitter(Duration::from_secs(2))
         .with_error_backoff(Duration::from_secs(300));
     if state.settings.idle_interval > state.settings.track_interval {
-        cfg = cfg.with_wake(WAKE).with_batched_wakes();
+        cfg = cfg.with_idle_wake(WAKE);
     }
     jobs.spawn_periodic_leased_with_delay("executions-track", cfg, move |ctx| {
         let state = state.clone();
