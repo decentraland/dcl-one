@@ -456,10 +456,11 @@ struct Claimed {
     sends: i32,
 }
 
+/// Whether this tick needs to check the CDN verification queue.
 #[derive(Debug, Eq, PartialEq)]
-enum Verification {
-    CheckDue,
-    NothingPending,
+enum VerifyPass {
+    Run,
+    Skip,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -551,24 +552,28 @@ impl Worker {
                 }
             }
             if ticked {
-                let verification = match self.send_due(&ctx.cancel).await {
-                    Ok(next) => next,
-                    Err(e) => {
-                        tracing::error!(job = JOB, error = %e, "sending failed");
-                        ctx.error(format!("send: {e}"));
-                        Verification::CheckDue
-                    }
-                };
-                if verification == Verification::CheckDue
-                    && let Err(e) = self.verify_due(&ctx.cancel).await
-                {
-                    tracing::error!(job = JOB, error = %e, "verifying failed");
-                    ctx.error(format!("verify: {e}"));
-                }
-                if let Err(e) = self.record_open().await {
-                    tracing::warn!(job = JOB, error = %e, "the open rows were not counted");
-                }
+                self.tick(ctx).await;
             }
+        }
+    }
+
+    async fn tick(&self, ctx: &JobContext) {
+        let verification = match self.send_due(&ctx.cancel).await {
+            Ok(next) => next,
+            Err(e) => {
+                tracing::error!(job = JOB, error = %e, "sending failed");
+                ctx.error(format!("send: {e}"));
+                VerifyPass::Run
+            }
+        };
+        if verification == VerifyPass::Run
+            && let Err(e) = self.verify_due(&ctx.cancel).await
+        {
+            tracing::error!(job = JOB, error = %e, "verifying failed");
+            ctx.error(format!("verify: {e}"));
+        }
+        if let Err(e) = self.record_open().await {
+            tracing::warn!(job = JOB, error = %e, "the open rows were not counted");
         }
     }
 
@@ -579,16 +584,22 @@ impl Worker {
     /// all sending pauses ([`Worker::pause_sending`]). A send is bounded by the
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
-    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<Verification> {
+    ///
+    /// Returns [`VerifyPass::Skip`] only when the initial check finds no due
+    /// `queued` or `sending` row and no `sent` row. Every other successful
+    /// path, including a pause, returns [`VerifyPass::Run`]. The caller also
+    /// runs verification after a send error.
+    async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<VerifyPass> {
         if self
             .pause
             .lock()
             .until
             .is_some_and(|until| until > Instant::now())
         {
-            return Ok(Verification::CheckDue);
+            return Ok(VerifyPass::Run);
         }
-        // Read both queues in the first capacity check. A later enqueue remains
+        // Count the same rows as awaiting() while checking both queues in
+        // one statement on the first iteration. A later enqueue remains
         // durable for the next tick. Only the claim below can authorize a send.
         let (awaiting, due): (i64, bool) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
@@ -599,10 +610,10 @@ impl Worker {
         .fetch_one(&self.pool)
         .await?;
         if !due && awaiting == 0 {
-            return Ok(Verification::NothingPending);
+            return Ok(VerifyPass::Skip);
         }
         if !due || awaiting >= MAX_AWAITING {
-            return Ok(Verification::CheckDue);
+            return Ok(VerifyPass::Run);
         }
         for index in 0..PASS_LIMIT {
             if index > 0 && self.awaiting().await? >= MAX_AWAITING {
@@ -664,7 +675,7 @@ impl Worker {
             SENDS.handle([label]).increment(1);
             tracing::info!(job = JOB, entity_id = %row.entity_id, kind = %row.kind, attempts = row.attempts, state, "asset-bundle function invoked");
         }
-        Ok(Verification::CheckDue)
+        Ok(VerifyPass::Run)
     }
 
     /// Waits out what is left of [`Worker::send_gap`] since the last send, or

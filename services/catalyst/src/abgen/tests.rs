@@ -357,6 +357,66 @@ async fn an_expired_claim_is_claimed_again_and_a_stale_finish_writes_nothing() {
     );
 }
 
+/// Run exactly one production tick and collect any error recorded by the job.
+async fn tick_error(worker: Worker) -> Option<String> {
+    let jobs = Jobs::new();
+    let (done, tick) = tokio::sync::oneshot::channel();
+    jobs.spawn(JOB, move |ctx| async move {
+        worker.tick(&ctx).await;
+        let _ = done.send(());
+        Ok(())
+    });
+    tick.await.unwrap();
+    let error = jobs.report().pop().unwrap().last_error;
+    stopped(jobs).await;
+    error
+}
+
+#[tokio::test]
+async fn an_empty_tick_skips_the_verification_query() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    // Make only the verification projection fail, even when no rows match.
+    sqlx::query("ALTER TABLE ops.abgen_conversion RENAME COLUMN answered TO hidden_answered")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let worker = worker(&pool, "http://127.0.0.1:1");
+    assert!(worker.verify_due(&CancellationToken::new()).await.is_err());
+    assert_eq!(tick_error(worker).await, None);
+}
+
+#[tokio::test]
+async fn a_failed_send_claim_does_not_skip_a_due_verification() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, "http://127.0.0.1:1"), &cdn.origin);
+    let entity = id("bafyverify");
+    sent(&pool, &entity, 1, 10).await;
+    cdn.publish(&entity, "mac", 0);
+    cdn.publish(&entity, "windows", 0);
+    queue_active(&pool, &id("bafyclaim")).await;
+    sqlx::query(
+        "ALTER TABLE ops.abgen_conversion ADD CONSTRAINT reject_claim CHECK (status <> 'sending')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = tick_error(worker).await.unwrap();
+    assert!(
+        error.starts_with("send: ") && error.contains("reject_claim"),
+        "{error}"
+    );
+    assert_eq!(
+        status_of(&pool, &entity).await.as_deref(),
+        Some("converted")
+    );
+}
+
 #[tokio::test]
 async fn an_idle_tick_skips_empty_queues_and_reclaims_an_expired_send_on_the_next_tick() {
     let Some(pool) = scratch_pool(2).await else {
@@ -365,26 +425,17 @@ async fn an_idle_tick_skips_empty_queues_and_reclaims_an_expired_send_on_the_nex
     let fake = lambda::fake::Fake::start(202).await;
     let worker = worker(&pool, &fake.origin);
     let cancel = CancellationToken::new();
-    assert_eq!(
-        worker.send_due(&cancel).await.unwrap(),
-        Verification::NothingPending
-    );
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
 
     let entity = id("bafyrecover");
     queue_active(&pool, &entity).await;
     worker.claim().await.unwrap().unwrap();
-    assert_eq!(
-        worker.send_due(&cancel).await.unwrap(),
-        Verification::NothingPending
-    );
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
     assert_eq!(fake.hits(), 0);
 
     sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) - interval '1 second'")
         .execute(&pool).await.unwrap();
-    assert_eq!(
-        worker.send_due(&cancel).await.unwrap(),
-        Verification::CheckDue
-    );
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
     assert_eq!(row(&pool, &entity).await, ("sent".into(), 2, None));
     assert_eq!(fake.hits(), 1);
 }
@@ -399,21 +450,12 @@ async fn a_future_retry_does_not_hide_a_due_verification_even_during_a_pause() {
     queue_active(&pool, &id("bafyfuture")).await;
     sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour'")
         .execute(&pool).await.unwrap();
-    assert_eq!(
-        worker.send_due(&cancel).await.unwrap(),
-        Verification::NothingPending
-    );
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
 
     sent(&pool, &id("bafyverify"), 1, 10).await;
-    assert_eq!(
-        worker.send_due(&cancel).await.unwrap(),
-        Verification::CheckDue
-    );
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
     worker.pause.lock().until = Some(Instant::now() + PAUSE_BASE);
-    assert_eq!(
-        worker.send_due(&cancel).await.unwrap(),
-        Verification::CheckDue
-    );
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
 }
 
 #[tokio::test]

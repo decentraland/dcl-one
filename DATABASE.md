@@ -14879,14 +14879,14 @@ check also probes the due index for queued work or expired send claims. When
 neither is due and no row awaits verification the worker skips both queue
 passes and still samples the gauges. A later enqueue remains for the next
 tick. A pause or a failed capacity check leaves verification enabled.
-Verification adds, for a row awaiting its
-result, one CDN request (two once the first platform's manifest is there) every
-five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
-a pass each five-second tick and at most two requests for a row, so the CDN sees
-at most ten requests in a burst of about two seconds, about two a second over
-the pass, and at most 50 rows await at once, at most 10 of one owner and at most 30
-of wearables and emotes (owners ending `:items`), so scenes keep 20 slots. The claim
-reads the `sent` rows (at most 50, through `abgen_conversion_verify_idx`) to find
+For up to an hour after each send, verification checks the CDN every five
+minutes. Each check uses one request, plus a second if the first platform's
+manifest exists. A five-second tick verifies up to five rows, 500 ms apart.
+That allows a burst of ten requests in about two seconds. The send gate
+limits the queue to 50 rows awaiting verification, including at most 10 per
+owner and 30 wearables and emotes combined (owners ending in `:items`).
+This reserves 20 slots for scenes. The claim reads the `sent` rows
+(at most 50, through `abgen_conversion_verify_idx`) to find
 the owners at that cap and the count of items, and skips the open rows of those owners
 and, at the items cap, the open items, so a backlog of
 one capped owner is read by each claim until its owner frees a slot: the open

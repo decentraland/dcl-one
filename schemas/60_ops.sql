@@ -1368,10 +1368,10 @@ CREATE TABLE ops.abgen_conversion (
     CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
 );
 
--- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER
--- BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) and the open
--- rows' count and oldest age: only the open rows are indexed, so the index is
--- the size of the backlog while sent rows accumulate.
+-- The initial EXISTS check and the claim both look for queued or sending
+-- rows with next_attempt_at <= $now. The claim takes the first eligible row
+-- in index order with FOR UPDATE SKIP LOCKED. The open count and oldest age
+-- use the same index, which stays proportional to the backlog as sent rows accumulate.
 CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
     WHERE status IN ('queued', 'sending');
 -- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY
