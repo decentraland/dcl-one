@@ -60,6 +60,60 @@ async fn expired_unnamed_evidence_leaves_the_due_queue_without_settling() {
     assert!(parked);
 }
 
+#[tokio::test]
+async fn a_full_page_of_parked_lookups_keeps_the_fast_poll_for_live_work() {
+    use super::super::handlers::transactions::recover_approvals;
+    use crate::shared::auth_relays::recovery::LIMIT;
+
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    // The first page includes a settled reservation with a null session
+    // and expired ones. Only the last reservation is eligible to settle.
+    let limit = i64::try_from(LIMIT).unwrap();
+    sqlx::query(
+        "WITH reservations AS (
+            INSERT INTO economy.transactions
+                (session_id,tx_hash,user_address,chain_id,contract_address,created_at)
+            SELECT CASE WHEN i > 0 THEN i::text END,
+                   CASE WHEN i = 0 THEN '0x' || repeat('b',64) END,
+                   CASE WHEN i = $1 THEN 'live' ELSE 'old' END,137,'contract',
+                   timezone('UTC',now()) - CASE WHEN i = $1 THEN interval '1 minute'
+                                               ELSE interval '25 hours' END
+            FROM generate_series(0::bigint,$1) i
+            RETURNING id,created_at
+        ) INSERT INTO economy.relay_recovery (transaction_id,next_attempt,accepted_hash)
+          SELECT id,created_at,'0x' || repeat('a',64) FROM reservations",
+    )
+    .bind(limit)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let jobs = Jobs::new();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    jobs.spawn("recovery-test", |ctx| async move {
+        let _ = tx.send(ctx);
+        Ok(())
+    });
+    let ctx = rx.await.unwrap();
+    let service = state(pool.clone(), Settings::for_tests());
+    assert_eq!(
+        recover_approvals(&service, &ctx).await.unwrap(),
+        Duration::from_secs(1)
+    );
+    assert!(confirmed_hash(&pool, "live").await.is_none());
+    assert_eq!(
+        recover_approvals(&service, &ctx).await.unwrap(),
+        Duration::from_secs(15)
+    );
+    assert_eq!(
+        confirmed_hash(&pool, "live").await,
+        Some(format!("0x{}", "a".repeat(64)))
+    );
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
 async fn untouched_due_row(pool: &PgPool, id: &str) {
     let untouched: bool = sqlx::query_scalar(
         "SELECT attempts=0 AND next_attempt <= timezone('UTC',now())

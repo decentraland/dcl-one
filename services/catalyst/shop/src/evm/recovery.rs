@@ -5,7 +5,7 @@ use crate::shared::auth_relays::{
     self,
     recovery::{ClaimRef, Evidence, LIMIT, Pending},
 };
-use sqlx::{PgPool, Postgres, pool::PoolConnection};
+use sqlx::{FromRow, PgPool, Postgres, Row, pool::PoolConnection};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -163,6 +163,8 @@ async fn reconcile(state: &SharedState, item: &Pending) -> sqlx::Result<bool> {
     Ok(true)
 }
 
+/// Count every claimed slot for the poll interval. A full page of parked
+/// lookups can still have live reservations waiting behind it.
 pub(super) async fn recover(
     state: &SharedState,
     ctx: &crate::jobs::JobContext,
@@ -170,7 +172,7 @@ pub(super) async fn recover(
     let providers = state
         .transaction
         .recovery_providers(state.settings.collections_chain_id);
-    let items: Vec<Pending> = sqlx::query_as(
+    let claimed = sqlx::query(
         "WITH due AS (
         SELECT q.transaction_id,t.created_at,t.session_id,
             t.session_id IS NULL OR t.created_at < timezone('UTC',now()) - interval '1 day' AS expired
@@ -179,30 +181,33 @@ pub(super) async fn recover(
           AND (t.session_id IS NULL OR t.created_at < timezone('UTC',now()) - interval '1 day'
                OR q.accepted_hash IS NOT NULL OR q.chain_id=$2 OR q.oz_provider=$3)
         ORDER BY q.next_attempt,q.transaction_id LIMIT $1 FOR UPDATE OF q SKIP LOCKED
-        ), claimed AS (
+        )
         UPDATE economy.relay_recovery q
         SET next_attempt=CASE WHEN due.expired THEN 'infinity'::timestamp
                               ELSE timezone('UTC',now())+interval '1 minute' END,
             attempts=CASE WHEN due.expired THEN attempts ELSE attempts+1 END
         FROM due WHERE q.transaction_id=due.transaction_id
         RETURNING q.*,q.transaction_id::text AS request_id,due.session_id AS token,
-                  due.created_at AS claimed_at,due.expired
-        ) SELECT * FROM claimed WHERE NOT expired",
+                  due.created_at AS claimed_at,due.expired",
     )
     .bind(i64::try_from(LIMIT).expect("small page"))
     .bind(providers.direct_chain)
     .bind(providers.hosted.as_ref().map(|h| h.as_slice()))
     .fetch_all(&state.pool)
     .await?;
-    for item in &items {
+    for row in &claimed {
+        if row.try_get::<bool, _>("expired")? {
+            continue;
+        }
+        let item = Pending::from_row(row)?;
         let result = tokio::select! {
             biased;
             _ = ctx.cancel.cancelled() => break,
-            result = tokio::time::timeout(Duration::from_secs(4), reconcile(state, item)) => result,
+            result = tokio::time::timeout(Duration::from_secs(4), reconcile(state, &item)) => result,
         };
         if !matches!(result, Ok(Ok(true))) && (item.attempts == 1 || item.attempts % 10 == 0) {
             tracing::warn!(transaction_id=%item.request_id,attempts=item.attempts,"relay outcome unresolved, retrying lookup only");
         }
     }
-    Ok(items.len())
+    Ok(claimed.len())
 }
