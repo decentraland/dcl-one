@@ -80,7 +80,11 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         http,
         land_settings(&config)?,
     ));
-    land.spawn_jobs(&jobs);
+    let rentals = Arc::new(shop::rentals::status::OwnershipChecks::new(market.clone()));
+    land.spawn_jobs_with(&jobs, move || {
+        let rentals = rentals.clone();
+        async move { rentals.after_publication().await }
+    });
     monitor.get_or_init(|| {
         metrics::Sampler::new(
             &market,
@@ -89,8 +93,9 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         )
     });
     jobs.verify_lease_names().await?;
+    jobs.start_expiry_dispatcher();
     let shutdown = crate::serve::shutdown_signal();
-    tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), "index worker started");
+    tracing::info!(jobs = ?jobs.report().iter().map(|j| &j.name).collect::<Vec<_>>(), expiry = ?jobs.expiry_names(), groups = ?jobs.group_reports().iter().map(|op| &op.name).collect::<Vec<_>>(), "index worker started");
     shutdown.await;
     let aborted = jobs.shutdown(Duration::from_secs(30)).await;
     if !aborted.is_empty() {

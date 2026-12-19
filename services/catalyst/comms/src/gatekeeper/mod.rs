@@ -159,6 +159,8 @@ pub struct RawSettings {
     /// `CAST2_URL`: the Cast 2.0 web app the stream and watcher links name;
     /// empty uses upstream's default.
     pub cast2_url: String,
+    pub cast_relay_bin: Option<String>,
+    pub cast_max_relays: usize,
     /// `COMMIT_HASH` for `/status`.
     pub commit_hash: Option<String>,
     /// `ALLOW_LOCAL_PREVIEW`: a local preview scene (a `b64-` id or a
@@ -174,10 +176,12 @@ const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
 const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
 const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
 
+pub const CONNECTOR_ROLE_JOB: &str = "comms-connector-primary";
+
 const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
 
-/// Every serve can compact shared webhook receipts. The other cleanup leases
-/// also need a replica configured to perform their media operations.
+/// Every serve can compact shared webhook receipts. The other cleanup
+/// leases also need a replica configured to perform their media operations.
 pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
     if media_cleanup {
         &[
@@ -203,6 +207,7 @@ impl RawSettings {
             community_voice_no_moderator_ttl_ms: 300_000,
             voice_expired_batch_size: 50,
             report_evidence_daily_mib: 2048,
+            cast_max_relays: 8,
             ..Default::default()
         }
     }
@@ -235,6 +240,8 @@ pub struct Settings {
     pub report_evidence_daily_bytes: i64,
     /// The Cast 2.0 web app base of the stream links, no trailing slash.
     pub cast2_url: String,
+    pub cast_relay_bin: Option<String>,
+    pub cast_max_relays: usize,
     pub commit_hash: Option<String>,
     /// Local preview scenes skip the Genesis deployment check (`ALLOW_LOCAL_PREVIEW`).
     pub allow_local_preview: bool,
@@ -437,6 +444,8 @@ impl Settings {
                 expired_batch_size: raw.voice_expired_batch_size,
             },
             report_evidence_daily_bytes: i64::from(raw.report_evidence_daily_mib) * 1024 * 1024,
+            cast_relay_bin: raw.cast_relay_bin.filter(|path| !path.trim().is_empty()),
+            cast_max_relays: raw.cast_max_relays,
             cast2_url: match raw.cast2_url.trim().trim_end_matches('/') {
                 "" => streaming::cast::DEFAULT_CAST2_URL.to_string(),
                 url => url.to_string(),
@@ -472,6 +481,8 @@ impl Settings {
                 RawSettings::defaults().report_evidence_daily_mib,
             ) * 1024
                 * 1024,
+            cast_relay_bin: None,
+            cast_max_relays: 8,
             cast2_url: streaming::cast::DEFAULT_CAST2_URL.to_string(),
             commit_hash: None,
             allow_local_preview: false,
@@ -480,6 +491,11 @@ impl Settings {
     }
 }
 
+const ROOM_PASS_CONCURRENCY: usize = 4;
+const INVENTORY_CONCURRENCY: usize = 2;
+const BACKGROUND_ROOM_SLOTS: usize = 6;
+const _: () = assert!(INVENTORY_CONCURRENCY + ROOM_PASS_CONCURRENCY <= BACKGROUND_ROOM_SLOTS);
+
 /// The dapps flag whose variant payload lists the moderator wallets.
 pub const PLATFORM_USER_MODERATORS_FLAG: &str = "platform_user_moderators";
 
@@ -487,6 +503,8 @@ crate::shared::send_sync_once! {
     pub struct CommsState {
         pub deny_list: Arc<crate::deny_list::DenyList>,
         pub pool: PgPool,
+        /// Set once before starting the leased subscriber. Empty between terms.
+        pub(crate) connector_term: std::sync::OnceLock<parking_lot::Mutex<Option<crate::jobs::Fence>>>,
         /// The guarded client: the LAND operators and the lease authorizations
         /// (user-influenced URLs).
         pub http: Outbound,
@@ -495,6 +513,9 @@ crate::shared::send_sync_once! {
         pub moderation: Moderation,
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
+        // Only metadata inventory (listing or projections) and due repairs.
+        // Voice teardown has its own budget and cannot delay repair permits.
+        background_rooms: tokio::sync::Semaphore,
         metadata_cursor: Mutex<Option<String>>,
         authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
@@ -556,6 +577,13 @@ crate::shared::send_sync_once! {
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
+    async fn background_room(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.background_rooms
+            .acquire()
+            .await
+            .expect("the room budget is never closed")
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "the state takes each shared service it wires"
@@ -576,6 +604,7 @@ impl CommsState {
             moderation: Moderation::with_social(pool.clone(), social.clone()),
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
+            background_rooms: tokio::sync::Semaphore::new(BACKGROUND_ROOM_SLOTS),
             metadata_cursor: Mutex::new(None),
             authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
@@ -602,6 +631,7 @@ impl CommsState {
             world_access_cursor: parking_lot::Mutex::new(None),
             cluster: admission::cluster::ClusterConfig::default(),
             bus: Arc::new(bus::DisabledBus),
+            connector_term: Default::default(),
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
@@ -1033,6 +1063,7 @@ impl CommsState {
         // Connector ownership is assigned separately from cleanup leases.
         self.bus.connect();
         streaming::spawn_jobs(self, jobs);
+        streaming::cast::run_cast_relay(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
         jobs.register_media(
@@ -1084,9 +1115,8 @@ impl CommsState {
 
     /// Starts the island subscriber (`comms-cluster-subscriber`) with `sockets`, the `/ws`
     /// connector's, attached: what it mints from Pulse's cluster feed reaches them by call, and
-    /// [`Self::announce_session`] reaches it. `serve` calls this once the connector is built, in
-    /// the primary only: the one process that holds the sockets. Without `NATS_URL` the
-    /// subscriber stays idle and no island is minted.
+    /// [`Self::announce_session`] reaches it. Test harnesses run the subscriber directly.
+    /// Production candidates always use [`Self::start_island_feed_leased`].
     pub fn start_island_feed(
         self: &Arc<Self>,
         jobs: &Jobs,
@@ -1105,8 +1135,9 @@ impl CommsState {
         role: &'static str,
         term: Arc<dyn admission::cluster::ConnectorTerm>,
     ) {
-        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> =
-            Arc::new(admission::cluster::gateway::StateGateway::new(self.clone()));
+        let gateway: Arc<dyn admission::cluster::subscriber::ClusterGateway> = Arc::new(
+            admission::cluster::gateway::StateGateway::leased(self.clone()),
+        );
         self.start_island_feed_leased_through(jobs, sockets, gateway, role, term);
     }
 
@@ -1125,6 +1156,7 @@ impl CommsState {
             self.assignments.clone(),
         );
         runtime.subscriber.attach_sockets(sockets);
+        self.connector_term.get_or_init(Default::default);
         runtime.start_leased(jobs, role, term);
         *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
     }

@@ -119,9 +119,10 @@ async fn ws_upgrade(
         client.as_deref(),
         raw.map(|axum::Extension(raw)| raw),
     )
+    .await
 }
 
-fn upgrade(
+async fn upgrade(
     ws: WebSocketUpgrade,
     state: AppState,
     protocols: Vec<String>,
@@ -142,17 +143,22 @@ fn upgrade(
     let Ok(pending_source) = state.pending_handshakes_per_ip.try_acquire(client) else {
         return too_many();
     };
-    let handler = state.handlers.clone().try_acquire_owned();
-    let permit = match state.sockets.clone().try_acquire_owned() {
-        Ok(permit) if handler.is_ok() && !state.restart.is_cancelled() => permit,
-        _ => {
-            dcl_metrics::ws::rejected("archipelago", "unavailable");
-            return (
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                [(axum::http::header::RETRY_AFTER, "5")],
-            )
-                .into_response();
-        }
+    let unavailable = || {
+        dcl_metrics::ws::rejected("archipelago", "unavailable");
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::RETRY_AFTER, "5")],
+        )
+            .into_response()
+    };
+    let Ok(handler) = state.handlers.clone().try_acquire_owned() else {
+        return unavailable();
+    };
+    let Ok(permit) = state.sockets.clone().try_acquire_owned() else {
+        return unavailable();
+    };
+    if !state.can_upgrade().await {
+        return unavailable();
     };
     // Taken only once the socket is admitted, so a refused upgrade never evicts another socket.
     let pending = super::state::PendingHandshake {
@@ -414,6 +420,19 @@ async fn handle_socket(
                                         if state.restart.is_cancelled() || tokio::time::Instant::now() >= handshake_deadline {
                                             break;
                                         }
+                                        let guard = match handshake_operation(&mut socket, &state, handshake_deadline, &evicted, true, state.lock_registration()).await {
+                                            Some(Ok(guard)) => guard,
+                                            Some(Err(error)) => {
+                                                tracing::warn!(reason = ?error, "connector registration unavailable");
+                                                dcl_metrics::ws::rejected("archipelago", "unavailable");
+                                                let _ = io::send(&mut socket, Message::Close(Some(axum::extract::ws::CloseFrame {
+                                                    code: 1012, reason: "Connector unavailable".into(),
+                                                })), None).await;
+                                                break;
+                                            }
+                                            None => break,
+                                        };
+                                        if state.restart.is_cancelled() { break; }
                                         // Reserve the welcome before exposing a mailbox to concurrent producers.
                                         let Some(welcome_credit) = socket.output_budget().reserve() else { break };
                                         socket.accept_credit(Some(welcome_credit));
@@ -421,6 +440,7 @@ async fn handle_socket(
                                         let admitted = state.registry.begin_admission(&signer).and_then(|ticket| ticket.commit_with_budget(&session, socket.output_budget()))
                                             .map(|(link, rx, previous)| (link, rx, previous,
                                                 state.gatekeeper.cluster.control_v4_audience.as_ref().map(|_| legacy_fence::LegacyFence::new())));
+                                        drop(guard);
                                         let Some((link, rx, previous, fence)) = admitted else {
                                             tracing::info!(addr = %signer, session = %session, "rejecting superseded handshake admission");
                                             let _ = send_packet(&mut socket, kicked_packet(), None).await;

@@ -1,6 +1,43 @@
 //! Gatekeeper, recovery, presence, topology and population metric contracts.
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, HistogramFamily, Unit};
 
+pub(crate) const CAST_RELAY_TRACK_FAILURES: CounterFamily<1> = CounterFamily::new(
+    "dcl_cast_relay_track_failures_total",
+    "Cast track failures reported by media relays, by operation.",
+    Some(Unit::Count),
+    &["operation"],
+);
+pub(crate) const CAST_RELAYS_ACTIVE: GaugeFamily<0> = GaugeFamily::new(
+    "dcl_cast_relays_active",
+    "Cast media relay processes running on this node.",
+    None,
+    &[],
+);
+pub(crate) const CAST_RELAY_SPAWNS: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_spawns_total",
+    "Cast media relay processes successfully spawned.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const CAST_RELAY_PROBE_SATURATION: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_probe_saturation_total",
+    "Discovery scans deferring audience candidates because all startup probes are assigned.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const CAST_RELAY_SATURATION: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_saturation_total",
+    "Discovery scans with additional audience candidates and no local relay capacity.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const CAST_RELAY_EXITS: CounterFamily<0> = CounterFamily::new(
+    "dcl_cast_relay_exits_total",
+    "Exits of successfully spawned Cast media relay processes.",
+    Some(Unit::Count),
+    &[],
+);
+
 pub(crate) const AVATAR_ADMISSION_UNAVAILABLE: CounterFamily<1> = CounterFamily::new(
     "comms_avatar_admission_unavailable_total",
     "Pulse avatar admission requests returning HTTP 503, by failed check or overall timeout.",
@@ -384,6 +421,12 @@ pub const FAMILIES: &[Descriptor] = &[
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,
     WEBHOOK_COMPACTED_BYTES.descriptor,
+    CAST_RELAY_TRACK_FAILURES.descriptor,
+    CAST_RELAYS_ACTIVE.descriptor,
+    CAST_RELAY_SPAWNS.descriptor,
+    CAST_RELAY_EXITS.descriptor,
+    CAST_RELAY_PROBE_SATURATION.descriptor,
+    CAST_RELAY_SATURATION.descriptor,
     AVATAR_ADMISSION_UNAVAILABLE.descriptor,
     WORK_REJECTED.descriptor,
     SELECTED_SLOTS.descriptor,

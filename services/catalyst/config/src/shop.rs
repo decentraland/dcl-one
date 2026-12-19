@@ -278,6 +278,11 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_INDEX_INTERVAL_SECS", default_value_t = 5)]
     pub marketplace_index_interval_secs: u64,
 
+    /// Allow eligible projections to poll less often while both heads stall.
+    /// Currently only Committee participates, with a 15 second ceiling.
+    #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_idle_backoff: bool,
+
     /// Pause between two passes of the MANA executions tracker. A pass reads receipts only for
     /// the executions still open, so an idle one costs a database query and no RPC call.
     #[arg(
@@ -286,6 +291,16 @@ pub struct MarketplaceConfig {
         default_value_t = 5
     )]
     pub marketplace_executions_track_interval_secs: u64,
+
+    /// Upper bound for idle execution recovery. Zero keeps the fixed interval.
+    /// Set above the active interval to enable longer idle waits.
+    #[arg(
+        long,
+        env = "MARKETPLACE_EXECUTIONS_IDLE_SECS",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=60)
+    )]
+    pub marketplace_executions_idle_secs: u64,
 
     /// eth_getLogs calls one network's pass may make; the catch-up backpressure.
     #[arg(
@@ -1073,6 +1088,7 @@ mod tests {
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
         );
+        assert!(!c.marketplace.marketplace_index_idle_backoff);
         assert!(
             c.marketplace.marketplace_committee_index_enabled,
             "the committee index is on unless turned off: the builder reads the curation committee from it alone"

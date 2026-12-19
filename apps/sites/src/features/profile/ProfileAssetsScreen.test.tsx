@@ -255,19 +255,23 @@ describe("ProfileAssetsScreen", () => {
     beforeEach(() => {
       net.fetchProfileAssets.mockResolvedValue(page([asset(1)], 30));
       net.fetchProfileAssetCount.mockImplementation(async (_owner: string, category: string) =>
-        category === "ens" ? 1 : 0,
+        category === "parcel" ? 1 : 0,
       );
       show();
     });
 
     it("should show a category with inventory beyond the loaded page", async () => {
-      expect(await screen.findByRole("tab", { name: "Names" })).toBeTruthy();
+      expect(await screen.findByRole("tab", { name: "Lands" })).toBeTruthy();
     });
 
     it("should hide categories with no inventory", async () => {
-      await screen.findByRole("tab", { name: "Names" });
-      expect(screen.queryByRole("tab", { name: "Lands" })).toBeNull();
+      await screen.findByRole("tab", { name: "Lands" });
       expect(screen.queryByRole("tab", { name: "Estates" })).toBeNull();
+    });
+
+    it("should always offer Names, so an owner without one can get one", async () => {
+      await screen.findByRole("tab", { name: "Lands" });
+      expect(screen.getByRole("tab", { name: "Names" })).toBeTruthy();
     });
   });
 
@@ -284,6 +288,28 @@ describe("ProfileAssetsScreen", () => {
     it("should leave the unverified category accessible", async () => {
       expect(await screen.findByRole("tab", { name: "Lands" })).toBeTruthy();
       expect(screen.queryByRole("tab", { name: "Estates" })).toBeNull();
+    });
+  });
+
+  describe("when the owner holds no NAME and picks Names", () => {
+    beforeEach(async () => {
+      net.fetchProfileAssets.mockImplementation(async (_a: string, params: { category?: string }) =>
+        page(params.category ? [] : [asset(1)]),
+      );
+      net.fetchProfileAssetCount.mockResolvedValue(0);
+      show();
+      await screen.findByRole("link", { name: "Power Up 1" });
+      await user.click(screen.getByRole("tab", { name: "Names" }));
+    });
+
+    it("should show the NAMEs empty state with the way to get one", async () => {
+      expect(await screen.findByText("No NAMEs yet", { selector: "p" })).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Get a name" }).getAttribute("href")).toBe("/shop/names");
+    });
+
+    it("should not count zero assets instead", async () => {
+      await screen.findByText("No NAMEs yet", { selector: "p" });
+      expect(screen.queryByText("0 assets")).toBeNull();
     });
   });
 

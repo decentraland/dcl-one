@@ -152,6 +152,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0139_credits_spent_elsewhere",
             "0140_builder_item_sent_files",
             "0141_shop_land_listing_map_usd",
+            "0142_voice_room_generations",
         ])
         .collect()
 }
@@ -1565,7 +1566,7 @@ async fn private_voice_release_retains_rows_and_indexes_before_stamp_then_migrat
     let media = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,'pending-caller','pending-callee'),($2,'media-caller','media-callee')").bind(pending).bind(media).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES($1,'media-caller','connection_interrupted'),($1,'media-callee','not_connected')").bind(media).execute(pool).await.unwrap();
-    let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p))";
+    let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c)-'room_generation' ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p))";
     let before: serde_json::Value = sqlx::query_scalar(snapshot).fetch_one(pool).await.unwrap();
     assert!(matches!(
         catalyst::db::bootstrap(pool).await,

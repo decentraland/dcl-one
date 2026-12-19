@@ -595,7 +595,7 @@ fn primary(gatekeeper: &SharedState) -> Jobs {
 async fn wait_for_passes(jobs: &Jobs, passes: u64) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let report = jobs.report();
+            let report = jobs.media_reports();
             let worker = report
                 .iter()
                 .find(|job| job.name == "comms-livekit-ban-removal")
@@ -684,7 +684,7 @@ async fn remove_participant_calls_livekit_room_service() {
     state.spawn_jobs(&replica);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let report = replica.report();
+            let report = replica.media_reports();
             let worker = report
                 .iter()
                 .find(|job| job.name == "comms-livekit-ban-removal")
