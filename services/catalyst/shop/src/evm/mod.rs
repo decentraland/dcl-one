@@ -501,7 +501,7 @@ pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic(
+    jobs.spawn_periodic_with_delay(
         "relayer-accounts",
         crate::jobs::PeriodicCfg::every(relayer::ACCOUNTS_RETRY),
         move |_ctx| {

@@ -809,6 +809,21 @@ impl Jobs {
         )
     }
 
+    /// A local periodic job whose successful pass returns the delay before
+    /// its next pass. Startup and failures follow [`Jobs::spawn_periodic`].
+    pub fn spawn_periodic_with_delay<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        self.spawn_periodic_boxed(name.into(), cfg, boxed_body(task), None)
+    }
+
     fn spawn_periodic_boxed(
         &self,
         name: String,
@@ -2647,6 +2662,31 @@ mod tests {
         });
         rx.recv().await.unwrap();
         assert_eq!(jobs.report()[0].passes, 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_refresh_uses_its_success_delay_and_retries_after_failure() {
+        let jobs = Jobs::new().with_fleet_jobs(false);
+        let (tx, mut rx) = unbounded_channel();
+        let mut passes = 0;
+        jobs.spawn_periodic_with_delay(
+            "refresh",
+            PeriodicCfg::every(Duration::from_secs(30)),
+            move |_| {
+                passes += 1;
+                tx.send(tokio::time::Instant::now()).unwrap();
+                std::future::ready(if passes == 2 {
+                    Err(anyhow::anyhow!("provider unavailable"))
+                } else {
+                    Ok(Duration::from_secs(3570))
+                })
+            },
+        );
+        assert_eq!(
+            gaps(&mut rx, 4).await,
+            [3570, 30, 3570].map(Duration::from_secs)
+        );
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
