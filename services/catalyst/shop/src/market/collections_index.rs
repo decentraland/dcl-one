@@ -32,6 +32,7 @@
 //! any still missing before each attempt.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alloy_primitives::{Address, B256, Bytes, U256, hex};
 use alloy_sol_types::{SolCall, SolEvent, SolValue, sol};
@@ -45,7 +46,7 @@ use super::chain_jobs::gate::{completed, optional, splittable};
 use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGroup, Owner};
 use super::collections_fold::IMAGE_BASE;
 use crate::chain_index::curations;
-use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog};
+use crate::chain_index::rpc::{BlockHeader, HEADER_BATCH, Rpc, RpcLog};
 
 /// The collection factories on Polygon mainnet (`CollectionFactory` and
 /// `CollectionFactoryV3` under `matic` in `evm/addresses.json`) with the
@@ -1646,13 +1647,52 @@ async fn commit_seeds(
     Ok(Some(written))
 }
 
-/// Return a checked prefix. Stop starting fallback calls after 90 seconds
-/// so a slow provider can advance the rotation before the solo total cap.
-async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<u64, String>> {
+/// After half an idle interval, let a single request compete with the
+/// original batch. Do not discard a useful late batch. If cancellation
+/// wins before either reply validates, the next pass skips the batch.
+async fn header_candidates(
+    rpc: &Rpc<'_>,
+    chunk: &[u64],
+    single_first: &AtomicBool,
+) -> Vec<BlockHeader> {
+    if single_first.swap(false, Ordering::Relaxed) {
+        return Vec::new();
+    }
+    // Arm before polling so cancellation during fallback after a partial
+    // or failed batch also leaves the next attempt a full idle interval.
+    single_first.store(true, Ordering::Relaxed);
+    let batch = rpc.block_header_batch(chunk);
+    tokio::pin!(batch);
+    if let Some(reply) = splittable(false, batch.as_mut()).await {
+        return reply.unwrap_or_default();
+    }
+    tokio::select! {
+        biased;
+        Ok(headers) = &mut batch => headers,
+        Ok(header) = rpc.block_header(chunk[0]) => vec![header],
+        else => Vec::new(),
+    }
+}
+
+/// Return checked heights. Only the contiguous prefix in rotation order
+/// may advance the checkpoint, even if the batch also answered later heights.
+async fn block_hashes(
+    rpc: &Rpc<'_>,
+    heights: &[u64],
+    single_first: &AtomicBool,
+) -> anyhow::Result<HashMap<u64, String>> {
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     let mut out = HashMap::new();
-    for chunk in heights.chunks(HEIGHTS_PER_GATE) {
-        if let Some(Ok(headers)) = splittable(false, rpc.block_header_batch(chunk)).await {
+    // A shared walk must neither consume nor arm a solo retry.
+    let shared = AtomicBool::new(false);
+    let single_first = if super::chain_jobs::gate::is_solo() {
+        single_first
+    } else {
+        &shared
+    };
+    for chunk in heights.chunks(HEADER_BATCH) {
+        let headers = header_candidates(rpc, chunk, single_first).await;
+        if !headers.is_empty() {
             let before = out.len();
             for header in headers {
                 let h = &header.hash;
@@ -1665,6 +1705,7 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
                 }
             }
             if out.len() > before {
+                single_first.store(false, Ordering::Relaxed);
                 completed("header batch");
             }
         }
@@ -1675,10 +1716,15 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
             if tokio::time::Instant::now() >= until && !out.is_empty() {
                 return Ok(out);
             }
-            let header = rpc
-                .block_header(number)
-                .await
-                .map_err(|e| anyhow::anyhow!("block header {number}: {e}"))?;
+            let header = match rpc.block_header(number).await {
+                Ok(header) => header,
+                Err(error) if out.contains_key(&heights[0]) => {
+                    tracing::warn!(number, %error, "collections: retaining checked header prefix and retrying the missing height next pass");
+                    return Ok(out);
+                }
+                Err(error) => anyhow::bail!("block header {number}: {error}"),
+            };
+            single_first.store(false, Ordering::Relaxed);
             out.insert(number, header.hash);
             completed("single header");
         }
@@ -1751,8 +1797,9 @@ SELECT count(*) FROM decided WHERE NOT finalized";
 ///
 /// At most `max_heights` heights are asked, in turn from where the last
 /// check stopped (`shop.collection_walk.checked_through`), so every height
-/// is asked within a few attempts. A header the endpoint does not serve
-/// fails the call. The writes hold the reads lock exclusive, raise the
+/// is asked within a few attempts. A missing first height fails the call.
+/// A later failure leaves the next turn starting at that height.
+/// The writes hold the reads lock exclusive, raise the
 /// walk's epoch when a row is undone (so a read in flight from a left
 /// branch is not written either), and are dropped when a rewind or a new
 /// owner moved the walk since the check began. The creation reads need no
@@ -1763,6 +1810,15 @@ pub async fn revalidate_reads(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     max_heights: usize,
+) -> anyhow::Result<usize> {
+    revalidate_with_retry(pool, rpc, max_heights, &AtomicBool::new(false)).await
+}
+
+async fn revalidate_with_retry(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    max_heights: usize,
+    single_first: &AtomicBool,
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
     let token = reads_token(pool, net).await?;
@@ -1804,7 +1860,7 @@ pub async fn revalidate_reads(
             .iter()
             .map(|h| casts::to_u64(*h))
             .collect::<Result<Vec<u64>, _>>()?;
-        let hashes = block_hashes(rpc, &ask).await?;
+        let hashes = block_hashes(rpc, &ask, single_first).await?;
         // Never treat an unchecked suffix as a hash mismatch. Only the
         // contiguous prefix advances checked_through in the fenced write.
         turn.truncate(ask.iter().take_while(|n| hashes.contains_key(*n)).count());
@@ -1895,6 +1951,16 @@ pub async fn gate(
     rpc: &Rpc<'_>,
     graph: Option<super::curation_attestation::Graph<'_>>,
 ) -> anyhow::Result<Option<String>> {
+    gate_with_retry(factories, pool, rpc, graph, &AtomicBool::new(false)).await
+}
+
+pub(super) async fn gate_with_retry(
+    factories: Factories,
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    graph: Option<super::curation_attestation::Graph<'_>>,
+    single_first: &AtomicBool,
+) -> anyhow::Result<Option<String>> {
     super::ensure_chain(&chain_walk::RpcSource::new(*rpc), factories.chain)
         .await
         .context("collections matic: the endpoint's chain")?;
@@ -1904,7 +1970,7 @@ pub async fn gate(
         .await
         .context("collections matic: the finalized block")?;
     completed("finalized header");
-    let undone = revalidate_reads(pool, rpc, HEIGHTS_PER_GATE)
+    let undone = revalidate_with_retry(pool, rpc, HEIGHTS_PER_GATE, single_first)
         .await
         .context("collections matic: checking the reads ahead of the walk")?;
     completed("read revalidation");
@@ -6474,6 +6540,8 @@ mod tests {
         FailSingleAfter(usize),
         StallFullBatch,
         StallHeaders,
+        LateHeaders,
+        StalledWithSlowSingles,
         NullHeaders,
         SlowSeeds,
         SlowVenues,
@@ -6588,7 +6656,24 @@ mod tests {
             State((calls, batches, seen, delay_ms, due)): State<Shared>,
             Json(body): Json<Value>,
         ) -> axum::response::Response {
-            if matches!(batches, Batches::StallHeaders | Batches::NullHeaders) {
+            if matches!(
+                batches,
+                Batches::LateHeaders | Batches::StalledWithSlowSingles
+            ) {
+                let historical_batch = body
+                    .as_array()
+                    .is_some_and(|r| r[0]["method"] == "eth_getBlockByNumber");
+                if historical_batch && matches!(batches, Batches::StalledWithSlowSingles) {
+                    due.unwrap().wait(62_000).await;
+                    return StatusCode::GATEWAY_TIMEOUT.into_response();
+                }
+                if historical_batch
+                    || (body["method"] == "eth_getBlockByNumber"
+                        && body["params"][0] != "finalized")
+                {
+                    due.unwrap().wait(31_003).await;
+                }
+            } else if matches!(batches, Batches::StallHeaders | Batches::NullHeaders) {
                 if let Some(reqs) = body
                     .as_array()
                     .filter(|r| r[0]["method"] == "eth_getBlockByNumber")
@@ -6700,6 +6785,123 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn late_header_batch_can_win_and_a_stalled_one_is_skipped_on_retry() {
+        use std::time::Duration;
+        for mode in [Batches::LateHeaders, Batches::StalledWithSlowSingles] {
+            let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+                return;
+            };
+            hint_read(&pool, 0, OLDER, 10, &header(10).hash).await;
+            hint_read(&pool, 1, CREATED, 20, &header(20).hash).await;
+            let due = Arc::new(Due::default());
+            let url = timed_rpc(
+                Arc::new(std::sync::Mutex::new(gate_calls(100))),
+                mode,
+                Arc::default(),
+                0,
+                Some(due.clone()),
+            )
+            .await;
+            let http = crate::http::Outbound::for_tests();
+            let rpc = Rpc::at(&http, &url);
+            let single_first = AtomicBool::new(false);
+            for pass in 0..2 {
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                *due.0.lock().unwrap() = Some(tx);
+                let steps = match (mode, pass) {
+                    // Start the fallback at 30 s, then let the batch win.
+                    (Batches::LateHeaders, _) => [30_001, 1_003],
+                    // Neither request can answer in the first idle window.
+                    (_, 0) => [30_001, 30_001],
+                    // The retry gets two independent, validated replies.
+                    _ => [31_004, 31_004],
+                };
+                let mut advances = steps.into_iter();
+                let (result, elapsed) = held_clock(
+                    &mut rx,
+                    |_, _| {
+                        Duration::from_millis(
+                            advances.next().expect("unexpected extra header read"),
+                        )
+                    },
+                    super::super::chain_jobs::gate::solo(
+                        Duration::from_secs(60),
+                        gate_with_retry(POLYGON, &pool, &rpc, None, &single_first),
+                    ),
+                )
+                .await;
+                assert_eq!(elapsed, Duration::from_millis(steps.iter().sum()));
+                let saved: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM shop.collection_walk WHERE network='matic')",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if matches!(mode, Batches::StalledWithSlowSingles) && pass == 0 {
+                    assert!(result.unwrap_err().to_string().contains("no progress"));
+                    assert!(!saved && single_first.load(Ordering::Relaxed));
+                } else {
+                    assert_eq!(result.unwrap(), None);
+                    assert!(saved && !single_first.load(Ordering::Relaxed));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_middle_header_saves_only_the_prefix_and_retries_missing_first() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        hint_read(&pool, 0, OLDER, 10, &header(10).hash).await;
+        hint_read(&pool, 1, CREATED, 20, &header(20).hash).await;
+        hint_read(
+            &pool,
+            2,
+            "0x00000000000000000000000000000000000000ff",
+            30,
+            &left_branch(),
+        )
+        .await;
+        let calls = HashMap::from([(
+            ("block".into(), "0x14".into(), String::new()),
+            "null".to_owned(),
+        )]);
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(
+            revalidate_reads(&pool, &rpc, HEIGHTS_PER_GATE)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            revalidate_reads(&pool, &rpc, HEIGHTS_PER_GATE)
+                .await
+                .is_err()
+        );
+        let through: i64 = sqlx::query_scalar(
+            "SELECT checked_through FROM shop.collection_walk WHERE network='matic'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(through, 10);
+        let saved: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM shop.collection_hint WHERE finalized")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(saved, 3);
     }
 
     #[tokio::test]
@@ -7538,7 +7740,11 @@ mod tests {
             .await;
             let rpc = Rpc::at(&http, &url);
             gate::solo(std::time::Duration::from_secs(60), async {
-                assert!(block_hashes(&rpc, &[100]).await.is_err());
+                assert!(
+                    block_hashes(&rpc, &[100], &AtomicBool::new(false))
+                        .await
+                        .is_err()
+                );
                 assert_eq!(gate::last_step(), "start");
                 Ok(())
             })

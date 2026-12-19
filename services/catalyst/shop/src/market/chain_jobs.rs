@@ -1618,11 +1618,14 @@ fn visit_projections(
         }
         let url = state.polygon_index_rpc_url();
         let gate: Gate = {
+            // Keep retry policy local to this registration and RPC endpoint.
+            let single_first = Arc::new(AtomicBool::new(false));
             let publication = Arc::new(std::sync::Mutex::new(RepairPublication::default()));
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
                 let publication = publication.clone();
+                let single_first = single_first.clone();
                 async move {
                     let pool = state.pool.clone();
                     publication
@@ -1645,7 +1648,14 @@ fn visit_projections(
                             index: &state.index,
                             url,
                         });
-                    super::collections_index::gate(factories, &state.pool, &rpc, graph).await
+                    super::collections_index::gate_with_retry(
+                        factories,
+                        &state.pool,
+                        &rpc,
+                        graph,
+                        &single_first,
+                    )
+                    .await
                 }
                 .boxed()
             })

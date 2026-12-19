@@ -19,6 +19,10 @@ tokio::task_local! {
     static PROGRESS: Cell<Progress>;
 }
 
+pub(crate) fn is_solo() -> bool {
+    PROGRESS.try_with(|_| ()).is_ok()
+}
+
 /// Report a completed unit of work, never a send, retry or timer tick.
 /// Outside a solo gate (including shared walks) this has no effect.
 pub(crate) fn completed(step: &'static str) {

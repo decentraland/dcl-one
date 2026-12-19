@@ -151,12 +151,18 @@ validated hints renews the idle interval. Sending, timing out or splitting
 a request never renews it. A child with less than a second of budget
 skips its batch send. The five-minute cap still applies.
 
-During header revalidation the gate bounds the batch separately from
-missing-header reads. Only valid hashes at requested heights count.
-Each validated single response renews the solo idle deadline. After
-90 seconds, revalidation stops starting new single reads and saves
-the contiguous checked prefix in the usual generation- and epoch-checked
-transaction. The next gate resumes the rotation after `checked_through`.
+During solo header revalidation, a batch still in flight after 30 seconds
+races one additional RPC for the first height. A valid late batch can
+still finish the work. If the attempt ends before any header validates,
+the next solo attempt on this endpoint starts with individual reads.
+This one-bit hint lives in the registration and stores no chain data.
+Shared walks leave it alone.
+
+Only valid hashes at requested heights renew the idle deadline. After
+90 seconds, revalidation stops starting new single reads. If a single
+read fails, the gate saves any contiguous checked prefix in the usual
+generation- and epoch-checked transaction. A failure at the first height
+fails the pass. The next gate resumes after `checked_through`.
 Unchecked heights cannot cause hints to be demoted.
 
 Collections normally commits up to 200 factory hints together. After each
