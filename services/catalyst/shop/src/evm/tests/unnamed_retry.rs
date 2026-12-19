@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
-use super::super::replay::{Previous, SignedCall};
+use super::super::replay::{Admission, Previous, SignedCall};
 use super::super::transaction::TransactionData;
 
 #[tokio::test]
@@ -58,31 +58,69 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         from: user,
         params: vec![COLLECTION.to_owned(), split_sig_calldata(sender.as_str())],
     };
-    let key = SignedCall::new(137, &tx).unwrap();
-    let reserve = |id| tc.reserve(10, None, &sender, id, 137, COLLECTION, now(), Some(&key));
-    reserve("first").await.unwrap();
-    assert!(reserve("duplicate").await.is_err());
-    assert!(matches!(
-        key.lookup(&pool).await.unwrap(),
-        Some(Previous::Unknown)
-    ));
+    let begin = || SignedCall::begin(&pool, 137, &tx, true);
+    let Admission::Validate(key) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "first",
+        137,
+        COLLECTION,
+        now(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
     assert!(
-        SignedCall::new(80002, &tx)
-            .unwrap()
-            .lookup(&pool)
-            .await
-            .unwrap()
-            .is_none()
+        tc.reserve(
+            10,
+            None,
+            &sender,
+            "duplicate",
+            137,
+            COLLECTION,
+            now(),
+            Some(&key)
+        )
+        .await
+        .is_err()
     );
-    tc.release_reservation("first").await.unwrap();
-    reserve("second").await.unwrap();
+    assert!(matches!(
+        begin().await.unwrap(),
+        Admission::Replay(Previous::Unknown)
+    ));
+    let Admission::Validate(other_chain) =
+        SignedCall::begin(&pool, 80002, &tx, true).await.unwrap()
+    else {
+        panic!()
+    };
+    assert!(other_chain.refused(&pool).await.unwrap().is_none());
+    assert!(tc.release_reservation("first").await.unwrap());
+    let Admission::Validate(key) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "second",
+        137,
+        COLLECTION,
+        now(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
     let hash = format!("0x{:064x}", 42);
     tc.confirm_reservation("second", &hash, false)
         .await
         .unwrap();
     assert!(matches!(
-        key.lookup(&pool).await.unwrap(),
-        Some(Previous::Unknown)
+        begin().await.unwrap(),
+        Admission::Replay(Previous::Unknown)
     ));
     sqlx::query(
         "UPDATE economy.relay_requests SET expires_at=timezone('UTC',now()) - interval '1 second'",
@@ -90,11 +128,24 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
     .execute(&pool)
     .await
     .unwrap();
-    assert!(key.lookup(&pool).await.unwrap().is_none());
-    reserve("third").await.unwrap();
+    let Admission::Validate(key) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(
+        10,
+        None,
+        &sender,
+        "third",
+        137,
+        COLLECTION,
+        now(),
+        Some(&key),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
-        key.lookup(&pool).await.unwrap(),
-        Some(Previous::Unknown)
+        begin().await.unwrap(),
+        Admission::Replay(Previous::Unknown)
     ));
     assert_eq!(row_count(&pool, sender.as_str()).await, 2);
     sqlx::query(
@@ -177,4 +228,258 @@ async fn an_interrupted_send_is_unknown_until_recovery_and_then_replays_the_hash
     assert_eq!(replay["txHash"], hash);
     assert_eq!(raws.lock().unwrap().len(), 1);
     assert_eq!(row_count(&pool, &user).await, 1);
+}
+
+#[tokio::test]
+async fn a_validation_lease_covers_simulation_and_fences_the_expired_owner() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let call = signed_split_calldata(&key, FS);
+    let gate = Arc::new(BroadcastGate {
+        stall_simulation: true,
+        ..Default::default()
+    });
+    let (chain, raws) = spawn_fake_chain_with_gate(Default::default(), Some(gate.clone())).await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain.clone()),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    let first = tokio::spawn({
+        let (user, call) = (user.clone(), call.clone());
+        async move { post_transaction(&app, &user, COLLECTION, &call).await }
+    });
+    tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
+        .await
+        .unwrap();
+    assert_eq!(row_count(&pool, &user).await, 0);
+    let denying = router(state(
+        pool.clone(),
+        Settings {
+            ops_writes_enabled: true,
+            ..trial_relay()
+        },
+    ));
+    let (status, response) = post_transaction(&denying, &user, COLLECTION, &call).await;
+    assert_eq!(status, 409, "{response}");
+    assert!(response.get("not_sent").is_none());
+
+    sqlx::query(
+        "UPDATE economy.relay_requests SET expires_at=timezone('UTC',now()) - interval '1 second'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (url, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    ).await;
+    let replacement = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(url),
+            polygon_rpc_url: Some(chain),
+            ..Settings::for_tests()
+        },
+    ));
+    let (status, response) = post_transaction(&replacement, &user, COLLECTION, &call).await;
+    assert_eq!(status, 200, "{response}");
+    gate.release.notify_one();
+    let (status, response) = tokio::time::timeout(Duration::from_secs(8), first)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, 409, "{response}");
+    assert!(response.get("not_sent").is_none());
+    assert_eq!(forwards.load(Ordering::SeqCst), 1);
+    assert!(raws.lock().unwrap().is_empty());
+    assert_eq!(row_count(&pool, &user).await, 1);
+}
+
+#[tokio::test]
+async fn checkout_retries_require_the_current_nonce_and_share_one_new_reservation() {
+    use super::super::abi::{ItemToBuy, approveCall, buyCall, offchain};
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let forwards = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = forwards.clone();
+    let upstream = axum::Router::new().route(
+        "/v1/transactions",
+        post(move || {
+            let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            async move { Json(json!({"ok":true, "txHash":format!("0x{n:064x}")})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let replica = |endpoint| {
+        router(state(
+            pool.clone(),
+            Settings {
+                transactions_upstream_url: Some(url.clone()),
+                polygon_rpc_url: endpoint,
+                ..Settings::for_tests()
+            },
+        ))
+    };
+    let (a, b, unverified) = (
+        replica(Some(chain.clone())),
+        replica(Some(chain)),
+        replica(None),
+    );
+    let routes = crate::policy_entry::manager_routes(crate::types::ChainId::POLYGON).unwrap();
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let mut trade = offchain_trade(
+        Address::repeat_byte(0x12),
+        4,
+        COLLECTION.parse().unwrap(),
+        7,
+    );
+    trade.sent[0].beneficiary = key.address();
+    trade.received[0].assetType = U256::ONE;
+    let grant = approveCall {
+        spender: MANAGER.parse().unwrap(),
+        amount: U256::from(10),
+    }
+    .abi_encode();
+    let sale = offchain::acceptCall {
+        _trades: vec![trade],
+    }
+    .abi_encode();
+    let buy = buyCall {
+        itemsToBuy: vec![ItemToBuy {
+            collection: COLLECTION.parse().unwrap(),
+            ids: vec![U256::ONE],
+            prices: vec![U256::from(5_000_000_000_000_000_000u128)],
+            beneficiaries: vec![key.address()],
+        }],
+    }
+    .abi_encode();
+    for (target, inner, seconds) in [
+        (routes.mana, grant, 60),
+        (routes.marketplaces[0], sale, 900),
+        (routes.collection_store, buy, 900),
+    ] {
+        let target = format!("{target:#x}");
+        let call = signed_split_calldata(&key, &inner);
+        let before = forwards.load(Ordering::SeqCst);
+        let (status, response) = post_transaction(&a, &user, &target, &call).await;
+        assert_eq!(status, 200, "{response}");
+        let (status, response) = post_transaction(&b, &user, &target, &call).await;
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["deduplicated"], true);
+        let hold: i32 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM (retry_after - expires_at + interval '1 day'))::int
+             FROM economy.relay_requests ORDER BY attempt DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hold, seconds);
+        sqlx::query("UPDATE economy.relay_requests SET retry_after=timezone('UTC',now()) - interval '1 second'
+            WHERE attempt=(SELECT max(attempt) FROM economy.relay_requests)").execute(&pool).await.unwrap();
+        let (_, response) = post_transaction(&unverified, &user, &target, &call).await;
+        assert_eq!(response["deduplicated"], true);
+        nonce.store(1, Ordering::SeqCst);
+        let (status, response) = post_transaction(&b, &user, &target, &call).await;
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["deduplicated"], true);
+        assert_eq!(response["txHash"], format!("0x{:064x}", before + 1));
+        assert_eq!(forwards.load(Ordering::SeqCst), before + 1);
+        nonce.store(0, Ordering::SeqCst);
+        let (left, right) = tokio::join!(
+            post_transaction(&a, &user, &target, &call),
+            post_transaction(&b, &user, &target, &call)
+        );
+        for (status, response) in [left, right] {
+            assert!(matches!(status, 200 | 409), "{response}");
+            assert!(response.get("not_sent").is_none());
+        }
+        assert_eq!(forwards.load(Ordering::SeqCst), before + 2);
+        let (_, response) = post_transaction(&a, &user, &target, &call).await;
+        assert_eq!(response["deduplicated"], true);
+        assert_eq!(response["txHash"], format!("0x{:064x}", before + 2));
+    }
+    assert_eq!(row_count(&pool, &user).await, 6);
+    let settled: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT t.tx_hash) FROM economy.transactions t
+         JOIN economy.relay_requests r ON r.transaction_id=t.id
+         WHERE t.user_address=$1 AND t.session_id IS NULL AND r.accepted",
+    )
+    .bind(&user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(settled, 6);
+}
+
+#[tokio::test]
+async fn an_expired_direct_send_cannot_overtake_a_replacement_or_erase_uncertainty() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let tc = component(pool.clone());
+    let key = PrivateKeySigner::random();
+    let sender = sender(&format!("{:#x}", key.address()));
+    let grant = super::super::abi::approveCall {
+        spender: MANAGER.parse().unwrap(),
+        amount: U256::ONE,
+    }
+    .abi_encode();
+    let tx = TransactionData {
+        from: sender.as_str().to_string(),
+        params: vec![MANA.to_string(), signed_split_calldata(&key, &grant)],
+    };
+    let begin = || SignedCall::begin(&pool, 137, &tx, true);
+    let Admission::Validate(first) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(10, None, &sender, "queued", 137, MANA, now(), Some(&first))
+        .await
+        .unwrap();
+    let old: i64 = sqlx::query_scalar(
+        "UPDATE economy.relay_requests SET retry_after=timezone('UTC',now()) - interval '1 second'
+         RETURNING transaction_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let Admission::Validate(retry) = begin().await.unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        retry.refused(&pool).await.unwrap(),
+        Some(Previous::Unknown)
+    ));
+    let Admission::Validate(retry) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(10, None, &sender, "retry", 137, MANA, now(), Some(&retry))
+        .await
+        .unwrap();
+    let result =
+        super::super::replay::before_direct_send(&mut pool.acquire().await.unwrap(), old).await;
+    assert!(matches!(result, Err(sqlx::Error::RowNotFound)));
+    assert!(!tc.release_reservation("retry").await.unwrap());
+    assert!(matches!(
+        SignedCall::begin(&pool, 137, &tx, false).await.unwrap(),
+        Admission::Replay(Previous::Unknown)
+    ));
+    assert!(!tc.release_reservation("queued").await.unwrap());
+    assert_eq!(row_count(&pool, sender.as_str()).await, 0);
 }
