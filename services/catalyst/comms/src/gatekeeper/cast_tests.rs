@@ -4741,7 +4741,58 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
 
 // ── stale keys by notification ──
 
-use crate::gatekeeper::streaming::cast::{listen, recheck_notified};
+#[tokio::test]
+async fn a_failed_second_page_retains_the_full_check_without_a_new_lease() {
+    let Some(pool) = own_db().await else { return };
+    let (scene, room, _) = seeded_scene(&pool).await;
+    let owner: crate::access::LandOperators =
+        serde_json::from_value(json!({"owner": address_of(OUTSIDER_KEY)})).unwrap();
+    let policy = StubPolicy {
+        land: Ok(Some(Arc::new(Some(owner)))),
+        ..Default::default()
+    };
+    let h = harness_with(pool.clone(), Some(room), policy, None).await;
+    let mut keys = Vec::new();
+    for place in 1..=21 {
+        keys.push(
+            seed_access(
+                &pool,
+                &format!("page-{place:02}"),
+                Some(&scene.room),
+                chrono::Duration::days(1),
+            )
+            .await,
+        );
+    }
+    // A decoding fault on the last row makes only the second page unreadable.
+    sqlx::query("ALTER TABLE social.scene_stream_access ALTER COLUMN generated_by DROP NOT NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE social.scene_stream_access SET generated_by=NULL WHERE place_id='page-21'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    h.state.authority_changed("");
+    assert!(h.state.recheck_authority_hints(false).await.is_err());
+    assert!(!key_is_active(&pool, &keys[19]).await, "the first page ran");
+    assert!(key_is_active(&pool, &keys[20]).await);
+
+    sqlx::query("UPDATE social.scene_stream_access SET generated_by=$1 WHERE place_id='page-21'")
+        .bind(address_of(KEY))
+        .execute(&pool)
+        .await
+        .unwrap();
+    h.state.recheck_authority_hints(false).await.unwrap();
+    assert!(
+        !key_is_active(&pool, &keys[20]).await,
+        "recovered without another hint"
+    );
+}
+
+use crate::gatekeeper::streaming::cast::{
+    AUTHORITY_CHANNELS, observe_authority_changes, recheck_notified,
+};
 
 /// A database of this test alone: a listener reads every notification of its
 /// database.
@@ -4751,13 +4802,13 @@ async fn own_db() -> Option<PgPool> {
 
 /// A running listener: the payloads it has checked, in order.
 struct Listening {
-    checked: tokio::sync::mpsc::UnboundedReceiver<String>,
-    task: tokio::task::JoinHandle<()>,
+    checked: tokio::sync::mpsc::UnboundedReceiver<sqlx::Result<String>>,
+    jobs: crate::jobs::Jobs,
 }
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        self.task.abort();
+        self.jobs.root_token().cancel();
     }
 }
 
@@ -4766,18 +4817,21 @@ impl Listening {
     /// subscription: the gatekeeper's check with the state of `h`, or none.
     async fn start(pool: &PgPool, h: Option<&Harness>) -> Self {
         let (tx, checked) = tokio::sync::mpsc::unbounded_channel();
-        let (pool, state) = (pool.clone(), h.map(|h| h.state.clone()));
-        let task = tokio::spawn(async move {
-            let (state, tx) = (&state, &tx);
-            let check = |wake: String| async move {
-                if let Some(state) = state {
-                    recheck_notified(state, &wake).await;
-                }
-                let _ = tx.send(wake);
-            };
-            listen(&pool, check).await
+        let state = h.map(|h| h.state.clone());
+        let jobs = crate::jobs::Jobs::new()
+            .with_wake_pool(pool.clone())
+            .with_hint_channels(AUTHORITY_CHANNELS);
+        observe_authority_changes(&jobs, move |wake| {
+            let (state, tx) = (state.clone(), tx.clone());
+            async move {
+                let result = match state {
+                    Some(state) => recheck_notified(&state, &wake).await,
+                    None => Ok(()),
+                };
+                let _ = tx.send(result.map(|()| wake));
+            }
         });
-        let mut listening = Self { checked, task };
+        let mut listening = Self { checked, jobs };
         assert_eq!(listening.next().await, "", "the pass of the subscription");
         listening
     }
@@ -4785,7 +4839,10 @@ impl Listening {
     /// The next payload checked: a write is checked within this bound.
     async fn next(&mut self) -> String {
         let next = tokio::time::timeout(std::time::Duration::from_secs(3), self.checked.recv());
-        next.await.expect("no check within 3 s").unwrap()
+        next.await
+            .expect("no check within 3 s")
+            .expect("listener closed")
+            .expect("stream key recheck failed")
     }
 }
 
@@ -5756,7 +5813,12 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].name, "comms-room-recovery");
     assert!(!tasks[0].fleet_wide);
-    assert_eq!(jobs.local_group_reports().len(), 2);
+    assert_eq!(jobs.local_group_reports().len(), 3);
+    assert!(
+        jobs.local_group_reports()
+            .iter()
+            .any(|job| job.name == "comms-webhook-recovery")
+    );
     assert!(jobs.local_group_reports().iter().all(|op| !op.fleet_wide));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while h.livekit.metadata(&scene.room) != desired {

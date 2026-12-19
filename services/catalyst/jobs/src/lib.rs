@@ -693,11 +693,7 @@ impl Jobs {
                     }
                     Some(Err(err)) => {
                         failures += 1;
-                        let wait = leases
-                            .settings
-                            .poll
-                            .saturating_mul(1u32 << failures.min(6))
-                            .min(Duration::from_secs(600));
+                        let wait = leases.settings.handoff_wait(failures);
                         tracing::error!(job = %lease_name, error = %format!("{err:#}"), wait_ms = millis(wait), "leased job failed; releasing the lease and retrying");
                         ctx.error(format!("{err:#}"));
                         ctx.progress(format!("failed; retrying in {} s", wait.as_secs()));
@@ -1154,6 +1150,13 @@ pub struct LeaseSettings {
 }
 
 impl LeaseSettings {
+    // Let a healthy contender acquire the released lease before this retry.
+    fn handoff_wait(&self, failures: u32) -> Duration {
+        self.poll
+            .saturating_mul(1u32 << failures.min(6))
+            .min(Duration::from_secs(600))
+    }
+
     /// The settings a process reads from its configuration, in milliseconds
     /// (`JOB_LEASE_KEEPALIVE_MS`, `JOB_LEASE_POLL_MS`), checked with
     /// [`LeaseSettings::check`].
@@ -2104,6 +2107,7 @@ pub struct PeriodicCfg {
     pub error_backoff_max: Option<Duration>,
     wake_topics: Vec<&'static str>,
     wake_min_gap: Duration,
+    handoff_on_failure: bool,
 }
 
 impl PeriodicCfg {
@@ -2115,6 +2119,7 @@ impl PeriodicCfg {
             error_backoff_max: None,
             wake_topics: Vec::new(),
             wake_min_gap: Duration::from_secs(1),
+            handoff_on_failure: false,
         }
     }
 
