@@ -10478,16 +10478,19 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
     }
     let worker = crate::jobs::Jobs::new().with_fleet_jobs(false);
     state.spawn_index_jobs(&worker, None);
-    let expiry = worker.expiry_names();
+    let mut expiry = worker.expiry_names();
+    expiry.sort();
     assert_eq!(
         expiry,
-        ["account-listings-missing", "account-listings-prune"]
+        [
+            "account-listings-missing",
+            "account-listings-prune",
+            "sale-categories-ethereum",
+            "sale-categories-matic",
+            "trades-count-fold"
+        ]
     );
-    assert!(
-        api.expiry_names()
-            .iter()
-            .all(|name| !name.starts_with("account-listings-"))
-    );
+    assert!(api.expiry_names().iter().all(|name| !expiry.contains(name)));
     assert!(
         worker
             .report()
@@ -10501,7 +10504,6 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         "collections-mirror",
         "items-mirror",
         "trades-mirror",
-        "trades-count-fold",
         "item-neighbours",
     ] {
         assert!(

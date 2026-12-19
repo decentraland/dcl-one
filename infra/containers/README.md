@@ -1110,3 +1110,9 @@ systemctl --user status satellite-map-publisher.service
 ```
 
 On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.
+
+### Marketplace execution tracking
+
+Set `MARKETPLACE_EXECUTIONS_IDLE_SECS` on both API and tracking replicas to enable longer sleeps when no transaction receipt is due. The default of `0` keeps fixed polling. Only values above `MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS` enable the change, up to 60 seconds. A pass that processes receipts keeps the usual interval.
+
+After commit a new submission signals the local wake task without waiting for another database checkout. That task sends at most one notification per active interval per writer. A full pool, timeout or failed send leaves a single pending signal for the next interval. Monitor `dcl_job_wake_batches_total` by outcome (sent, busy, error or timeout). Wakes can shorten an idle sleep only after the active interval has elapsed. The next known receipt deadline can shorten an idle sleep. If a wake is missed or an older API writes the submission, discovery can take an idle interval during healthy operation. Enable the setting on writers first and turn it off on trackers first when rolling back. Lease handoff and error backoff can add time.
