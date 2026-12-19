@@ -1245,6 +1245,17 @@ pub fn hold_spent(started: Instant, settled: usize) -> bool {
     settled > 0 && (settled >= UNLINK_BATCH || started.elapsed() >= UNLINK_HOLD)
 }
 
+/// One batch admitted before waiting for the exclusive store lock. Consumed
+/// by the batch so the next hold must probe again outside the lock.
+pub struct UnlinkBatch<'a>(Pins<'a>);
+
+impl<'a> Pins<'a> {
+    pub async fn admit_unlink(self) -> Result<UnlinkBatch<'a>, GcError> {
+        self.storage.require_available().await?;
+        Ok(UnlinkBatch(self))
+    }
+}
+
 /// [`unlink_orphans_on`]'s answer.
 #[derive(Debug, Default)]
 pub struct Unlinked {
@@ -1265,12 +1276,11 @@ pub struct Unlinked {
 /// stops once [`hold_spent`] (counted from this call), leaving the rest unsettled.
 pub async fn unlink_orphans_on(
     lock: &mut sqlx::PgConnection,
-    pins: Pins<'_>,
+    UnlinkBatch(pins): UnlinkBatch<'_>,
     keys: &[String],
     scan: &SceneScan,
 ) -> Result<Unlinked, GcError> {
     let started = Instant::now();
-    pins.storage.require_available().await?;
     let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
@@ -1289,7 +1299,7 @@ pub async fn unlink_orphans_on(
         if referenced.contains(key) {
             continue;
         }
-        if let Err(error) = pins.storage.delete_strict(key).await {
+        if let Err(error) = pins.storage.delete_after_probe(key).await {
             tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
             unlinked.failed.insert(key.clone());
         }
@@ -1458,7 +1468,7 @@ async fn unlink_held(
             continue;
         }
         let size = meta.len();
-        match storage.delete_strict(id).await {
+        match storage.delete_after_probe(id).await {
             Ok(()) => {
                 report.removed += 1;
                 report.removed_bytes += size;
@@ -2117,9 +2127,10 @@ mod tests {
                 }
                 let scan = scan_scenes(&pool, &left).await.unwrap();
                 let mut lock = lock_store_exclusive(&pool).await.unwrap();
-                let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &left, &scan)
-                    .await
-                    .unwrap();
+                let failed =
+                    unlink_orphans_on(&mut lock, UnlinkBatch(Pins::new(tree, &[])), &left, &scan)
+                        .await
+                        .unwrap();
                 assert!(failed.failed.is_empty());
                 lock.commit().await.unwrap();
                 left = failed.unsettled;
@@ -2172,7 +2183,7 @@ mod tests {
         assert!(
             unlink_orphans_on(
                 &mut lock,
-                Pins::new(items, &[]),
+                UnlinkBatch(Pins::new(items, &[])),
                 std::slice::from_ref(&item_orphan),
                 &scan
             )

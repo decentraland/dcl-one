@@ -734,6 +734,11 @@ impl Storage {
     /// `Ok(())` proves the path no longer holds the content; already-gone counts as success.
     pub async fn delete_strict(&self, hash: &str) -> Result<(), StorageError> {
         self.require_available().await?;
+        self.delete_after_probe(hash).await
+    }
+
+    /// The collector probes once before taking the exclusive lock.
+    pub(crate) async fn delete_after_probe(&self, hash: &str) -> Result<(), StorageError> {
         let path = resolve_file_path(&self.root, hash)?;
         let unlink = self.unlink;
 

@@ -2500,7 +2500,12 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
     storage.store(HASH, data.clone()).await.unwrap();
     let displaced = root.join("displaced");
     std::fs::rename(storage.root(), &displaced).unwrap();
-    // Even a cached pass cannot recreate a missing root.
+    // Exercise the shard creation path directly, independent of probe timing.
+    assert!(
+        ensure_file_path(storage.root(), OTHER, &storage.known_shards, true)
+            .await
+            .is_err()
+    );
     assert!(storage.store(OTHER, data.clone()).await.is_err());
     assert!(!storage.root().exists());
     std::fs::rename(displaced, storage.root()).unwrap();
