@@ -336,6 +336,14 @@ timers recover background work and request-time checks recover lazy caches.
 The `job-wakes` report shows the listener's status. Measure hint volume and additional database reads
 under sustained traffic before extending any recovery interval.
 
+When extended execution tracking sleeps are enabled, a submission only
+signals the existing local wake task after commit. Each writer coalesces
+requests into one pending hint and attempts at most one send per active
+tracker interval. The listener can shorten an idle sleep after that full
+interval. A dropped hint leaves discovery to the next receipt check or
+idle timer. The default keeps fixed polling. Compare submission latency,
+pool waits and receipt discovery delay before increasing the idle bound.
+
 ## Fleet job leases
 
 Workload: one dedicated session per process that runs fleet jobs (`serve`,
@@ -596,8 +604,8 @@ The dispatcher polls at most one pass per handler concurrently. A pass
 uses the domain's ordinary pool and can commit a batch independently.
 It yields its place after 60 seconds or on cancellation. An outstanding
 statement can finish under the configured database timeout. A successor
-can retry safely because every deletion uses the expiry predicate and
-locks its candidates. Locked rows wait for a later pass. A persistent
+can retry cleanup using the expiry predicate and candidate locks. Counter
+folds and category projections resume from committed journals and cursors. Locked rows wait for a later pass. A persistent
 backlog or repeated failure extends retention.
 
 The scheduled client event, profile image, retired World scene and both
@@ -625,6 +633,9 @@ Normal intervals apply after draining.
 | `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
 | `worlds-scene-eviction` | Hourly, rows of `worlds.retired_world_scenes` older than `SCENE_EVICTION_TTL_MS` | 1,000 unlocked rows |
 | `private-voice-chat-expiry` | Pending calls after their deadline, on the configured tick | One configured batch |
+| `credits-fulfillment-maintenance` | Configured interval on serve, at least one second | One statement for stale authorizations and alerts, up to 5,000 per purge category |
+| `trades-count-fold` | Every minute on the index role | One locked fold when at least two deltas are visible |
+| `sale-categories-*` | Every two seconds on each enabled sales network on the index role | 512 positions per batch, two-second work budget checked between stages |
 | `account-listings-missing` | Every minute on the index role, missing entries with no references | 256 collections |
 | `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
 | `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
@@ -2818,6 +2829,14 @@ is empty:
 - A process without a sync worker runs a `deleter-drain` job that borrows
   the `sync` lease each tick for at most 10 s of work. While a sync leader
   holds the lease, it skips.
+
+The drain samples queue depth and oldest age before processing so a
+blocked first chunk is visible. When that sample and the first chunk both
+see an empty queue within one tick, it skips the second sample. Errors,
+successful work and longer passes still trigger another sample. These
+observations never decide whether to run the repair or retire the drain.
+Keep both drain paths available until the database has completed the
+guarded retirement procedure below.
 
 A chunk is the oldest queue entries, up to 500 entries and 1,000 pointers.
 A row with more pointers than that is a chunk alone. For each chunk:
@@ -5437,8 +5456,24 @@ they do not establish equal latency with the source's combined lookup.
 
 ## Social community ranking and compliance workload
 
+The `community-ranking-maintenance` dispatcher keeps two independent fleet
+leases. The event collector can progress while a score batch waits for its
+database. The event lease is named `community-ranking-events`. Its
+cursor resets when its replica takes the lease again. Durable receipts
+prevent duplicate credits. The score operation (`community-ranking`) runs
+on each lease acquisition and checks for retries hourly. It scans the full
+local set daily and retries failed batches one community at a time between
+scans. A new acquisition starts a full scan because a previous replica's
+retry list is local to that process. Before committing a score page, the
+transaction checks the current lease generation. A stale generation rolls
+back the page and stops the pass.
+
 Community ranking reads current membership, posts, places and thumbnail facts in
-pages of 100 communities. Five lifetime counters on `social.communities` retain
+pages of 100 communities. One PostgreSQL statement per page groups each
+count by community before joining the facts, applies the weights and age
+boost in double precision, then updates only changed scores at `real`
+precision. The two-second statement timeout covers the calculation and
+write together. Five lifetime counters on `social.communities` retain
 photos, ended events, event attendees, ended streams and ended voice chats. The
 ranking job updates scores for local authoritative communities and preserves their
 `updated_at` timestamps for import conflict resolution. Mirrored ranking scores
@@ -8573,8 +8608,9 @@ every page, returns `mirroredTrades` and `localTrades`: the rows of
   row another transaction holds, so writers neither wait on each other nor
   fail to serialize under a REPEATABLE READ default, and an import batch
   holds only its own rows until it commits.
-- The leased `trades-count-fold` job checks for a second visible journal row
-  every 60 seconds in the index process. An idle pass registers a zero
+- The leased `trades-count-fold` handler checks for a second visible journal row
+  every 60 seconds in the index process under the expiry dispatcher's
+  60-second pass deadline. An idle pass registers a zero
   increment on the folded-delta counter and ends after this probe.
   A concurrent commit is included in exact reads and the next probe.
   When at least two rows are visible, the fold rechecks under its usual lock.
@@ -9256,7 +9292,7 @@ CREATE INDEX CONCURRENTLY nft_event_sale_issue
     WHERE kind='issue_v1';
 ```
 
-The per-network `sale-categories-ethereum` and `sale-categories-matic` jobs start with the mainnet sales walkers. An existing database starts scanning the ledger at its beginning. Source writes record changed executions in `shop.sale_category_dirty` in their own transaction, including writes from an older binary. The collections projection upserts retained items. A normal mint updates supply and leaves the item classification current. An older writer that deletes and reinserts the same item classification in one transaction cancels only the scan that it created. Previously committed invalidations remain durable. When the writer sees no priced sale for an item, its receipt also records the classification generation for its item bucket in the same snapshot. The classifier stamps the affected buckets in the statement that reads the assets. The reader can reuse the proof until a classification touches the same bucket. There are at most 4,096 buckets per network. The worker uses READ COMMITTED so classification sees catalogue commits made while it waited for the preceding worker. A concurrent sale remains covered by its own dirty execution or by the changed generation. Selective ledger reads can serve while category scans are pending. Item-type changes restart the affected item, Ethereum Issue changes restart the token, and v1 proof replacements restart the contract in `shop.sale_category_scan`. The worker retires up to 512 unsold item scans together. It expands up to 512 positions per scan transaction, then replaces up to 512 queued records in a separate transaction. Each batch first reads, with no lock, whether its network owes anything: a missing empty-contract row, a scan not marked complete (retirable item scans included) or any queued record (the reset marker included). A pass that owes nothing opens no transaction, so it neither inserts nor locks the empty-contract row; work committed after that read is taken by the next pass, two seconds later, and consumed under the row lock. The two queue tables disable autovacuum tail truncation so routine vacuum can run alongside category readers. The empty-contract row records the initial scan's progress and stays marked complete. A restart resumes from committed positions. The ordinary sales publication and the raw walkers can advance between batches.
+The per-network `sale-categories-ethereum` and `sale-categories-matic` handlers register with expiry dispatch when the mainnet sales walkers start. Each keeps its own lease. An existing database starts scanning the ledger at its beginning. Source writes record changed executions in `shop.sale_category_dirty` in their own transaction, including writes from an older binary. The collections projection upserts retained items. A normal mint updates supply and leaves the item classification current. An older writer that deletes and reinserts the same item classification in one transaction cancels only the scan that it created. Previously committed invalidations remain durable. When the writer sees no priced sale for an item, its receipt also records the classification generation for its item bucket in the same snapshot. The classifier stamps the affected buckets in the statement that reads the assets. The reader can reuse the proof until a classification touches the same bucket. There are at most 4,096 buckets per network. The worker uses READ COMMITTED so classification sees catalogue commits made while it waited for the preceding worker. A concurrent sale remains covered by its own dirty execution or by the changed generation. Selective ledger reads can serve while category scans are pending. Item-type changes restart the affected item, Ethereum Issue changes restart the token, and v1 proof replacements restart the contract in `shop.sale_category_scan`. The worker retires up to 512 unsold item scans together. It expands up to 512 positions per scan transaction and replaces up to 512 queued records in a separate transaction. When the cursor already exists, pending positions get the first transaction of the next pass. The worker checks its two-second budget between stages so a slow scan can leave committed work for the next pass. If the 60-second dispatcher deadline interrupts classification, the journal retains any uncommitted positions. Each batch first reads, with no lock, whether its network owes anything: a missing empty-contract row, a scan not marked complete (retirable item scans included) or any queued record (the reset marker included). A pass that owes nothing opens no transaction, so it neither inserts nor locks the empty-contract row; work committed after that read is taken by the next pass, two seconds later, and consumed under the row lock. The two queue tables disable autovacuum tail truncation so routine vacuum can run alongside category readers. The empty-contract row records the initial scan's progress and stays marked complete. A restart resumes from committed positions. The ordinary sales publication and the raw walkers can advance between batches.
 
 The reader checks pending catalogue scopes together against the published ledger on its snapshot. Unsold items and item keys already classified with the current type leave the page available. Up to 128 distinct affected executions across both networks are reclassified for both the page and the count. More affected executions return `503 sales-index` until the worker catches up. Truncating a source records a full rescan in the source transaction. The worker visits retained keys as well as current sale positions so it can remove keys with no surviving execution. Unfiltered sale pages continue to use the sales ledger during this interval.
 
@@ -15718,10 +15754,11 @@ under the bound even if each captured. The land-authz transfer-parties
 repair changes no column of `land_authz.authz_event` the listing reads
 either, so a window of it captures nothing at any size.
 
-While any network has `dirty > clean`, every default Account page, and the
-page of every seller, reads the exact page (reason `network_recompute`). The
-page merges both networks into one order and one total, so one dirty network
-sends every such page there.
+Account pages merge both networks into one order and one total. If either
+network row is missing or has `dirty > clean`, the default page and each
+seller page use exact reads (reason `network_recompute`). The same check
+prevents activation on incomplete state. The recompute job reports a
+missing row as an error so that operators can repair it.
 
 **Recompute job.** Every 30 seconds a leased job (`account-listings-recompute`)
 passes over each dirty network. It runs on a mainnet catalogue only, and does

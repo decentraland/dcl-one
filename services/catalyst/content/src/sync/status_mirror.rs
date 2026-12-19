@@ -50,7 +50,8 @@ pub async fn publish(pool: &PgPool, status: &SyncStatus, holder: &str) -> sqlx::
     let now_ms = chrono::Utc::now().timestamp_millis();
     sqlx::query(
         "INSERT INTO content.system_properties (key, value) VALUES ($1, $2), ($3, $4), ($5, $6)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+         WHERE content.system_properties.value IS DISTINCT FROM EXCLUDED.value",
     )
     .bind(STATE_KEY)
     .bind(status.state().to_property())
@@ -245,6 +246,60 @@ mod tests {
             assert_eq!(SyncState::from_property(&state.to_property()), Some(state));
         }
         assert_eq!(SyncState::from_property("Nonsense"), None);
+    }
+
+    #[tokio::test]
+    async fn quiet_publishes_keep_the_state_and_holder_tuples_but_refresh_the_heartbeat() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        async fn version(pool: &PgPool, key: &str) -> String {
+            sqlx::query_scalar("SELECT xmin::text FROM content.system_properties WHERE key=$1")
+                .bind(key)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        }
+        let status = SyncStatus::default();
+        status.set_authority(true);
+        status.set_state(SyncState::Bootstrapping);
+        publish(&pool, &status, "first").await.unwrap();
+        let holder = version(&pool, HOLDER_KEY).await;
+        let state = version(&pool, STATE_KEY).await;
+        sqlx::query("UPDATE content.system_properties SET value='1' WHERE key=$1")
+            .bind(HEARTBEAT_KEY)
+            .execute(&pool)
+            .await
+            .unwrap();
+        publish(&pool, &status, "first").await.unwrap();
+        assert_eq!(holder, version(&pool, HOLDER_KEY).await);
+        assert_eq!(state, version(&pool, STATE_KEY).await);
+        let beat: i64 =
+            sqlx::query_scalar("SELECT value::bigint FROM content.system_properties WHERE key=$1")
+                .bind(HEARTBEAT_KEY)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(beat > 1);
+        assert_eq!(Some(beat), status.heartbeat_ms());
+        status.set_state(SyncState::Syncing);
+        publish(&pool, &status, "first").await.unwrap();
+        assert_ne!(state, version(&pool, STATE_KEY).await);
+        assert_eq!(holder, version(&pool, HOLDER_KEY).await);
+        sqlx::query("DELETE FROM content.system_properties WHERE key=$1")
+            .bind(STATE_KEY)
+            .execute(&pool)
+            .await
+            .unwrap();
+        publish(&pool, &status, "second").await.unwrap();
+        assert_ne!(holder, version(&pool, HOLDER_KEY).await);
+        let restored: String =
+            sqlx::query_scalar("SELECT value FROM content.system_properties WHERE key=$1")
+                .bind(STATE_KEY)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(restored, SyncState::Syncing.to_property());
     }
 
     #[tokio::test]

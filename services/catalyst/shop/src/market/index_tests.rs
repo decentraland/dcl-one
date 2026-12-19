@@ -45,6 +45,7 @@ use super::sales_index::{self, POLYGON as POLYGON_SALES};
 use super::trade_events::{self, TradeEventsIndex};
 use super::{MarketSettings, MarketplaceState, Settings, SharedState};
 use crate::chain_index::rpc::Rpc;
+use crate::chain_index::runtime::walker;
 
 tokio::task_local! {
     /// The shadow a test's walks offer their accepted windows to.
@@ -7939,7 +7940,7 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
         let url = serve(chain.clone()).await;
         let source = chain_walk::RpcSource::new(Rpc::at(&http, &url));
         let mut chunk = 100;
-        let read = chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None)
+        let read = walker::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None)
             .await
             .unwrap();
         assert_eq!(read.times[&101], time_of(101));
@@ -7969,8 +7970,7 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
                 .insert(101, chain.hash_of(100));
             chain.calls.lock().clear();
             let result =
-                chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None)
-                    .await;
+                walker::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None).await;
             assert!(result.err().unwrap().to_string().contains("chain changed"));
             assert!(
                 chain
@@ -7982,7 +7982,7 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
         }
         chain.first_header_time.lock().insert(101, time_of(101) + 1);
         let result =
-            chain_walk::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None).await;
+            walker::read_window(&source, 1, 101, &groups, &mut chunk, &mut None, None).await;
         assert!(result.err().unwrap().to_string().contains("chain changed"));
     }
 }
@@ -8001,14 +8001,14 @@ async fn a_window_timestamp_requires_the_right_block_and_never_overrides_a_suppl
     let mut log = log_at(ALICE, vec![], vec![], 101, 0);
     log.block_timestamp = None;
     log.block_hash = Some(chain.hash_of(100));
-    let read = chain_walk::window_times(&source, std::slice::from_ref(&log), &header)
+    let read = walker::window_times(&source, std::slice::from_ref(&log), &header)
         .await
         .unwrap();
     assert_eq!((read.requests, read.value[&101]), (1, time_of(101)));
 
     log.block_hash = Some(header.hash.clone());
     log.block_number = "0x64".into();
-    let shorter = chain_walk::window_times(&source, std::slice::from_ref(&log), &header)
+    let shorter = walker::window_times(&source, std::slice::from_ref(&log), &header)
         .await
         .unwrap();
     assert_eq!((shorter.requests, shorter.value[&100]), (1, time_of(100)));
@@ -8018,7 +8018,7 @@ async fn a_window_timestamp_requires_the_right_block_and_never_overrides_a_suppl
     let mut supplied = log.clone();
     supplied.block_timestamp = Some("0x2a".into());
     log.log_index = "0x1".into();
-    let mixed = chain_walk::window_times(&source, &[supplied, log], &header)
+    let mixed = walker::window_times(&source, &[supplied, log], &header)
         .await
         .unwrap();
     assert_eq!((mixed.requests, mixed.value[&101]), (0, 42));
@@ -10420,16 +10420,19 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
     }
     let worker = crate::jobs::Jobs::new().with_fleet_jobs(false);
     state.spawn_index_jobs(&worker, None);
-    let expiry = worker.expiry_names();
+    let mut expiry = worker.expiry_names();
+    expiry.sort();
     assert_eq!(
         expiry,
-        ["account-listings-missing", "account-listings-prune"]
+        [
+            "account-listings-missing",
+            "account-listings-prune",
+            "sale-categories-ethereum",
+            "sale-categories-matic",
+            "trades-count-fold"
+        ]
     );
-    assert!(
-        api.expiry_names()
-            .iter()
-            .all(|name| !name.starts_with("account-listings-"))
-    );
+    assert!(api.expiry_names().iter().all(|name| !expiry.contains(name)));
     assert!(
         worker
             .report()
@@ -10466,7 +10469,6 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         "collections-mirror",
         "items-mirror",
         "trades-mirror",
-        "trades-count-fold",
         "item-neighbours",
     ] {
         assert!(

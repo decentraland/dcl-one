@@ -1731,15 +1731,7 @@ fn register_sales(
         {
             super::sale_history::register_receipt_counter(net);
             let pool = state.pool.clone();
-            jobs.spawn_periodic_leased(
-                format!("sale-categories-{}", net.db_name()),
-                PeriodicCfg::every(Duration::from_secs(2))
-                    .with_error_backoff(Duration::from_secs(30)),
-                move |_| {
-                    let pool = pool.clone();
-                    async move { super::category_jobs::refresh(&pool, net).await }
-                },
-            );
+            super::category_jobs::register(jobs, pool, net);
             let state = state.clone();
             let cfg = PeriodicCfg::every(state.settings.market.indexes.interval)
                 .with_error_backoff(Duration::from_secs(60));
