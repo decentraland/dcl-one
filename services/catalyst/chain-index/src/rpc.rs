@@ -75,6 +75,12 @@ pub fn invalid_land_log_coverage() {
     REFUSALS.handle(["land_log_coverage"]).increment(1);
 }
 
+/// Count one refusal per window, regardless of the number of conflicting logs.
+pub(crate) fn log_conflict(block: i64, index: i64) -> RpcError {
+    REFUSALS.handle(["log_conflict"]).increment(1);
+    RpcError::Rpc(format!("conflicting logs at block {block}, index {index}"))
+}
+
 /// One supervisor's holds on its configured endpoints. No request sleeps
 /// here. The supervisor delays new passes while current reads finish.
 #[derive(Default)]
@@ -199,7 +205,7 @@ pub enum RpcError {
     Provider(#[from] crate::http::jsonrpc::RpcError),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct RpcLog {
     pub address: String,
     pub topics: Vec<String>,
