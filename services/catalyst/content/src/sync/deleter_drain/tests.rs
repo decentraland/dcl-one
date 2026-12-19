@@ -1595,7 +1595,7 @@ async fn pending_gauge_after_a_repair_pass(db: &Db, tick: Duration) -> (Option<f
         done_tx.send(pass.map_err(|e| e.to_string())).unwrap();
         Ok(())
     });
-    assert_eq!(done.await.unwrap(), Ok(true));
+    assert_eq!(done.await.unwrap(), Ok(Pass::Worked));
     assert!(
         repair_done(&db.pool).await.unwrap(),
         "the pass ran the repair"
@@ -1610,6 +1610,32 @@ async fn pending_gauge_after_a_repair_pass(db: &Db, tick: Duration) -> (Option<f
         )
         .unwrap_or(0.0),
     )
+}
+
+#[tokio::test]
+async fn only_an_empty_first_step_can_reuse_an_empty_observation() {
+    use crate::jobs::Jobs;
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let drain = DeleterDrain::new(db.pool.clone());
+    let mut schedule = Schedule::new(&LoopSettings {
+        tick: Duration::from_secs(60),
+        older_rows_after: Duration::from_secs(3600),
+    });
+    let (send, result) = tokio::sync::oneshot::channel();
+    let jobs = Jobs::new();
+    jobs.spawn("deleter-drain", move |ctx| async move {
+        assert!(report_queue(&drain).await);
+        let idle = drain_pass(&ctx, &drain, &mut schedule, None).await?;
+        schedule.older_rows_at = Instant::now();
+        let repaired = drain_pass(&ctx, &drain, &mut schedule, None).await?;
+        send.send((idle, repaired)).unwrap();
+        Ok(())
+    });
+    assert_eq!(result.await.unwrap(), (Pass::Idle, Pass::Worked));
+    jobs.shutdown(Duration::from_secs(5)).await;
+    db.drop().await;
 }
 
 #[tokio::test]
