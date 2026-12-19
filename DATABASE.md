@@ -13291,7 +13291,14 @@ table is missing. A conflicting writer aborts the migration with SQLSTATE
 `55P03`. Keep the incumbent serving and retry the migration after the
 writer commits. Avoid a tight retry loop under sustained write load.
 Once acquired, the lock can briefly queue new purchases while the final
-relay tables and indexes are created and the transaction commits.
+relay tables and their initial indexes are created and the transaction commits.
+
+On existing tables, the migration checks `transactions_user_created_idx`,
+`transactions_free_created_idx`, `relay_recovery_due_idx` and
+`relay_requests_expiry_idx` after that commit. Missing, invalid or stale
+indexes are rebuilt concurrently so repairs on a populated table do not
+extend the foreign key lock. A failed repair leaves the table changes
+committed. Rerun the migration before deploying the relay.
 
 `economy.relay_recovery` holds at most one lookup per quota reservation.
 Before a direct broadcast, commit the signed hash, chain, signer and nonce
