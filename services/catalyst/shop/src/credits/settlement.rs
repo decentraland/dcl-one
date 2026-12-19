@@ -27,6 +27,9 @@
 //!   or expired, one consumed near its MANA cap, and one its wallet cannot
 //!   cover each queue an alert (`alerts.rs`): the first two in the
 //!   settlement's transaction, the last once that rolled back.
+//! - **Reporting** (`credits-settlement-report` in expiry dispatch): one
+//!   leased writer publishes the settlement gauges and checks daily for
+//!   stale processing orders, even when no revoker is configured.
 //! - **Revocation** ([`Revoker`], the `credits-settlement` job): the outbox
 //!   `credits.revocations` is drained with `revokeCredits(bytes32[])` from
 //!   the `CREDITS_REVOKER_KEY_FILE` signer when one is configured. Each
