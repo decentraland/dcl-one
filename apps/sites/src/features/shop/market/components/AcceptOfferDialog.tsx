@@ -57,7 +57,7 @@ function acceptFailure(error: unknown, step: AcceptStep, bid: Bid, token: TokenR
       kind: "gone",
       title: "Offer no longer available",
       // Only an offer that ran out once the wallet had answered for the permission ends after the wallet was asked.
-      message: error.permissionAnswered ? "It expired while the Marketplace's permission was confirming, so the offer wasn't accepted." : "It expired or was withdrawn before you confirmed. No wallet request was sent.",
+      message: error.permissionAnswered ? "The offer expired before it could be accepted." : "It expired or was withdrawn before you confirmed. No wallet request was sent.",
     };
   if (error instanceof OfferConditionsError) return { kind: "gone", title: "Offer can't be accepted", message: "It has conditions the Shop can't meet. No wallet request was sent." };
   if (error instanceof OfferMismatchError) return { kind: "gone", title: "This offer changed", message: error.message };

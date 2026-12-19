@@ -34,7 +34,7 @@ type Phase =
   | { kind: "pays" }
   | { kind: "pending"; txHash: string }
   | { kind: "unknown" }
-  | { kind: "error"; message: ReactNode; retry: boolean }
+  | { kind: "error"; message: ReactNode; retry: boolean; closeLabel?: string }
   | { kind: "done"; txHash: string };
 
 /** How a cancellation that threw ended. `web3`: the wallet can send it itself. */
@@ -43,7 +43,7 @@ function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
   // Paying for a call the network would reject would lose the fee.
   if (error instanceof MetaTransactionError && relayRejectsCall(error))
-    return { kind: "error", retry: false, message: "The network would reject it, so nothing was sent. Your offer may have been accepted or cancelled already." };
+    return { kind: "error", retry: false, closeLabel: "Close", message: "The relay rejected the request, so nothing was sent." };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof OfferMismatchError || error instanceof OfferClosedError) return { kind: "error", retry: false, message: error.message };
   const failed = (message: string): Phase => ({ kind: "error", retry: true, message });
@@ -214,7 +214,7 @@ export function CancelOfferDialog({ bid, asset, managed, onClose, wait }: { bid:
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="Your offer wasn't cancelled." message={phase.message} onClose={close} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline="Your offer wasn't cancelled." message={phase.message} closeLabel={phase.closeLabel} onClose={close} onRetry={phase.retry ? () => setPhase({ kind: "review" }) : undefined} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody testId="shop-cancel-offer-done" text="Your offer is no longer active. Your MANA stays in your account.">

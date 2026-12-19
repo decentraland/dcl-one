@@ -296,7 +296,7 @@ describe("AcceptOfferDialog", () => {
       vi.spyOn(Date, "now").mockImplementation(() => real() + (posts > 0 ? 3_600_000 : 0));
       onTestFinished(() => void vi.restoreAllMocks());
       await accept();
-      expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("It expired while the Marketplace's permission was confirming, so the offer wasn't accepted.");
+      expect(await screen.findByTestId("shop-accept-gone")).toHaveTextContent("The offer expired before it could be accepted.");
       expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
     });
 
@@ -530,6 +530,8 @@ describe("CancelOfferDialog", () => {
     await cancel();
     expect(await screen.findByRole("alert")).toHaveTextContent("Your offer wasn't cancelled.");
     expect(screen.queryByRole("button", { name: /fee/ })).toBeNull();
+    // Only a refusal with nothing left to try names its button Close.
+    expect(buttons()).toEqual(["Close", "Cancel", "Try again"]);
     expect(wallet.sent).toHaveLength(0);
   });
 
@@ -537,8 +539,9 @@ describe("CancelOfferDialog", () => {
     relay = rejected;
     const { wallet, locked } = await review();
     await cancel();
-    expect(await screen.findByRole("alert")).toHaveTextContent("The network would reject it, so nothing was sent. Your offer may have been accepted or cancelled already.");
-    expect(screen.queryByRole("button", { name: /fee|again/i })).toBeNull();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your offer wasn't cancelled. The relay rejected the request, so nothing was sent.");
+    // Nothing is left to cancel or try: the only way on is to close.
+    expect(buttons()).toEqual(["Close", "Close"]);
     expect([posts, wallet.sent.length, locked()]).toEqual([1, 0, false]);
   });
 
