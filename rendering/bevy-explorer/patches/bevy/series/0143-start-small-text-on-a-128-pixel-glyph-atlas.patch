@@ -1,13 +1,13 @@
 From 0000000000000000000000000000000000000000
-Subject: Start small text on a 128 pixel glyph atlas
+Subject: Start small glyph atlases at 128 pixels and grow them in place
 Date: 2026-12-18T17:10:56+00:00
 
 ---
 diff --git a/crates/bevy_image/src/dynamic_texture_atlas_builder.rs b/crates/bevy_image/src/dynamic_texture_atlas_builder.rs
-index e056e438eb226129db01c629a5f1f1a898ef8da7..c45415da75b038b9a1fe5ab7f809d09b5a6fd8ad 100644
+index e056e438eb226129db01c629a5f1f1a898ef8da7..9397467006e371b08547bd2085035a0fe1b894f3 100644
 --- a/crates/bevy_image/src/dynamic_texture_atlas_builder.rs
 +++ b/crates/bevy_image/src/dynamic_texture_atlas_builder.rs
-@@ -39,6 +39,39 @@ impl DynamicTextureAtlasBuilder {
+@@ -39,6 +39,40 @@ impl DynamicTextureAtlasBuilder {
          }
      }
  
@@ -20,6 +20,7 @@ index e056e438eb226129db01c629a5f1f1a898ef8da7..c45415da75b038b9a1fe5ab7f809d09b
 +    /// Panics if the sizes disagree, either dimension shrinks, or the image
 +    /// lacks CPU pixels or has multiple layers or mip levels.
 +    pub fn grow(&mut self, layout: &mut TextureAtlasLayout, image: &mut Image, size: UVec2) {
++        assert!(size.cmpge(layout.size).all(), "atlas cannot shrink");
 +        assert_eq!(self.atlas_allocator.size(), to_size2(layout.size));
 +        assert_eq!(image.size(), layout.size);
 +        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 1);
@@ -114,20 +115,21 @@ index 0d2ac801263c3e9e6ff02cef92ff27ae0fa45b23..72223f7fbfb3e7cdbc446eb7a116f6bc
              font_atlases.push(FontAtlas::new(
                  textures,
 diff --git a/crates/bevy_text/src/text2d.rs b/crates/bevy_text/src/text2d.rs
-index fac01d1322f9416d4bffbb690abd7d25991f6e54..773c3fc689f0cef3ce50a21375aba29bc2af23af 100644
+index fac01d1322f9416d4bffbb690abd7d25991f6e54..4c286a5cf1f7a4c519aecd27794d591e77822c02 100644
 --- a/crates/bevy_text/src/text2d.rs
 +++ b/crates/bevy_text/src/text2d.rs
-@@ -411,7 +411,8 @@ mod tests {
+@@ -411,7 +411,9 @@ mod tests {
          let mut images = Assets::default();
          let mut system = CosmicFontSystem::default();
          let mut cache = SwashCache::default();
 -        let mut render = |text: &str, font_size| {
-+        let mut cached = None;
++        let alphabet: String = ('!'..='~').collect();
++        let mut cached = Vec::new();
 +        let mut render = |text: &str, font_size, scale| {
              let style = TextFont {
                  font: font.clone(),
                  font_size,
-@@ -423,7 +424,7 @@ mod tests {
+@@ -423,7 +425,7 @@ mod tests {
                      &mut info,
                      &fonts,
                      std::iter::once((Entity::PLACEHOLDER, 0, text, &style, Color::WHITE)),
@@ -136,8 +138,12 @@ index fac01d1322f9416d4bffbb690abd7d25991f6e54..773c3fc689f0cef3ce50a21375aba29b
                      &TextLayout::new_with_no_wrap(),
                      TextBounds::default(),
                      &mut sets,
-@@ -439,10 +440,34 @@ mod tests {
-             for glyph in info.glyphs {
+@@ -436,13 +438,37 @@ mod tests {
+                 )
+                 .unwrap();
+             assert_eq!(info.glyphs.len(), text.chars().count());
+-            for glyph in info.glyphs {
++            for (index, glyph) in info.glyphs.into_iter().enumerate() {
                  let atlas = glyph.atlas_info;
                  let image = images.get(&atlas.texture).unwrap();
 -                let rect =
@@ -149,7 +155,7 @@ index fac01d1322f9416d4bffbb690abd7d25991f6e54..773c3fc689f0cef3ce50a21375aba29b
                  assert!(rect.width() > 0 && rect.height() > 0);
 +                // An existing label keeps its handles and pixel coordinates
 +                // when another label forces the shared page to grow.
-+                if font_size == 14.0 && glyph.byte_index == 0 && text.starts_with('!') {
++                if font_size == 14.0 && text == alphabet {
 +                    let mut pixels = Vec::new();
 +                    for y in rect.min.y..rect.max.y {
 +                        let start = ((y * image.width() + rect.min.x) * 4) as usize;
@@ -164,30 +170,31 @@ index fac01d1322f9416d4bffbb690abd7d25991f6e54..773c3fc689f0cef3ce50a21375aba29b
 +                        rect,
 +                        pixels,
 +                    );
-+                    if let Some(original) = &cached {
++                    if let Some(original) = cached.get(index) {
 +                        assert_eq!(original, &snapshot);
 +                    } else {
-+                        cached = Some(snapshot);
++                        cached.push(snapshot);
 +                    }
 +                }
              }
              images
                  .iter()
-@@ -450,13 +475,27 @@ mod tests {
+@@ -450,13 +476,27 @@ mod tests {
                  .sum::<usize>()
          };
  
 -        assert_eq!(render("A", 80.0), 256 * 256 * 4);
-+        assert_eq!(render("A", 14.0, 1.0), 128 * 128 * 4);
-         let alphabet: String = ('!'..='~').collect();
+-        let alphabet: String = ('!'..='~').collect();
 -        let dense = render(&alphabet, 80.0);
 -        assert!(dense > 256 * 256 * 4);
 -        assert_eq!(render(&alphabet, 80.0), dense);
++        assert_eq!(render("A", 14.0, 1.0), 128 * 128 * 4);
 +        assert_eq!(render(&alphabet, 14.0, 1.0), 128 * 128 * 4);
 +        // Repeating the alphabet shifts glyphs into different subpixel bins.
 +        let extended = alphabet.repeat(3);
 +        let small = render(&extended, 14.0, 1.0);
 +        assert_eq!(small, 256 * 256 * 4);
++        assert_eq!(render(&alphabet, 14.0, 1.0), small);
 +        assert_eq!(render(&extended, 14.0, 1.0), small);
 +        assert_eq!(render("A", 80.0, 1.0), small + 256 * 256 * 4);
 +        let dense = render(&alphabet, 80.0, 1.0);
