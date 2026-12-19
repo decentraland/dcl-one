@@ -154,8 +154,14 @@ can still consume the remaining gate time.
 Creation reads use the same 30-second flush target. A seed needs all
 five answers from the same walked block. The writer keeps partial answers
 in memory across batches and checks the walk generation and rewind epoch
-on every commit. Retries skip verified seeds. The optional RPC phase yields
-after 45 seconds without a new commit to leave time for admission. The
+on every commit. Retries skip verified seeds. A changed generation or epoch stops the
+remaining requests. The 45-second RPC timeout applies to one page. Five
+serial replies taking 9.2 seconds each can span pages and still commit
+within the 60-second idle window. Partial answers never renew that window.
+
+Creation work gets at most two minutes, leaving 30 seconds of the solo
+total for curation when available. Both optional phases yield a second
+before the solo idle deadline, including during SQL and lock waits. The
 fold still limits its own reads to 10 seconds and waits for missing seeds
 before publishing.
 

@@ -161,6 +161,7 @@ by one fleet leader when it holds local users, queues or sockets.
 | `jobs/src/wake.rs#listen` | framework | A shared PostgreSQL listener reconnects and signals local consumers. | Keep one listener per process with catch-up after reconnect. |
 | `shop/src/credits/wallet_flags.rs#run_fenced` | registered | The leased listener retries eligible failures in order. Notifications are commands, so collapsing them could drop decisions. | Keep fencing until all producers can replay durable commands. |
 | `shop/src/mana/feed_rate.rs#spawn_refresher` | registered | Each serving replica keeps a local exchange rate with adaptive delay. | Share published observations only with a bounded stale-price policy. |
+| `shop/src/market/chain_jobs/gate.rs#solo` | registered | A timer bounds each solo admission attempt. | Keep the idle deadline and total cap independent. |
 | `shop/src/market/chain_jobs.rs#dispatch` | registered | ShopDriver issues lease requests and dispatches independent chain attempts. | Preserve per-projection failure isolation. |
 | `chain-index/src/runtime/supervisor.rs#run` | registered | The network supervisor schedules due slots, processes lease loss and drains its JoinSet before releasing leases. | Count the loop separately from its in-flight lease operations and attempts. |
 | `land-authz/src/indexer.rs#run_job_pass` | operation | A pass records an observed chain head alongside publication within a deadline. | Keep cancellation and the pass budget. This has no independent schedule. |

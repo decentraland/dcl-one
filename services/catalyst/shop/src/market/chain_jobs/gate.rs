@@ -3,12 +3,13 @@
 
 use std::cell::Cell;
 use std::time::Duration;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 
 #[derive(Clone, Copy)]
 struct Progress {
     idle: Duration,
     expires: Instant,
+    stop: Instant,
     last: &'static str,
 }
 
@@ -34,6 +35,32 @@ pub(crate) fn completed(step: &'static str) {
     });
 }
 
+/// Give optional work a fixed budget within the solo limit. Recheck the
+/// moving idle deadline after each wake so only completed steps extend it.
+/// Shared gates remain subject to their existing outer deadline.
+pub(crate) async fn optional<T>(
+    budget: Duration,
+    reserve: Duration,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let now = Instant::now();
+    let end = PROGRESS
+        .try_with(|state| state.get().stop)
+        .map_or(now + budget, |stop| (now + budget).min(stop - reserve));
+    tokio::pin!(work);
+    loop {
+        let until = PROGRESS
+            .try_with(|state| state.get().expires - Duration::from_secs(1))
+            .map_or(end, |idle| end.min(idle));
+        if Instant::now() >= until {
+            return None;
+        }
+        if let Ok(result) = tokio::time::timeout_at(until, &mut work).await {
+            return Some(result);
+        }
+    }
+}
+
 pub(crate) async fn solo<T>(
     idle: Duration,
     gate: impl Future<Output = anyhow::Result<T>>,
@@ -45,6 +72,7 @@ pub(crate) async fn solo<T>(
     let progress = Progress {
         idle,
         expires: start + idle,
+        stop,
         last: "start",
     };
     PROGRESS.scope(Cell::new(progress), async {
@@ -57,7 +85,7 @@ pub(crate) async fn solo<T>(
                 // Match timeout(): an already-ready verdict wins a tie.
                 biased;
                 result = &mut gate => return result,
-                _ = sleep_until(wake) => {
+                _ = tokio::time::sleep_until(wake) => {
                     let now = Instant::now();
                     let Progress { expires, last, .. } = PROGRESS.with(Cell::get);
                     if now >= stop {
@@ -83,6 +111,47 @@ mod tests {
     use tokio::time::sleep;
 
     const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn optional_stalls_leave_admission_time_after_a_failed_read() {
+        let start = Instant::now();
+        solo(IDLE, async {
+            sleep(Duration::from_secs(45)).await;
+            let stalled = optional(
+                Duration::from_secs(30),
+                Duration::from_secs(1),
+                std::future::pending::<()>(),
+            )
+            .await;
+            assert!(stalled.is_none());
+            assert_eq!(start.elapsed(), Duration::from_secs(59));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn optional_work_cannot_spend_the_total_reserve() {
+        let start = Instant::now();
+        solo(IDLE, async {
+            for _ in 0..5 {
+                sleep(Duration::from_secs(50)).await;
+                completed("factory chunk commit");
+            }
+            let waited = optional(
+                Duration::from_secs(120),
+                Duration::from_secs(30),
+                std::future::pending::<()>(),
+            )
+            .await;
+            assert!(waited.is_none());
+            assert_eq!(start.elapsed(), Duration::from_secs(270));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_ready_verdict_wins_a_tie_with_the_idle_deadline() {
