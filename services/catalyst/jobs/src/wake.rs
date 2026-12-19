@@ -21,15 +21,20 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// Wake subscribers after committing the work. Send a static topic only.
 /// The caller's commit remains successful even if the hint is lost.
 pub async fn notify(pool: &PgPool, topic: &str) {
-    let send = sqlx::query("SELECT pg_notify($1, $2)")
-        .bind(CHANNEL)
-        .bind(topic)
-        .execute(pool);
-    match tokio::time::timeout(Duration::from_secs(1), send).await {
+    match tokio::time::timeout(Duration::from_secs(1), send(pool, topic)).await {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => tracing::warn!(%error, "job wake failed"),
         Err(_) => tracing::warn!("job wake timed out"),
     }
+}
+
+async fn send(pool: &PgPool, topic: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(CHANNEL)
+        .bind(topic)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 type Observers = mpsc::UnboundedSender<BoxFuture<'static, ()>>;
@@ -91,7 +96,54 @@ impl Subscribers {
     }
 }
 
+// A single permit represents every commit since the last send. A commit
+// during the query leaves a trailing permit. Never queue behind API work.
+async fn send_batch(pool: &PgPool, topic: &'static str) -> &'static str {
+    if pool.size() >= pool.options().get_max_connections() && pool.num_idle() == 0 {
+        return "busy";
+    }
+    match tokio::time::timeout(Duration::from_millis(50), send(pool, topic)).await {
+        Ok(Ok(_)) => "sent",
+        Ok(Err(_)) => "error",
+        Err(_) => "timeout",
+    }
+}
+
 impl Jobs {
+    /// Forward committed work through the shared wake task. Only for jobs
+    /// with durable discovery on a recovery timer. No per-request task.
+    pub fn forward_wakes(
+        &self,
+        signal: Arc<Notify>,
+        pool: PgPool,
+        topic: &'static str,
+        interval: Duration,
+    ) {
+        let cancel = self.root_token();
+        self.observe(topic, async move {
+            let forward = async {
+                loop {
+                    signal.notified().await;
+                    let outcome = send_batch(&pool, topic).await;
+                    crate::instrumentation::FORWARDED_WAKES
+                        .handle([topic, outcome])
+                        .increment(1);
+                    // One permit covers a failed batch plus any new commits.
+                    // Retry no sooner than the next interval, even under load.
+                    if outcome != "sent" {
+                        signal.notify_one();
+                    }
+                    tokio::time::sleep(interval).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = forward => {}
+            }
+        });
+    }
+
     // The listener captures its configuration once. Reject late builder calls
     // instead of accepting settings that the running listener cannot see.
     fn assert_wake_setup_open(&self) {
@@ -413,6 +465,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_full_pool_defers_a_hint_and_bursts_share_a_single_send() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let held = pool.acquire().await.unwrap();
+        assert_eq!(send_batch(&pool, "batch").await, "busy");
+        drop(held);
+        let mut listener = PgListener::connect_with(
+            &PgPoolOptions::new().connect_lazy_with((*pool.connect_options()).clone()),
+        )
+        .await
+        .unwrap();
+        listener.listen(CHANNEL).await.unwrap();
+        let jobs = Jobs::new();
+        let signal = Arc::new(Notify::new());
+        jobs.forward_wakes(
+            signal.clone(),
+            pool.clone(),
+            "batch",
+            Duration::from_secs(60),
+        );
+        for _ in 0..100 {
+            signal.notify_one();
+        }
+        let first = tokio::time::timeout(Duration::from_secs(3), listener.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.payload(), "batch");
+        signal.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.recv())
+                .await
+                .is_err()
+        );
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_single_hint_survives_a_full_pool_and_reaches_an_idle_subscriber() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let reader = Jobs::new().with_wake_pool(pool.clone());
+        let wake = reader
+            .subscribe(&PeriodicCfg::every(Duration::from_secs(5)).with_idle_wake("receipt"))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), wake.notified())
+            .await
+            .unwrap();
+
+        let writer = Jobs::new();
+        let held = pool.acquire().await.unwrap();
+        let signal = Arc::new(Notify::new());
+        writer.forward_wakes(
+            signal.clone(),
+            pool.clone(),
+            "receipt",
+            Duration::from_millis(50),
+        );
+        signal.notify_one();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), wake.notified())
+                .await
+                .is_err()
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), wake.notified())
+            .await
+            .unwrap();
+        assert!(writer.shutdown(Duration::from_secs(2)).await.is_empty());
+        assert!(reader.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn repeated_lazy_watch_reuses_the_same_subscription() {
         let pool = PgPoolOptions::new().connect_lazy_with(Default::default());
         let jobs = Jobs::new();
@@ -563,6 +690,25 @@ mod tests {
         );
         assert!(body.contains(r#"dcl_job_in_progress{worker="lazy-cache-probe-lazy"} 0"#));
         pool.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_hints_never_accelerate_the_active_schedule() {
+        let cfg = PeriodicCfg::every(Duration::from_secs(5)).with_idle_wake("batch");
+        let signal = Notify::new();
+        let cancel = CancellationToken::new();
+        signal.notify_one();
+        let start = tokio::time::Instant::now();
+        assert!(
+            wait(
+                &cancel,
+                Duration::from_secs(60),
+                Some(&signal),
+                cfg.wake_min_gap
+            )
+            .await
+        );
+        assert_eq!(start.elapsed(), cfg.interval);
     }
 
     #[tokio::test(start_paused = true)]

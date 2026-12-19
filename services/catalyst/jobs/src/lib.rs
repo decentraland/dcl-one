@@ -23,7 +23,8 @@
 //! Separate notification and expiry dispatchers run handlers registered with
 //! [`Jobs::register_delivery`] and [`Jobs::register_expiry`]. Each follows the lease
 //! rules as an independent periodic job. [`Jobs::spawn_local_group`] configures
-//! and starts [`LocalGroup`] operations on every enabled replica without leases.
+//! and starts [`PeriodicGroup`] operations on every enabled replica without leases.
+//! [`Jobs::spawn_leased_group`] gives each operation its own fleet lease.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
 //! cancellation point. Every lease statement and the keeper's wait for the
@@ -41,7 +42,7 @@
 //! guard (a durable claim on the row, a compare against a value read).
 
 mod dispatch;
-pub use dispatch::LocalGroup;
+pub use dispatch::PeriodicGroup;
 pub mod file_maintenance;
 mod hints;
 mod instrumentation;
@@ -351,7 +352,7 @@ pub struct Jobs {
     deliveries: Mutex<dispatch::Deliveries>,
     media: Mutex<dispatch::Routes>,
     files: Mutex<dispatch::FileOperations>,
-    local_handlers: Mutex<Vec<dispatch::Handler>>,
+    group_handlers: Mutex<Vec<dispatch::Handler>>,
     report_names: Mutex<HashMap<String, dispatch::ReportSource>>,
     expiries: Mutex<dispatch::Expiries>,
 }
@@ -379,7 +380,7 @@ impl Jobs {
             deliveries: Mutex::default(),
             media: Mutex::default(),
             files: Mutex::default(),
-            local_handlers: Mutex::default(),
+            group_handlers: Mutex::default(),
             report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
@@ -404,7 +405,7 @@ impl Jobs {
             deliveries: Mutex::default(),
             media: Mutex::default(),
             files: Mutex::default(),
-            local_handlers: Mutex::default(),
+            group_handlers: Mutex::default(),
             report_names: Mutex::default(),
             expiries: Mutex::default(),
         }
@@ -2122,6 +2123,12 @@ impl PeriodicCfg {
             self.wake_topics.push(topic);
         }
         self
+    }
+
+    /// Wake a longer idle sleep without shortening the active interval.
+    pub fn with_idle_wake(mut self, topic: &'static str) -> Self {
+        self.wake_min_gap = self.interval;
+        self.with_wake(topic)
     }
 
     /// Batch high-rate source changes. Limit early passes to four per

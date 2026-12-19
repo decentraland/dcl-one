@@ -419,18 +419,18 @@ fn merge_repeat(kept: &mut RpcLog, incoming: &mut RpcLog) -> bool {
 /// Overlapping requests may return the same log with different optional
 /// metadata. Compare each repeat with the accumulated evidence at its position.
 fn normalize_logs(logs: &mut Vec<RpcLog>) -> Result<(), RpcError> {
+    use crate::normalization::{REJECT, REPEAT, advance};
     logs.sort_by_key(log_position);
     let mut conflict = None;
     logs.dedup_by(|next, previous| {
         let at = log_position(next);
-        if at != log_position(previous) {
-            return false;
+        let same = at == log_position(previous);
+        let compatible = same && merge_repeat(previous, next);
+        let state = advance(conflict.is_some(), same, compatible);
+        if state == REJECT {
+            conflict.get_or_insert(at);
         }
-        if merge_repeat(previous, next) {
-            return true;
-        }
-        conflict.get_or_insert(at);
-        false
+        state == REPEAT
     });
     if let Some((block, index)) = conflict {
         return Err(crate::rpc::log_conflict(block, index));
@@ -478,6 +478,46 @@ pub(crate) async fn block_times(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalization_matches_a_position_map_for_short_histories() {
+        use std::collections::BTreeMap;
+        // One repeated position with two conflicting payloads, a later log
+        // in the same block and a log in the following block.
+        let events =
+            [(1, 0, "a"), (1, 0, "b"), (1, 1, "c"), (2, 0, "d")].map(|(block, index, data)| {
+                RpcLog {
+                    address: String::new(),
+                    topics: vec![],
+                    data: data.into(),
+                    block_number: format!("0x{block:x}"),
+                    log_index: format!("0x{index:x}"),
+                    block_timestamp: None,
+                    block_hash: None,
+                    transaction_hash: None,
+                }
+            });
+        for len in 0..=6 {
+            for mut code in 0..4usize.pow(len) {
+                let mut logs = Vec::new();
+                let mut seen = BTreeMap::new();
+                let mut conflict = false;
+                for _ in 0..len {
+                    let event = &events[code % 4];
+                    code /= 4;
+                    if let Some(old) = seen.insert(log_position(event), event) {
+                        conflict |= old != event;
+                    }
+                    logs.push(event.clone());
+                }
+                let result = normalize_logs(&mut logs);
+                assert_eq!(result.is_err(), conflict);
+                if !conflict {
+                    assert!(logs.iter().eq(seen.into_values()));
+                }
+            }
+        }
+    }
 
     fn observed_log() -> RpcLog {
         RpcLog {

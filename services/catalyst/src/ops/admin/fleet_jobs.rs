@@ -160,7 +160,7 @@ impl Publisher {
         reports.extend(jobs.expiry_reports());
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
-        reports.extend(jobs.local_group_reports());
+        reports.extend(jobs.group_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -245,7 +245,7 @@ fn samples(
     maintenance_handlers.extend(jobs.expiry_names());
     maintenance_handlers.extend(jobs.media_reports().into_iter().map(|r| r.name));
     let mut matched = HashSet::new();
-    maintenance_handlers.extend(jobs.local_group_reports().into_iter().map(|r| r.name));
+    maintenance_handlers.extend(jobs.group_reports().into_iter().map(|r| r.name));
     let mut handlers = jobs.delivery_names();
     handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));
     let mut samples: Vec<_> = reports
@@ -825,11 +825,24 @@ mod tests {
                 std::future::ready(Ok(()))
             },
         );
+        let grouped = Arc::new(tokio::sync::Notify::new());
+        let signal = grouped.clone();
+        jobs.spawn_leased_group("test-group", |group| {
+            group.register(
+                "test-grouped",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                move |_| {
+                    signal.notify_one();
+                    std::future::ready(Ok(()))
+                },
+            );
+        });
         jobs.start_expiry_dispatcher();
         jobs.start_notification_dispatcher();
         tokio::time::timeout(Duration::from_secs(10), async {
             ran.notified().await;
             expired.notified().await;
+            grouped.notified().await;
         })
         .await
         .unwrap();
@@ -837,11 +850,11 @@ mod tests {
             .await
             .unwrap();
         let report = read(&pool).await.unwrap();
-        for name in ["notification-dispatch", "expiry-dispatch"] {
+        for name in ["notification-dispatch", "expiry-dispatch", "test-group"] {
             let dispatcher = report.jobs.iter().find(|j| j.job.name == name).unwrap();
             assert!(!dispatcher.job.fleet_wide);
         }
-        for name in ["test-email", "test-expiry"] {
+        for name in ["test-email", "test-expiry", "test-grouped"] {
             let handler = report.jobs.iter().find(|j| j.job.name == name).unwrap();
             assert_eq!(handler.job.state, "handler");
             assert_eq!(handler.job.passes, 1);
