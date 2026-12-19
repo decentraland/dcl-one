@@ -2201,6 +2201,27 @@ async fn an_existence_probe_opens_the_file() {
 }
 
 #[tokio::test]
+async fn replicated_rekey_refuses_before_changing_either_key() {
+    let (tmp, local) = fresh("replicated-rekey").await;
+    local
+        .store(HASH, Bytes::from_static(b"original"))
+        .await
+        .unwrap();
+    let layout = local
+        .layout()
+        .clone()
+        .with_read_views(vec![tmp.join("peer")], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    assert!(
+        matches!(storage.rekey(HASH, OTHER).await, Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::Unsupported)
+    );
+    assert!(local.exist(HASH).await.unwrap());
+    assert!(!local.exist(OTHER).await.unwrap());
+    let _ = tokio::fs::remove_dir_all(tmp).await;
+}
+
+#[tokio::test]
 async fn rekey_restarts_the_moved_files_age() {
     let (tmp, storage) = fresh("rekey-age").await;
     storage.store(HASH, Bytes::from_static(b"x")).await.unwrap();

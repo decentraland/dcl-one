@@ -66,8 +66,20 @@ impl ReadViews {
         hash: &str,
         source: Source,
     ) -> Result<(), StorageError> {
+        self.verify_guarded(root, hash, source, None).await
+    }
+
+    pub(super) async fn verify_guarded(
+        &self,
+        root: &Path,
+        hash: &str,
+        source: Source,
+        admission: Option<Arc<OwnedSemaphorePermit>>,
+    ) -> Result<(), StorageError> {
         let local = resolve_file_path(root, hash)?;
         let (permit, started) = acquire(&self.workers).await?;
+        // Both permits must outlive the request if a mount blocks a syscall.
+        let permit = (permit, admission);
         // Bound opening the local file even before its size is known. Keep the
         // same descriptor for comparison so the size and the bytes agree.
         let (permit, mut writer, size) = blocking(started + BASE, move || {

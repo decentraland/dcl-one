@@ -716,14 +716,26 @@ impl Storage {
 
     /// A writer may reuse a local hit only once all configured readers can see it.
     pub async fn published(&self, hash: &str) -> Result<bool, StorageError> {
-        if !self.has_read_views() {
+        self.published_guarded(hash, None).await
+    }
+
+    /// Keep an optional caller's admission permit through the blocking comparison,
+    /// even when the request is cancelled or exceeds its deadline.
+    pub async fn published_guarded(
+        &self,
+        hash: &str,
+        admission: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Result<bool, StorageError> {
+        let Some(views) = &self.read_views else {
             return self.exist(hash).await;
-        }
+        };
         let present = tokio::time::timeout(visibility::PRESENCE_TIMEOUT, self.exist(hash))
             .await
             .map_err(|_| StorageError::VisibilityTimeout)??;
         if present {
-            self.verify_publication(hash).await?;
+            views
+                .verify_guarded(&self.root, hash, Source::Stored, admission)
+                .await?;
         }
         Ok(present)
     }
@@ -1121,7 +1133,17 @@ impl Storage {
     /// stored under `to` with the same length is kept as a store keeps it, and `from` is removed;
     /// only one of another length is replaced. The caller holds the shared store lock
     /// (`gc::lock_store_shared`) until the row naming `to` commits.
+    /// Trees with read views refuse this operation before changing either key.
     pub async fn rekey(&self, from: &str, to: &str) -> Result<bool, StorageError> {
+        // A rename requires the GC lock. Replicated snapshots must regenerate
+        // before locking so no full view comparison runs inside that lock.
+        if self.has_read_views() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "regenerate replicated blobs instead of re-keying",
+            )
+            .into());
+        }
         let src = resolve_file_path(&self.root, from)?;
         self.require_available().await?;
         let dst = ensure_file_path(
@@ -1161,7 +1183,6 @@ impl Storage {
         {
             let _ = dir.sync_all().await;
         }
-        self.verify_publication(to).await?;
         debug!(kind = self.kind, from, to, "re-keyed");
         Ok(true)
     }

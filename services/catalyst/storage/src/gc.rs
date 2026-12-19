@@ -159,7 +159,7 @@ pub async fn begin_for_rows(
     entries: &[(&str, bytes::Bytes)],
 ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, Vec<bool>), GcError> {
     if !storage.has_read_views() {
-        let mut tx = pool.begin().await?;
+        let mut tx = pool.begin().await.map_err(GcError::Begin)?;
         let flags = store_for_rows_outcome(&mut tx, storage, entries)
             .await
             .result?;
@@ -167,7 +167,7 @@ pub async fn begin_for_rows(
     }
     let mut wrote = false;
     let (flags, keys) = store_entries(storage, entries, RowVerification(None), &mut wrote).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin().await.map_err(GcError::Begin)?;
     lock_and_recheck(&mut tx, storage, &keys).await?;
     Ok((tx, flags))
 }
@@ -913,6 +913,8 @@ pub fn orphan_age_floor(
 
 #[derive(Debug, thiserror::Error)]
 pub enum GcError {
+    #[error("opening the blob row transaction: {0}")]
+    Begin(#[source] sqlx::Error),
     #[error("reading the reference set: {0}")]
     Database(#[from] sqlx::Error),
     #[error("the reference set cannot be read exactly: {0}")]

@@ -204,8 +204,11 @@ Retries of the same report evidence file share a budget across replicas.
 Three immediate checks are allowed per report and file hash, with one
 check restored every five seconds. A 429 asks the client to wait before
 retrying. The retry does not spend the upload byte budget again. Filing
-uses a separate budget at the same rate per report so upload retries cannot
-consume the filing allowance.
+uses a separate per-report bucket at the same rate. Both paths also charge
+one token per file against shared 15-second budgets of 10 per wallet,
+20 per source address and 40 across the node. Each process admits two
+concurrent evidence rechecks. A failed shared budget check or exhausted
+concurrency returns 503 before reading the files.
 
 A mismatch, read error or timeout fails publication. HTTP writers return
 a retryable error. Honor `Retry-After` and retry the same upload. The

@@ -529,6 +529,13 @@ enum InsertError {
     Row(anyhow::Error),
 }
 
+fn classify_store_error(error: crate::storage::gc::GcError) -> InsertError {
+    match error {
+        crate::storage::gc::GcError::Begin(error) => InsertError::Row(error.into()),
+        other => InsertError::Store(other),
+    }
+}
+
 /// Writes the blobs through `gc::begin_for_rows` and commits the row with
 /// its provenance. A concurrent insert of the same id returns `fresh = false`.
 async fn insert(
@@ -541,10 +548,7 @@ async fn insert(
     let row_failed = |e: sqlx::Error| InsertError::Row(e.into());
     let (mut tx, wrote) = crate::storage::gc::begin_for_rows(target, storage, &blobs)
         .await
-        .map_err(|error| match error {
-            crate::storage::gc::GcError::Database(error) => row_failed(error),
-            other => InsertError::Store(other),
-        })?;
+        .map_err(classify_store_error)?;
     let stored = blobs
         .iter()
         .zip(wrote)
@@ -706,6 +710,19 @@ async fn prune(target: &PgPool, seen: &HashSet<Uuid>, dry_run: bool) -> anyhow::
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_begin_failure_aborts_the_import_before_row_insertion() {
+        use crate::storage::gc::GcError;
+        assert!(matches!(
+            super::classify_store_error(GcError::Begin(sqlx::Error::PoolClosed)),
+            super::InsertError::Row(_)
+        ));
+        assert!(matches!(
+            super::classify_store_error(GcError::Database(sqlx::Error::PoolClosed)),
+            super::InsertError::Store(_)
+        ));
+    }
+
     use super::*;
 
     #[test]

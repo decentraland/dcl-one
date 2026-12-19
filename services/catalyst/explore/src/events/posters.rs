@@ -276,7 +276,10 @@ async fn upload(
     .await
     {
         Ok(stored) => stored,
-        Err(crate::storage::gc::GcError::Database(error)) => return Err(error.into()),
+        Err(
+            crate::storage::gc::GcError::Begin(error)
+            | crate::storage::gc::GcError::Database(error),
+        ) => return Err(error.into()),
         Err(e) => {
             if e.retryable_write() {
                 return Err(ApiError::RetryLater {
