@@ -28,13 +28,19 @@ startup. Writers can create shards but cannot recreate the tree root.
 With this setting each process shares a one-second check across readiness,
 blob mutations and collection. The check lists each root and creates,
 writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
-Results are reused for 250 ms from the start of the check. A blocked probe
+Results are reused for 250 ms from completion. Collection probes before
+taking each exclusive lock and never probes inside the unlink batch.
+`dcl_storage_probe_duration_seconds` records one observation per probe
+with outcome `ok`, `error` or `timeout`. A blocked probe
 keeps its slot until the filesystem call returns. A failure or timeout
 makes `/health/ready` and `/health/connector` return 503 and refuses new
 mutations and collection. `/health` includes the required storage check
 in its one-second snapshot. Liveness stays independent. After storage
 recovers the next successful check restores admission automatically.
 
+The node fails closed on the first failure. To tolerate a single latency
+spike, configure consecutive readiness failures at the load balancer.
+Writes still stop immediately on a failed probe.
 A shared outage can withdraw every guarded replica. The probe cannot
 verify volume identity, prevent a failure after admission or cancel an
 in-flight filesystem call. Scratch spools have separate capacity and

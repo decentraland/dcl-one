@@ -3,7 +3,7 @@
 //! Keep the task until it finishes so retries never stack up behind a stuck mount.
 
 use std::io::{self, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -16,9 +16,18 @@ use crate::StorageLayout;
 const DEADLINE: Duration = Duration::from_secs(1);
 const RECHECK: Duration = Duration::from_millis(250);
 
+pub(super) const DURATION: dcl_metrics::HistogramFamily<1> = dcl_metrics::HistogramFamily::new(
+    "dcl_storage_probe_duration_seconds",
+    "Time to a shared storage probe verdict, counted once per probe.",
+    None,
+    &["outcome"],
+    &[0.001, 0.005, 0.025, 0.1, 0.25, 0.5, 1.0],
+);
+
 struct Flight {
+    recorded: Arc<Once>,
     started: Instant,
-    result: Shared<BoxFuture<'static, bool>>,
+    result: Shared<BoxFuture<'static, (Instant, bool)>>,
 }
 
 #[derive(Default)]
@@ -42,28 +51,54 @@ impl Availability {
     }
 
     async fn check(&self, probe: impl FnOnce() -> bool + Send + 'static) -> bool {
-        let (started, result) = {
+        let (started, result, recorded) = {
             let mut slot = self.0.lock();
-            if slot
-                .as_ref()
-                .is_some_and(|old| old.started.elapsed() >= RECHECK && old.result.peek().is_some())
-            {
+            if slot.as_ref().is_some_and(|old| {
+                old.result
+                    .peek()
+                    .is_some_and(|(finished, _)| finished.elapsed() >= RECHECK)
+            }) {
                 *slot = None;
             }
             let flight = slot.get_or_insert_with(|| {
-                let task = tokio::task::spawn_blocking(probe);
+                let started = Instant::now();
+                let task = tokio::task::spawn_blocking(move || {
+                    let available = probe();
+                    (Instant::now(), available)
+                });
                 Flight {
-                    started: Instant::now(),
-                    result: async move { task.await.unwrap_or(false) }.boxed().shared(),
+                    started,
+                    recorded: Arc::default(),
+                    result: async move { task.await.unwrap_or_else(|_| (Instant::now(), false)) }
+                        .boxed()
+                        .shared(),
                 }
             });
-            (flight.started, flight.result.clone())
+            (
+                flight.started,
+                flight.result.clone(),
+                flight.recorded.clone(),
+            )
         };
         // Poll even after timeout so a completed worker can be retired.
-        tokio::time::timeout_at(started + DEADLINE, result)
+        let deadline = started + DEADLINE;
+        let (finished, available) = tokio::time::timeout_at(deadline, result)
             .await
-            .unwrap_or(false)
-            && started.elapsed() < DEADLINE
+            .unwrap_or((deadline, false));
+        let timed_out = finished >= deadline;
+        recorded.call_once(|| {
+            let outcome = if timed_out {
+                "timeout"
+            } else if available {
+                "ok"
+            } else {
+                "error"
+            };
+            DURATION
+                .handle([outcome])
+                .record((finished.min(deadline) - started).as_secs_f64());
+        });
+        available && !timed_out && finished.elapsed() < RECHECK
     }
 }
 
