@@ -165,23 +165,37 @@ pub(crate) async fn record_stream(
     Ok(())
 }
 
-const METRICS_SQL: &str = "SELECT c.ranking_events_count::bigint AS events_count,
+// Preserve updated_at for the importer's metadata conflict resolution.
+const SCORE_BATCH: &str = concat!(
+    "WITH metrics AS (SELECT c.id, c.ranking_events_count::bigint AS events_count,
     c.ranking_photos_count::bigint AS photos_count,c.ranking_streams_count::bigint AS streams_count,
-    (SELECT count(*) FROM social.community_places p WHERE p.community_id=c.id) AS places_count,
-    (SELECT count(*) FROM social.community_posts p WHERE p.community_id=c.id) AS posts_count,
-    (SELECT count(*) FROM social.community_members m WHERE m.community_id=c.id AND m.joined_at >= $2 - interval '7 days') AS new_members_count,
+    coalesce(places.n,0) AS places_count,
+    coalesce(posts.n,0) AS posts_count,
+    coalesce(members.n,0) AS new_members_count,
     c.ranking_events_total_attendees::bigint AS events_total_attendees,
     c.ranking_streams_total_participants::bigint AS streams_total_participants,
     (CASE WHEN EXISTS (SELECT 1 FROM social.community_thumbnails t WHERE t.community_id=c.id) THEN 1 ELSE 0 END)::int8 AS has_thumbnail,
     (CASE WHEN trim(c.description)<>'' THEN 1 ELSE 0 END)::int8 AS has_description,($2::date-c.created_at::date) AS age_in_days
-    FROM social.communities c WHERE c.id=ANY($1)";
-
-#[derive(sqlx::FromRow)]
-struct RankedMetrics {
-    id: Uuid,
-    #[sqlx(flatten)]
-    metrics: Metrics,
-}
+    FROM social.communities c
+    LEFT JOIN (
+        SELECT community_id, count(*) AS n FROM social.community_places
+        WHERE community_id=ANY($1) GROUP BY community_id
+    ) places ON places.community_id=c.id
+    LEFT JOIN (
+        SELECT community_id, count(*) AS n FROM social.community_posts
+        WHERE community_id=ANY($1) GROUP BY community_id
+    ) posts ON posts.community_id=c.id
+    LEFT JOIN (
+        SELECT community_id, count(*) AS n FROM social.community_members
+        WHERE community_id=ANY($1) AND joined_at >= $2 - interval '7 days' GROUP BY community_id
+    ) members ON members.community_id=c.id
+    WHERE c.id=ANY($1))
+    ",
+    include_str!("ranking_score.sql"),
+    "UPDATE social.communities c SET ranking_score=v.score
+    FROM scored v WHERE c.id=v.id AND c.origin='local' AND c.active
+    AND c.ranking_score IS DISTINCT FROM v.score"
+);
 
 #[derive(Default)]
 struct RankingSchedule {
@@ -240,21 +254,11 @@ pub(crate) async fn recalculate_ids(
     sqlx::query("SET LOCAL statement_timeout='2s'")
         .execute(&mut *tx)
         .await?;
-    let query = METRICS_SQL.replacen("SELECT ", "SELECT c.id,", 1);
-    let rows: Vec<RankedMetrics> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+    sqlx::query(SCORE_BATCH)
         .bind(ids)
         .bind(now)
-        .fetch_all(&mut *tx)
+        .execute(&mut *tx)
         .await?;
-    let updates: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let scores: Vec<f32> = rows
-        .iter()
-        .map(|row| crate::casts::narrow_f32(score(&row.metrics)))
-        .collect();
-    // The importer compares updated_at to decide which metadata edit is newer.
-    sqlx::query("UPDATE social.communities c SET ranking_score=v.score
-        FROM UNNEST($1::uuid[],$2::real[]) v(id,score) WHERE c.id=v.id AND c.origin='local' AND c.active AND c.ranking_score IS DISTINCT FROM v.score")
-        .bind(updates).bind(scores).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -462,55 +466,64 @@ pub async fn scan_ended(
 }
 
 pub fn spawn_jobs(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
-    let pool = state.pool.clone();
-    jobs.spawn_leased("community-ranking-events", move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let mut cursor = EndedScan::default();
-            loop {
-                let result = tokio::select! {
-                    _=ctx.cancel.cancelled()=>return Ok(()),
-                    result=scan_ended(&pool, Utc::now().naive_utc(), &mut cursor)=>result,
-                };
-                match result {
-                    Ok(count) => ctx.progress(format!("{count} local event occurrences ended")),
-                    Err(error) => {
-                        ctx.error(error.to_string());
-                        tracing::error!(%error, "community ranking event scan failed");
+    spawn_ranking(&state.pool, jobs);
+}
+
+fn spawn_ranking(pool: &PgPool, jobs: &crate::jobs::Jobs) {
+    use crate::jobs::PeriodicCfg;
+    use tokio::sync::Mutex;
+
+    jobs.spawn_leased_group("community-ranking-maintenance", |group| {
+        // Resume a fresh cursor on every lease acquisition.
+        // Receipt and journal rows are the durable source after a takeover.
+        let scanner = Arc::new(Mutex::new((None, EndedScan::default())));
+        let events = pool.clone();
+        group.register(
+            "community-ranking-events",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let (pool, scanner) = (events.clone(), scanner.clone());
+                async move {
+                    let mut state = scanner.lock().await;
+                    let (owner, cursor) = &mut *state;
+                    let acquisition = ctx.lease().map(|lease| lease.acquisition());
+                    if *owner != acquisition {
+                        *owner = acquisition;
+                        *cursor = EndedScan::default();
                     }
+                    let count = ctx
+                        .interruptible(scan_ended(&pool, Utc::now().naive_utc(), cursor))
+                        .await?
+                        .context("community ranking event scan failed")?;
+                    ctx.progress(format!("{count} local event occurrences ended"));
+                    Ok(())
                 }
-                ctx.pass_done();
-                tokio::select! {
-                    _=ctx.cancel.cancelled()=>return Ok(()),
-                    _=tokio::time::sleep(Duration::from_secs(60))=>{}
+            },
+        );
+
+        // Keep this process's hourly retry set and daily deadline independent
+        // of the event cursor. A fresh process starts with a full scan.
+        let schedule = Arc::new(Mutex::new(RankingSchedule::default()));
+        let scores = pool.clone();
+        group.register(
+            "community-ranking",
+            PeriodicCfg::every(Duration::from_secs(3_600)),
+            move |ctx| {
+                let (pool, schedule) = (scores.clone(), schedule.clone());
+                async move {
+                    let mut schedule = schedule.lock().await;
+                    let count = ctx
+                        .interruptible(schedule.run(&pool, Utc::now().naive_utc()))
+                        .await?
+                        .context("community ranking calculation failed")?;
+                    if count > 0 {
+                        tracing::info!(count, "community scores calculated");
+                    }
+                    Ok(())
                 }
-            }
-        }
+            },
+        );
     });
-    let pool = state.pool.clone();
-    // The leased periodic loop retains ownership between hourly ticks. A fresh
-    // process taking over starts with a full reconciliation, then tracks only
-    // its failed IDs until the next daily refresh.
-    let schedule = Arc::new(tokio::sync::Mutex::new(RankingSchedule::default()));
-    jobs.spawn_periodic_leased(
-        "community-ranking",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(3_600)),
-        move |_ctx| {
-            let (pool, schedule) = (pool.clone(), schedule.clone());
-            async move {
-                let count = schedule
-                    .lock()
-                    .await
-                    .run(&pool, Utc::now().naive_utc())
-                    .await
-                    .context("community ranking calculation failed")?;
-                if count > 0 {
-                    tracing::info!(count, "community scores calculated");
-                }
-                Ok(())
-            }
-        },
-    );
 }
 
 #[cfg(test)]
