@@ -177,11 +177,21 @@ impl Publisher {
             if !write_details && !prune {
                 return Ok(false);
             }
-            let published: sqlx::Result<()> = async {
+            // Reserve the last second of a full tick for the heartbeat if
+            // acquiring a connection, writing details or pruning stalls.
+            let budget = if full { TIMEOUT - Duration::from_secs(1) } else { TIMEOUT };
+            let published: sqlx::Result<()> = tokio::time::timeout(budget, async {
                 let mut tx = pool.begin().await?;
                 if write_details {
-                    let sampled_at: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
-                        .fetch_one(&mut *tx).await?;
+                    // Cancel slow statements on the server too, so a stalled
+                    // upsert cannot keep the row locked during the fallback.
+                    // Keep any tighter operator limit and avoid another trip.
+                    let sampled_at: NaiveDateTime = sqlx::query_scalar(
+                        "SELECT timezone('UTC', clock_timestamp()),
+                            CASE WHEN current_setting('statement_timeout')::interval = interval '0'
+                                   OR current_setting('statement_timeout')::interval > interval '1500 ms'
+                            THEN set_config('statement_timeout', '1500ms', true) END",
+                    ).fetch_one(&mut *tx).await?;
                     let (samples, truncated) = samples(jobs, &reports, &held, sampled_at);
                     sqlx::query("INSERT INTO ops.process_jobs (process_id, process_label, sampled_at, jobs, truncated)
                         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (process_id) DO UPDATE
@@ -196,7 +206,7 @@ impl Publisher {
                          ORDER BY sampled_at LIMIT 128 FOR UPDATE SKIP LOCKED)").execute(&mut *tx).await?;
                 }
                 tx.commit().await
-            }.await;
+            }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut));
             if let Err(error) = published {
                 // A refused detail sample must not make a live process
                 // appear dead. Keep the last good details and retry next tick.
@@ -495,11 +505,38 @@ mod tests {
             .unwrap();
         assert_eq!(writes, 2, "one heartbeat tick and one full tick");
 
+        // A slow detail statement must also leave time for a plain heartbeat.
+        sqlx::raw_sql(
+            "UPDATE ops.process_jobs SET sampled_at=sampled_at - interval '2 minutes';
+             CREATE FUNCTION ops.stall_details() RETURNS trigger AS $$
+             BEGIN PERFORM pg_sleep(6); RETURN NEW; END;
+             $$ LANGUAGE plpgsql;
+             CREATE TRIGGER stall_details BEFORE INSERT ON ops.process_jobs
+             FOR EACH ROW EXECUTE FUNCTION ops.stall_details()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        ctx.error("upstream refused");
+        let next = start + FULL_INTERVAL + Duration::from_secs(5);
+        assert!(
+            publisher
+                .publish(&pool, &jobs, id, "replica", next)
+                .await
+                .is_err()
+        );
+        let stalled = read(&pool).await.unwrap().jobs.remove(0);
+        assert!(!stalled.stale);
+        assert!(stalled.heartbeat_at > refresh.heartbeat_at);
+        assert_eq!(stalled.detail_sampled_at, refresh.detail_sampled_at);
+        sqlx::query("DROP TRIGGER stall_details ON ops.process_jobs")
+            .execute(&pool)
+            .await
+            .unwrap();
+
         // Only a JSON write carrying the new error violates this constraint.
         sqlx::query("ALTER TABLE ops.process_jobs ADD CONSTRAINT test_refuse_error CHECK (jobs->0->>'lastError' IS NULL)")
             .execute(&pool).await.unwrap();
-        ctx.error("upstream refused");
-        let next = start + FULL_INTERVAL + Duration::from_secs(5);
         assert!(
             publisher
                 .publish(&pool, &jobs, id, "replica", next)
