@@ -17677,3 +17677,36 @@ checkpoints and retries. Keep existing fields readable, deploy compatible writer
 before backfilling, reconcile writes made during the backfill, and switch readers
 only after verifying agreement. Keep the expanded layout during application rollback.
 Remove obsolete fields in a separate release after old readers and writers have retired.
+
+### Testing the schema upgrade from a pull request base
+
+For schema changes, the Rust CI job renders the trusted base commit's
+schema and migration ledger using its own build script. The rollout test
+bootstraps an isolated database with that layout. A second fixture removes
+each relay table separately and then both together from disposable
+copies of the current schema. This exercises each upgrade even when
+the base already has both tables.
+
+With a reservation uncommitted, the migration must fail immediately
+with SQLSTATE `55P03` and leave the missing tables absent. The test uses
+the regular migration connection settings. It commits the reservation
+and retries the migration. The fixture also drops the five non-unique
+indexes, checks that only existing tables receive concurrent builds and
+runs the migration again with a new write open to check that a current
+schema skips the foreign key lock. A rollback deletion must remove both
+the recovery lookup and the retry key by cascade.
+
+In both tests the incumbent session stays idle during the successful
+expansion and reuses its prepared insert afterward. A fresh connection
+executes test SQL against the original columns to simulate rollback.
+Neither test executes the old binary. Run locally with a trusted base and a
+disposable PostgreSQL server in `CATALYST_TEST_DATABASE_URL`.
+
+```sh
+base_dir=$(mktemp -d)
+bash tooling/catalyst-test-rollout-base.sh origin/main "$base_dir"
+(cd services/catalyst && CATALYST_TEST_ROLLOUT_BASE="$base_dir" cargo test --locked -p catalyst --test node_1 schema_rollout::)
+```
+
+This tests SQL compatibility with the prior layout. Run the two pinned
+application binaries through the rollout preflight before a release.
