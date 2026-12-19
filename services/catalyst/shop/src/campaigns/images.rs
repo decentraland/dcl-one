@@ -166,7 +166,7 @@ async fn upload(State(state): State<Arc<ImageState>>, request: Request) -> Respo
         )
             .into_response(),
         Err(error) if error.retryable_write() => {
-            ApiError::http(503, "the blob store is busy; retry").into_response()
+            crate::storage::retry_later(ApiError::http(503, "the blob store is busy; retry"))
         }
         Err(e) => ApiError::internal(format!("blob store: {e}")).into_response(),
     }

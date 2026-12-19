@@ -822,7 +822,7 @@ async fn stage_batch_on(
         &mut *conn,
         &limits,
         entity_id,
-        &receipts,
+        &mut receipts,
         staged.max_size_bytes,
         // Never budget the world below this scene's own cap.
         staged.world_size_cap.max(staged.max_size_bytes),
@@ -910,16 +910,33 @@ async fn stage_batch_on(
     };
     #[cfg(test)]
     let _ = PUBLISH_REACHED.try_with(|reached| reached.notify_one());
-    let deployed = match deploy::persist_publish_on(
-        state,
-        &mut *conn,
-        entity_id,
-        &entity,
-        signer,
-        chain,
-        &validated,
-        Some(&completion),
-    )
+    let verified = hashes
+        .iter()
+        .map(String::as_str)
+        .chain(
+            receipts
+                .iter()
+                .filter(|r| r.stored)
+                .map(|r| r.hash.as_str()),
+        )
+        .collect();
+    let deployed = match async {
+        let files = super::store::SceneFiles::verify(&state.storage, entity_id, &entity, &verified)
+            .await
+            .map_err(deploy::publish_error)?;
+        deploy::persist_publish_on(
+            state,
+            &mut *conn,
+            entity_id,
+            &entity,
+            signer,
+            chain,
+            &validated,
+            Some(&completion),
+            files,
+        )
+        .await
+    }
     .await
     {
         Ok(created) => created,
@@ -1189,7 +1206,7 @@ async fn reserve(
     conn: &mut PgConnection,
     limits: &PartialUploadLimits,
     entity_id: &str,
-    receipts: &[Receipt],
+    receipts: &mut [Receipt],
     max_scene_bytes: i64,
     world_scene_cap: i64,
     incoming: i64,
@@ -1250,30 +1267,41 @@ async fn reserve(
         ));
     }
 
-    let mut tx = conn.begin().await.map_err(db_error)?;
-    // The upload's row names its content now: a file still present under the shared lock stays.
-    catalyst_storage::gc::lock_store_shared(&mut tx)
-        .await
-        .map_err(db_error)?;
     let found: Vec<&str> = receipts
         .iter()
         .filter(|r| r.stored)
         .map(|r| r.hash.as_str())
         .collect();
+    let storage_error =
+        |error| deploy::store_failed("checking stored content for", entity_id, error);
+    let verified = if state.storage.has_read_views() {
+        Some(
+            state
+                .storage
+                .published_multiple(&found)
+                .await
+                .map_err(storage_error)?,
+        )
+    } else {
+        None
+    };
+    let mut tx = conn.begin().await.map_err(db_error)?;
+    // The upload's row names its content now. Under the shared lock only
+    // recheck presence, before recording the first pending reference.
+    catalyst_storage::gc::lock_store_shared(&mut tx)
+        .await
+        .map_err(db_error)?;
     let present = state
         .storage
-        .published_multiple(&found)
+        .present_on_views_multiple(&found)
         .await
-        .map_err(|error| deploy::store_failed("checking stored content for", entity_id, error))?;
-    let receipts: Vec<Receipt> = receipts
-        .iter()
-        .map(|r| Receipt {
-            hash: r.hash.clone(),
-            size: r.size,
-            stored: r.stored && present.get(r.hash.as_str()).copied().unwrap_or(false),
-            charged: r.charged,
-        })
-        .collect();
+        .map_err(storage_error)?;
+    for receipt in receipts.iter_mut() {
+        receipt.stored &= present.get(&receipt.hash).copied().unwrap_or(false)
+            && verified
+                .as_ref()
+                .is_none_or(|map| map.get(&receipt.hash).copied().unwrap_or(false));
+    }
     // One short node-wide critical section makes the aggregate budgets atomic; no storage I/O under it.
     lock_key(&mut tx, "worlds-partial-budget")
         .await

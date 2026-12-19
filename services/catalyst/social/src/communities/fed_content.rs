@@ -180,17 +180,11 @@ async fn register_upload(
     // batch either ran before the existence check or sees the rows.
     match crate::storage::gc::store_for_row(&mut tx, &state.storage, cid, body).await {
         Ok(_) => {}
-        Err(crate::storage::gc::GcError::LockTimeout) => {
-            return Ok(Some(err_json(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the content store is being collected; retry shortly",
-            )));
-        }
         Err(error) if error.retryable_write() => {
-            return Ok(Some(err_json(
+            return Ok(Some(crate::storage::retry_later(err_json(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the content store is busy, retry shortly",
-            )));
+            ))));
         }
         Err(e) => return Err(e.into()),
     }

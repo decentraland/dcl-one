@@ -156,29 +156,52 @@ STORAGE_REPORT_EVIDENCE_DIR=/data/evidence
 STORAGE_REPORT_EVIDENCE_READ_VIEWS=/views/peer/evidence
 ```
 
-Each setting accepts up to eight absolute paths. Keep them disjoint from
-each other, scratch, all writer trees and any directory served as static
-files. Evidence views require a restricted evidence directory. Give the
-gateway access only to public content. Each writer needs the same view
-policy, including workers and maintenance commands. The corresponding
-CLI options are `--storage-content-read-views`,
+Each setting accepts up to eight absolute paths without `..` or symlinks.
+Keep them disjoint from each other, scratch, all writer trees and any
+directory served as static files. Evidence views require a restricted
+evidence directory. Give the gateway access only to public content.
+Each writer needs the same view policy, including workers and maintenance
+commands. The corresponding CLI options are `--storage-content-read-views`,
 `--storage-item-files-read-views` and `--storage-report-evidence-read-views`.
 
-Before a store returns success, Catalyst reads the local file and compares
-its bytes with the supplied data and each configured copy. Reusing an
-existing CID also checks visibility before publication. The check gives
-missing paths up to 750 ms to appear across all views. A different file,
-a read error or the five-second deadline per CID fails publication.
-HTTP writers return a retryable error. Honor `Retry-After` and retry the
-same upload. The local file may already exist. Ordinary downloads still
-use the local tree.
+Opening the store checks read view paths for overlap without contacting
+the peers. Publication checks reject symlinks along the path to each
+file. A missing or unreachable view can block writes while local downloads,
+collection and HTTP readiness continue. Strict generator confinement
+separately inspects the filesystems of protected paths, including read
+views, when starting an imposter baker.
 
-Allow for a full read from every configured tree on each check. Each
-process runs up to eight comparisons per tree with two 64 KiB buffers
-per comparison. Queueing counts toward the deadline. A blocked filesystem
-call holds its slot until it returns. Test the largest supported upload
-under load before enabling this policy. Losing one required read view can
-block writes even while existing content and HTTP readiness remain healthy.
+Before a store returns success, Catalyst compares the local file with the
+supplied data and every configured copy. Reusing an existing CID also
+requires a byte comparison. Missing paths get up to 750 ms to appear
+across all views. Writers that recheck verified CIDs under the shared
+store lock reopen the files and check their lengths without reading bytes
+or waiting for replication. This recheck has 32 independent slots per tree
+and a two-second deadline per CID. A batch gets two seconds plus 10 ms per
+additional group of 32 files, up to ten seconds in total.
+
+Each process runs up to eight full comparisons per tree, with two 64 KiB
+buffers per comparison. Waiting for a slot has a separate 30-second limit.
+Once a slot is available, Catalyst allows five seconds to open and size the
+local file. The full deadline from that same start is five seconds plus
+the aggregate bytes to compare divided by `STORAGE_READ_VIEW_MIN_BYTES_PER_SECOND`,
+rounded up to whole seconds. Set a positive rate in the environment or
+with `--storage-read-view-min-bytes-per-second`. The default is 8388608
+(8 MiB/s).
+Count the local file, each read view and any supplied source. For example,
+a 256 MiB upload with two views gets 133 seconds at the default rate.
+Reusing that CID without a supplied source gets 101 seconds.
+
+Writers that have already opened a row transaction, including photo uploads,
+allow up to 20 seconds in total for verification and queueing before the GC
+lock. This keeps the transaction within the database's 30-second idle limit.
+Large scene and video uploads verify before starting the row transaction.
+
+A mismatch, read error or timeout fails publication. HTTP writers return
+a retryable error. Honor `Retry-After` and retry the same upload. The
+local file may already exist. A blocked filesystem call keeps its slot
+until it returns. Test the largest supported uploads under load and lower
+the configured rate if comparisons need more time.
 
 The check witnesses bytes at publication time. Replication, atomic file
 replacement, durability, deletion ordering, protection against stale

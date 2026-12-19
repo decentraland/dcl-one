@@ -65,9 +65,9 @@
 //! keeps the in-memory upload budget; a declared batch from a source that
 //! spent its daily quota, or from an account over its byte rate, is turned
 //! away before its files are buffered ([`admit_before_files`]), on the
-//! claimed signer and entity (authentication follows). Batches take no
-//! store lock against the collector: the receipts are written before the
-//! blobs, and the collector reads them.
+//! claimed signer and entity (authentication follows). The collector reads
+//! receipts written before the blobs. With read views, the first receipt for
+//! cached content also rechecks its presence under the shared store lock.
 
 use crate::shared::casts::{ApproxF64, f64_to_i64, f64_to_u64, len_i64, saturating_i64};
 use std::collections::{HashMap, HashSet};
@@ -78,7 +78,6 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
-use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::pool::PoolConnection;
@@ -104,7 +103,6 @@ const INTERNAL_ERROR_RETRY_AFTER_SECS: u64 = 5;
 const EXPIRED_UPLOADS_PER_PAGE: i64 = 100;
 /// Expired uploads reclaimed under one hold of the exclusive store lock.
 const RECLAIM_BATCH: usize = 20;
-const STORE_CONCURRENCY: usize = 8;
 /// How long a batch waits for its entity's lock (another batch of the
 /// upload publishing it) before answering 503.
 const ENTITY_LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -1318,14 +1316,19 @@ async fn commit(
         return incomplete_until(now_missing, expires_at);
     }
     let deploy_started = Instant::now();
+    // This batch just compared every cached receipt and every new store.
+    // Earlier batches still require a fresh comparison at publication.
+    let verified = storage
+        .has_read_views()
+        .then(|| receipts.iter().map(|r| r.hash.as_str()).collect());
     let published = finalize(
         deployer,
         &entity,
         entity_bytes,
         batch.auth_chain.clone(),
         &content_hashes,
-        (created_at, expires_at),
-        batches,
+        (created_at, expires_at, batches),
+        verified.as_ref(),
     )
     .await;
     crate::series::partial_stage("finalize_deploy", deploy_started);
@@ -1363,19 +1366,17 @@ fn store_unreadable(entity_id: &str, e: &dyn std::fmt::Display) -> Refusal {
 
 /// A store failure is logged; the client sees upstream's fixed sentence.
 async fn store_files(storage: &Storage, files: Vec<(String, UploadedFile)>) -> Result<(), Refusal> {
-    let mut writes = stream::iter(files.into_iter().map(|(hash, file)| async move {
-        store_uploaded(storage, &hash, file).await.map_err(|e| {
-            tracing::error!(hash, error = %e, "failed to store a partial upload's content file");
+    use crate::storage::upload_spool::{UploadMode, store_uploads};
+    let writes = files.into_iter().map(|file| store_uploaded(storage, file));
+    store_uploads(writes, UploadMode::Concurrent)
+        .await
+        .map_err(|(hash, error)| {
+            tracing::error!(hash, %error, "failed to store a partial upload's content file");
+            Refusal::Unavailable {
+                errors: vec![super::write_deployer::DEPLOY_ERROR_MESSAGE.to_string()],
+                retry_after: INTERNAL_ERROR_RETRY_AFTER_SECS,
+            }
         })
-    }))
-    .buffer_unordered(STORE_CONCURRENCY);
-    while let Some(result) = writes.next().await {
-        result.map_err(|()| Refusal::Unavailable {
-            errors: vec![super::write_deployer::DEPLOY_ERROR_MESSAGE.to_string()],
-            retry_after: INTERNAL_ERROR_RETRY_AFTER_SECS,
-        })?;
-    }
-    Ok(())
 }
 
 /// Creates the upload unless it exists, and returns when it was created
@@ -1581,21 +1582,28 @@ async fn reserve(
         ));
     }
 
+    let cached: Vec<_> = receipts
+        .iter()
+        .filter(|r| storage.has_read_views() && r.stored)
+        .map(|r| &r.hash)
+        .collect();
+    if !cached.is_empty() {
+        let verified = storage
+            .published_multiple(&cached)
+            .await
+            .map_err(|error| store_unreadable(entity_id, &error))?;
+        if verified.values().any(|present| !present) {
+            return Err(store_unreadable(entity_id, &"cached content was collected"));
+        }
+    }
     let mut tx = pool.begin().await?;
-    if storage.has_read_views() && receipts.iter().any(|r| r.stored) {
-        // The inventory predates the receipt. Keep collectors out between
-        // verifying a cached file and recording its first pending reference.
-        // Do this before taking the fleet-wide upload budget lock.
+    if !cached.is_empty() {
+        // Keep collectors out between the presence check and the first receipt.
         gc::lock_store_shared_within(&mut tx, gc::SHARED_LOCK_WAIT)
             .await
             .map_err(|error| store_unreadable(entity_id, &error))?;
-        let cached: Vec<_> = receipts
-            .iter()
-            .filter(|r| r.stored)
-            .map(|r| &r.hash)
-            .collect();
         let visible = storage
-            .published_multiple(&cached)
+            .present_on_views_multiple(&cached)
             .await
             .map_err(|error| store_unreadable(entity_id, &error))?;
         if visible.values().any(|present| !present) {
@@ -1708,8 +1716,8 @@ async fn finalize(
     entity_bytes: Bytes,
     auth_chain: Value,
     content_hashes: &[String],
-    (created_at, expires_at): (i64, i64),
-    batches: i32,
+    (created_at, expires_at, batches): (i64, i64, i32),
+    verified: Option<&HashSet<&str>>,
 ) -> Result<Outcome, Refusal> {
     if now_ms() > expires_at {
         return Err(Refusal::expired());
@@ -1727,6 +1735,7 @@ async fn finalize(
                 auth_chain.clone(),
                 "LOCAL",
                 Some(created_at),
+                verified,
             )
             .await;
         match &result {

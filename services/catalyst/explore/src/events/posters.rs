@@ -272,16 +272,12 @@ async fn upload(
     let mut tx = state.pool.begin().await?;
     let stored =
         crate::storage::gc::store_for_row(&mut tx, &storage, &cid, poster.data.clone()).await;
-    if let Err(crate::storage::gc::GcError::LockTimeout) = stored {
-        return Err(ApiError::service_unavailable(
-            "The content store is being collected; retry shortly",
-        ));
-    }
     if let Err(e) = stored {
         if e.retryable_write() {
-            return Err(ApiError::service_unavailable(
-                "The content store is busy, retry shortly",
-            ));
+            return Err(ApiError::RetryLater {
+                message: "The content store is busy, retry shortly".into(),
+                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+            });
         }
         tracing::error!(error = %e, "poster blob store failed");
         return Err(bucket_unavailable(

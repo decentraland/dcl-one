@@ -72,7 +72,10 @@ pub(crate) fn stored_failed(hash: &str, error: crate::storage::StorageError) -> 
 }
 
 pub(crate) fn store_collected() -> ApiError {
-    ApiError::service_unavailable("The content store is being collected; retry shortly")
+    ApiError::RetryLater {
+        error: "The content store is being collected; retry shortly".into(),
+        after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+    }
 }
 
 pub(crate) fn too_large() -> ApiError {
@@ -154,7 +157,7 @@ impl ItemsComponent {
                 i64::try_from(bytes.len())
                     .map_err(|_| ApiError::internal(format!("{hash} is too large to record")))?,
             );
-            if !self.blobs.exist(&hash).await? {
+            if !self.blobs.published(&hash).await? {
                 self.blobs
                     .store(&hash, bytes)
                     .await
@@ -167,10 +170,12 @@ impl ItemsComponent {
         access::confirm_item_change(&mut tx, &view, change).await?;
         lock_store_shared(&mut tx).await?;
         named(&mut tx, id, &hashes).await?;
-        for hash in &hashes {
-            if !self.blobs.published(hash).await? {
-                return Err(store_collected());
-            }
+        let stored = self.blobs.present_on_views_multiple(&hashes).await?;
+        if hashes
+            .iter()
+            .any(|hash| !stored.get(hash).copied().unwrap_or(false))
+        {
+            return Err(store_collected());
         }
         let added: Vec<i64> = sqlx::query_scalar(
             "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) \

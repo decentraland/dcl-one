@@ -431,13 +431,14 @@ impl BlobSpend {
 /// Stores the bytes under their CID for a row the caller writes and commits
 /// on `tx` under the shared store lock. A failure refunds the request's
 /// budget only if none of its blobs landed locally.
-async fn store_blob(
+async fn store_blobs(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
+    welcome: Option<Vec<u8>>,
     spend: &mut BlobSpend,
-) -> Result<String, ApiError> {
-    let stored = store_blob_bytes(tx, state, bytes, &mut spend.wrote).await;
+) -> Result<(String, Option<String>), ApiError> {
+    let stored = store_blob_bytes(tx, state, bytes, welcome, &mut spend.wrote).await;
     if stored.is_err() {
         spend.refund_unwritten(&state.pool);
     }
@@ -448,35 +449,26 @@ async fn store_blob_bytes(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     state: &MessagingState,
     bytes: Vec<u8>,
+    welcome: Option<Vec<u8>>,
     wrote: &mut bool,
-) -> Result<String, ApiError> {
-    let storage = &state.storage;
-    let bytes = Bytes::from(bytes);
-    let cid = {
-        let body = bytes.clone();
-        tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body))
-            .await
-            .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?
-    };
-    // Follow gc::store_for_row, keeping the two visibility checks separate.
-    // A lagging view of an existing blob costs no new bytes on a failed retry.
-    let stored = async {
-        gc::lock_store_shared_within(tx, gc::SHARED_LOCK_WAIT).await?;
-        if storage.published(&cid).await? {
-            return Ok(());
-        }
-        let result = storage.store(&cid, bytes).await;
-        *wrote |= matches!(
-            result,
-            Ok(()) | Err(crate::storage::StorageError::NotVisible(_))
-        );
-        result.map_err(gc::GcError::Store)
+) -> Result<(String, Option<String>), ApiError> {
+    let ((cid, body), welcome) = tokio::task::spawn_blocking(move || {
+        let blob = |body: Vec<u8>| (crate::auth::hash::hash_bytes_v1(&body), Bytes::from(body));
+        (blob(bytes), welcome.map(blob))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("mls blob hash task: {e}")))?;
+    let mut entries = vec![(cid.as_str(), body)];
+    if let Some((key, bytes)) = &welcome {
+        entries.push((key.as_str(), bytes.clone()));
     }
-    .await;
-    match stored {
-        Ok(()) => Ok(cid),
-        Err(gc::GcError::LockTimeout) => Err(service_unavailable(
-            "The message store is being collected; retry shortly",
+    let stored = gc::store_for_rows_outcome(tx, &state.storage, &entries).await;
+    *wrote |= stored.wrote;
+    match stored.result {
+        Ok(_) => Ok((cid, welcome.map(|(key, _)| key))),
+        Err(error) if error.retryable_write() => Err(ApiError::retry_later(
+            "The message store is busy, retry shortly",
+            crate::storage::REFRESH_RETRY_AFTER_SECS,
         )),
         Err(e) => {
             tracing::error!(error = %e, "mls blob store failed");
@@ -876,11 +868,8 @@ pub async fn create_group(
     let initial = match initial {
         Some((commit_bytes, welcome_bytes)) => {
             let commit_hash = mls::content_hash(&commit_bytes);
-            let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
-            let welcome_cid = match welcome_bytes {
-                Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
-                None => None,
-            };
+            let (commit_cid, welcome_cid) =
+                store_blobs(&mut tx, &state, commit_bytes, welcome_bytes, &mut spend).await?;
             Some((commit_cid, welcome_cid, commit_hash))
         }
         None => None,
@@ -1051,11 +1040,8 @@ pub async fn submit_commit(
     };
     let commit_hash = mls::content_hash(&commit_bytes);
     let mut tx = state.pool.begin().await?;
-    let commit_cid = store_blob(&mut tx, &state, commit_bytes, &mut spend).await?;
-    let welcome_cid = match welcome_bytes {
-        Some(w) => Some(store_blob(&mut tx, &state, w, &mut spend).await?),
-        None => None,
-    };
+    let (commit_cid, welcome_cid) =
+        store_blobs(&mut tx, &state, commit_bytes, welcome_bytes, &mut spend).await?;
     let now = now_utc();
     let locked: i64 = sqlx::query_scalar(
         "WITH g AS ( \
@@ -1330,7 +1316,7 @@ pub async fn send_message(
         wrote: false,
     };
     let mut tx = state.pool.begin().await?;
-    let ciphertext_cid = store_blob(&mut tx, &state, ciphertext, &mut spend).await?;
+    let (ciphertext_cid, _) = store_blobs(&mut tx, &state, ciphertext, None, &mut spend).await?;
     let inserted = sqlx::query(
         "INSERT INTO social.mls_message_refs \
             (signature_hash, group_id, author, epoch, ciphertext_hash, ciphertext_cid, signed_at, received_at) \
@@ -1933,7 +1919,7 @@ mod tests {
                 wrote: false,
             };
             let mut tx = pool.begin().await.unwrap();
-            let error = store_blob(&mut tx, &state, bytes.clone(), &mut spend)
+            let error = store_blobs(&mut tx, &state, bytes.clone(), None, &mut spend)
                 .await
                 .unwrap_err();
             assert_eq!(error.code, 503);
@@ -1945,10 +1931,10 @@ mod tests {
         let mut tx = pool.begin().await.unwrap();
         let mut wrote = false;
         assert_eq!(
-            store_blob_bytes(&mut tx, &state, bytes, &mut wrote)
+            store_blob_bytes(&mut tx, &state, bytes, None, &mut wrote)
                 .await
                 .unwrap(),
-            cid
+            (cid, None)
         );
         assert!(!wrote);
         tx.rollback().await.unwrap();
@@ -1985,7 +1971,7 @@ mod tests {
         let charged = blob_bucket(&pool, &signer).await;
         let collector = gc::lock_store_exclusive(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
-        let refused = store_blob(&mut tx, &state, vec![7; MAX_OPAQUE_BYTES], &mut spend)
+        let refused = store_blobs(&mut tx, &state, vec![7; MAX_OPAQUE_BYTES], None, &mut spend)
             .await
             .unwrap_err();
         assert_eq!(refused.code, 503);

@@ -687,6 +687,15 @@ impl SnapshotGenerator {
             self.verified.lock().insert(actual);
             return Reuse::Verified;
         }
+        if storage.has_read_views() {
+            // A rename would need the new CID replicated and compared while
+            // holding the collector out. Regenerate and verify before locking.
+            warn!(
+                advertised,
+                actual, "Regenerating a snapshot with a mismatched CID"
+            );
+            return Reuse::No;
+        }
         warn!(
             advertised,
             actual, "Stored snapshot does not hash to its advertised CID; re-keying"
@@ -1123,10 +1132,14 @@ async fn generate_window(
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
         .await?;
-    // As a deploy does: under the shared store lock until the row commits, the file is stored
-    // again if an unlink batch removed an old orphan with this hash since the store above; a
-    // later batch sees the row.
-    crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
+    // A collector may have taken an old orphan with this hash between the
+    // store and the lock. A replicated file needs a new pass to store it
+    // again without holding the lock during the comparison.
+    if storage.has_read_views() {
+        crate::storage::gc::lock_and_recheck(&mut tx, storage, &[&hash]).await?;
+    } else {
+        crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
+    }
     // A repair that committed since the read may have superseded rows the file lists: keep its mark.
     let outdated = deleter_repair_runs(&mut *tx).await? != repairs_before;
     let gone: Vec<Option<String>> = sqlx::query_scalar(

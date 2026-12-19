@@ -119,7 +119,7 @@ async fn still_stored(
     catalyst_storage::gc::lock_store_shared_within(tx, catalyst_storage::gc::SHARED_LOCK_WAIT)
         .await
         .context("the content store is being collected")?;
-    let present = storage.published_multiple(named).await?;
+    let present = storage.present_on_views_multiple(named).await?;
     if let Some(gone) = named
         .iter()
         .find(|h| !present.get(h.as_str()).copied().unwrap_or(false))
@@ -641,7 +641,7 @@ pub(super) async fn mirror_world(
     for (listed, file, entity, signed) in scenes {
         let cid = listed.id.clone();
         match file {
-            EntityFile::Stored => {}
+            EntityFile::Stored => storage.verify_publication(&cid).await?,
             EntityFile::Held(bytes) => {
                 storage.store(&cid, bytes).await?;
                 new_blobs += 1;

@@ -313,17 +313,14 @@ fn read_through_error(error: &anyhow::Error) -> Response {
     } else {
         StatusCode::BAD_GATEWAY
     };
-    let mut response = (
+    let response = (
         status,
         [(header::CACHE_CONTROL, "no-store")],
         axum::Json(json!({ "ok": false, "error": "the poster bucket could not be read" })),
     )
         .into_response();
     if retry {
-        response.headers_mut().insert(
-            header::RETRY_AFTER,
-            HeaderValue::from(crate::storage::REFRESH_RETRY_AFTER_SECS),
-        );
+        return crate::storage::retry_later(response);
     }
     response
 }

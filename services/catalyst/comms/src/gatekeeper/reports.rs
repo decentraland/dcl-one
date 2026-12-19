@@ -90,8 +90,7 @@ const PENDING_SLOT_WINDOW_HOURS: i32 = 24;
 const SOURCE_SLOTS_PER_DAY: u32 = 4 * PENDING_SLOTS_PER_REPORTER as u32;
 /// Evidence one client address may send to the store, in KiB: a bucket of
 /// this size that refills over a day. It is the slot budget with every slot
-/// filled once at the file cap; each `PUT` of the declared size and type
-/// spends its size, also one the slot then refuses.
+/// filled once at the file cap. The same slot and body are charged only once.
 const SOURCE_KIB_PER_DAY: u32 = SOURCE_SLOTS_PER_DAY * (MAX_FILE_BYTES_U32 / 1024);
 const SOURCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 const SLOTS_SCOPE: &str = "comms.report_evidence_slots";
@@ -769,7 +768,21 @@ fn evidence_read_error(error: StorageError) -> ApiError {
 
 enum EvidencePublication {
     Visible,
+    Reused { slot_tree: String, hash: String },
     Pending,
+}
+
+/// Checking a claimed slot never writes or claims it again, even if cleanup
+/// releases the slot while the storage check runs.
+async fn check_existing(tree: &Storage, hash: &str) -> Result<(), ApiError> {
+    match tree.published(hash).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ApiError::http(
+            409,
+            "The evidence file is still being uploaded",
+        )),
+        Err(error) => Err(evidence_read_error(error)),
+    }
 }
 
 /// A concurrent filing can find a pre-existing copy even if this writer
@@ -819,20 +832,13 @@ async fn store_once(
     let write_tree = state.write_tree()?;
     let (claimed, slot_tree) = claim_slot(&state.comms.pool, id, &key, &hash, write_tree).await?;
     if !claimed {
-        return match state.tree_of(&slot_tree)?.published(&hash).await {
-            Ok(true) => Ok(EvidencePublication::Visible),
-            Ok(false) => Err(ApiError::http(
-                409,
-                "The evidence file is still being uploaded",
-            )),
-            Err(error) => Err(evidence_read_error(error)),
-        };
+        return Ok(EvidencePublication::Reused { slot_tree, hash });
     }
     crate::shared::task::spawn_with(async move {
         let refused = match state.tree_of(&slot_tree) {
             Ok(tree) => match tree.store(&hash, body).await {
                 Ok(()) => return Ok(EvidencePublication::Visible),
-                Err(StorageError::NotVisible(error)) => {
+                Err(error) if error.publication_incomplete() => {
                     tracing::warn!(%error, "report evidence is awaiting publication");
                     return Ok(EvidencePublication::Pending);
                 }
@@ -860,8 +866,8 @@ async fn store_once(
 /// slot, by the slot's signer while the report is not filed and within
 /// `RESERVATION_MINUTES` of the presign. The slot takes one body: the bytes
 /// go to the shared store under their content hash, the same bytes again
-/// answer `200` and other bytes `409`. Each `PUT` that comes this far spends
-/// the address's byte budget, also one the slot then refuses.
+/// answer `200` and other bytes `409`. A retry of the claimed hash only
+/// checks publication. A different body still spends the address's budget.
 async fn upload(
     State(state): State<Shared>,
     OriginalUri(original): OriginalUri,
@@ -873,7 +879,7 @@ async fn upload(
     let reporter = reporter_of(&state.comms, &headers, "put", &original, &uri).await?;
     let id = parse_report_id(&id)?;
     let row = sqlx::query(
-        "SELECT e.reporter_address, e.content_type, e.declared_size, \
+        "SELECT e.reporter_address, e.content_type, e.declared_size, e.content_hash, e.storage_namespace, \
                 EXISTS (SELECT 1 FROM social.player_reports r WHERE r.id = e.report_id) AS filed \
          FROM social.player_report_evidence e \
          WHERE e.report_id = $1 AND e.evidence_key = $2",
@@ -918,6 +924,12 @@ async fn upload(
         )));
     }
 
+    let hash = crate::auth::hash_bytes_v1(&body);
+    let success = || Json(json!({ "ok": true, "key": key }));
+    if row.get::<Option<String>, _>("content_hash").as_deref() == Some(hash.as_str()) {
+        check_existing(state.tree_of(row.get("storage_namespace"))?, &hash).await?;
+        return Ok(success());
+    }
     let source = source_of(&headers);
     let cost = kib(body.len());
     let spend = spend(
@@ -928,9 +940,14 @@ async fn upload(
         "evidence bytes",
     )
     .await?;
-    let hash = crate::auth::hash_bytes_v1(&body);
     match store_once(state.clone(), id, key.clone(), hash, body).await {
-        Ok(EvidencePublication::Visible) => Ok(Json(json!({ "ok": true, "key": key }))),
+        Ok(EvidencePublication::Visible) => Ok(success()),
+        Ok(EvidencePublication::Reused { slot_tree, hash }) => {
+            // A concurrent PUT claimed these bytes after the initial read.
+            spend.refund(&state.comms.pool).await;
+            check_existing(state.tree_of(&slot_tree)?, &hash).await?;
+            Ok(success())
+        }
         Ok(EvidencePublication::Pending) => Err(evidence_store_busy()),
         Err(refused) => {
             if refused.code >= 500 {
@@ -1027,14 +1044,17 @@ async fn create(
             "evidenceKeys must name every presigned file and nothing else",
         ));
     }
+    let checks = catalyst_storage::gc::RowVerification::start();
     for row in &rows {
         // A claimed slot is uploaded when its bytes are in the tree it records.
         let uploaded = match row.get::<Option<String>, _>("content_hash") {
-            Some(hash) => state
-                .tree_of(row.get("storage_namespace"))?
-                .published(&hash)
-                .await
-                .map_err(evidence_read_error)?,
+            Some(hash) => {
+                let tree = state.tree_of(row.get("storage_namespace"))?;
+                checks
+                    .run(tree, tree.published(&hash))
+                    .await
+                    .map_err(evidence_read_error)?
+            }
             None => false,
         };
         if !uploaded {
@@ -1360,7 +1380,7 @@ pub async fn migrate_legacy_evidence(
             catalyst_storage::gc::SHARED_LOCK_WAIT,
         )
         .await?;
-        if !restricted.published(&hash).await? {
+        if !restricted.present_on_views(&hash).await? {
             tracing::warn!(
                 hash,
                 "the restricted copy went before the switch; left in place"
@@ -1789,7 +1809,14 @@ mod tests {
         assert!(restricted.exist(&hash).await.unwrap());
         assert_eq!(content_hash_of(&pool, &report_id).await, Some(hash.clone()));
         assert_eq!(tree_of_report(&pool, &report_id).await, "report-evidence");
-        assert_eq!(put("203.0.113.1", PNG).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            put("203.0.113.1", PNG).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            put("203.0.113.1", &other_png()).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
         assert_eq!(put("203.0.113.2", &other_png()).await, StatusCode::CONFLICT);
         assert_eq!(
             put("203.0.113.3", PNG).await,
@@ -1813,7 +1840,7 @@ mod tests {
         assert_eq!(file().await, StatusCode::SERVICE_UNAVAILABLE);
         std::fs::write(copy, PNG).unwrap();
         age(&pool, &report_id, RESERVATION_MINUTES + 1).await;
-        assert_eq!(put("203.0.113.4", PNG).await, StatusCode::OK);
+        assert_eq!(put("203.0.113.1", PNG).await, StatusCode::OK);
         assert_eq!(file().await, StatusCode::OK);
         // Even cleanup from a delayed failed writer must leave the filed evidence intact.
         clear_unfiled_claim(&pool, Uuid::parse_str(&report_id).unwrap(), &slot, &hash)

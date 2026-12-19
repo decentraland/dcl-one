@@ -26,6 +26,7 @@ pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::Stora
                 .clone()
                 .map(storage::TreeBinding::any),
         )
+        .with_read_view_min_bytes_per_second(settings.storage_read_view_min_bytes_per_second)
         .with_read_views(
             settings.storage_content_read_views.clone(),
             settings.storage_item_files_read_views.clone(),

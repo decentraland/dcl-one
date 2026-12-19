@@ -518,7 +518,7 @@ impl Worker {
             .chain()
             .find_map(|cause| cause.downcast_ref::<StorageError>());
         match storage_error {
-            Some(StorageError::NotVisible(_)) => {
+            Some(error) if error.is_view_delayed() => {
                 self.give_back(
                     &[entity.to_owned()],
                     claim,
@@ -1000,14 +1000,17 @@ impl Worker {
         hash: Option<&str>,
     ) -> anyhow::Result<()> {
         let mut tx = self.pool.begin().await?;
-        for (kind, data) in [
-            (ImageKind::Body, &pictures.body),
-            (ImageKind::Face, &pictures.face),
-        ] {
-            self.cache
-                .put_on(&mut tx, entity, kind, ImageSource::Render, data)
-                .await?;
-        }
+        self.cache
+            .put_on(
+                &mut tx,
+                entity,
+                ImageSource::Render,
+                &[
+                    (ImageKind::Body, &pictures.body),
+                    (ImageKind::Face, &pictures.face),
+                ],
+            )
+            .await?;
         // The pictures are kept even when another worker has taken the job
         // since: they are this entity's either way.
         if !jobs::close(&mut tx, entity, claim, closed, hash, jobs::now()).await? {

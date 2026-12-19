@@ -393,10 +393,9 @@ mod tests {
                 walk(&krate.path().join("src"), &mut files);
             }
         }
-        // Every call of a Storage writer: `store`, `store_file`, `rekey` and
-        // `create_staging_file` (and `gc::store_for_row`, which stores), its arguments read to the closing parenthesis
-        // however rustfmt wrapped them. Not a store: an accessor's (no
-        // arguments) and an atomic's (its last argument an ordering).
+        // Match direct writes across line breaks, excluding accessors with
+        // no arguments and atomics whose last argument is an ordering.
+        // The gc helpers that store blobs for rows are matched below.
         let writes_blobs = |text: &str| {
             ["store(", "store_file(", "rekey(", "create_staging_file("]
                 .iter()
@@ -442,7 +441,11 @@ mod tests {
                     .match_indices("#[cfg(test)]\nmod ")
                     .find(|(at, _)| text[*at..].lines().nth(1).is_some_and(|l| l.ends_with('{')))
                     .map_or(text.len(), |(at, _)| at);
-                writes_blobs(&text[..tests_at]) || text[..tests_at].contains("store_for_row(")
+                let source = &text[..tests_at];
+                writes_blobs(source)
+                    || source.contains("store_for_row(")
+                    || source.contains("store_for_rows(")
+                    || source.contains("store_for_rows_outcome(")
             })
             .map(|file| {
                 file.strip_prefix(root)

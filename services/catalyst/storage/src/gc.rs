@@ -71,6 +71,32 @@ pub const STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// answering 503, as a local content deploy does.
 pub const SHARED_LOCK_WAIT: Duration = Duration::from_secs(5);
 
+/// A transaction that already controls admission (for example a user's photo
+/// quota) must reach the lock statement before the pool's 30 s idle timeout.
+/// Large file deployments verify before starting the transaction instead.
+pub struct RowVerification(tokio::time::Instant);
+
+impl RowVerification {
+    pub fn start() -> Self {
+        Self(tokio::time::Instant::now() + Duration::from_secs(20))
+    }
+
+    /// All blobs for one admission share the same deadline.
+    pub async fn run<T>(
+        &self,
+        storage: &Storage,
+        operation: impl Future<Output = Result<T, StorageError>>,
+    ) -> Result<T, StorageError> {
+        if storage.has_read_views() {
+            tokio::time::timeout_at(self.0, operation)
+                .await
+                .map_err(|_| StorageError::VisibilityTimeout)?
+        } else {
+            operation.await
+        }
+    }
+}
+
 /// Taken by a local content deploy, the peer-sync flush, a world scene deploy, a builder item
 /// upload and every writer that commits a row naming a blob it stored or found stored
 /// ([`store_for_row`]) before they check that the keys they name exist: an unlink batch re-checks
@@ -110,23 +136,85 @@ pub async fn lock_store_shared_within(
     Ok(())
 }
 
-/// Stores `bytes` under `key` for a row the caller then writes and commits on `conn`: takes
-/// [`lock_store_shared`] (at most [`SHARED_LOCK_WAIT`], [`GcError::LockTimeout`] after it) and
-/// stores the bytes unless the key is stored, so an unlink batch either ran before the check or
-/// sees the committed row. Answers whether this call wrote the key. Hash and render before
-/// calling it: the lock holds new unlink batches until the commit.
+/// Store a blob and hold the shared GC lock until the caller commits the row.
+/// Returns whether this call wrote the key. Hash and render before calling.
 pub async fn store_for_row(
     conn: &mut sqlx::PgConnection,
     storage: &Storage,
     key: &str,
     bytes: bytes::Bytes,
 ) -> Result<bool, GcError> {
+    let outcome = store_for_rows_outcome(conn, storage, &[(key, bytes)]).await;
+    outcome.result.map(|_| outcome.wrote)
+}
+
+/// Verify all blobs for a transaction before acquiring its shared GC lock.
+/// The returned flags follow the input order.
+pub async fn store_for_rows(
+    conn: &mut sqlx::PgConnection,
+    storage: &Storage,
+    entries: &[(&str, bytes::Bytes)],
+) -> Result<Vec<bool>, GcError> {
+    store_for_rows_outcome(conn, storage, entries).await.result
+}
+
+/// Close the race with GC after verifying immutable content outside the lock.
+pub async fn lock_and_recheck(
+    conn: &mut sqlx::PgConnection,
+    storage: &Storage,
+    keys: &[&str],
+) -> Result<(), GcError> {
     lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
-    if storage.published(key).await? {
-        return Ok(false);
+    let present = storage.present_on_views_multiple(keys).await?;
+    if keys.iter().any(|key| present.get(*key) != Some(&true)) {
+        return Err(StorageError::NotVisible(std::io::ErrorKind::NotFound.into()).into());
     }
-    storage.store(key, bytes).await?;
-    Ok(true)
+    Ok(())
+}
+
+/// A local write can spend a byte budget even when a view is still catching up.
+#[must_use]
+pub struct StoreOutcome {
+    pub wrote: bool,
+    pub result: Result<Vec<bool>, GcError>,
+}
+
+/// Like [`store_for_rows`], retaining the local write outcome on failure.
+pub async fn store_for_rows_outcome(
+    conn: &mut sqlx::PgConnection,
+    storage: &Storage,
+    entries: &[(&str, bytes::Bytes)],
+) -> StoreOutcome {
+    let mut wrote = false;
+    let result = async {
+        let views = storage.has_read_views();
+        if !views {
+            lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
+        }
+        let checks = RowVerification::start();
+        let mut flags = Vec::with_capacity(entries.len());
+        let mut verified = HashSet::with_capacity(entries.len());
+        for (key, bytes) in entries {
+            let write =
+                verified.insert(*key) && !checks.run(storage, storage.published(key)).await?;
+            if write {
+                checks
+                    .run(
+                        storage,
+                        storage.store_recording(key, bytes.clone(), &mut wrote),
+                    )
+                    .await?;
+            }
+            flags.push(write);
+        }
+        if views {
+            let keys = verified.into_iter().collect::<Vec<_>>();
+            lock_and_recheck(conn, storage, &keys).await?;
+        }
+        Ok(flags)
+    }
+    .await;
+    StoreOutcome { wrote, result }
 }
 
 /// The exclusive side of [`lock_store_shared`], held by the returned transaction until it ends.

@@ -93,6 +93,9 @@ pub enum StorageError {
     #[error("blob publication is not visible on every read view: {0}")]
     NotVisible(std::io::Error),
 
+    #[error("timed out checking blob publication on read views")]
+    VisibilityTimeout,
+
     #[error("path traversal detected: file id {0:?} would escape the storage root")]
     PathTraversal(String),
 
@@ -102,12 +105,40 @@ pub enum StorageError {
 
 impl StorageError {
     pub fn retryable_write(&self) -> bool {
-        matches!(self, Self::NotRefreshed(_) | Self::NotVisible(_))
+        matches!(self, Self::NotRefreshed(_)) || self.publication_incomplete()
+    }
+
+    /// A store can leave local bytes behind when verification fails.
+    pub fn publication_incomplete(&self) -> bool {
+        matches!(self, Self::NotVisible(_) | Self::VisibilityTimeout)
+    }
+
+    /// An absent or slow view may still catch up. Other faults count as failed attempts.
+    pub fn is_view_delayed(&self) -> bool {
+        use std::io::ErrorKind;
+        matches!(self, Self::VisibilityTimeout)
+            || matches!(self, Self::NotVisible(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::TimedOut))
     }
 }
 
 /// The `Retry-After` (seconds) of a [retryable write](StorageError::retryable_write).
 pub const REFRESH_RETRY_AFTER_SECS: u64 = 5;
+
+/// Preserve the route's error envelope while applying the storage retry policy.
+pub fn retry_later(error: impl axum::response::IntoResponse) -> axum::response::Response {
+    use axum::http::{StatusCode, header};
+    let mut response = error.into_response();
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, REFRESH_RETRY_AFTER_SECS.into());
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
 
 pub fn hex_prefix(id: &str) -> String {
     let mut hasher = Sha1::new();

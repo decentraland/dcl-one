@@ -74,7 +74,7 @@ impl Picture {
 /// lock held; done again for bytes already there it writes nothing.
 pub async fn store(state: &State, picture: &Picture) -> Result<(), ApiError> {
     let blobs = &state.items.blobs;
-    if blobs.exist(&picture.hash).await? {
+    if blobs.published(&picture.hash).await? {
         return Ok(());
     }
     blobs
@@ -144,7 +144,7 @@ pub async fn record(
         );
     }
     lock_store_shared(tx).await?;
-    if !state.items.blobs.published(&picture.hash).await? {
+    if !state.items.blobs.present_on_views(&picture.hash).await? {
         return Err(store_collected());
     }
     if known {

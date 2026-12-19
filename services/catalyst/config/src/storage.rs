@@ -1,6 +1,7 @@
 //! Where the blob store's trees and upload scratch live: one argument group that `serve` and
 //! every operator command opening the store flatten, so maintenance opens the tree `serve` does.
 
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -55,6 +56,10 @@ pub struct StorageConfig {
     /// Additional restricted evidence trees to verify. Requires STORAGE_REPORT_EVIDENCE_DIR.
     #[arg(long, env = "STORAGE_REPORT_EVIDENCE_READ_VIEWS", value_delimiter = ',', value_parser = absolute_dir)]
     pub storage_report_evidence_read_views: Vec<PathBuf>,
+
+    /// Aggregate bytes per second for one publication check across all copies (default 8388608).
+    #[arg(long, env = "STORAGE_READ_VIEW_MIN_BYTES_PER_SECOND")]
+    pub storage_read_view_min_bytes_per_second: Option<NonZeroU64>,
 
     /// The upload scratch root in place of `<STORAGE_ROOT_FOLDER>/tmp`; absolute. Its spools
     /// keep their names (`content-uploads`, `worlds-uploads`, `item-videos`). On another
@@ -146,6 +151,7 @@ mod tests {
         assert!(storage.storage_content_read_views.is_empty());
         assert!(storage.storage_item_files_read_views.is_empty());
         assert!(storage.storage_report_evidence_read_views.is_empty());
+        assert!(storage.storage_read_view_min_bytes_per_second.is_none());
         assert_eq!(
             storage.describe(),
             "STORAGE_ROOT_FOLDER=/var/lib/catalyst/content"
@@ -163,6 +169,7 @@ mod tests {
             ("STORAGE_ITEM_FILES_READ_VIEWS", "/peer/items"),
             ("STORAGE_REPORT_EVIDENCE_DIR", "/writer/evidence"),
             ("STORAGE_REPORT_EVIDENCE_READ_VIEWS", "/peer/evidence"),
+            ("STORAGE_READ_VIEW_MIN_BYTES_PER_SECOND", "4194304"),
         ])
         .unwrap()
         .node
@@ -179,6 +186,14 @@ mod tests {
             storage.storage_report_evidence_read_views,
             [Path::new("/peer/evidence")]
         );
+        assert_eq!(
+            storage
+                .storage_read_view_min_bytes_per_second
+                .unwrap()
+                .get(),
+            4 * 1024 * 1024
+        );
+        assert!(parse(&["--storage-read-view-min-bytes-per-second", "0"]).is_err());
         assert!(
             storage
                 .describe()

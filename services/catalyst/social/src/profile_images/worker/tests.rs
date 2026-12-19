@@ -1236,6 +1236,30 @@ async fn a_lagging_picture_delays_only_its_job_without_spending_attempts() {
     drain(&f).await;
     assert_eq!(status(&f.pool, &again).await, "reused");
     assert_eq!(f.stub.sizes(), vec![2, 1]);
+
+    // A permanently different copy must eventually exhaust the retry budget,
+    // even if its length matches the original.
+    let corrupt = entity("corrupt mirror");
+    let mut wrong = picture("face", &a).to_vec();
+    wrong[0] ^= 1;
+    std::fs::write(
+        crate::storage::resolve_file_path(mirror.root(), &cid).unwrap(),
+        wrong,
+    )
+    .unwrap();
+    deploy(&f.pool, &corrupt, Some(&a), 4).await;
+    sqlx::query("UPDATE social.profile_image_jobs SET attempts = $2 WHERE entity_id = $1")
+        .bind(&corrupt)
+        .bind(WorkerSettings::MAX_ATTEMPTS - 1)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    drain(&f).await;
+    let (state, attempts, ..) = job(&f.pool, &corrupt).await;
+    assert_eq!(
+        (state.as_str(), attempts),
+        ("failed", WorkerSettings::MAX_ATTEMPTS)
+    );
 }
 
 #[tokio::test]
