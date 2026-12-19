@@ -21,6 +21,7 @@ function FriendProfile({ address, showMutual }: {
   const { data: profile, isPending, isError, refetch } = useProfile(address);
   const renderMember = useContext(RenderMemberProfile);
   const [tab, setTab] = useState<ProfileTab>("overview");
+  const [mobileView, setMobileView] = useState<"menu" | "section">("menu");
   if (isPending) return <Spinner label="Loading profile" />;
   if (isError && !profile) {
     return (
@@ -32,7 +33,15 @@ function FriendProfile({ address, showMutual }: {
   }
 
   return (
-    <ProfileDialogNavigation.Provider value={{ showMutual, selectTab: setTab }}>
+    <ProfileDialogNavigation.Provider value={{
+        showMutual,
+        mobileView,
+        showMenu: () => setMobileView("menu"),
+        selectTab: (next) => {
+          setTab(next);
+          setMobileView("section");
+        },
+      }}>
       {renderMember?.(profile ?? emptyProfile(address), Boolean(profile), tab)}
     </ProfileDialogNavigation.Provider>
   );

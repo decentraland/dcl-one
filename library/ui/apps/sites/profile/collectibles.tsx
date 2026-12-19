@@ -12,6 +12,8 @@ import {
   Button,
   ShopCard,
   ShopCardPrice,
+  ShopCardSkeleton,
+  Skeleton,
   Spinner,
   Tabs,
   TabsBar,
@@ -41,8 +43,8 @@ import {
   BackpackSkins,
   BackpackTiara,
   BackpackUpperBody,
-  GeneralName,
-  GeneralSmartItem
+  GeneralSmartItem,
+  MenusMention
 } from '../../../foundations/icons'
 import { TextArrow } from '../../../components/TextArrow/TextArrow'
 
@@ -197,7 +199,17 @@ export function useCategoryTabs<T extends string | null>(
 }
 
 export type CollectiblesState =
-  | { kind: 'loading'; label: string }
+  /**
+   * `cards` draws that many card skeletons in the grid while loading; without it, a spinner. With skeletons the
+   * line of the count is held too, unless the list will show none (`showCount: false`, as the list's own).
+   */
+  | {
+      kind: 'loading'
+      label: string
+      cards?: number
+      showCount?: boolean
+      layout?: 'grid' | 'rows' | 'photos'
+    }
   /** A read failed: say so, with the way to try again. Never shown as an empty list. */
   | { kind: 'error'; message: string; action?: ReactNode }
   /** Nothing to list: an empty message, announced by its title, or a one-line note. */
@@ -257,6 +269,8 @@ export function CollectiblesPanel({
 }: CollectiblesPanelProps) {
   const list = state.kind === 'list' ? state : null
   const countShown = list !== null && list.showCount !== false
+  // While skeletons stand for a list that will show its count, the count's line is held for it.
+  const countHeld = state.kind === 'loading' && Boolean(state.cards) && state.showCount !== false
   const more = state.kind === 'list' || state.kind === 'empty-note' ? state.more : undefined
 
   return (
@@ -274,10 +288,15 @@ export function CollectiblesPanel({
         tabIndex={panelTabIndex(state, panel !== undefined, panelRef !== undefined)}
       >
         {/* One live region, always mounted, so a screen reader hears how loading ended. */}
-        <p className={countShown ? styles.count : styles.status} role="status">
+        <p className={countShown || countHeld ? styles.count : styles.status} role="status">
           {state.kind === 'loading' ? (
             <>
-              <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+              {countHeld ? (
+                // The line the count takes once loaded, so the grid does not move when it arrives.
+                <span aria-hidden="true">{'\u00a0'}</span>
+              ) : state.cards ? null : (
+                <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+              )}
               <span className={styles.visuallyHidden}>{state.label}</span>
             </>
           ) : state.kind === 'error' ? (
@@ -299,6 +318,21 @@ export function CollectiblesPanel({
           <div className={styles.errorAction} data-error-action="">
             {state.action}
           </div>
+        ) : null}
+        {state.kind === 'loading' && state.cards ? (
+          <ul className={styles[state.layout ?? 'grid']} aria-hidden="true">
+            {Array.from({ length: state.cards }, (_, index) => (
+              <li key={index} className={styles.skeletonCell}>
+                {state.layout === 'photos' ? (
+                  <Skeleton className={styles.photoSkeleton} data-testid="profile-photo-skeleton" />
+                ) : state.layout === 'rows' ? (
+                  <Skeleton className={styles.rowSkeleton} data-testid="profile-row-skeleton" />
+                ) : (
+                  <ShopCardSkeleton variant="catalogue" data-testid="profile-item-skeleton" />
+                )}
+              </li>
+            ))}
+          </ul>
         ) : null}
         {state.kind === 'empty' ? <div className={styles.empty}>{state.children}</div> : null}
         {list ? (
@@ -334,13 +368,15 @@ export function ViewAllLink({
 export function NameRow({ name, actions }: { name: string; actions?: ReactNode }) {
   return (
     <div className={styles.name}>
-      <span className={styles.nameTile} aria-hidden="true">
-        <GeneralName size={26} />
-      </span>
-      <p className={styles.nameLabel}>
-        {name}
-        <span className={styles.nameSuffix}>.dcl.eth</span>
-      </p>
+      <div className={styles.nameInfo}>
+        <span className={styles.nameTile} aria-hidden="true">
+          <MenusMention size={24} />
+        </span>
+        <p className={styles.nameLabel}>
+          {name}
+          <span className={styles.nameSuffix}>.dcl.eth</span>
+        </p>
+      </div>
       {actions ? <div className={styles.nameActions}>{actions}</div> : null}
     </div>
   )
