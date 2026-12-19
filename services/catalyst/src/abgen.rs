@@ -585,10 +585,9 @@ impl Worker {
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
     ///
-    /// Returns [`VerifyPass::Skip`] only when the initial check finds no due
-    /// `queued` or `sending` row and no `sent` row. Every other successful
-    /// path, including a pause, returns [`VerifyPass::Run`]. The caller also
-    /// runs verification after a send error.
+    /// Skip verification only when a fresh read finds no due check and
+    /// sending cannot start. A pause or a send error still allows checks.
+    /// Recheck after sending because a deadline may pass during the work.
     async fn send_due(&self, cancel: &CancellationToken) -> sqlx::Result<VerifyPass> {
         if self
             .pause
@@ -601,19 +600,22 @@ impl Worker {
         // Count the same rows as awaiting() while checking both queues in
         // one statement on the first iteration. A later enqueue remains
         // durable for the next tick. Only the claim below can authorize a send.
-        let (awaiting, due): (i64, bool) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
+        // Use the same bounded scan to check verification deadlines.
+        let (awaiting, verify_due, due): (i64, bool, bool) = sqlx::query_as(
+            "SELECT count(*), COALESCE(bool_or(next_attempt_at <= $1), false), \
                     EXISTS (SELECT FROM ops.abgen_conversion \
-                            WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1)",
+                            WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1) \
+             FROM ops.abgen_conversion WHERE status = 'sent'",
         )
         .bind(now())
         .fetch_one(&self.pool)
         .await?;
-        if !due && awaiting == 0 {
-            return Ok(VerifyPass::Skip);
-        }
         if !due || awaiting >= MAX_AWAITING {
-            return Ok(VerifyPass::Run);
+            return Ok(if verify_due {
+                VerifyPass::Run
+            } else {
+                VerifyPass::Skip
+            });
         }
         for index in 0..PASS_LIMIT {
             if index > 0 && self.awaiting().await? >= MAX_AWAITING {

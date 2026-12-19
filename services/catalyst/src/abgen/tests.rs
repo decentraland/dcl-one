@@ -452,6 +452,11 @@ async fn a_future_retry_does_not_hide_a_due_verification_even_during_a_pause() {
         .execute(&pool).await.unwrap();
     assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
 
+    sent(&pool, &id("bafylater"), 1, 10).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour' WHERE status = 'sent'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+
     sent(&pool, &id("bafyverify"), 1, 10).await;
     assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
     worker.pause.lock().until = Some(Instant::now() + PAUSE_BASE);
@@ -1583,7 +1588,11 @@ async fn exactly_the_awaiting_cap_holds_back_sends_and_one_fewer_does_not() {
     }
     let waiting = id("bafywaiting");
     queue_active(&pool, &waiting).await;
-    worker.send_due(&CancellationToken::new()).await.unwrap();
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour' WHERE status = 'sent'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
     assert_eq!(
         fake.hits(),
         0,
