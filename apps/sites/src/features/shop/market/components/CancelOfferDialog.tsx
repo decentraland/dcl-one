@@ -18,7 +18,7 @@ import type { Bid } from "@shop/market/lib/api";
 import { chainLabel, gasTokenSymbol, isPolygon, type ChainId } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
 import { DialogBody, DialogButton, DialogCtas, DialogLinkButton, DialogShell, DialogWarning, ErrorBody, PendingBody, ProcessingBody, useLeaveHold } from "../../checkout/components/CheckoutDialog";
-import { MetaTransactionError } from "../lib/metaTx";
+import { MetaTransactionError, relayRejectsCall } from "../lib/metaTx";
 import { declined, isTxPending, isTxReverted, type WaitOptions } from "../lib/tx";
 import { bidPrice, cancelBid, isBidExpired, isBidTrade, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { noFundsForFee, OutcomeUnknownError } from "../purchase/outcome";
@@ -37,20 +37,12 @@ type Phase =
   | { kind: "error"; message: ReactNode; retry: boolean }
   | { kind: "done"; txHash: string };
 
-/**
- * Whether the relay sent nothing for want of capacity (its limits, its rate, its own failure), so the call itself may go out
- * another way. Any other refusal is of the call: one the network would reject, as an offer already accepted or cancelled.
- */
-function relayUnavailable(error: MetaTransactionError): boolean {
-  return relayLimitText(error) !== null || error.status === 429 || (error.status ?? 0) >= 500;
-}
-
 /** How a cancellation that threw ended. `web3`: the wallet can send it itself. */
 function cancelFailure(error: unknown, bid: Bid, web3: boolean): Phase {
   if (isTxPending(error)) return { kind: "pending", txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown" };
   // Paying for a call the network would reject would lose the fee.
-  if (error instanceof MetaTransactionError && !relayUnavailable(error))
+  if (error instanceof MetaTransactionError && relayRejectsCall(error))
     return { kind: "error", retry: false, message: "The network would reject it, so nothing was sent. Your offer may have been accepted or cancelled already." };
   if (error instanceof MetaTransactionError && web3) return { kind: "pays" };
   if (error instanceof OfferMismatchError || error instanceof OfferClosedError) return { kind: "error", retry: false, message: error.message };

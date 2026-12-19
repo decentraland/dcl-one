@@ -201,10 +201,11 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
         },
         onSubmitted: () => setPhase({ kind: "working", step: "accept", sent: true }),
       });
+      // Confirmed: held for the page's life before anything else, which can't undo that.
+      hold.sent();
       // The account that sold it, which the wallet may have left during a long wait for the network.
       patchManageCaches(qc, { address: openedAs, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
       setPhase({ kind: "done", txHash });
-      hold.sent();
       void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
       // The offer's MANA reaches the seller's wallet: the header's balances read it again.

@@ -162,10 +162,16 @@ function isBidsTrade(trade: Trade, bid: Bid): boolean {
 /** A time in milliseconds as the contracts hold it. */
 const wholeSeconds = (ms: number) => Math.floor(ms / 1000);
 
+/**
+ * How far ahead of this device's clock an offer's start may be and still count as now: the bidder's device dated it, and
+ * the two clocks can differ by that much. A fresh offer is never refused for a clock that runs behind.
+ */
+export const EFFECTIVE_SKEW_MS = 5 * 60_000;
+
 /** A trade's own conditions that the Shop doesn't meet when it accepts it now: it isn't in effect yet, or names who may take it. */
 function hasOwnConditions(trade: Trade): boolean {
   const { effective, allowedRoot, externalChecks } = trade.checks;
-  return !Number.isSafeInteger(effective) || wholeSeconds(effective) > wholeSeconds(Date.now()) || !/^(0x)?0*$/i.test(allowedRoot || "0x") || (externalChecks ?? []).length > 0;
+  return !Number.isSafeInteger(effective) || wholeSeconds(effective) > wholeSeconds(Date.now() + EFFECTIVE_SKEW_MS) || !/^(0x)?0*$/i.test(allowedRoot || "0x") || (externalChecks ?? []).length > 0;
 }
 
 /**

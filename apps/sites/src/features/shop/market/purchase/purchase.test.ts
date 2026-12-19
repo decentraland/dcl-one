@@ -16,7 +16,7 @@ import { createBidTrade, createManaListing, createUsdPeggedListing, type Trade }
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
-import { acceptBid, cancelBid, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, placeBid, type AcceptStep } from "./bids";
+import { acceptBid, cancelBid, EFFECTIVE_SKEW_MS, isBidTrade, OfferClosedError, OfferConditionsError, OfferMismatchError, placeBid, type AcceptStep } from "./bids";
 import { approvingOnly, offerTotal, OfferLockUnavailableError, OfferTermsChangedError, OfferUnderWayError, readOfferTerms, readOpenOffers } from "./offerAllowance";
 import { buyTradeWithMana, executeLegacyOrder, manaAllowanceFor } from "./executeOrder";
 import { resetSentForTests } from "@shop/market/lib/sent";
@@ -565,6 +565,8 @@ describe("bids are MANA only", () => {
       ["writes that it carries no fingerprint", (t) => received(t, { extra: "0x" })],
       ["writes that it names no buyers with zeros", (t) => ({ ...t, checks: { ...t.checks, allowedRoot: `0x${"00".repeat(32)}` } })],
       ["took effect a moment ago", (t) => ({ ...t, checks: { ...t.checks, effective: Date.now() - 1000 } })],
+      // The bidder's device dated it, and this one's clock runs two minutes behind.
+      ["takes effect a little ahead of this clock", (t) => ({ ...t, checks: { ...t.checks, effective: Date.now() + 2 * 60_000 } })],
     ])("sends it when the trade %s", async (_, over) => {
       const done = await accept(over);
       expect(done).not.toHaveProperty("error");
@@ -610,6 +612,7 @@ describe("bids are MANA only", () => {
 
     it.each<[string, (t: Trade) => unknown]>([
       ["takes effect later", (t) => ({ ...t, checks: { ...t.checks, effective: Date.now() + 3_600_000 } })],
+      ["takes effect past what clocks differ by", (t) => ({ ...t, checks: { ...t.checks, effective: Date.now() + EFFECTIVE_SKEW_MS + 60_000 } })],
       ["has no date it takes effect", (t) => ({ ...t, checks: { ...t.checks, effective: "now" } })],
       ["names the accounts that may take it", (t) => ({ ...t, checks: { ...t.checks, allowedRoot: `0x${"12".repeat(32)}` } })],
       ["asks the chain more first", (t) => ({ ...t, checks: { ...t.checks, externalChecks: [{ contractAddress: BOOK.creator, selector: "0x12345678", value: "0x", required: true }] } })],

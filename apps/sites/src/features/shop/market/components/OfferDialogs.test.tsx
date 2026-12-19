@@ -30,6 +30,13 @@ const all = { has: () => true } as unknown as Set<string>;
 const refused = () => new Response(JSON.stringify({ ok: false, message: "no", error: "quota_reached", not_sent: true }), { status: 429 });
 /** The relay sent nothing because the call itself would fail, as one already done would. */
 const rejected = () => new Response(JSON.stringify({ ok: false, message: "execution reverted", code: "invalid_transaction", not_sent: true }), { status: 400 });
+/** The relay sent nothing for reasons of its own, which say nothing of the call: the wallet may still send it. */
+const notTheCall: [string, () => Response][] = [
+  ["a nonce that went stale", () => new Response(JSON.stringify({ ok: false, message: "stale", error: "invalid_transaction", code: "invalid_transaction", reason: "stale_meta_transaction_nonce", not_sent: true }), { status: 400 })],
+  ["a relayer that refused to sign", () => new Response(JSON.stringify({ ok: false, message: "refused", error: "invalid_transaction", code: "expectation_failed", not_sent: true }), { status: 400 })],
+  ["a contract it doesn't take", () => new Response(JSON.stringify({ ok: false, message: "contract", error: "invalid_contract_address", code: "invalid_contract_address", not_sent: true }), { status: 400 })],
+  ["a refusal of its own", () => new Response(JSON.stringify({ ok: false, message: "forbidden", error: "unknown", code: "unknown", not_sent: true }), { status: 403 })],
+];
 const took = () => new Response(JSON.stringify({ ok: true, txHash: `0x${"e".repeat(64)}` }));
 const LOST: [string, () => Response | Promise<Response>][] = [
   ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
@@ -455,6 +462,7 @@ describe("CancelOfferDialog", () => {
   it.each<[string, () => Response]>([
     ["its limits are reached", refused],
     ["it is busy", () => new Response(JSON.stringify({ ok: false, message: "busy", code: "high_congestion", not_sent: true }), { status: 503 })],
+    ...notTheCall,
   ])("should ask before the wallet pays, once the relay says that it sent nothing because %s", async (_why, answer) => {
     relay = answer;
     const { wallet, locked } = await review();
