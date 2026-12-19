@@ -186,7 +186,7 @@ class DevCiTest(unittest.TestCase):
         with patch.object(dev, 'load_ci_local', side_effect=FileNotFoundError('ci-local.py')):
             self.assertTrue(dev.plan('pull_request', 'HEAD', 'HEAD')[2])
 
-    def test_the_gate_reports_unless_the_pr_run_was_cancelled_and_requires_rust_clippy_smoke_tooling_and_web(self):
+    def test_the_gate_requires_all_selected_jobs_unless_the_pr_run_was_cancelled(self):
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
         on = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
         pull_request = on.split('  pull_request:', 1)[1]
@@ -194,7 +194,13 @@ class DevCiTest(unittest.TestCase):
         self.assertNotIn('paths:', pull_request)
         gate = workflow.split('\n  gate:\n', 1)[1]
         self.assertIn('name: CI gate', gate)
-        self.assertIn('needs: [changes, rust, clippy, smoke, tooling, web]', gate)
+        self.assertIn('needs: [changes, rust, clippy, smoke, tooling, web, index-verification]', gate)
+        # synchronize events also supply before, which points to the previous PR head.
+        self.assertIn("BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}", workflow)
+        self.assertIn('INDEX_RESULT: ${{ needs.index-verification.result }}', gate)
+        self.assertIn('INDEX_REQUIRED: ${{ needs.changes.outputs.index }}', gate)
+        self.assertIn("if: needs.changes.outputs.index == 'true'", workflow)
+        self.assertIn('uses: ./.github/workflows/index-verification.yml', workflow)
         self.assertIn('for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do', gate)
         self.assertIn('if: ${{ (!cancelled() || github.event_name != \'pull_request\') }}', gate)
         self.assertIn('success|skipped)', gate)
@@ -389,7 +395,7 @@ class DevCiTest(unittest.TestCase):
         self.assertEqual(self.notice((True, 'A Cargo manifest changed', True, False, 'No input')), [])
         self.assertEqual(self.notice((False, 'Only Linux-covered inputs changed', True, True, '')), [])
         plan = (dev.ROOT / '.github/workflows/development.yml').read_text().split('\n  rust:\n', 1)[0]
-        self.assertIn("      - name: Select the jobs\n        id: plan\n        env:\n"
+        self.assertIn("      - name: Select the jobs\n        if: github.event_name == 'pull_request'\n        id: plan\n        env:\n"
                       "          CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}\n"
                       "        run: python3 tooling/dev-ci.py plan", plan)
         self.assertNotIn('outputs.macos', plan)

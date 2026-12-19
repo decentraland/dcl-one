@@ -494,14 +494,39 @@ async fn issued_tokens(
     Ok(true)
 }
 
+// Apply the same conservation gate to store and receipt-classified payments.
+fn conserved(gross: &str, legs: &[Leg]) -> bool {
+    let Ok(amount) = U256::from_str_radix(gross, 10) else {
+        return false;
+    };
+    legs.iter()
+        .try_fold(U256::ZERO, |v, l| v.checked_add(l.amount))
+        == Some(amount)
+}
+
 async fn save(
     conn: &mut PgConnection,
     net: ChainNet,
     p: &Payment,
     split: Split,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE shop.sale_payment SET settled=true,payer=$5,beneficiary=$6 WHERE (network,block_number,log_index,ordinal)=($1,$2,$3,$4)")
-        .bind(net.db_name()).bind(p.block).bind(p.index).bind(p.ordinal).bind(split.payer).bind(split.payee).execute(&mut *conn).await?;
+) -> anyhow::Result<()> {
+    ensure!(conserved(&p.gross, &split.legs), "unbalanced settlement");
+    let result = sqlx::query(
+        "UPDATE shop.sale_payment SET settled=true,payer=$5,beneficiary=$6
+        WHERE (network,block_number,log_index,ordinal)=($1,$2,$3,$4)
+          AND currency=$7 AND gross=$8::text::numeric",
+    )
+    .bind(net.db_name())
+    .bind(p.block)
+    .bind(p.index)
+    .bind(p.ordinal)
+    .bind(split.payer)
+    .bind(split.payee)
+    .bind(&p.currency)
+    .bind(&p.gross)
+    .execute(&mut *conn)
+    .await?;
+    ensure!(result.rows_affected() == 1, "settlement input changed");
     for (n, l) in split.legs.iter().enumerate() {
         sqlx::query("INSERT INTO shop.sale_payout (network,block_number,log_index,payment_ordinal,ordinal,role,recipient,amount) VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::numeric)")
             .bind(net.db_name()).bind(p.block).bind(p.index).bind(p.ordinal).bind(casts::len_i32(n)?).bind(l.role).bind(&l.recipient).bind(l.amount.to_string()).execute(&mut *conn).await?;
@@ -757,6 +782,7 @@ pub(super) async fn write(
                                 classify(net, slice, &moves)
                             }
                         {
+                            ensure!(slice.len() == splits.len(), "incomplete payment allocation");
                             for (p, split) in slice.iter().zip(splits) {
                                 save(conn, net, p, split).await?;
                             }
@@ -841,6 +867,29 @@ mod tests {
             extra: None,
         }
     }
+
+    #[tokio::test]
+    async fn save_refuses_a_missing_payment_before_writing_payouts() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let split = Split {
+            payer: Some("payer".into()),
+            payee: Some("payee".into()),
+            legs: vec![leg("seller", "payee", U256::from(503))],
+        };
+        let error = save(&mut conn, ChainNet::Matic, &payment("order"), split)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "settlement input changed");
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.sale_payout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
     fn tx(payer: &str, to: &str, amount: u64) -> Transfer {
         Transfer {
             currency: "mana".into(),
@@ -878,6 +927,109 @@ mod tests {
             "0xadfeb1de7876fcabeaf87df5a6c566b70f970018"
         );
         assert_eq!(legs[1].amount.to_string(), "12999990000000000000000");
+    }
+
+    #[tokio::test]
+    async fn payout_arithmetic_matches_lean() {
+        let pool = crate::db::scratch::isolated_pool(1).await;
+        if std::env::var_os("INDEX_PROOF_REQUIRED").is_some() {
+            assert!(pool.is_some(), "test database required");
+        }
+        let cases = include_str!("payout_cases.txt");
+        assert_eq!(cases.lines().count(), 112);
+        for line in cases.lines() {
+            let mut fields = line.split_whitespace();
+            let gross: U256 = fields.next().unwrap().parse().unwrap();
+            let mut p = payment("trade");
+            p.gross = gross.to_string();
+            p.rate = Some(fields.next().unwrap().parse().unwrap());
+            p.royalty_rate = Some(fields.next().unwrap().parse().unwrap());
+            let n: usize = fields.next().unwrap().parse().unwrap();
+            let recipients: Vec<_> = (1..=n)
+                .map(|i| Address::repeat_byte(u8::try_from(i).unwrap()))
+                .collect();
+            p.extra = Some(format!(
+                "0x{}",
+                hex::encode((true, U256::from(n), recipients.clone()).abi_encode_params())
+            ));
+            let result = trade_payout(ChainNet::Matic, &p, gross);
+            let seller = fields.next().unwrap();
+            if seller == "reject" {
+                assert!(result.is_none(), "{line}");
+                continue;
+            }
+            let legs = result.expect(line);
+            let fee = fields.next().unwrap();
+            let share = fields.next().unwrap();
+            let retained = fields.next().unwrap();
+            let mut wanted = vec![("venue_fee", "collector".to_owned(), fee)];
+            for a in recipients {
+                wanted.push(("royalty", format!("{a:#x}"), share));
+            }
+            wanted.push(("seller", "payee".to_owned(), seller));
+            if retained != "0" {
+                wanted.push(("retained", "payer".to_owned(), retained));
+            }
+            assert_eq!(legs.len(), wanted.len(), "{line}");
+            for (l, (role, to, value)) in legs.iter().zip(wanted) {
+                assert_eq!(
+                    (l.role, &l.recipient, l.amount.to_string()),
+                    (role, &to, value.to_owned()),
+                    "{line}"
+                );
+            }
+            assert!(conserved(&p.gross, &legs));
+            if let Some(pool) = &pool {
+                let mut tx = pool.begin().await.unwrap();
+                sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time)
+                    VALUES('matic',1,12,'0x'||repeat('a',64),'venue','trade',1)")
+                    .execute(&mut *tx).await.unwrap();
+                sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross)
+                    VALUES('matic',1,12,0,'mana',$1::text::numeric)")
+                    .bind(&p.gross).execute(&mut *tx).await.unwrap();
+                let expected: Vec<_> = legs
+                    .iter()
+                    .map(|l| (l.role.to_owned(), l.recipient.clone(), l.amount.to_string()))
+                    .collect();
+                let split = |legs| Split {
+                    payer: p.payer.clone(),
+                    payee: p.beneficiary.clone(),
+                    legs,
+                };
+                let bad = vec![leg("seller", "payee", gross ^ U256::from(1))];
+                assert!(
+                    save(&mut tx, ChainNet::Matic, &p, split(bad))
+                        .await
+                        .is_err()
+                );
+                let settled: bool = sqlx::query_scalar("SELECT settled FROM shop.sale_payment")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                assert!(!settled);
+                save(&mut tx, ChainNet::Matic, &p, split(legs))
+                    .await
+                    .unwrap();
+                let stored: Vec<(String, String, String)> = sqlx::query_as(
+                    "SELECT role,recipient,amount::text FROM shop.sale_payout ORDER BY ordinal",
+                )
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+                assert_eq!(stored, expected, "{line}");
+                tx.rollback().await.unwrap();
+            }
+        }
+        assert!(!conserved(
+            "0",
+            &[
+                leg("seller", "a", U256::MAX),
+                leg("retained", "b", U256::from(1))
+            ]
+        ));
+        assert!(!conserved("2", &[leg("seller", "a", U256::from(1))]));
+        assert!(cut(U256::MAX, 1_000_001).is_none());
+        assert!(cut(U256::MAX, -1).is_none());
     }
 
     #[test]

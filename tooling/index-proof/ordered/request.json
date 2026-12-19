@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../services/catalyst/shop/src/market",
+    "crate_root": "ordered.rs",
+    "crate_name": "ordered_decision",
+    "source_files": ["ordered.rs"]
+  },
+  "scope": { "kind": "selected_unit", "roots": ["follows"] },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}
