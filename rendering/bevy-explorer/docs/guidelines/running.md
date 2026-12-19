@@ -404,9 +404,11 @@ State, in every build:
   at full rate and return to full rate on leaving preview. With sampling enabled the last
   completed primary-camera measurement limits poses to 30 Hz from 10 m, 15 Hz from 25 m
   and 8 Hz from 50 m. Moving back within 9, 22.5 or 45 m restores the next faster rate.
-  Photo mode and the presence of a scene texture camera restore full rate for all avatars
-  without changing the switch. Movement, transitions and root events continue between
-  samples. Held bones skip events.
+  Photo mode, cinematic views and active scene texture cameras restore full rate for
+  all avatars without changing the switch. The reply gives the requested switch in
+  `enabled`. For the last completed frame, `active` says whether the camera permits
+  sampling and `held` counts avatars whose pose was held. Movement, transitions and
+  root events continue between samples. Held bones skip events.
 - `/avatar_demo [spawn <n>|clear|cap [n|all]|layout <grid|around>|seed [n]|catalog [urns]|emote <name>|...]` (scene preview
   only): local demo avatars with random base wearables, up to 1024. `catalog <urn,urn,...>`
   adds wearable URNs to a catalog the random looks (`spawn`, `randomize`) draw from instead;

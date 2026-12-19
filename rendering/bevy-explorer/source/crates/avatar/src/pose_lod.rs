@@ -7,7 +7,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::{
     sets::SceneSets,
-    structs::{ForeignAvatar, PhotoMode, PreviewMode, PrimaryUser},
+    structs::{CameraView, ForeignAvatar, PhotoMode, PreviewMode, PrimaryCamera, PrimaryUser},
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 
@@ -24,7 +24,7 @@ impl Plugin for PoseLodPlugin {
         {
             return;
         }
-        app.add_console_command::<PoseCommand, _>(pose_command)
+        app.add_preview_console_command::<PoseCommand, _>(pose_command)
             .init_resource::<PoseLod>()
             .add_systems(
                 Update,
@@ -46,7 +46,7 @@ impl Plugin for PoseLodPlugin {
                         .before(common::anim_last_system!()),
                 )
                     .in_set(bevy::app::Animation)
-                    .run_if(|settings: Res<PoseLod>| settings.has_held_poses),
+                    .run_if(|settings: Res<PoseLod>| settings.held != 0),
             )
             .add_preview_debug_inputs(DebugSection {
                 title: "Avatar pose frequency",
@@ -63,10 +63,12 @@ impl Plugin for PoseLodPlugin {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 struct PoseLod {
     enabled: bool,
-    has_held_poses: bool,
+    // Observations from the last completed selection, independent of the requested switch.
+    active: bool,
+    held: usize,
 }
 
 /// Read the distance policy or enable it in preview mode.
@@ -77,24 +79,14 @@ struct PoseCommand {
     enabled: Option<bool>,
 }
 
-fn pose_command(
-    mut command: ConsoleCommand<PoseCommand>,
-    preview: Res<PreviewMode>,
-    settings: Option<ResMut<PoseLod>>,
-) {
+fn pose_command(mut command: ConsoleCommand<PoseCommand>, mut settings: ResMut<PoseLod>) {
     let Some(Ok(request)) = command.take() else {
         return;
     };
-    let mut settings = settings.filter(|_| preview.is_preview);
     if let Some(enabled) = request.enabled {
-        let Some(settings) = settings.as_deref_mut() else {
-            command.reply_failed("pose overrides require preview mode");
-            return;
-        };
         settings.enabled = enabled;
     }
-    let enabled = settings.is_some_and(|settings| settings.enabled);
-    command.reply_ok(serde_json::json!({"enabled": enabled}).to_string());
+    command.reply_ok(serde_json::json!(&*settings).to_string());
 }
 
 #[derive(Component)]
@@ -214,7 +206,10 @@ fn choose_poses(
     time: Res<Time>,
     preview: Res<PreviewMode>,
     mut settings: ResMut<PoseLod>,
-    other_views: Query<(), Or<(With<PhotoMode>, With<texture_camera::TextureCamera>)>>,
+    primary: Query<&PrimaryCamera>,
+    photos: Query<(), With<PhotoMode>>,
+    textures: Query<(), With<texture_camera::TextureCamera>>,
+    cameras: Query<(&Camera, &ChildOf)>,
     mut avatars: Query<(
         Entity,
         &mut PoseCadence,
@@ -228,9 +223,18 @@ fn choose_poses(
     if !preview.is_preview {
         settings.enabled = false;
     }
-    // A zoomed photo or a close scene camera can fill the frame with a distant avatar.
-    let can_sample = settings.enabled && other_views.is_empty();
-    settings.has_held_poses = false;
+    // A narrow field of view or a second camera can frame a distant avatar up close.
+    // The texture renderer puts its Camera on a child and deactivates it outside the scene.
+    settings.active = settings.enabled
+        && photos.is_empty()
+        && !primary
+            .iter()
+            .any(|camera| camera.view() == CameraView::Cinematic)
+        && (textures.is_empty()
+            || !cameras
+                .iter()
+                .any(|(camera, parent)| camera.is_active && textures.contains(parent.parent())));
+    settings.held = 0;
     for (entity, mut pose, distance, paused, remote, local, layers) in &mut avatars {
         // Hidden builds have no targets. Let head IK clear its remembered gaze.
         if paused {
@@ -242,10 +246,12 @@ fn choose_poses(
         // Animation precedes camera tweens and IK. Use the last completed camera sample.
         let band = distance
             .and_then(|d| d.0)
-            .filter(|_| can_sample && remote && !local && !crate::foot_ik::is_display_only(layers))
+            .filter(|_| {
+                settings.active && remote && !local && !crate::foot_ik::is_display_only(layers)
+            })
             .map_or(Band::Full, |d| Band::at(d, pose.band));
         pose.tick(band, time.delta_secs(), entity.index());
-        settings.has_held_poses |= pose.delta.is_none();
+        settings.held += usize::from(pose.delta.is_none());
     }
 }
 
@@ -290,7 +296,7 @@ mod tests {
         animation::{animated_field, AnimationTargetId},
         time::TimeUpdateStrategy,
     };
-    use common::structs::PrimaryCamera;
+    use common::structs::{CameraOverride, CinematicSettings};
     use std::time::Duration;
 
     #[test]
@@ -387,7 +393,12 @@ mod tests {
         assert_eq!(sampled(&app), 1000);
         for _ in 0..60 {
             app.update();
-            assert!((125..=142).contains(&sampled(&app)));
+            let count = sampled(&app);
+            assert!((125..=142).contains(&count));
+            assert_eq!(
+                serde_json::json!(app.world().resource::<PoseLod>()),
+                serde_json::json!({"enabled":true,"active":true,"held":1000-count})
+            );
         }
         app.world_mut().resource_mut::<PoseLod>().enabled = false;
         app.update();
@@ -583,18 +594,39 @@ mod tests {
             ..
         } = scene;
         let before = app.world().get::<Transform>(bone).unwrap().translation.x;
+        let elapsed = app.world().get::<PoseCadence>(root).unwrap().elapsed;
+        assert!(elapsed > 0.);
         app.update();
         assert_eq!(
             app.world().get::<AnimationTarget>(bone).unwrap().player,
             root
         );
         assert!(app.world().get::<Transform>(bone).unwrap().translation.x > before);
-        assert!(app
-            .world()
-            .get::<PoseCadence>(root)
-            .unwrap()
-            .delta
-            .is_some());
+        let pose = app.world().get::<PoseCadence>(root).unwrap();
+        assert!((pose.delta.unwrap() - (elapsed + 0.01)).abs() < 1e-5);
+        assert_eq!(pose.elapsed, 0.);
+        assert_eq!(app.world().resource::<PoseLod>().held, 0);
+    }
+
+    #[test]
+    fn cinematic_zoom_refreshes_a_held_pose() {
+        let mut scene = held_scene();
+        let mut camera = scene
+            .app
+            .world_mut()
+            .get_mut::<PrimaryCamera>(scene.camera)
+            .unwrap();
+        camera.scene_override = Some(CameraOverride::Cinematic(CinematicSettings {
+            origin: scene.camera,
+            allow_manual_rotation: false,
+            yaw_range: None,
+            pitch_range: None,
+            roll_range: None,
+            look_at_entity: None,
+            transition: None,
+            fov: 10_f32.to_radians(),
+        }));
+        assert_refreshed(scene);
     }
 
     #[test]
@@ -608,14 +640,31 @@ mod tests {
         assert_refreshed(scene);
     }
 
+    fn texture_camera(scene: &mut HeldScene, is_active: bool) {
+        let world = scene.app.world_mut();
+        let parent = world.spawn(texture_camera::TextureCamera(default())).id();
+        world.spawn((
+            Camera {
+                is_active,
+                ..default()
+            },
+            ChildOf(parent),
+        ));
+    }
+
     #[test]
-    fn scene_camera_refreshes_a_held_pose() {
+    fn active_texture_camera_refreshes_a_held_pose() {
         let mut scene = held_scene();
-        scene
-            .app
-            .world_mut()
-            .spawn(texture_camera::TextureCamera(Default::default()));
+        texture_camera(&mut scene, true);
         assert_refreshed(scene);
+    }
+
+    #[test]
+    fn inactive_texture_camera_keeps_sampling_enabled() {
+        let mut scene = held_scene();
+        texture_camera(&mut scene, false);
+        scene.app.update();
+        assert!(scene.app.world().resource::<PoseLod>().active);
     }
 
     #[test]
@@ -762,7 +811,7 @@ mod tests {
         app.update();
         assert!(app.world().get::<AnimationTarget>(bone).is_none());
         assert!(pose(&app).is_some(), "hidden gaze must be reset");
-        assert!(!app.world().resource::<PoseLod>().has_held_poses);
+        assert_eq!(app.world().resource::<PoseLod>().held, 0);
         app.world_mut()
             .entity_mut(old)
             .insert(InheritedVisibility::VISIBLE);

@@ -220,9 +220,10 @@ back to what they were.
 Use live remote players. Query `/avatar_pose_lod` and toggle
 `/avatar_pose_lod false` then `/avatar_pose_lod true` in preview mode. Compare at 10, 25
 and 50 m on approach and departure. Record motion and check hide, reveal and preview exit.
-Open photo mode at 10° and add a scene texture camera in separate runs. Check that
-each restores full rate and sampling resumes when the view goes away. Demo players
-lack the remote marker and keep full frequency.
+Try a 10° photo, a cinematic virtual camera and an active scene texture camera
+separately. After a frame, expect `enabled` true, `active` false and `held` zero.
+When the view closes or the texture camera becomes inactive, expect `active` true
+and some distant poses held again. Ordinary demo avatars stay at full rate.
 
 ## Loading-time check
 

@@ -272,11 +272,8 @@ pub(crate) fn apply_point_at_ik(
                     };
                     let delta_deg = wrap_180_deg((desired_yaw - cur_yaw).to_degrees());
 
-                    // The cone extends 17.5° on the
-                    // anti-clockwise side, 53° on the clockwise side. Net
-                    // effect is the cone center sits ~18° toward the right
-                    // shoulder — pointing slightly right of forward is the
-                    // "comfortable" direction for a right-handed gesture.
+                    // The cone extends 17.5° anticlockwise and 53° clockwise,
+                    // centring it about 18° toward the right shoulder.
                     // Display in a slightly wider cone, trigger rotation in
                     // a slightly narrower one, so per-client rounding can't
                     // cause one of us to display while the other doesn't or
