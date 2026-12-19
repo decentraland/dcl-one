@@ -19,6 +19,8 @@ on:
       - 'tooling/docker-hub-pull.sh'
       - 'tooling/tests/**'
       - 'tooling/migration/**'
+      - 'tooling/index-proof/**'
+      - '.github/workflows/index-verification.yml'
       - 'services/catalyst/**'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
@@ -54,7 +56,8 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: development-${{ github.ref }}
+  # Keep every main push, including those queued behind an earlier run.
+  group: development-${{ github.event_name == 'push' && github.run_id || github.ref }}
   # Main runs finish: they are the macOS check for source that PRs test on Linux only.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
@@ -62,29 +65,39 @@ env:
 jobs:
   changes:
     name: Changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 10
     outputs:
       run: ${{ steps.plan.outputs.run }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
+      index: ${{ steps.index.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          persist-credentials: false
+      - name: Select index verification
+        id: index
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: python3 tooling/index-proof/inputs.py "$BASE" HEAD >> "$GITHUB_OUTPUT"
       - name: Select the jobs
+        if: github.event_name == 'pull_request'
         id: plan
         env:
           CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
         run: python3 tooling/dev-ci.py plan
       - name: Select web unit coverage
+        if: github.event_name == 'pull_request'
         id: web-coverage
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
       # These suites read files outside push.paths, so every pull request runs them.
       - name: Run the workflow tests
+        if: github.event_name == 'pull_request'
         run: python3 -m unittest tooling.tests.test_dev_workflow tooling.tests.test_ci_local tooling.tests.test_ui_gallery_receipt.WorkflowTest tooling.tests.test_image_cache.CompileWorkflowTest
   rust:
     name: Rust tests
@@ -548,11 +561,15 @@ jobs:
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-  # The one check to mark required on main. It reports for active runs: green when the Changes, Rust, clippy, smoke, tooling
-  # and web jobs passed or were skipped, red when one failed, was cancelled or is missing.
+  index-verification:
+    needs: changes
+    if: needs.changes.outputs.index == 'true'
+    uses: ./.github/workflows/index-verification.yml
+  # Required on main. Index verification must succeed for selected PRs and main pushes.
+  # Other dependencies may pass or be skipped by the job plan.
   gate:
     name: CI gate
-    needs: [changes, rust, clippy, smoke, tooling, web]
+    needs: [changes, rust, clippy, smoke, tooling, web, index-verification]
     if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
@@ -565,7 +582,15 @@ jobs:
           SMOKE: ${{ needs.smoke.result }}
           TOOLING: ${{ needs.tooling.result }}
           WEB: ${{ needs.web.result }}
+          INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
+          INDEX_RESULT: ${{ needs.index-verification.result }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            case "$INDEX_REQUIRED:$INDEX_RESULT" in
+              true:success|false:skipped) ;;
+              *) echo "::error::Index verification required=$INDEX_REQUIRED result=$INDEX_RESULT"; exit 1 ;;
+            esac
+          fi
           echo "changes=$CHANGES rust=$RUST clippy=$CLIPPY smoke=$SMOKE tooling=$TOOLING web=$WEB"
           for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do
             case "$result" in
