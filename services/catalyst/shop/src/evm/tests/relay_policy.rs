@@ -55,7 +55,7 @@ async fn relay_policy_throttles_before_parsing_across_aliases_and_ignores_spoofe
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(body["not_sent"], true);
+    assert!(body.get("not_sent").is_none(), "{body}");
     assert_eq!(body["code"], "rate_limited");
     assert!(body.get("quota").is_none());
     assert_eq!(
@@ -560,6 +560,12 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
     seen.lock().unwrap().clear();
     let (status, body) =
         post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deduplicated"], true);
+    assert!(seen.lock().unwrap().is_empty());
+    // A distinct signed execution is still subject to the wallet quota.
+    let (status, body) =
+        post_transaction(&app, &user, COLLECTION, &signed_combined_calldata(&key, FS)).await;
     assert_eq!(status, 429, "{body}");
     assert_eq!(body["code"], "quota_reached");
     assert_eq!(body["quota"], 1);

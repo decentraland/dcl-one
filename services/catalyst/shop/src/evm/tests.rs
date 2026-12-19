@@ -58,6 +58,7 @@ use crate::http::Outbound;
 
 mod approval_recovery;
 mod multi_instance;
+mod unnamed_retry;
 
 /// The old crate's whole `api_router`: the relay plus the Shop's checkout
 /// and treasury routes over the same state, as `main.rs` mounts them.
@@ -648,12 +649,15 @@ fn unique_address() -> String {
 }
 
 /// `createOrder` on the legacy order books is answered 400 before any check
-/// that reaches the chain, the quota or the database; `executeOrder` on the
+/// that reaches the chain or the quota; `executeOrder` on the
 /// same targets and `createOrder`'s selector on other targets are not, in
 /// both calldata formats.
 #[tokio::test]
 async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() {
-    let app = router(state(lazy_pool(), Settings::for_tests()));
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let app = router(state(pool, Settings::for_tests()));
     let key = PrivateKeySigner::random();
     let user = format!("{:#x}", key.address());
     let mut call = super::abi::createOrderCall::SELECTOR.to_vec();
@@ -680,7 +684,7 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
     }
     let mut execute_order = super::abi::executeOrderCall::SELECTOR.to_vec();
     execute_order.extend_from_slice(&[0u8; 32 * 3]);
-    // Each reaches a later check: the zero price, or the unreachable database.
+    // Each reaches a later check: the zero price, or the incomplete collection mirror.
     for (contract, inner, later) in [
         (
             "0x02080031b45a3c67d338dd4a2cc309d28756a160",
@@ -712,8 +716,11 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
 /// A trial relay answers a wallet outside the trial 403 before refusing its `createOrder`.
 #[tokio::test]
 async fn a_trial_relay_refuses_a_non_buyer_create_order_as_forbidden() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = router(state(
-        lazy_pool(),
+        pool,
         Settings {
             data_writes_enabled: false,
             ops_writes_enabled: true,
@@ -971,7 +978,7 @@ async fn reserve_then_confirm_promotes_and_is_user_visible() {
         "pending reservation must not appear in getByUserAddress"
     );
 
-    tc.confirm_reservation(&session, "0xdeadbeef")
+    tc.confirm_reservation(&session, "0xdeadbeef", true)
         .await
         .expect("confirm");
     let rows = tc.get_by_user_address(&addr).await.unwrap();
@@ -1631,11 +1638,14 @@ async fn spawn_oz_listing(account: String) -> (String, Arc<std::sync::atomic::At
 /// quota or broadcast steps.
 #[tokio::test]
 async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let relayer_key = PrivateKeySigner::random();
     let relayer_account = relayer_key.address().to_checksum(None);
     let (relayer_url, submissions) = spawn_oz_listing(relayer_account.clone()).await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(relayer_url),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1726,12 +1736,15 @@ async fn an_unlisted_user_reaches_the_oz_relayer() {
 /// account the OZ relayer lists are refused as the user.
 #[tokio::test]
 async fn relayer_accounts_are_refused_with_both_the_signer_and_the_oz_relayer() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let signer_key = PrivateKeySigner::random();
     let listed_key = PrivateKeySigner::random();
     let (relayer_url, submissions) = spawn_oz_listing(listed_key.address().to_checksum(None)).await;
     let (chain_url, raws) = spawn_fake_chain().await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(relayer_url),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1759,6 +1772,9 @@ async fn relayer_accounts_are_refused_with_both_the_signer_and_the_oz_relayer() 
 /// 400 at once, and any other user 503 (not sent) once the wait for the first read runs out.
 #[tokio::test]
 async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = axum::Router::new().route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
@@ -1776,7 +1792,7 @@ async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
     let signer_key = PrivateKeySigner::random();
     let (chain_url, raws) = spawn_fake_chain().await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(format!("http://{addr}")),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1814,6 +1830,9 @@ async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
 /// read yet.
 #[tokio::test]
 async fn a_refused_method_does_not_wait_for_the_relayer_list() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = axum::Router::new().route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
@@ -1829,7 +1848,7 @@ async fn a_refused_method_does_not_wait_for_the_relayer_list() {
         let _ = axum::serve(listener, app).await;
     });
     let app = router(state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(format!("http://{addr}")),
             oz_relayer_id: Some("relayer-under-test".into()),
