@@ -1207,6 +1207,10 @@ async fn submit_outcome(
     };
     match auth_relays::store_outcome(&state.pool, &id, &outcome).await {
         Ok(auth_relays::OutcomeStore::Stored) => {
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
             if let Some(budget) = budget {
                 budget.refund();
             }
@@ -1315,7 +1319,13 @@ async fn post_request_validation(
     .execute(&state.pool)
     .await;
     match marked {
-        Ok(done) if done.rows_affected() > 0 => StatusCode::NO_CONTENT.into_response(),
+        Ok(done) if done.rows_affected() > 0 => {
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(_) => match found_request(&state, &id, now_micros()).await {
             Ok(_) => gone_already_fulfilled(&id),
             Err(answer) => *answer,
@@ -2375,15 +2385,30 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         tokio::time::resume();
         let idle = jobs
-            .report()
+            .cache_reports()
             .into_iter()
             .find(|job| job.name == "auth-api-socket-push")
             .unwrap();
         assert_eq!(idle.passes, 1);
         assert!(
             idle.progress
-                .is_some_and(|line| line.ends_with("no socket bindings"))
+                .is_some_and(|line| line.ends_with("no local bindings"))
         );
+        // Observe the writer independently of the socket recovery timer.
+        let mut hints = sqlx::postgres::PgListener::connect_with(&socket_state.pool)
+            .await
+            .unwrap();
+        hints.listen("catalyst_jobs").await.unwrap();
+        async fn assert_hint(hints: &mut sqlx::postgres::PgListener) {
+            let hint = tokio::time::timeout(std::time::Duration::from_secs(5), hints.recv())
+                .await
+                .expect("auth writer did not notify")
+                .unwrap();
+            assert_eq!(
+                hint.payload(),
+                crate::shared::notifications::wake::AUTH_OUTCOMES
+            );
+        }
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";
@@ -2412,12 +2437,33 @@ mod tests {
         let open = exchange("GET", endpoint.into(), String::new()).await;
         let handshake: Value = serde_json::from_str(open.strip_prefix('0').unwrap()).unwrap();
         let session = format!("{endpoint}&sid={}", handshake["sid"].as_str().unwrap());
+        // Engine.IO may send a ping before any reply, or in the same
+        // polling payload. Only a single Socket.IO packet is expected per step.
+        let receive = async || {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                loop {
+                    let packet = exchange("GET", session.clone(), String::new()).await;
+                    let mut message = None;
+                    for part in packet.split('\x1e') {
+                        if part == "2" {
+                            exchange("POST", session.clone(), "3".into()).await;
+                        } else {
+                            assert!(
+                                message.replace(part.to_owned()).is_none(),
+                                "unexpected additional packet in {packet:?}"
+                            );
+                        }
+                    }
+                    if let Some(message) = message {
+                        return message;
+                    }
+                }
+            })
+            .await
+            .expect("timed out awaiting a Socket.IO packet")
+        };
         exchange("POST", session.clone(), "40".into()).await;
-        assert!(
-            exchange("GET", session.clone(), String::new())
-                .await
-                .starts_with("40")
-        );
+        assert!(receive().await.starts_with("40"));
 
         let ephemeral = alloy_signer_local::PrivateKeySigner::random();
         let chain = delegated(&format!("{:#x}", ephemeral.address()));
@@ -2425,13 +2471,7 @@ mod tests {
             "method": "eth_sendTransaction", "params": [{}], "authChain": chain
         }]);
         exchange("POST", session.clone(), format!("421{request}")).await;
-        let ack = loop {
-            let packet = exchange("GET", session.clone(), String::new()).await;
-            if packet != "2" {
-                break packet;
-            }
-            exchange("POST", session.clone(), "3".into()).await;
-        };
+        let ack = receive().await;
         let reply: Value = serde_json::from_str(
             ack.strip_prefix("431")
                 .unwrap_or_else(|| panic!("expected request acknowledgement, got {ack:?}")),
@@ -2446,8 +2486,13 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        let push = exchange("GET", session.clone(), String::new()).await;
-        let event: Value = serde_json::from_str(push.strip_prefix("42").unwrap()).unwrap();
+        assert_hint(&mut hints).await;
+        let push = receive().await;
+        let event: Value = serde_json::from_str(
+            push.strip_prefix("42")
+                .unwrap_or_else(|| panic!("expected event, got {push:?}")),
+        )
+        .unwrap();
         assert_eq!(
             event,
             json!(["request-validation-status", { "requestId": id, "code": reply[0]["code"] }])
@@ -2457,12 +2502,18 @@ mod tests {
         let outcome = serde_json::to_vec(&json!({ "sender": sender, "result": null })).unwrap();
         let (status, _) = call(&http_router, json_post(&format!("{path}/outcome"), outcome)).await;
         assert_eq!(status, StatusCode::OK);
-        let push = exchange("GET", session, String::new()).await;
-        let event: Value = serde_json::from_str(push.strip_prefix("42").unwrap()).unwrap();
+        assert_hint(&mut hints).await;
+        let push = receive().await;
+        let event: Value = serde_json::from_str(
+            push.strip_prefix("42")
+                .unwrap_or_else(|| panic!("expected event, got {push:?}")),
+        )
+        .unwrap();
         assert_eq!(
             event,
             json!(["outcome", { "requestId": id, "sender": sender, "result": null }])
         );
+        drop(hints);
         let (status, _) = call(&http_router, get_req(&format!("/auth-api/requests/{id}"))).await;
         assert_eq!(status, StatusCode::GONE);
         assert!(

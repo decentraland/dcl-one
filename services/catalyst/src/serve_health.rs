@@ -2,6 +2,9 @@
 //! dependency state without withdrawing every replica from service: the
 //! database, the blob store's volume and the NATS link are shared by the
 //! node's processes, so losing one would fail every replica at once.
+//! In a declared fleet, blob failure withdraws a replica from the HTTP pool.
+//! Socket upgrades do not use blobs, and that replica can still own the
+//! connector lease. Keep the connector route available until withdrawal.
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
@@ -51,10 +54,28 @@ type Check = Box<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CheckMode {
     Required,
+    ApiRequired,
     Diagnostic,
 }
 
-use CheckMode::{Diagnostic, Required};
+use CheckMode::{ApiRequired, Diagnostic, Required};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    Snapshot,
+    Api,
+    Connector,
+}
+
+impl Probe {
+    fn includes(self, mode: CheckMode) -> bool {
+        match mode {
+            Required => true,
+            ApiRequired => self != Self::Connector,
+            Diagnostic => self == Self::Snapshot,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Checks(BTreeMap<&'static str, (CheckMode, Check)>);
@@ -72,11 +93,11 @@ impl Checks {
         );
     }
 
-    async fn report(&self, diagnostics: bool) -> Report {
+    async fn report(&self, probe: Probe) -> Report {
         let details: BTreeMap<_, _> = join_all(
             self.0
                 .iter()
-                .filter(|(_, (mode, _))| diagnostics || *mode == Required)
+                .filter(|(_, (mode, _))| probe.includes(*mode))
                 .map(|(&name, (mode, check))| async move {
                     let passed = tokio::time::timeout(CHECK_TIMEOUT, check())
                         .await
@@ -84,7 +105,7 @@ impl Checks {
                     (
                         name,
                         CheckResult {
-                            required: *mode == Required,
+                            required: *mode != Diagnostic,
                             status: if passed { Status::Pass } else { Status::Fail },
                         },
                     )
@@ -122,7 +143,10 @@ impl Checks {
         );
         // The required server check reads listener readiness. Recheck it
         // after asynchronous work so withdrawal takes effect immediately.
-        for (path, needs_term) in [("/health/ready", false), ("/health/connector", true)] {
+        for (path, probe) in [
+            ("/health/ready", Probe::Api),
+            ("/health/connector", Probe::Connector),
+        ] {
             let checks = checks.clone();
             let connector = connector.clone();
             let listener = listener.clone();
@@ -133,8 +157,8 @@ impl Checks {
                     let connector = connector.clone();
                     let listener = listener.clone();
                     async move {
-                        let ok = checks.report(false).await.status == Status::Pass
-                            && (!needs_term || connector().await)
+                        let ok = checks.report(probe).await.status == Status::Pass
+                            && (probe != Probe::Connector || connector().await)
                             && listener();
                         let status = if ok {
                             StatusCode::OK
@@ -155,7 +179,7 @@ impl Checks {
                 async move {
                     let Ok(mut report) = snapshots
                         .get_or_fetch((), || async {
-                            Ok::<_, Infallible>(checks.report(true).await)
+                            Ok::<_, Infallible>(checks.report(Probe::Snapshot).await)
                         })
                         .await;
                     // A cached pass must never outlive the listener.
@@ -226,11 +250,19 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
         let pool = pool.clone();
         async move { database_ready(&pool).await }
     });
-    let trees = store_trees(&routes.content.storage);
-    let probing = Arc::new(AtomicBool::new(false));
-    checks.register("storage", Diagnostic, move || {
-        store_ready(trees.clone(), probing.clone())
-    });
+    if config.node.storage.requires_availability(config.node.fleet) {
+        let storage = routes.content.storage.clone();
+        checks.register("storage", ApiRequired, move || {
+            let storage = storage.clone();
+            async move { storage.require_available().await.is_ok() }
+        });
+    } else {
+        let trees = store_trees(&routes.content.storage);
+        let probing = Arc::new(AtomicBool::new(false));
+        checks.register("storage", Diagnostic, move || {
+            store_ready(trees.clone(), probing.clone())
+        });
+    }
     // Without a broker (`SERVE_STANDALONE`) there is no link to report.
     let bus = routes.gatekeeper.bus.clone();
     if bus.is_enabled() {
@@ -361,6 +393,27 @@ mod tests {
             assert_eq!(status(&app, path).await, StatusCode::SERVICE_UNAVAILABLE);
         }
         assert_eq!(status(&app, "/health/live").await, StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connector_skips_a_blocked_api_check_without_waiting_for_its_timeout() {
+        let mut checks = Checks::default();
+        checks.register("server", Required, || ready(true));
+        checks.register("storage", ApiRequired, std::future::pending);
+        let app = checks.router(|| true, || ready(true));
+        let before = tokio::time::Instant::now();
+        assert_eq!(status(&app, "/health/connector").await, StatusCode::OK);
+        assert_eq!(before.elapsed(), Duration::ZERO);
+        assert_eq!(
+            status(&app, "/health/ready").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let (code, body) = probe(&app).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["details"]["storage"],
+            json!({"status": "fail", "required": true})
+        );
     }
 
     #[tokio::test]

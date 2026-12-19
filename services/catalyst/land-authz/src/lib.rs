@@ -66,6 +66,7 @@ pub(crate) use dcl_http as http;
 pub mod events;
 pub mod indexer;
 pub mod lands_access;
+mod publication;
 pub mod resolve;
 pub mod routes;
 

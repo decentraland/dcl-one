@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 
-use super::scan::ScanRange;
 use crate::logs::{LogGroup, LogSource, Read, Window};
 use crate::rpc::{BlockHeader, RpcLog, hex_to_i64};
 
@@ -53,6 +52,38 @@ pub async fn window_times(
     Ok(times)
 }
 
+/// Validate the prefix and its ordered log positions before reading times or committing.
+pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        super::coverage::fits(
+            from <= reached,
+            reached <= to,
+            i64::try_from(reached).is_ok()
+        ),
+        "source ended at {reached} outside requested range [{from}..={to}] or signed cursor range"
+    );
+    let range = i64::try_from(from)?..=i64::try_from(reached)?;
+    let mut previous = None;
+    for log in logs {
+        let position = (
+            hex_to_i64(&log.block_number).context("invalid log height")?,
+            hex_to_i64(&log.log_index).context("invalid log index")?,
+        );
+        anyhow::ensure!(
+            range.contains(&position.0)
+                && (0..=i64::from(i32::MAX)).contains(&position.1)
+                && previous.is_none_or(|(block, index)| super::ordered::follows(
+                    block < position.0,
+                    block == position.0,
+                    index < position.1
+                )),
+            "invalid or unordered log position {position:?}"
+        );
+        previous = Some(position);
+    }
+    Ok(())
+}
+
 /// The solo and shared walks require the same chain evidence. An endpoint
 /// must answer from one branch between equal headers at `to`. The finalized
 /// header can open that bracket only at the very same height. A narrowed
@@ -84,7 +115,7 @@ pub async fn read_window(
         .await
         .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
     requests += window.requests;
-    ScanRange { from, to }.check_prefix(window.reached)?;
+    check_coverage(from, to, window.reached, &window.logs)?;
     let times = window_times(source, &window.logs, &before)
         .await
         .context("block times")?;
@@ -280,7 +311,9 @@ mod tests {
             .await;
             assert_eq!(
                 result.err().unwrap().to_string(),
-                format!("source ended at {reached} outside requested range [2..=9]")
+                format!(
+                    "source ended at {reached} outside requested range [2..=9] or signed cursor range"
+                )
             );
         }
     }
