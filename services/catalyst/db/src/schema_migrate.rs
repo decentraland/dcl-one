@@ -2962,6 +2962,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "economy.relay_requests_expiry_idx",
     "shop.broker_activity_released_idx",
     "shop.broker_activity_buy_idx",
+    "shop.legacy_order_polygon_item_expiry_idx",
     "shop.nft_owner_items_idx",
     "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",

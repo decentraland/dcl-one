@@ -633,14 +633,34 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_leased_boxed(name.into(), boxed_body(body))
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Finish)
+    }
+
+    /// A fallback worker may finish a term voluntarily when a preferred
+    /// worker becomes available. Release the lease and return to standby
+    /// after each successful term. Shutdown and unleased operation end it.
+    pub fn spawn_leased_fallback<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        body: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Standby)
     }
 
     fn eligible_for_lease(&self, name: &str) -> bool {
         self.fleet_jobs || (self.leases.is_some() && self.standby_jobs.contains(&name))
     }
 
-    fn spawn_leased_boxed(&self, name: String, mut body: JobBody) -> CancellationToken {
+    fn spawn_leased_boxed(
+        &self,
+        name: String,
+        mut body: JobBody,
+        on_success: OnSuccess,
+    ) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
         let eligible = self.eligible_for_lease(&name);
@@ -685,7 +705,15 @@ impl Jobs {
                 match outcome {
                     Some(Ok(())) => {
                         guard.release().await;
-                        return Ok(());
+                        if matches!(on_success, OnSuccess::Finish) || ctx.cancel.is_cancelled() {
+                            return Ok(());
+                        }
+                        failures = 0;
+                        ctx.set_state(Some(JobState::Standby));
+                        ctx.progress("standby: yielded to preferred worker");
+                        if !sleep_or_cancel(&ctx.cancel, leases.settings.standby_wait(&lease_name)).await {
+                            return Ok(());
+                        }
                     }
                     Some(Err(err)) if ctx.cancel.is_cancelled() => {
                         guard.release().await;
@@ -930,6 +958,7 @@ impl Jobs {
                     wake.clone(),
                 )
             }),
+            OnSuccess::Finish,
         )
     }
 
@@ -987,6 +1016,11 @@ impl Jobs {
         }
         aborted
     }
+}
+
+enum OnSuccess {
+    Finish,
+    Standby,
 }
 
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
@@ -3323,6 +3357,88 @@ mod lease_tests {
             let aborted = jobs.shutdown(Duration::from_secs(5)).await;
             assert!(aborted.is_empty(), "{aborted:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn leased_fallback_releases_on_success_and_cancels_during_standby() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        // A normal standby lasts longer than the test's cancellation deadline.
+        let settings = LeaseSettings {
+            poll: Duration::from_secs(60),
+            ..unhurried("yield")
+        };
+        let peer = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let jobs = Jobs::with_leases(pool, settings);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let cancel = jobs.spawn_leased_fallback("fallback", {
+            let runs = runs.clone();
+            move |_| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Ok(()))
+            }
+        });
+        wait_until("successful term returned to standby", || {
+            state_of(&jobs, "fallback") == Some(JobState::Standby)
+        })
+        .await;
+        let preferred = peer
+            .try_acquire("fallback")
+            .await
+            .unwrap()
+            .expect("success released the lease to another session");
+        assert_eq!(preferred.fence().generation(), 2);
+        preferred.release().await;
+
+        cancel.cancel();
+        wait_until("cancellation interrupted the standby wait", || {
+            state_of(&jobs, "fallback") == Some(JobState::Finished)
+        })
+        .await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn leased_fallback_reacquires_and_resets_failure_backoff_after_yielding() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        // The reported retry is one second on the first failure and two
+        // seconds on the second consecutive failure. Avoid a wall-clock bound.
+        let settings = LeaseSettings {
+            poll: Duration::from_millis(500),
+            ..unhurried("yield-retry")
+        };
+        let jobs = Jobs::with_leases(pool, settings);
+        jobs.spawn_leased_fallback("fallback", |ctx| async move {
+            match ctx.fence().unwrap().generation() {
+                1 => anyhow::bail!("before yield"),
+                2 => Ok(()),
+                3 => anyhow::bail!("after yield"),
+                _ => {
+                    ctx.cancel.cancelled().await;
+                    Ok(())
+                }
+            }
+        });
+        for failure in ["before yield", "after yield"] {
+            wait_until(failure, || {
+                jobs.report().iter().any(|job| {
+                    job.name == "fallback"
+                        && job.last_error.as_deref() == Some(failure)
+                        && jobs.leases().unwrap().held_count() == 0
+                })
+            })
+            .await;
+            assert_eq!(
+                progress_of(&jobs, "fallback").as_deref(),
+                Some("failed; retrying in 1 s"),
+                "{failure}"
+            );
+        }
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

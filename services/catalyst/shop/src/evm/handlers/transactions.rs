@@ -754,9 +754,14 @@ impl DueQueues {
     async fn poll(pool: &sqlx::PgPool) -> sqlx::Result<Self> {
         use tokio::time::{Duration, Instant, timeout_at};
 
+        // Send the local limits and the read in one simple-query message.
+        // PostgreSQL rolls both settings back at the end of this implicit
+        // transaction, even if the client disconnects during a migration.
         static SQL: LazyLock<String> = LazyLock::new(|| {
             format!(
-                "SELECT {} AS named,
+                "SET LOCAL lock_timeout = '400ms';
+                 SET LOCAL statement_timeout = '450ms';
+                 SELECT {} AS named,
                     EXISTS (SELECT 1 FROM economy.relay_recovery
                             WHERE next_attempt <= timezone('UTC', now())) AS unnamed,
                     EXISTS (SELECT 1 FROM economy.relay_requests
@@ -770,12 +775,19 @@ impl DueQueues {
         let mut conn = timeout_at(deadline, pool.acquire())
             .await
             .map_err(|_| sqlx::Error::PoolTimedOut)??;
-        let poll = sqlx::query_as(SQL.as_str()).fetch_one(&mut *conn);
+        let poll = sqlx::raw_sql(SQL.as_str()).fetch_all(&mut *conn);
         match timeout_at(deadline, poll).await {
-            Ok(result) => result,
+            Ok(result) => {
+                let row = result?.pop().ok_or(sqlx::Error::RowNotFound)?;
+                sqlx::FromRow::from_row(&row)
+            }
             Err(_) => {
                 conn.close_on_drop();
-                Err(sqlx::Error::PoolTimedOut)
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "relay queue poll exceeded 500 ms",
+                )
+                .into())
             }
         }
     }
@@ -1097,7 +1109,34 @@ pub async fn get_user_transactions(
 
 #[cfg(test)]
 mod tests {
-    use super::refunds_quota_slot;
+    use super::{DueQueues, refunds_quota_slot};
+
+    #[tokio::test]
+    async fn queue_poll_times_out_on_the_server_and_restores_the_worker_session() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut migration = pool.begin().await.unwrap();
+        let session = || {
+            sqlx::query_as::<_, (i32, String, String)>(
+            "SELECT pg_backend_pid(), current_setting('lock_timeout'), current_setting('statement_timeout')",
+        ).fetch_one(&pool)
+        };
+        let before = session().await.unwrap();
+        DueQueues::poll(&pool).await.unwrap();
+        assert_eq!(session().await.unwrap(), before);
+        sqlx::query("LOCK TABLE economy.relay_requests IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *migration)
+            .await
+            .unwrap();
+        let error = DueQueues::poll(&pool).await.err().expect("lock timeout");
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+        assert_eq!(session().await.unwrap(), before);
+        migration.rollback().await.unwrap();
+    }
 
     #[test]
     fn a_4xx_upstream_status_refunds_the_quota_slot_except_a_timeout_or_a_dropped_request() {

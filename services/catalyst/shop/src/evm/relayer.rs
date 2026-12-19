@@ -36,7 +36,9 @@ const BROADCASTER_REFRESH: Duration = Duration::from_secs(5 * 60);
 /// How long a failed read of the broadcaster address is not repeated; requests meanwhile use
 /// the last address read, or are refused when none was ever read.
 const BROADCASTER_RETRY: Duration = Duration::from_secs(5);
-/// Lead time before expiry and the interval between failed refreshes.
+/// Refresh this long before the cached accounts expire.
+const ACCOUNTS_REFRESH_LEAD: Duration = Duration::from_secs(30);
+/// Delay between attempts after an unsuccessful refresh.
 pub const ACCOUNTS_RETRY: Duration = Duration::from_secs(30);
 
 const BROADCAST_STATUSES: [&str; 3] = ["submitted", "mined", "confirmed"];
@@ -157,7 +159,7 @@ struct StoredAccounts {
 impl StoredAccounts {
     fn refresh_delay(&self) -> Duration {
         self.until
-            .saturating_duration_since(Instant::now() + ACCOUNTS_RETRY)
+            .saturating_duration_since(Instant::now() + ACCOUNTS_REFRESH_LEAD)
     }
 }
 
@@ -1157,7 +1159,7 @@ mod tests {
             1,
             "a caller never waits for a read"
         );
-        relayer.accounts.lock().as_mut().unwrap().until = Instant::now() + ACCOUNTS_RETRY;
+        relayer.accounts.lock().as_mut().unwrap().until = Instant::now() + ACCOUNTS_REFRESH_LEAD;
         assert!(relayer.refresh_accounts().await.is_err());
         assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(relayer.accounts().await.unwrap().contains(&account(1)));
