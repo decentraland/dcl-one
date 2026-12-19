@@ -103,3 +103,23 @@ the prior result. A queued direct signer must still hold its attempt
 when it checkpoints. The same signed call can execute only once on
 chain but additional submissions can spend gas. After 24 hours normal
 admission resumes even if the old outcome remains unknown.
+
+## When a wallet may send after a relay error
+
+The burst limit on `POST /transactions` runs before parsing or reading
+claims. Even a first request here may repeat a signed call that another
+replica accepted. The limit therefore omits `not_sent` for unnamed calls
+as well as named approvals. This can prevent wallet fallback for a first
+request that hit the limit. A retry delay says when the client can ask
+again. It gives no evidence about an earlier send.
+
+| HTTP status and code | Relay response | Client action |
+| --- | --- | --- |
+| 429 `rate_limited` | `ok: false`, no `not_sent`, positive `Retry-After` in seconds | Keep the outcome unknown, even after the delay. |
+| 409 `relay_unknown` or `relay_in_flight` | `ok: false`, no `not_sent` | Check the original outcome before offering another payment. |
+| 429 `quota_reached` or `relay_budget_spent` on a proven refusal | `ok: false`, `not_sent: true` | The client may offer wallet payment if its policy allows it. |
+
+Before rollout, have the Sites and shared checkout owners sign off on the
+unnamed burst-limit behavior. Sites must keep the error indeterminate and
+avoid a wallet send. Shared checkout must retain the pending credit and
+avoid offering a second payment while the outcome is unknown.
