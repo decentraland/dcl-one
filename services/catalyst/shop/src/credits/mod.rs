@@ -186,7 +186,7 @@ pub struct RawSettings {
     pub writes_enabled: bool,
     /// `CATALYRST_CREDITS_ADMIN_TOKEN` (or `_FILE`): the operator bearer; unset refuses the admin routes.
     pub admin_token: Option<String>,
-    /// Skip the leased listener after the producer migration to HTTP.
+    /// Legacy setting. When true, require an admin token on writers.
     pub wallet_flags_api_only: bool,
     /// `CREDITS_READ_ADMIN_ADDRESSES` (empty): comma-separated wallets whose
     /// signed requests may read the credits reports.
@@ -397,7 +397,7 @@ pub struct Settings {
     pub goal_flags_source: goals::flags::Source,
     pub writes_enabled: bool,
     pub admin_token: Option<String>,
-    /// Skip the leased listener after the producer migration to HTTP.
+    /// Legacy setting. When true, require an admin token on writers.
     pub wallet_flags_api_only: bool,
     /// Lowercased `CREDITS_READ_ADMIN_ADDRESSES`: the wallets that may read
     /// the credits reports with a signed request (`admin::require_read_admin`).
@@ -1211,12 +1211,6 @@ impl State {
             self.revoker.clone(),
             self.settings.writes_enabled,
             self.settings.checkout_worker_interval,
-        );
-        wallet_flags::spawn(
-            jobs,
-            self.credits.clone(),
-            self.settings.writes_enabled,
-            self.settings.wallet_flags_api_only,
         );
         alerts::spawn(
             jobs,
