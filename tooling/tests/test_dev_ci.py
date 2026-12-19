@@ -195,6 +195,8 @@ class DevCiTest(unittest.TestCase):
         gate = workflow.split('\n  gate:\n', 1)[1]
         self.assertIn('name: CI gate', gate)
         self.assertIn('needs: [changes, rust, clippy, smoke, tooling, web, index-verification]', gate)
+        # synchronize events also supply before, which points to the previous PR head.
+        self.assertIn("BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}", workflow)
         self.assertIn('INDEX_RESULT: ${{ needs.index-verification.result }}', gate)
         self.assertIn('INDEX_REQUIRED: ${{ needs.changes.outputs.index }}', gate)
         self.assertIn("if: needs.changes.outputs.index == 'true'", workflow)

@@ -80,7 +80,7 @@ jobs:
       - name: Select index verification
         id: index
         env:
-          BASE: ${{ github.event.before || 'HEAD^1' }}
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
         run: python3 tooling/index-proof/inputs.py "$BASE" HEAD >> "$GITHUB_OUTPUT"
       - name: Select the jobs
         if: github.event_name == 'pull_request'
