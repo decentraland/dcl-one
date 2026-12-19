@@ -154,8 +154,9 @@ process runs all its configured projections and still checks cursor ownership.
 - A gate checks prerequisites before a projection starts a walk. For
   example, NFT checks catalogue readiness. Shared walks cap each gate
   at 60 seconds to bound the delay for peers. A solo gate times out
-  after 60 seconds without progress or five minutes total. Only the
-  Collections gate reports intermediate progress. A timeout cancels
+  after 60 seconds without progress or five minutes total. Collections and
+  Polygon Sales report intermediate progress. Sales renews the idle
+  interval after each successful venue check. A timeout cancels
   the check and retries that projection after backoff. The gate timers
   end at admission. Shared walks retain separate member deadlines for
   opening, filters and commit. Close observes lease loss and shutdown

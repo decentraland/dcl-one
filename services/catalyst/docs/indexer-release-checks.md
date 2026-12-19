@@ -59,7 +59,7 @@ has covered that history.
 | Branch replacement | Recovery agrees with a clean replay of the replacement branch. Test a fork within retained checkpoints and one beyond them. |
 | Repair or backfill complete | No required work disappeared. Compare event identities, derived rows and consumer answers at the same published height. |
 
-Use the [cursor query](../../../docs/adr/2026-12-12-catalyst-chain-indexers.md#diagnosing-a-stalled-publication)
+Use the [cursor query](#diagnosing-a-stalled-publication)
 and a domain read in the same database snapshot. For Committee distinguish
 unavailable membership from a published empty list. For NFT and Sales
 compare ownership and the seller inferred from it. Compare freshness and
@@ -97,3 +97,113 @@ limits before comparing runs. Track unavailable reads and publication age
 alongside [publication lag](../../../METRICS.md). A writer that stops
 publishing can stop emitting lag samples. A lower request count alone
 cannot establish a performance improvement.
+
+## Gate capacity and rollout
+
+Creation reads and curation repair can each hold one database connection.
+For capacity planning, include both borrowers per concurrent Collections
+gate when checking pool waits. They share the existing `PG_POOL_SIZE`
+(default 60) and do not increase the configured connection limit. Check
+the sum of replica pools and other clients against PostgreSQL
+`max_connections` before changing that limit.
+
+Before rollout, measure gaps between completed steps and total gate time
+on `collections-index-matic`. Check the last completed step in timeout
+logs, publication age and the number of finalized factory hints saved
+across retries. Repeated timeouts without new hints or cursor progress
+warrant pausing rollout and checking RPC latency, batch support and
+database timing.
+
+For example, a cold Polygon gate with one populated factory can need
+four setup requests and two batches of 100 addresses before its first
+commit. At 13 seconds per response that takes at least 78 seconds.
+A shared timeout can therefore leave no rows even when every request
+succeeds. Check the subsequent solo attempt for new finalized rows in
+`shop.collection_hint`. In a solo gate, checked sizes and committed hints
+extend the idle timer within the five-minute cap. Only committed rows
+survive cancellation.
+
+On a provider that refuses batches, 200 individual reads at 1.6 seconds
+each need at least 320 seconds. The early commits let the next attempt
+resume from the saved finalized positions. Check for new rows even if
+the gate reaches its five-minute limit. Repeatedly seeing the same
+positions can indicate invalid replies or a rewind.
+
+For rollout, apply the schema upgrade before enabling a writer that depends
+on it. Compare the new reader with the existing answer at the same block
+before switching consumers. Verify the old binary understands the new
+leases, fences and recovery points before rolling back. Follow the
+[cursor deployment rules](../../../docs/adr/2026-11-20-chain-index-cursor-ownership.md#decision)
+when versions differ.
+
+## Local replay and measurements
+
+For a local starting point, set `CATALYST_TEST_DATABASE_URL` to a disposable
+PostgreSQL cluster where the test user can create databases. Database tests
+can return early when it is unset. Run from `services/catalyst` and confirm
+the expected tests ran and created scratch databases.
+
+```sh
+cargo test --locked -p catalyst-shop --features test-support --lib -- committee_index --nocapture
+cargo test --locked -p catalyst-shop --features test-support --lib -- chain_walk chain_jobs index_tests --nocapture
+cargo test --locked -p catalyst-chain-index --lib
+```
+
+Run the replay commands below in a shell script. Cargo can report success
+with zero matching tests, so check for both chains and the benchmark
+before running them. Use a quiet, disposable cluster with
+`pg_stat_statements` preloaded and a scratch superuser to install the
+extension.
+
+```sh
+set -eu
+: "${CATALYST_TEST_DATABASE_URL:?Set a disposable PostgreSQL URL}"
+tests=$(cargo test --locked -p catalyst-shop --features test-support --lib -- --list)
+for name in polygon_committee_replay_matches_a_single_window \
+            amoy_committee_replay_matches_a_single_window \
+            benchmark_committee_replay; do
+  printf '%s\n' "$tests" | grep -F "::$name: test" >/dev/null || {
+    echo "Missing $name. Check that the replay fixture is present." >&2
+    exit 1
+  }
+done
+cargo test --locked -p catalyst-shop --features test-support --lib committee_replay_matches
+cargo test --locked -p catalyst-shop --features test-support --lib benchmark_committee_replay -- --ignored --nocapture
+```
+
+Compare cold and warm samples separately. For source investigations use
+`catalyst shop compare-sources` on the same network, range, index and filter
+fingerprints. The committee comparison selects Polygon mainnet. Use
+the replay tests for Amoy. Inspect coverage and equality first.
+Compare `sends` for HTTP requests. When the report includes
+`totals.rpc_reads` and `totals.portal_reads`, compare the elapsed time
+and call count for each source. Short pages can trigger alignment retries.
+See the [measurement guide](../../../METRICS.md) for loopback measurements.
+Neither source timings nor HTTP counts establish a provider's bill.
+
+## Diagnosing a stalled publication
+
+Start with the [index metrics](../src/index/metrics.rs)
+for the affected source and network. Check sample time, source observation,
+whether publication is expected and whether the cursor is held at its configured stop.
+A partial history started for measurement cannot serve a full-history
+reader. Inspect the durable state with this read-only query.
+
+```sql
+SELECT indexer, network, chain_id, full_history, owner_generation,
+       last_block, fold_through, folded_block, folded_at,
+       diverged_at, quarantined_at, quarantine_reason, rebuild_requested_at
+FROM shop.chain_cursor
+ORDER BY indexer, network;
+```
+
+- **Walk behind the head.** Check the endpoint's chain ID, lease holder,
+  provider errors, request budget and last committed checkpoint.
+- **Walk advancing, publication behind.** Compare `last_block`,
+  `fold_through`, `folded_block` and fold age. Inspect pending work,
+  transaction waits and the closing head check before increasing RPC capacity.
+- **Diverged or quarantined.** Divergence withdraws publication while the
+  worker looks for a common checkpoint. Quarantine blocks progress until
+  the history can be trusted. Follow the [operator procedures](../../../DATABASE.md#market-chain-index-cursors)
+  for revalidation or a fenced rebuild. Never advance a cursor by hand to
+  make a reader ready.

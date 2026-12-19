@@ -23,6 +23,14 @@ pub(crate) fn is_solo() -> bool {
     PROGRESS.try_with(|_| ()).is_ok()
 }
 
+/// Leave the same write reserve as optional work when deciding whether
+/// another read can fit before the next durable checkpoint.
+pub(crate) fn flush_deadline(target: Instant) -> Instant {
+    PROGRESS
+        .try_with(|state| target.min(state.get().expires - Duration::from_secs(1)))
+        .unwrap_or(target)
+}
+
 /// Report a completed unit of work, never a send, retry or timer tick.
 /// Outside a solo gate (including shared walks) this has no effect.
 pub(crate) fn completed(step: &'static str) {
@@ -75,9 +83,7 @@ pub(crate) async fn optional<T>(
         .map_or(now + budget, |stop| (now + budget).min(stop - reserve));
     tokio::pin!(work);
     loop {
-        let until = PROGRESS
-            .try_with(|state| state.get().expires - Duration::from_secs(1))
-            .map_or(end, |idle| end.min(idle));
+        let until = flush_deadline(end);
         if Instant::now() >= until {
             return None;
         }

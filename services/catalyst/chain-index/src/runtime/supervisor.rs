@@ -217,6 +217,13 @@ mod tests {
             tasks: &mut JoinSet<()>,
             now: Instant,
         ) {
+            if matches!(self.fault, Some(Fault::StopDuringRequest)) {
+                assert_eq!(i, 0, "shutdown must interrupt the scan");
+                slots[i].phase = Phase::Requesting;
+                tasks.spawn(self.finish.clone().cancelled_owned());
+                self.stop.cancel();
+                return;
+            }
             if matches!(self.fault, Some(Fault::NoDispatch)) {
                 return;
             }
@@ -272,6 +279,10 @@ mod tests {
             }
             result.unwrap();
             assert!(stopping);
+            if matches!(self.fault, Some(Fault::StopDuringRequest)) {
+                assert!(slots[0].phase == Phase::Requesting);
+                slots[0].acquisition = Some(CancellationToken::new());
+            }
             self.events.send("drained").unwrap();
         }
 
@@ -282,6 +293,7 @@ mod tests {
     }
 
     enum Fault {
+        StopDuringRequest,
         NoDispatch,
         RetainLease,
     }
@@ -353,7 +365,44 @@ mod tests {
         assert_eq!(rx.recv().await, None);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
+    async fn shutdown_interrupts_scan_and_releases_a_lease_received_during_drain() {
+        let (events, mut rx) = mpsc::unbounded_channel();
+        let finish = CancellationToken::new();
+        let mut handle = std::pin::pin!(run(Driver {
+            events,
+            idle: CancellationToken::new(),
+            stop: CancellationToken::new(),
+            finish: finish.clone(),
+            fault: Some(Fault::StopDuringRequest),
+            panic_once: false,
+            crashing: None,
+        }));
+        assert!(futures::poll!(&mut handle).is_pending());
+        assert!(rx.is_empty());
+        finish.cancel();
+        handle.await;
+        assert_eq!(rx.recv().await, Some("drained"));
+        assert_eq!(rx.recv().await, Some("released"));
+        assert_eq!(rx.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn any_lease_can_wake_the_supervisor() {
+        for i in 0..3 {
+            let tokens = [
+                CancellationToken::new(),
+                CancellationToken::new(),
+                CancellationToken::new(),
+            ];
+            let mut wait = std::pin::pin!(any_cancelled(tokens.to_vec()));
+            assert!(futures::poll!(&mut wait).is_pending());
+            tokens[i].cancel();
+            assert!(futures::poll!(&mut wait).is_ready());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn panicked_group_is_identified_and_dispatched_again() {
         let (events, mut rx) = mpsc::unbounded_channel();
         let stop = CancellationToken::new();

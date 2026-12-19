@@ -990,7 +990,8 @@ struct PendingCalls<'a> {
 /// the target. A slower next response or a lock wait can still time out.
 fn flush_due(deadline: tokio::time::Instant, sent: tokio::time::Instant) -> bool {
     let now = tokio::time::Instant::now();
-    deadline.saturating_duration_since(now) <= now.duration_since(sent)
+    super::chain_jobs::gate::flush_deadline(deadline).saturating_duration_since(now)
+        <= now.duration_since(sent)
 }
 
 impl<'a> PendingCalls<'a> {
@@ -1647,30 +1648,26 @@ async fn commit_seeds(
     Ok(Some(written))
 }
 
-/// After half an idle interval, let a single request compete with the
-/// original batch. Do not discard a useful late batch. If cancellation
-/// wins before either reply validates, the next pass skips the batch.
-async fn header_candidates(
-    rpc: &Rpc<'_>,
+fn accept_headers(
     chunk: &[u64],
+    headers: Vec<BlockHeader>,
+    out: &mut HashMap<u64, String>,
     single_first: &AtomicBool,
-) -> Vec<BlockHeader> {
-    if single_first.swap(false, Ordering::Relaxed) {
-        return Vec::new();
+) {
+    let before = out.len();
+    for header in headers {
+        let h = &header.hash;
+        if chunk.contains(&header.number)
+            && h.len() == 66
+            && h.starts_with("0x")
+            && h[2..].bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            out.entry(header.number).or_insert(header.hash);
+        }
     }
-    // Arm before polling so cancellation during fallback after a partial
-    // or failed batch also leaves the next attempt a full idle interval.
-    single_first.store(true, Ordering::Relaxed);
-    let batch = rpc.block_header_batch(chunk);
-    tokio::pin!(batch);
-    if let Some(reply) = splittable(false, batch.as_mut()).await {
-        return reply.unwrap_or_default();
-    }
-    tokio::select! {
-        biased;
-        Ok(headers) = &mut batch => headers,
-        Ok(header) = rpc.block_header(chunk[0]) => vec![header],
-        else => Vec::new(),
+    if out.len() > before {
+        single_first.store(false, Ordering::Relaxed);
+        completed("header batch");
     }
 }
 
@@ -1691,22 +1688,17 @@ async fn block_hashes(
         &shared
     };
     for chunk in heights.chunks(HEADER_BATCH) {
-        let headers = header_candidates(rpc, chunk, single_first).await;
-        if !headers.is_empty() {
-            let before = out.len();
-            for header in headers {
-                let h = &header.hash;
-                if chunk.contains(&header.number)
-                    && h.len() == 66
-                    && h.starts_with("0x")
-                    && h[2..].bytes().all(|c| c.is_ascii_hexdigit())
-                {
-                    out.insert(header.number, header.hash);
-                }
-            }
-            if out.len() > before {
-                single_first.store(false, Ordering::Relaxed);
-                completed("header batch");
+        // Keep one batch alive across all missing heights. A fast single
+        // only settles its own height and cannot cancel the other replies.
+        let batch = rpc.block_header_batch(chunk);
+        tokio::pin!(batch);
+        let mut pending = false;
+        if !single_first.swap(false, Ordering::Relaxed) {
+            single_first.store(true, Ordering::Relaxed);
+            match splittable(false, batch.as_mut()).await {
+                Some(Ok(headers)) => accept_headers(chunk, headers, &mut out, single_first),
+                Some(Err(_)) => {}
+                None => pending = true,
             }
         }
         for &number in chunk {
@@ -1716,7 +1708,33 @@ async fn block_hashes(
             if tokio::time::Instant::now() >= until && !out.is_empty() {
                 return Ok(out);
             }
-            let header = match rpc.block_header(number).await {
+            let single = rpc.block_header(number);
+            tokio::pin!(single);
+            let reply = tokio::select! {
+                biased;
+                headers = &mut batch, if pending => {
+                    pending = false;
+                    if let Ok(headers) = headers {
+                        accept_headers(chunk, headers, &mut out, single_first);
+                    }
+                    if out.contains_key(&number) {
+                        continue;
+                    }
+                    single.await
+                }
+                reply = &mut single => reply,
+            };
+            // A refused single must not discard a healthy batch either.
+            if reply.is_err() && pending {
+                pending = false;
+                if let Ok(headers) = batch.as_mut().await {
+                    accept_headers(chunk, headers, &mut out, single_first);
+                }
+                if out.contains_key(&number) {
+                    continue;
+                }
+            }
+            let header = match reply {
                 Ok(header) => header,
                 Err(error) if out.contains_key(&heights[0]) => {
                     tracing::warn!(number, %error, "collections: retaining checked header prefix and retrying the missing height next pass");
@@ -1806,7 +1824,8 @@ SELECT count(*) FROM decided WHERE NOT finalized";
 /// check: [`read_seeds`] takes them at the walk's own block.
 ///
 /// Returns the rows undone.
-pub async fn revalidate_reads(
+#[cfg(test)]
+async fn revalidate_reads(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     max_heights: usize,
@@ -1945,7 +1964,8 @@ async fn revalidate_with_retry(
 /// finalized sizes (a fresh node's take several attempts), the attempt
 /// waits for the next interval; provisional indexes past them never hold
 /// it back (a window that walks a collection the filter lacks still fails).
-pub async fn gate(
+#[cfg(test)]
+async fn gate(
     factories: Factories,
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -6321,6 +6341,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn serial_seed_reads_flush_before_the_solo_idle_cutoff() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        bind_collections_cursor(&pool, 137).await;
+        let hash = header(100).hash;
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=100, last_block_hash=$1 WHERE indexer='collections' AND network='matic'")
+            .bind(&hash).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,contract_address)
+            VALUES ('matic',99,1,10,'proxy_created',$1), ('matic',99,2,10,'proxy_created',$2)")
+            .bind(OLDER).bind(CREATED).execute(&pool).await.unwrap();
+        let mut calls = gate_calls(100);
+        calls.insert(call_key(V3, nth(0), "0x64"), addr(OLDER));
+        calls.insert(call_key(V3, nth(1), "0x64"), addr(CREATED));
+        creation_answers(&mut calls, OLDER, "0x64", "First");
+        creation_answers(&mut calls, CREATED, "0x64", "Second");
+        let due = Arc::new(Due::default());
+        let url = timed_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Refused,
+            Arc::default(),
+            10_000,
+            Some(due.clone()),
+        )
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        use std::time::Duration;
+        let saved = on_replies(
+            &[&due],
+            super::super::chain_jobs::gate::solo(Duration::from_secs(60), async {
+                optional(
+                    Duration::from_secs(120),
+                    Duration::from_secs(30),
+                    read_seeds(&pool, &rpc, Unread::All),
+                )
+                .await
+                .unwrap()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved, 2);
+    }
+
+    #[tokio::test]
     async fn creation_gate_keeps_complete_seeds_and_retries_a_slow_partial_collection() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
@@ -6541,6 +6607,7 @@ mod tests {
         StallFullBatch,
         StallHeaders,
         LateHeaders,
+        FastFirstHeader,
         StalledWithSlowSingles,
         NullHeaders,
         SlowSeeds,
@@ -6658,7 +6725,7 @@ mod tests {
         ) -> axum::response::Response {
             if matches!(
                 batches,
-                Batches::LateHeaders | Batches::StalledWithSlowSingles
+                Batches::LateHeaders | Batches::FastFirstHeader | Batches::StalledWithSlowSingles
             ) {
                 let historical_batch = body
                     .as_array()
@@ -6667,7 +6734,11 @@ mod tests {
                     due.unwrap().wait(62_000).await;
                     return StatusCode::GATEWAY_TIMEOUT.into_response();
                 }
-                if historical_batch
+                if matches!(batches, Batches::FastFirstHeader) && !historical_batch {
+                    if body["method"] == "eth_getBlockByNumber" && body["params"][0] == "0x14" {
+                        due.unwrap().wait(62_000).await;
+                    }
+                } else if historical_batch
                     || (body["method"] == "eth_getBlockByNumber"
                         && body["params"][0] != "finalized")
                 {
@@ -6722,7 +6793,7 @@ mod tests {
                     due.unwrap().wait(31_001).await;
                 }
             } else if let Some(due) = due {
-                let serial = body["params"][0]["to"].as_str() == Some(CREATED);
+                let serial = matches!(body["params"][0]["to"].as_str(), Some(CREATED | OLDER));
                 let batch = body.as_array().is_some_and(|requests| requests.len() >= 5)
                     && !matches!(batches, Batches::Refused);
                 if serial || batch {
@@ -6790,7 +6861,11 @@ mod tests {
     #[tokio::test]
     async fn late_header_batch_can_win_and_a_stalled_one_is_skipped_on_retry() {
         use std::time::Duration;
-        for mode in [Batches::LateHeaders, Batches::StalledWithSlowSingles] {
+        for mode in [
+            Batches::LateHeaders,
+            Batches::FastFirstHeader,
+            Batches::StalledWithSlowSingles,
+        ] {
             let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
                 return;
             };
@@ -6813,7 +6888,7 @@ mod tests {
                 *due.0.lock().unwrap() = Some(tx);
                 let steps = match (mode, pass) {
                     // Start the fallback at 30 s, then let the batch win.
-                    (Batches::LateHeaders, _) => [30_001, 1_003],
+                    (Batches::LateHeaders | Batches::FastFirstHeader, _) => [30_001, 1_003],
                     // Neither request can answer in the first idle window.
                     (_, 0) => [30_001, 30_001],
                     // The retry gets two independent, validated replies.

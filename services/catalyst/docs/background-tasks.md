@@ -59,7 +59,7 @@ python3 -B tooling/catalyst-background-tasks.py
 ```
 
 Run the exporter for exact counts at the current revision. The table gives approximate sizes.
-The six categories are mutually exclusive per call. One function can
+The seven categories are mutually exclusive per call. One function can
 contribute several calls. One spawn inside a loop may launch many tasks.
 
 | JSON kind | Sites | What matches |
