@@ -12,11 +12,9 @@
 //! reconcile over the content and worlds tables ([`reconcile`]), not a hook
 //! of the publish path: a pass runs every [`RECONCILE_EVERY`] and soon after
 //! a notification on `new_deployment` or `world_authority`, which only
-//! requests a reconcile (the job's subscription is its own, a second one beside
-//! the per-process listener of `serve_authority`, which exists only when LiveKit
-//! or a scene host is configured and so cannot serve this job; it holds one
-//! connection of the serve pool and is off on a single-connection pool, where the
-//! periodic reconcile alone fills the queue); sending and counting run on a five-second tick. The
+//! requests a reconcile. The shared job listener receives those hints on
+//! a dedicated connection even when the serve pool has just one slot.
+//! Sending and counting run on a five-second tick. The
 //! every-minute reconcile also sweeps the `sent`, `converted` and `failed` rows
 //! of entities that are no longer active ([`sweep`]). One leased job (`abgen-conversion`, so one `serve` process)
 //! reconciles, listens and sends. It claims a due row, sends the function
@@ -97,7 +95,6 @@ use chrono::NaiveDateTime;
 use dcl_metrics::{CounterFamily, Descriptor, GaugeFamily, Unit};
 use parking_lot::Mutex;
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -186,11 +183,6 @@ const ERROR_TEXT_CAP: usize = 8 * 1024;
 const STATUS_TTL: Duration = Duration::from_secs(10);
 /// The status document's path.
 const STATUS_PATH: &str = "/abgen-conversion/status";
-/// An idle listener is asked a statement this often, so a session that ended
-/// without an error is noticed.
-const LISTENER_IDLE: Duration = Duration::from_secs(60);
-const CHANNELS: [&str; 2] = ["new_deployment", "world_authority"];
-
 const SENDS: CounterFamily<1> = CounterFamily::new(
     "abgen_conversion_sends_total",
     "Asset-bundle function invocations by outcome: sent, retried (the function or the network failed; sending pauses), blocked (the configuration was refused; sending pauses) or failed; skipped counts entities held back without an invocation.",
@@ -398,13 +390,6 @@ pub fn start(
     let origin = function.origin();
     let invoker = lambda::Invoker::new(function, credentials, origin)
         .context("building the asset-bundle function client")?;
-    if !listens(pool) {
-        tracing::info!(
-            job = JOB,
-            "no deployment subscription for a single-connection pool; the periodic reconcile \
-             queues new entities"
-        );
-    }
     // The function reads from this address and accepts only content hosts on its own
     // allowlist, by exact host match: a change of this node's public host reaches that
     // allowlist first, or sends are accepted and the conversions fail in the function.
@@ -418,7 +403,7 @@ pub fn start(
         worlds_url: format!("{own}/worlds-content-server"),
         names,
         denylist,
-        wake: Notify::new(),
+        wake: Arc::new(Notify::new()),
         send_gap: SEND_GAP,
         verify_gap: VERIFY_GAP,
         pause: Mutex::new(Pause::default()),
@@ -444,7 +429,7 @@ struct Worker {
     /// The content denylist the node's routes consult, remote lists included.
     denylist: Arc<Denylist>,
     /// Set by the listener: a deployment or a world change committed.
-    wake: Notify,
+    wake: Arc<Notify>,
     /// The least time between two sends.
     send_gap: Duration,
     /// The least time between two rows' verification checks.
@@ -473,25 +458,18 @@ struct Claimed {
 
 impl Worker {
     fn spawn(self: Arc<Self>, jobs: &Jobs) {
+        if jobs.fleet_jobs() {
+            observe_deployments(jobs, self.wake.clone());
+        }
         jobs.spawn_leased(JOB, move |ctx| {
             let this = self.clone();
             async move { this.run(&ctx).await }
         });
     }
 
-    /// The job body: the listener beside the work loop. Both stop with the
-    /// lease; the gauges, which only the holder reports, are left at zero.
+    /// Only the lease holder runs the work loop and publishes gauges.
     async fn run(&self, ctx: &JobContext) -> anyhow::Result<()> {
-        let result = tokio::select! {
-            _ = async {
-                if listens(&self.pool) {
-                    listen(&self.pool, &self.wake).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => Ok(()),
-            result = self.work(ctx) => result,
-        };
+        let result = self.work(ctx).await;
         OPEN.handle([]).set(0.0);
         AWAITING.handle([]).set(0.0);
         OLDEST_OPEN_AGE.handle([]).set(0.0);
@@ -1172,54 +1150,11 @@ fn status_router_for(enabled: bool, pool: PgPool) -> axum::Router {
     )
 }
 
-/// Whether the pool can spare a connection for the subscription, which holds one for the
-/// lease: not a single-connection pool, as `serve_authority` guards its own. The guard
-/// counts only this subscription. Each listener of the process holds one connection, so
-/// on a pool of two with `serve_authority`'s listener also running none is left for queries;
-/// the guard only keeps this job from taking the last connection, and the pool is sized
-/// above the number of listeners.
-fn listens(pool: &PgPool) -> bool {
-    pool.options().get_max_connections() >= 2
-}
-
-/// Wakes `wake` at each subscription and at each notice on [`CHANNELS`] that
-/// can mean a new local entity: a deployment of a scene, a wearable or an emote
-/// (`<entity type>:<entity id>`) or a world change (`world:<name>`).
-/// PostgreSQL keeps nothing for a session that is away, so the periodic
-/// reconcile is the source of truth. The subscription holds one connection of
-/// `pool`; a session that ended is subscribed again.
-async fn listen(pool: &PgPool, wake: &Notify) {
-    loop {
-        let ended: sqlx::Result<()> = async {
-            let mut listener = PgListener::connect_with(pool).await?;
-            listener.listen_all(CHANNELS).await?;
-            wake.notify_one();
-            loop {
-                match tokio::time::timeout(LISTENER_IDLE, listener.try_recv()).await {
-                    Ok(message) => {
-                        let Some(message) = message? else {
-                            return Ok(());
-                        };
-                        if wakes(message.payload()) {
-                            wake.notify_one();
-                        }
-                    }
-                    Err(_) => {
-                        let ping = sqlx::query("SELECT 1").execute(&mut listener);
-                        let ping = tokio::time::timeout(Duration::from_secs(10), ping);
-                        ping.await.map_err(|_| sqlx::Error::PoolTimedOut)??;
-                    }
-                }
-            }
-        }
-        .await;
-        tracing::warn!(
-            job = JOB,
-            ?ended,
-            "conversion listener disconnected; it subscribes again"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+fn observe_deployments(jobs: &Jobs, wake: Arc<Notify>) {
+    jobs.on_channel_hints(JOB, wakes, move |_| {
+        wake.notify_one();
+        std::future::ready(())
+    });
 }
 
 /// Whether a notice's payload can name a new local entity.

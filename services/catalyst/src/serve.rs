@@ -252,6 +252,7 @@ mod metrics_tests {
 // Install the wallet observer before a job can start the shared listener.
 fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::Jobs>> {
     let jobs = crate::settings::jobs_from_config(config, pool, config.node.runs_fleet_jobs())?
+        .with_hint_channels(comms::gatekeeper::streaming::AUTHORITY_CHANNELS)
         .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
             config.node.comms_cleanup_standby,
         ));
@@ -1627,12 +1628,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
     comms_stage.gatekeeper.spawn_jobs(&jobs);
-    authority::spawn(
-        &jobs,
-        &pool,
-        &comms_stage.gatekeeper,
-        stage5.scene_host.clone(),
-    );
+    authority::observe(&jobs, &comms_stage.gatekeeper, stage5.scene_host.clone());
     social.media.spawn_jobs(&jobs);
     social.profile_images.spawn_jobs(&jobs);
     samples

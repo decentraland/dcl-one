@@ -4741,7 +4741,9 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
 
 // ── stale keys by notification ──
 
-use crate::gatekeeper::streaming::cast::{listen, recheck_notified};
+use crate::gatekeeper::streaming::cast::{
+    AUTHORITY_CHANNELS, observe_authority_changes, recheck_notified,
+};
 
 /// A database of this test alone: a listener reads every notification of its
 /// database.
@@ -4752,12 +4754,12 @@ async fn own_db() -> Option<PgPool> {
 /// A running listener: the payloads it has checked, in order.
 struct Listening {
     checked: tokio::sync::mpsc::UnboundedReceiver<String>,
-    task: tokio::task::JoinHandle<()>,
+    jobs: crate::jobs::Jobs,
 }
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        self.task.abort();
+        self.jobs.root_token().cancel();
     }
 }
 
@@ -4766,18 +4768,20 @@ impl Listening {
     /// subscription: the gatekeeper's check with the state of `h`, or none.
     async fn start(pool: &PgPool, h: Option<&Harness>) -> Self {
         let (tx, checked) = tokio::sync::mpsc::unbounded_channel();
-        let (pool, state) = (pool.clone(), h.map(|h| h.state.clone()));
-        let task = tokio::spawn(async move {
-            let (state, tx) = (&state, &tx);
-            let check = |wake: String| async move {
+        let state = h.map(|h| h.state.clone());
+        let jobs = crate::jobs::Jobs::new()
+            .with_wake_pool(pool.clone())
+            .with_hint_channels(AUTHORITY_CHANNELS);
+        observe_authority_changes(&jobs, move |wake| {
+            let (state, tx) = (state.clone(), tx.clone());
+            async move {
                 if let Some(state) = state {
-                    recheck_notified(state, &wake).await;
+                    recheck_notified(&state, &wake).await;
                 }
                 let _ = tx.send(wake);
-            };
-            listen(&pool, check).await
+            }
         });
-        let mut listening = Self { checked, task };
+        let mut listening = Self { checked, jobs };
         assert_eq!(listening.next().await, "", "the pass of the subscription");
         listening
     }
@@ -5756,7 +5760,12 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].name, "comms-room-recovery");
     assert!(!tasks[0].fleet_wide);
-    assert_eq!(jobs.local_group_reports().len(), 2);
+    assert_eq!(jobs.local_group_reports().len(), 3);
+    assert!(
+        jobs.local_group_reports()
+            .iter()
+            .any(|job| job.name == "comms-webhook-recovery")
+    );
     assert!(jobs.local_group_reports().iter().all(|op| !op.fleet_wide));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while h.livekit.metadata(&scene.room) != desired {

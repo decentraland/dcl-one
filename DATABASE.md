@@ -5890,7 +5890,11 @@ checkpoints. Recovery can use that receipt until compaction. If both the
 receipt and matching lifecycle evidence are already gone, recovery keeps
 the start pending until it can initialize the room or verify a matching close.
 The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
-pass. Each worker locks and claims one due receipt immediately before processing it. One serving replica per job lease namespace compacts receipts, including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
+pass. The index scan uses the statement start time as the due cutoff. Each
+worker locks and claims one due receipt immediately before processing it,
+checking ownership against the current clock. The `expiry-dispatch` handler
+`comms-webhook-compaction` runs on one serving replica per job lease namespace,
+including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
 stopping when a batch is partial. A nonempty batch commits its deletion and budget
 release together. An empty batch leaves the admission budget row untouched. After four full batches, the lease holder waits 50 ms before trying again. Each full pass can therefore reclaim 1,024 receipts per (pass duration + 50 ms). Partial passes, unleased local compaction, budget sampling and recovery wait five seconds. Each leased replica needs a session-affine PostgreSQL connection. Slow effects cannot hold up the cleanup callback;
@@ -14501,12 +14505,10 @@ read, each bounded by its own timeout.
 
 Invariants:
 
-- `LISTEN` belongs to a session: each configured serve holds one connection
-  of its shared pool. With a single-slot pool, the subscriber stays off and
-  mandatory host recovery plus the existing key job supply recovery. The leased
-  `abgen-conversion` job ("Asset-bundle conversion queue") holds a second
-  subscription on these channels, a wake-up for its reconcile, and is off on a
-  single-slot pool as well.
+- The shared `job-wakes` session listens for authority and conversion hints
+  outside the serving pool. A single-slot request pool remains usable while
+  both consumers are active. Each consumer has its own bounded mailbox.
+  Repeated keys coalesce. Overflow requests one full recheck.
 - A payload names a public place: no address, no secret. Every role may
   `LISTEN` and `NOTIFY`; a payload only selects keys for the check, which reads
   the authority again. The world payload is cut at 1000 characters, so
@@ -14527,11 +14529,10 @@ Invariants:
 - An existing database gains the function and its triggers from the object
   pass of `catalyst schema migrate`; no step exists.
 
-A second listener holds one more connection of the serve pool on the same two
-channels: the asset-bundle conversion job (`abgen-conversion`, see
-"Asset-bundle conversion queue"), which wakes its reconcile for a `scene` or
-`world` payload and ignores the others. Its notice is
-only a wake-up; its reconcile reads the tables.
+The asset-bundle conversion job (`abgen-conversion`, see
+"Asset-bundle conversion queue") wakes on `scene`, `world`, `wearable` or
+`emote` hints. Its reconcile reads the tables. Stream key rechecks page through
+twenty active places at a time after missed notifications.
 
 Not announced: a LAND owner or operator change, a NAME transfer until the
 owner reconcile writes `worlds.worlds.owner`, a ban. The key job and the check
@@ -14676,16 +14677,9 @@ replica, a failing one is not (the route answers 503 and the next call asks agai
 
 Invariants:
 
-- The job subscribes to `new_deployment` and `world_authority` itself, on a
-  connection of the serve pool it holds for the lease, as a wake-up only (the
-  reconcile reads the tables). It is a second subscriber beside root
-  `serve_authority`, whose listener exists only when LiveKit or a scene host is
-  configured. On a single-connection pool the job does not subscribe and the
-  periodic reconcile alone fills the queue. Each listener holds one connection
-  of the pool; the guard counts only this subscription and keeps the job from
-  taking the last connection, so a pool of two with the other listener also
-  running leaves none for queries, and the pool is sized above the number of
-  listeners (the default is far above).
+- The job receives `new_deployment` and `world_authority` hints through
+  `job-wakes` independently of LiveKit or scene hosting. The reconcile
+  reads the underlying tables and also runs every minute without hints.
 - An entity has at most one row. A `sent`, `converted` or `failed` row stays
   while its entity is active, because the reconcile inserts only an entity
   without a row and a deleted row would send it again. The catch-up reconcile
@@ -17143,8 +17137,9 @@ clear a newer edit; every apparently successful room remains due for readback.
 Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher.
 It drains up to sixteen due rooms five seconds after the previous repair
 pass finishes and checks the rotating inventory sixty seconds after its own
-previous pass. The dispatcher polls both operations concurrently, so waiting
-for inventory I/O leaves repair free to run. Inventory starts after a jittered
+previous pass. The dispatcher also runs webhook recovery on its own
+five-second schedule. Waiting for inventory I/O leaves both recovery paths
+free to run. Replicas without LiveKit retain standalone webhook recovery. Inventory starts after a jittered
 60–75 second delay. Inventory allows two simultaneous projections.
 Due repairs can run four at once, so a slow inventory pass leaves enough room
 for a full repair pass. They share six slots per serve including the listing. Neither takes a fleet lease. Complete inventory

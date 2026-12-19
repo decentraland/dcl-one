@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{JobContext, Jobs, PeriodicCfg};
 
+#[path = "payload.rs"]
+mod payload;
+
 const CHANNEL: &str = "catalyst_jobs";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -42,6 +45,7 @@ pub(super) struct Wakes {
     pool: Option<PgPool>,
     routes: Routes,
     channel_observer: Option<ChannelObserver>,
+    payloads: Arc<payload::Channels>,
     observers: OnceLock<Observers>,
     subscribers: Arc<Subscribers>,
 }
@@ -253,6 +257,7 @@ impl Jobs {
             let subscribers = self.wakes.subscribers.clone();
             let routes = self.wakes.routes;
             let observer = self.wakes.channel_observer;
+            let payloads = self.wakes.payloads.clone();
             // LISTEN belongs to a session. A separate one-slot pool
             // bounds reconnects and leaves the serving pool available.
             let listener_pool = self.wakes.pool.as_ref().map(|pool| {
@@ -270,7 +275,7 @@ impl Jobs {
                         .for_each_concurrent(None, std::convert::identity) => {}
                     _ = async {
                         if let Some(pool) = listener_pool {
-                            listen(&ctx, &pool, routes, &subscribers, observer).await;
+                            listen(&ctx, &pool, routes, &subscribers, observer, &payloads).await;
                         } else {
                             std::future::pending::<()>().await;
                         }
@@ -289,6 +294,7 @@ async fn listen(
     routes: Routes,
     subscribers: &Subscribers,
     observer: Option<ChannelObserver>,
+    payloads: &payload::Channels,
 ) {
     let mut channels = vec![CHANNEL];
     if let Some((channel, _)) = observer
@@ -296,7 +302,11 @@ async fn listen(
     {
         channels.push(channel);
     }
-    for &(source, _, _) in routes {
+    for source in routes
+        .iter()
+        .map(|r| r.0)
+        .chain(payloads.names.iter().copied())
+    {
         if !channels.contains(&source) {
             channels.push(source);
         }
@@ -315,6 +325,7 @@ async fn listen(
             retry = Duration::from_secs(1);
             ctx.progress("listening");
             subscribers.catch_up();
+            payloads.catch_up();
             loop {
                 match tokio::time::timeout(Duration::from_secs(30), listener.try_recv()).await {
                     Ok(Ok(Some(message))) => {
@@ -324,8 +335,12 @@ async fn listen(
                             observe();
                         }
                         subscribers.dispatch(routes, message.channel(), message.payload());
+                        payloads.dispatch(message.channel(), message.payload());
                     }
-                    Ok(Ok(None)) => subscribers.catch_up(),
+                    Ok(Ok(None)) => {
+                        subscribers.catch_up();
+                        payloads.catch_up();
+                    }
                     Ok(Err(error)) => return Err(error),
                     Err(_) => {
                         tokio::time::timeout(

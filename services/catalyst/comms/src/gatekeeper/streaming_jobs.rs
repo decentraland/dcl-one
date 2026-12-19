@@ -18,7 +18,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 #[derive(Default)]
 pub(crate) struct AuthorityHints {
     waiting: parking_lot::Mutex<std::collections::BTreeSet<String>>,
-    ready: tokio::sync::Notify,
+    ready: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl AuthorityHints {
@@ -31,12 +31,18 @@ impl AuthorityHints {
             waiting.insert(payload.to_owned());
         }
         drop(waiting);
-        self.ready.notify_one();
+        if let Some(wake) = self.ready.get() {
+            wake();
+        }
     }
 
-    async fn take(&self) -> std::collections::BTreeSet<String> {
-        self.ready.notified().await;
-        std::mem::take(&mut *self.waiting.lock())
+    fn take(&self, acquired: bool) -> std::collections::BTreeSet<String> {
+        let mut pending = std::mem::take(&mut *self.waiting.lock());
+        if acquired {
+            pending.clear();
+            pending.insert(String::new());
+        }
+        pending
     }
 }
 
@@ -94,23 +100,34 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
             },
         );
     }
-    // Notifications only queue hints. Destructive effects retain this fleet lease.
+    // On a new lease recheck everything, even if this replica saw no hints.
+    // The mailbox and topic are local. The periodically paged authority sweep
+    // above remains independent of this lease and handles silent transfers.
+    const LISTENER: &str = "comms-streaming-key-listener";
+    let wake = jobs.local_waker(LISTENER);
+    let _ = state.authority_hints.ready.set(Box::new(wake));
     let state = state.clone();
-    jobs.spawn_leased("comms-streaming-key-listener", move |ctx| {
-        let state = state.clone();
-        async move {
-            state.authority_hints.changed("");
-            let work = async {
-                loop {
-                    for payload in state.authority_hints.take().await {
+    let mut acquisition = None;
+    jobs.register_media_with_handoff(
+        LISTENER,
+        PeriodicCfg::every(Duration::from_secs(600)).with_wake(LISTENER),
+        move |ctx| {
+            let state = state.clone();
+            let current = ctx
+                .lease()
+                .map_or(0, crate::jobs::LeaseControl::acquisition);
+            let acquired = acquisition.replace(current) != Some(current);
+            async move {
+                ctx.interruptible(async {
+                    for payload in state.authority_hints.take(acquired) {
                         super::cast::recheck_notified(&state, &payload).await;
                     }
-                }
-            };
-            tokio::select! { _ = ctx.cancel.cancelled() => {}, _ = work => {} }
-            Ok(())
-        }
-    });
+                })
+                .await?;
+                Ok(())
+            }
+        },
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -1110,23 +1127,28 @@ async fn clear_stale(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn authority_hint_overflow_requests_one_full_recheck() {
+    #[test]
+    fn authority_hint_overflow_requests_one_full_recheck() {
         let hints = AuthorityHints::default();
         for i in 0..2048 {
             hints.changed(&format!("world:{i}.dcl.eth"));
         }
         assert_eq!(
-            hints.take().await,
+            hints.take(false),
             std::collections::BTreeSet::from([String::new()])
         );
         hints.changed("world:one.dcl.eth");
         hints.changed("world:one.dcl.eth");
-        assert_eq!(hints.take().await.len(), 1);
+        assert_eq!(hints.take(false).len(), 1);
+        hints.changed("world:pending.dcl.eth");
+        assert_eq!(
+            hints.take(true),
+            std::collections::BTreeSet::from([String::new()])
+        );
         hints.changed("world:pending.dcl.eth");
         hints.changed("");
         assert_eq!(
-            hints.take().await,
+            hints.take(false),
             std::collections::BTreeSet::from([String::new()])
         );
     }

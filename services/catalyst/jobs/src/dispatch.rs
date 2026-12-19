@@ -187,6 +187,21 @@ impl Jobs {
         self.register_route(&self.media, Scope::Fleet, name.into(), cfg, pass);
     }
 
+    /// A workflow whose previous owner released its lease on a failed batch.
+    /// Preserve that handoff and retry window while sharing media scheduling.
+    pub fn register_media_with_handoff<F, Fut>(
+        &self,
+        name: &'static str,
+        mut cfg: PeriodicCfg,
+        body: F,
+    ) where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        cfg.handoff_on_failure = true;
+        self.register_media(name, cfg, body);
+    }
+
     pub fn start_media_dispatcher(&self) {
         self.media.lock().report_operations();
         self.start_dispatcher("comms-media-maintenance", &self.media);
@@ -576,7 +591,7 @@ impl Route {
     async fn run(mut self, ctx: JobContext, leases: Option<Arc<Leases>>) -> Self {
         self.earliest_wake = None;
         if self.fleet_wide
-            && let Some(leases) = leases
+            && let Some(leases) = &leases
             && self.guard.is_none()
         {
             match leases.try_acquire(&self.name).await {
@@ -677,7 +692,16 @@ impl Route {
         measure.finish(outcome, started.elapsed());
         if let Some(error) = error {
             self.failures = self.failures.saturating_add(1);
-            self.due = now + self.cfg.wait_after_failure(self.failures);
+            if self.cfg.handoff_on_failure
+                && let Some(leases) = &leases
+                && let Some(guard) = self.guard.take()
+            {
+                guard.release().await;
+                self.due = Instant::now() + leases.settings.handoff_wait(self.failures);
+                self.trace.lock().state = Some(super::JobState::Standby);
+            } else {
+                self.due = now + self.cfg.wait_after_failure(self.failures);
+            }
             tracing::warn!(route = %self.name, %error, "handler failed");
             self.trace.lock().last_error = Some(error);
         }
@@ -758,6 +782,49 @@ mod tests {
                 .unwrap();
         }
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_media_batch_hands_off_without_releasing_other_owners() {
+        let Some(pool) = catalyst_db::scratch::pool(5).await else {
+            return;
+        };
+        let settings = LeaseSettings {
+            namespace: format!("handoff-{}", uuid::Uuid::new_v4()),
+            poll: Duration::from_secs(10),
+            ..Default::default()
+        };
+        let holder = Jobs::with_leases(pool.clone(), settings.clone());
+        let peer = Jobs::with_leases(pool, settings);
+        let cfg = PeriodicCfg::every(Duration::from_secs(300));
+        holder.register_media_with_handoff("release", cfg.clone(), |_| async {
+            anyhow::bail!("provider unavailable")
+        });
+        holder.register_media("retain", cfg.clone(), |_| async { Ok(()) });
+        holder.start_media_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !holder.media_reports().iter().all(|r| r.passes == 1) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let reports = holder.media_reports();
+            assert_eq!(reports[0].state, crate::JobState::Standby);
+            assert_eq!(
+                reports[0].last_error.as_deref(),
+                Some("provider unavailable")
+            );
+            let leases = peer.leases().unwrap();
+            assert!(leases.try_acquire("retain").await.unwrap().is_none());
+            let claim = leases
+                .try_acquire("release")
+                .await
+                .unwrap()
+                .expect("handed off");
+            claim.release().await;
+        })
+        .await
+        .unwrap();
+        assert!(holder.shutdown(Duration::from_secs(2)).await.is_empty());
+        assert!(peer.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 
     #[tokio::test]
