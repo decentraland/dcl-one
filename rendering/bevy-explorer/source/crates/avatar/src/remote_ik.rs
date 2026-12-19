@@ -5,6 +5,7 @@ use bevy::prelude::*;
 #[derive(Resource, Default)]
 pub(super) struct AvatarCamera(pub Option<GlobalTransform>);
 
+#[cfg(feature = "explorer")]
 /// Squared metres from the camera, independent of IK and visibility budgets.
 #[derive(Component, Default, Clone, Copy, PartialEq)]
 pub(super) struct RemoteDistance(pub Option<f32>);
