@@ -16,7 +16,6 @@ import {
   GeneralVerified,
   MenusShare
 } from '../../../foundations/icons'
-import { GeneralShareOutline } from '../../../foundations/icon-additions'
 import { palette } from '../../../foundations/colors/colors'
 import { mixColors, mixWithWhite, readableOnDark } from '../../../components/ProfilePic/nameColor'
 
@@ -30,7 +29,6 @@ import {
   type ReactNode,
   type RefObject
 } from 'react'
-import { ProfileMoreActions } from './ProfileMoreActions'
 import styles from './ProfileOwnerActions.module.css'
 
 // The titled modal's lower glow peaks at its bottom edge, 12% from the centre of a 30% radius.
@@ -363,30 +361,6 @@ export function ProfileFriendsButton({
     </Button>
   )
 }
-/** The owner's three-dot button: Share profile copies the profile's own link, as another member's menu does. */
-export function ProfileShareMenu({ href }: { href: string }) {
-  return (
-    <CopyFeedback
-      as="div"
-      value={href}
-      successAnnouncement="Profile link copied"
-      errorAnnouncement="Couldn't copy the link"
-    >
-      {(copy) => (
-        <ProfileMoreActions
-          actions={[
-            {
-              label: 'Share profile',
-              icon: <GeneralShareOutline size={18} aria-hidden="true" />,
-              onSelect: copy
-            }
-          ]}
-        />
-      )}
-    </CopyFeedback>
-  )
-}
-
 export function ProfileInviteButton({ href }: { href: string }) {
   return (
     <CopyFeedback
