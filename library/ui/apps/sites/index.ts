@@ -167,12 +167,7 @@ export {
 export { AssetCard, NameActions } from './profile/ProfileAssetCard'
 export { ProfileCommunities } from './profile/ProfileCommunities'
 export { ProfileError } from './profile/ProfileError'
-export {
-  ProfileFrame,
-  ProfileMenuAction,
-  type ProfileMobileNav,
-  type ProfileShellTab
-} from './profile/ProfileFrame'
+export { ProfileFrame, ProfileMenuAction, type ProfileShellTab } from './profile/ProfileFrame'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
   type MemberActionNotice,
@@ -182,9 +177,9 @@ export { AvatarBody, EquippedItems, ProfileOverview } from './profile/ProfileOve
 export {
   ProfileFriendsButton,
   ProfileFriendsDialog,
-  ProfileInviteButton,
-  ProfileShareMenu
+  ProfileInviteButton
 } from './profile/ProfileOwnerActions'
+export { ProfileShareMenu } from './profile/ProfileMoreActions'
 export {
   OWNER_EMPTY_TITLE,
   PlacesOwnerEmpty,
