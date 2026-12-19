@@ -706,6 +706,10 @@
           "kind": "regular"
         },
         {
+          "name": "credentialFields.mts",
+          "kind": "regular"
+        },
+        {
           "name": "debugPanelLauncher.ts",
           "kind": "regular"
         },
@@ -901,6 +905,10 @@
         },
         {
           "name": "console.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "credentialCases.json",
           "kind": "regular"
         },
         {
@@ -14766,7 +14774,7 @@
   "files": [
     {
       "path": "library/explorer-core/boundary.test.ts",
-      "sha256": "f5c2be8403484cce4708c413579e82fac3b3e1ae171cfaa8472cb672b8ec9793"
+      "sha256": "a58444be8e121631de3b6bcf5065813bc0abd2a0eb98dc7ba0c2deaf79cc6ea2"
     },
     {
       "path": "library/explorer-core/engine/EngineDriver.ts",
@@ -15225,6 +15233,10 @@
       "sha256": "abfe73e801efb8283049e19718522b71dbcc0fe92eafa71326c62f02dc4c6f61"
     },
     {
+      "path": "library/explorer-core/lib/credentialFields.mts",
+      "sha256": "8f04d2dcf65173244cf0ebce777a71e4d7cb0ef79d1fbe5b4e84c32b86a18166"
+    },
+    {
       "path": "library/explorer-core/lib/debugPanelLauncher.ts",
       "sha256": "ee0e0a9c62e867993505d3390bc49b1fdaf4a03bdb2c7942036ba89dfaf37f95"
     },
@@ -15250,7 +15262,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudLogRing.ts",
-      "sha256": "e073897793b5282e5ce86edaff49dafb8b3d51b609c2971067c11b945f13f70d"
+      "sha256": "23e57eef52efe646be0c845106cc6cb08a4a525a81dace9951eb6d9cc796cbda"
     },
     {
       "path": "library/explorer-core/lib/hudScale.ts",
@@ -15413,6 +15425,10 @@
       "sha256": "1fde69a9041ff8bb7c2557b73cd60879a3f6e248da2886bf74dc74e343163f25"
     },
     {
+      "path": "library/explorer-core/test/credentialCases.json",
+      "sha256": "02a24486ea49db970dcaaba7dda31860cb143cc63e7ff79d30cd8b45a944cb25"
+    },
+    {
       "path": "library/explorer-core/test/donatePlace.test.ts",
       "sha256": "6a026ce8b4625eb614ebf10f4be5f728ba93575e28b18019d389b61134b26a21"
     },
@@ -15486,7 +15502,7 @@
     },
     {
       "path": "library/explorer-core/test/hudLogRing.test.ts",
-      "sha256": "39083e9351097b4860654b555cffd8508f458affc8c86bd28a575b6d968809df"
+      "sha256": "b569d93b6a350db6452ef54ffd520c27d4215b82ffc536596238540e0b9c3d87"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -25123,6 +25139,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/hudLogRing.ts",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/hudLogRing.ts",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/hudLogRing.ts",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/lib/identity.ts",
       "to": "library/explorer-core/engine/mention.ts",
       "kind": "native:runtime"
@@ -26155,6 +26186,21 @@
     {
       "from": "library/explorer-core/test/hudLogRing.test.ts",
       "to": "library/explorer-core/lib/hudLogRing.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/test/credentialCases.json",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/test/credentialCases.json",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/hudLogRing.test.ts",
+      "to": "library/explorer-core/test/credentialCases.json",
       "kind": "test:runtime"
     },
     {
@@ -96839,6 +96885,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/credentialFields.mts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/debugPanelLauncher.ts",
       "kind": "type"
     },
@@ -97070,6 +97121,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/console.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/credentialCases.json",
       "kind": "type"
     },
     {

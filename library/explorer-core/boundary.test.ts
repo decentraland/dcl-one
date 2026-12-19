@@ -41,8 +41,14 @@ const PACKAGES = [/^@hud-host$/, /^@noble\/(hashes|curves)\/[\w./-]+$/]
 const TEST_PACKAGES = [/^vitest$/, /^node:\w+$/]
 
 describe('library/explorer-core', () => {
-  it('holds TypeScript modules, the shared commerce receipt contract and the start-up realm cases', () => {
-    expect(modules.filter((file) => !file.endsWith('.ts'))).toEqual(['features/shop/commerceWire.json', 'lib/trustedRealmCases.json'])
+  it('holds TypeScript modules and the contracts shared with Rust', () => {
+    // The browser driver uses Node ESM and imports the same credential rules as the HUD.
+    expect(modules.filter((file) => !file.endsWith('.ts'))).toEqual([
+      'features/shop/commerceWire.json',
+      'lib/credentialFields.mts',
+      'lib/trustedRealmCases.json',
+      'test/credentialCases.json'
+    ])
   })
 
   it.each(sources)('%s imports only the core and the allowed packages', (file) => {
