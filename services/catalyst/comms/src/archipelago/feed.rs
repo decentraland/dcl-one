@@ -442,13 +442,13 @@ impl Outbox {
 /// Every configured replica subscribes to diagnostics and connects the shared link.
 /// Only connector candidates run `archipelago-feed` to publish positions and reconcile
 /// sessions. Taking the receiver starts the feed at most once on either role.
-pub(crate) fn start(state: &AppState, jobs: &Jobs) -> bool {
+pub(crate) fn start(state: &AppState, jobs: &Jobs) {
     let bus = Arc::clone(&state.gatekeeper.bus);
     if !bus.is_enabled() {
-        return false;
+        return;
     }
     let Some(rx) = state.outbox.rx.lock().take() else {
-        return false;
+        return;
     };
     let feed = Arc::downgrade(state);
     let handler: NatsHandler = Arc::new(move |subject: &str, payload: &[u8]| {
@@ -465,8 +465,8 @@ pub(crate) fn start(state: &AppState, jobs: &Jobs) -> bool {
         // This process never mounts sockets. Reject any accidental enqueue while
         // keeping the diagnostic subscriptions until connector shutdown.
         drop(rx);
-        *state.replica_feed.lock() = subscriptions;
-        return true;
+        *state.diagnostic_subscriptions.lock() = subscriptions;
+        return;
     }
     let state = Arc::clone(state);
     jobs.spawn("archipelago-feed", move |ctx| async move {
@@ -478,7 +478,6 @@ pub(crate) fn start(state: &AppState, jobs: &Jobs) -> bool {
         drop(subscriptions);
         Ok(())
     });
-    true
 }
 
 async fn run_legacy_producer(state: &AppState) {
@@ -697,8 +696,7 @@ mod tests {
         }
     }
 
-    /// On the gatekeeper's link the statistics reader and the island feed subscribe once each;
-    /// the island feed remains unqueued and carries no session announcements.
+    /// The link connects once, with one subscription each for statistics, islands and discovery.
     fn assert_one_feed(bus: &Recorded) {
         assert_eq!(bus.connects.load(Ordering::Relaxed), 1);
         assert_eq!(
@@ -732,7 +730,8 @@ mod tests {
         let bus = Arc::new(Recorded::default());
         bus.bus.set_connected(false);
         let state = state_for_role(bus.clone(), false, &jobs).await;
-        assert!(!start(&state, &jobs));
+        assert_one_feed(&bus);
+        start(&state, &jobs);
         assert_one_feed(&bus);
         assert_eq!(
             get_json(&state, "/stats/health").await["feed_connected"],
@@ -768,11 +767,11 @@ mod tests {
         assert!(jobs.report().is_empty());
 
         crate::archipelago::shutdown(&state).await;
-        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
         for subject in SUBSCRIPTIONS {
             bus.bus.inject(subject, &[0xff]);
         }
         assert_eq!(state.feed.undecodable_count(), 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
         let connector = Arc::downgrade(&state);
         let link = Arc::downgrade(&bus);
         drop(state);
@@ -781,13 +780,13 @@ mod tests {
         assert!(link.upgrade().is_none());
     }
 
+    /// Exercise local term changes. The `connector_takeover` integration tests cover lease handoff.
     #[tokio::test(start_paused = true)]
     async fn candidate_publishes_across_connector_terms_on_one_feed() {
         let bus = Arc::new(Recorded::default());
         let jobs = Jobs::new();
         let state = state_for_role(bus.clone(), true, &jobs).await;
         state.restart.close_term();
-        assert!(!start(&state, &jobs));
         let feed_started_at = || {
             let report = jobs.report();
             assert_eq!(report.len(), 1);
@@ -796,6 +795,10 @@ mod tests {
             report[0].started_at
         };
         let started = feed_started_at();
+        assert_one_feed(&bus);
+        start(&state, &jobs);
+        assert_eq!(feed_started_at(), started);
+        assert_one_feed(&bus);
         for sequence in 1..=2 {
             crate::archipelago::begin_term(&state).await;
             assert!(!state.restart.is_cancelled());
@@ -813,14 +816,20 @@ mod tests {
             assert!(state.restart.is_cancelled());
             assert_eq!(feed_started_at(), started);
             assert_one_feed(&bus);
+            let before = state.feed.undecodable_count();
             bus.bus.inject(ISLANDS_SUBJECT, &[0xff]);
-            assert_eq!(state.feed.undecodable_count(), sequence);
+            assert_eq!(state.feed.undecodable_count(), before + 1);
         }
         assert_eq!(published_on(&bus.bus, CONTROL_POSITION_SUBJECT).len(), 2);
         crate::archipelago::shutdown(&state).await;
+        let before = state.feed.undecodable_count();
+        bus.bus.inject(DISCOVERY_SUBJECT, &[0xff]);
+        assert_eq!(state.feed.undecodable_count(), before + 1);
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
-        bus.bus.inject(ISLANDS_SUBJECT, &[0xff]);
-        assert_eq!(state.feed.undecodable_count(), 2);
+        for subject in SUBSCRIPTIONS {
+            bus.bus.inject(subject, &[0xff]);
+        }
+        assert_eq!(state.feed.undecodable_count(), before + 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -942,7 +951,8 @@ mod tests {
             let bus = Arc::new(crate::gatekeeper::bus::DisabledBus);
             let state = state_for_role(bus, primary, &jobs).await;
             assert!(state.outbox.rx.lock().is_some(), "no job took the outbox");
-            assert!(!start(&state, &jobs));
+            start(&state, &jobs);
+            assert!(state.outbox.rx.lock().is_some());
             assert!(!state.outbox.is_linked());
             assert!(jobs.report().is_empty());
         }

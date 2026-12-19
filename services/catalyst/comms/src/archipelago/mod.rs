@@ -59,8 +59,9 @@ pub async fn build_state(
 /// receives the feed. Connector candidates keep the outbound job across
 /// lease terms and run the island subscriber while holding the lease.
 ///
-/// Pass no recorder when Social writes are disabled. Only a primary records
-/// successful challenge handshakes. Replicas ignore any supplied recorder.
+/// Pass no recorder when Social writes are disabled. Connector candidates
+/// (`primary`) use it for successful handshakes while holding the lease.
+/// Non-candidates ignore any supplied recorder.
 pub async fn build_state_for_role(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -127,7 +128,7 @@ pub async fn build_state_for_role(
         ws_ping_gate: Default::default(),
         statistics,
         _statistics_subscription: statistics_subscription,
-        replica_feed: Default::default(),
+        diagnostic_subscriptions: Default::default(),
         started_at: std::time::Instant::now(),
         started_unix_secs: crate::casts::unix_secs(),
         started: std::sync::atomic::AtomicBool::new(false),
@@ -1278,5 +1279,7 @@ pub async fn shutdown(state: &AppState) {
         let remaining = cap as usize - state.handlers.available_permits();
         tracing::warn!(remaining, "socket teardown exceeded shutdown budget");
     }
-    state.replica_feed.lock().clear();
+    // Non-candidates release diagnostics after socket drain. Candidates keep them
+    // until job shutdown cancels `archipelago-feed`.
+    state.diagnostic_subscriptions.lock().clear();
 }
