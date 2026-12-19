@@ -9,7 +9,7 @@ use clap::Args;
 ///
 /// Unset, every directory sits where it always has: `<root>/contents`, `<root>/item-files` and
 /// the upload scratch root `<root>/tmp`. Each `_DIR` setting names one of them elsewhere and
-/// leaves the others under the root. Nothing is moved, probed or migrated: pointing a setting at
+/// leaves the others under the root. By default nothing is moved or migrated: pointing a setting at
 /// a new directory opens that directory as it is.
 #[derive(Args, Clone, Debug)]
 pub struct StorageConfig {
@@ -19,6 +19,10 @@ pub struct StorageConfig {
         default_value = "/var/lib/catalyst/content"
     )]
     pub storage_root_folder: String,
+
+    /// Require provisioned, writable blob trees for readiness, writes and collection.
+    #[arg(long, env = "STORAGE_REQUIRE_AVAILABLE", default_value_t = false, action = clap::ArgAction::Set)]
+    pub storage_require_available: bool,
 
     /// The content tree (`<shard>/<cid>`) in place of `<STORAGE_ROOT_FOLDER>/contents`;
     /// absolute. A gateway serving `/contents` must alias the same directory.

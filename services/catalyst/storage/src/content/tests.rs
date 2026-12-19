@@ -2478,3 +2478,54 @@ async fn a_rekey_keeps_an_intact_file_under_the_new_key() {
 
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
+
+#[tokio::test]
+async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover() {
+    let root = std::env::temp_dir().join(format!("guarded-{}", uuid::Uuid::new_v4()));
+    let evidence = root.join("evidence");
+    let layout =
+        StorageLayout::legacy(&root).with_report_evidence(Some(TreeBinding::any(evidence.clone())));
+    assert!(Storage::open_layout(layout.clone(), true).await.is_err());
+    assert!(!root.exists());
+    for tree in [
+        layout.content(),
+        layout.item_files(),
+        layout.report_evidence().unwrap(),
+    ] {
+        std::fs::create_dir_all(&tree.dir).unwrap();
+    }
+    let storage = Storage::open_layout(layout, true).await.unwrap();
+    let items = storage.item_files().unwrap();
+    let data = Bytes::from_static(b"kept");
+    storage.store(HASH, data.clone()).await.unwrap();
+    let displaced = root.join("displaced");
+    std::fs::rename(storage.root(), &displaced).unwrap();
+    // Even a cached pass cannot recreate a missing root.
+    assert!(storage.store(OTHER, data.clone()).await.is_err());
+    assert!(!storage.root().exists());
+    std::fs::rename(displaced, storage.root()).unwrap();
+
+    std::fs::remove_dir(&evidence).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(storage.require_available().await.is_err());
+    assert!(items.store(HASH, data.clone()).await.is_err());
+    assert!(storage.touch(HASH).await.is_err());
+    assert!(storage.delete_strict(HASH).await.is_err());
+    let pool = sqlx::PgPool::connect_lazy("postgres:///unused").unwrap();
+    pool.close().await;
+    let options = crate::gc::GcOptions {
+        dry_run: false,
+        min_age: std::time::Duration::ZERO,
+        allow_empty_reference_set: true,
+    };
+    assert!(matches!(
+        crate::gc::collect(&pool, &storage, &[], options).await,
+        Err(crate::gc::GcError::Store(_))
+    ));
+    std::fs::create_dir(&evidence).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(storage.require_available().await.is_ok());
+    assert_eq!(storage.retrieve(HASH).await.unwrap(), Some(data.clone()));
+    items.store(HASH, data).await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

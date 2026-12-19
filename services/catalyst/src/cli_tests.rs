@@ -535,6 +535,7 @@ fn every_command_opening_the_store_reads_the_same_variables() {
         let cli = crate::Cli::command();
         let wanted = [
             "STORAGE_ROOT_FOLDER",
+            "STORAGE_REQUIRE_AVAILABLE",
             "STORAGE_CONTENT_DIR",
             "STORAGE_ITEM_FILES_DIR",
             "STORAGE_REPORT_EVIDENCE_DIR",
