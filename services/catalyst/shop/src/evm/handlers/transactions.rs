@@ -517,6 +517,11 @@ async fn settle_claim(state: &SharedState, claim: Option<&RequestClaim>, settled
             error = %err,
             "auth relay: could not settle the approval request's claim"
         );
+    } else if !matches!(settled, Settled::Released) {
+        crate::jobs::hint(
+            &state.pool,
+            crate::shared::notifications::wake::AUTH_OUTCOMES,
+        );
     }
 }
 
@@ -722,7 +727,9 @@ async fn try_settle_named_sent(
     if failpoint::fails(&claim.request_id) {
         return Err(sqlx::Error::PoolTimedOut);
     }
-    settlement.finish(Settled::Sent(hash)).await
+    settlement.finish(Settled::Sent(hash)).await?;
+    crate::jobs::hint(pool, crate::shared::notifications::wake::AUTH_OUTCOMES);
+    Ok(())
 }
 
 /// Resume only the database side of a named relay. Two owners can observe
@@ -754,6 +761,10 @@ pub(crate) async fn recover_approvals(
                 return Ok(true);
             }
             settlement.finish(Settled::Sent(&hash)).await?;
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
             Ok::<_, sqlx::Error>(true)
         };
         let result = tokio::select! {
