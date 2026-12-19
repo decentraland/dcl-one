@@ -126,8 +126,10 @@ function leaveEdge() {
 var currentJumpHeight = 0;
 // Feet height at launch while the jump rises, else undefined.
 export var jumpStartHeight: number | undefined = undefined;
-// From an air jump's press until the landing or a glide.
+// From an air jump's press until the jumps are given back (a landing, or a bounce near the ground) or a glide.
 export var isDoubleJump = false;
+// A legacy impulse gave the jumps back this tick (handOver).
+export var jumpsGivenBack = false;
 // The glider prop (glide-prop.ts).
 export { GlideProp };
 export var glideProp = GlideProp.CLOSED;
@@ -182,6 +184,9 @@ export type VState = {
   // height of the walkable ground the ray finds straight under the centre this tick (-Infinity: none in range, or not
   // walkable)
   rayGround: number;
+  // height of what the ray finds straight under the centre this tick, of any face (the floor at 0 when it finds nothing
+  // in range, as for the capsule cast's): the glider's height counts from it
+  glideGround: number;
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -193,7 +198,7 @@ export function initialVState(): VState {
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
     topY: -Infinity, stunEndT: NEVER, stunLandT: NEVER, pressBack: 0, slid: NaN, sx: 0, sz: 0, press: 0, slideH: 0, slideEndT: NEVER,
-    ground: -Infinity, rayGround: -Infinity,
+    ground: -Infinity, rayGround: -Infinity, glideGround: -Infinity,
   };
 }
 const vstate: VState = initialVState();
@@ -249,8 +254,7 @@ function vstep(
   }
   if (onGround) {
     s.lastGroundedEnd = s.t;
-    s.jumpCount = 0;
-    s.airLaunchT = NEVER; // the landing cancels an air jump that has not launched
+    giveJumpsBack(s);
   }
   s.groundedLast = onGround || sliding;
   // the ground for an air jump: a steep face the casts find under the feet is none (stuck there, the avatar is on the
@@ -300,9 +304,13 @@ function vstep(
   // the step slides down the face: a jump's launch, and an air jump's held height and launch, go on as in the air
   const slides = sliding && !hover && !justJumped && !airLaunch;
 
-  // the model's height: the avatar reaches it at the end of the frame
-  const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && slope.angle === 0
-    && s.y - s.ground > GLIDE_MIN_GROUND_DISTANCE;
+  // The glider's height above the ground counts from what the ray finds under the centre (glideGround), as Unity's
+  // counts from a 0.1 m sphere cast down from the feet: a face beside the capsule, the corner of an edge under its rim,
+  // and a steep face it rests on are not under the glider. The height is the model's: the avatar reaches it at the end
+  // of the frame.
+  const aloft = glideEnabled && s.jumpCount > maxAirJumps && !onGround && s.y - s.glideGround > GLIDE_MIN_GROUND_DISTANCE;
+  // The glider opens off a steep face only; one already open glides on along the face (underGlider).
+  const canGlide = aloft && slope.angle === 0;
   // Once the prop starts opening it opens fully, through a release or a landing, then closes on the next step.
   if (s.prop === GlideProp.OPENING && t0 - s.propT >= GLIDE_OPEN_TIME - EPS) {
     s.prop = GlideProp.GLIDING;
@@ -325,7 +333,7 @@ function vstep(
   } else if (s.prop === GlideProp.GLIDING) {
     // The close is decided before the move, so a touchdown closes the glider from the tick after the one that finds the
     // ground: the landing starts with the glider open, and the next tick closes it.
-    if (!pressed || (!canGlide && !touchdown)) {
+    if (!pressed || (!aloft && !touchdown)) {
       // the prop that has just opened stays open for this step and closes on the next one
       if (s.propT < t0) {
         s.prop = GlideProp.CLOSING;
@@ -506,10 +514,26 @@ export function vadvance(
   const n = stepsFor(time);
   // the tick that finds the ground after the air (see vstep's glide close)
   const touchdown = onGround && !s.groundedLast;
+  slope = underGlider(s, slope);
   for (let k = 0; k < n; k++) {
     vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, slope);
     if (s.launched) onGround = false;
   }
+}
+
+// The jumps given back, by a landing or by an upward legacy impulse near the ground: the jumps count from none again,
+// and an air jump is cancelled, whether it holds the height or has launched.
+function giveJumpsBack(s: VState) {
+  s.jumpCount = 0;
+  s.airLaunchT = NEVER;
+}
+
+// Hands the model to the legacy pushes before its tick (handOver); an upward impulse near the ground gives the jumps
+// back (giveJumpsBack). Returns whether it did.
+export function legacyHandOver(s: VState, groundDistance: number): boolean {
+  const back = handOver(s, groundDistance);
+  if (back) giveJumpsBack(s);
+  return back;
 }
 
 // On the ground, or on a steep face, the model stands where the avatar stands, at `y`, unless it rises.
@@ -543,10 +567,11 @@ function applyJumpAndGravity(noGravity: boolean) {
     || Vector3.lengthSquared(movementAxis) > 0);
 
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
-  handOver(vstate, groundDistance);
+  jumpsGivenBack = legacyHandOver(vstate, groundDistance);
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);
+  vstate.glideGround = groundRayDistance < Infinity ? playerPosition.y - groundRayDistance : 0;
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
   if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > vstate.ground
@@ -619,6 +644,7 @@ export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
   noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
 ): number {
+  slope = underGlider(s, slope);
   const pushFirst = !onGround || pushLaunched;
   const faceStops = slope.angle > 0 && !pushLaunched && s.vy <= 0 && !airJumpHolds(s);
   // the part of the push that arrives at once, which a steep face stops
@@ -647,6 +673,15 @@ function stuckGround(s: VState, slope: Slope): boolean {
   return slope.stuck && !airJumpHolds(s);
 }
 
+// The steep face `slope` as the vertical model takes it. While the glider is open, a face the avatar is not stuck on is
+// air: the glide goes on along it at the sink speed, with no slide down it, no landing stun and nothing sent along it,
+// and the horizontal reply still loses the move into it (horizontal.ts, replyVelocity). Stuck there, the face is ground,
+// which closes the glider. The glider's state at the start of the tick decides: one that closes during it slides from
+// the next tick, from the speed it glided at (slideResync).
+function underGlider(s: VState, slope: Slope): Slope {
+  return s.prop === GlideProp.GLIDING && slope.angle > 0 && !stuckGround(s, slope) ? NO_SLOPE : slope;
+}
+
 // Before a tick's steps, or before a step: an air jump has not launched by the last step run (s.t0), so it holds the
 // height over the steps to come up to the one it launches on.
 function airJumpHolds(s: VState): boolean {
@@ -662,6 +697,7 @@ function airJumpHolds(s: VState): boolean {
 // press it moved at starts the slide. After the engine took the move over (resyncVertical), the slide takes what the
 // avatar moved at. Not while the avatar rises, or an air jump holds the height.
 export function slideResync(s: VState, slope: Slope, actualVy: number) {
+  slope = underGlider(s, slope);
   if (slope.angle === 0 || s.vy > 0 || airJumpHolds(s) || stuckGround(s, slope)) return;
   const sin = sinOf(slope);
   const carried = s.t - s.slideEndT <= SLIDE_CARRY_TIME + EPS ? s.slideH : 0;

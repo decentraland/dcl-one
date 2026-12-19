@@ -2207,3 +2207,252 @@ async fn on_amoy_a_publication_of_another_chain_or_none_answers_503() {
         }
     }
 }
+
+/// A linked item's unsent file change is kept apart once its review is
+/// decided, and sent by its manager's own requests alone.
+#[tokio::test]
+async fn a_linked_items_unsent_files_are_sent_by_its_managers_requests_alone() {
+    use super::sent_files::sent_files;
+    let Some(w) = world_with(crate::Settings {
+        admin_token: Some(OPERATOR_TOKEN.into()),
+        ..crate::Settings::default()
+    })
+    .await
+    else {
+        return;
+    };
+    let (id, item, urn) = submitted(&w).await;
+    let curation = format!("/v1/items/{item}/curation");
+    let to =
+        |status: &str, hash: &str| json!({ "curation": { "status": status, "contentHash": hash } });
+    let edited = edit(&w, id, item, &urn, "in review").await;
+    assert_eq!(sent_files(&w.pool, item).await, None, "its review is open");
+
+    let (status, answer) = send(
+        &w.app,
+        COMMITTEE_KEY,
+        "PATCH",
+        &curation,
+        to("approved", &edited),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(sent_files(&w.pool, item).await, None, "approved as sent");
+    let unsent = edit(&w, id, item, &urn, "unsent").await;
+    let held = Some(vec![dcl_auth::hash_bytes_v1(b"in review")]);
+    assert_eq!(sent_files(&w.pool, item).await, held);
+    for key in [MANAGER_KEY, COMMITTEE_KEY] {
+        let (_, body) = get(&w.app, Some(key), format!("/v1/items/{item}")).await;
+        let shown = if key == MANAGER_KEY {
+            "visible"
+        } else {
+            "withheld"
+        };
+        assert_eq!(body["data"]["unsent_changes"], shown, "{body}");
+    }
+
+    let operated = format!("/v1/collections/{id}/items/{item}/status");
+    let (status, answer) = operate(&w, operated, json!({ "status": "pending" })).await;
+    assert_eq!(status, 200, "{answer}");
+    for (status, hash) in [
+        ("rejected", None),
+        ("approved", Some(&unsent)),
+        ("pending", None),
+    ] {
+        let mut body = json!({ "curation": { "status": status } });
+        if let Some(hash) = hash {
+            body["curation"]["contentHash"] = json!(hash);
+        }
+        let (answered, answer) = send(&w.app, COMMITTEE_KEY, "PATCH", &curation, body).await;
+        let expected = if status == "approved" { 409 } else { 200 };
+        assert_eq!(answered, expected, "{status}: {answer}");
+        assert_eq!(sent_files(&w.pool, item).await, held, "{status}");
+    }
+    edit(&w, id, item, &urn, "unsent in the curator's review").await;
+    assert_eq!(sent_files(&w.pool, item).await, held, "still not sent");
+    let (status, answer) = get(&w.app, Some(COMMITTEE_KEY), approval(id)).await;
+    assert_eq!(
+        (status, &answer["data"]["itemIds"]),
+        (409, &json!([item])),
+        "no approval data to sign: {answer}"
+    );
+    let operated = format!("/v1/collections/{id}/items/{item}/status");
+    let (_, newest) = newest_curation(&w, item).await;
+    let approve = json!({ "status": "approved", "contentHash": newest });
+    let (status, answer) = operate(&w, operated, approve).await;
+    assert_eq!(status, 409, "{answer}");
+    let pending = json!({ "curation": { "status": "pending" } });
+    let (status, answer) = send(&w.app, MANAGER_KEY, "PATCH", &curation, pending).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        sent_files(&w.pool, item).await,
+        None,
+        "the hash taken again"
+    );
+
+    for route in ["item", "publish"] {
+        let (_, newest) = newest_curation(&w, item).await;
+        let (status, answer) = send(
+            &w.app,
+            COMMITTEE_KEY,
+            "PATCH",
+            &curation,
+            to("approved", &newest),
+        )
+        .await;
+        assert_eq!(status, 200, "{answer}");
+        edit(&w, id, item, &urn, &format!("unsent before {route}")).await;
+        assert!(sent_files(&w.pool, item).await.is_some());
+        let (status, answer) = if route == "item" {
+            send(&w.app, COMMITTEE_KEY, "POST", &curation, json!({})).await
+        } else {
+            sqlx::query(
+                "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) \
+                 SELECT hash, 1, named_by FROM builder.item_contents WHERE item_id = $1",
+            )
+            .bind(item)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+            w.state
+                .items
+                .blobs
+                .store(
+                    &dcl_auth::hash_bytes_v1(b"unsent before publish"),
+                    bytes::Bytes::from_static(b"unsent before publish"),
+                )
+                .await
+                .unwrap();
+            let provider: String =
+                sqlx::query_scalar("SELECT third_party_id FROM builder.collections WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&w.pool)
+                    .await
+                    .unwrap();
+            let body =
+                json!({ "itemIds": [item], "cheque": cheque(MANAGER_KEY, &provider, 1, &salt()) });
+            call(&w.app, Some(MANAGER_KEY), publish(id), Some(body)).await
+        };
+        assert_eq!(status, 200, "{route}: {answer}");
+        if route == "item" {
+            assert!(
+                sent_files(&w.pool, item).await.is_some(),
+                "a curator's POST sends nothing"
+            );
+            let reject = json!({ "curation": { "status": "rejected" } });
+            let (status, answer) = send(&w.app, COMMITTEE_KEY, "PATCH", &curation, reject).await;
+            assert_eq!(status, 200, "{answer}");
+            let (status, answer) = send(&w.app, MANAGER_KEY, "POST", &curation, json!({})).await;
+            assert_eq!(status, 200, "{answer}");
+        }
+        assert_eq!(sent_files(&w.pool, item).await, None, "{route}");
+    }
+}
+
+#[tokio::test]
+async fn who_cant_edit_a_linked_item_reads_its_approved_version_whole() {
+    let Some(w) = world().await else { return };
+    let (id, item, urn) = submitted(&w).await;
+    let first = edit(&w, id, item, &urn, "approved model").await;
+    let curation = format!("/v1/items/{item}/curation");
+    let approve = json!({ "curation": { "status": "approved", "contentHash": first } });
+    let (status, answer) = send(&w.app, COMMITTEE_KEY, "PATCH", &curation, approve).await;
+    assert_eq!(status, 200, "{answer}");
+    let path = format!("/v1/items/{item}");
+    let read = async |key| get(&w.app, Some(key), path.clone()).await.1["data"].clone();
+    let latest = read(MANAGER_KEY).await;
+    let mappings =
+        json!({ "mainnet": { "0x0000000000000000000000000000000000000001": [{ "type": "any" }] } });
+    let entity = super::support::deployed(
+        &w.state.items,
+        &urn,
+        json!({ "name": "Hat", "description": "A hat", "thumbnail": "thumbnail.png", "data": latest["data"],
+                "mappings": mappings, "merkleProof": { "entityHash": first } }),
+        &[("model.glb", b"approved model"), ("thumbnail.png", b"approved thumbnail")],
+    )
+    .await;
+    for (what, change) in [
+        ("mappings", "mappings"),
+        ("name", "name"),
+        ("model", "contents"),
+    ] {
+        sqlx::query("UPDATE builder.items SET sent_files = NULL WHERE id = $1")
+            .bind(item)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+        let mut body = read(MANAGER_KEY).await;
+        body[change] = match change {
+            "name" => json!("Secret"),
+            "contents" => json!({ "model.glb": dcl_auth::hash_bytes_v1(b"secret model") }),
+            _ => {
+                json!({ "mainnet": { "0x0000000000000000000000000000000000000002": [{ "type": "any" }] } })
+            }
+        };
+        body.as_object_mut().unwrap().retain(|key, _| {
+            [
+                "id",
+                "name",
+                "description",
+                "eth_address",
+                "collection_id",
+                "urn",
+                "type",
+                "data",
+                "metrics",
+                "contents",
+                "mappings",
+            ]
+            .contains(&key.as_str())
+        });
+        let saved = body.clone();
+        let (status, answer) =
+            send(&w.app, MANAGER_KEY, "PUT", &path, json!({ "item": body })).await;
+        assert_eq!(status, 200, "{what}: {answer}");
+        assert_eq!(
+            read(MANAGER_KEY).await["unsent_changes"],
+            "visible",
+            "{what}"
+        );
+        assert_eq!(read(MANAGER_KEY).await[change], saved[change], "{what}");
+        for key in [COMMITTEE_KEY, STRANGER_KEY] {
+            let shown = read(key).await;
+            assert_eq!(shown["unsent_changes"], "approved", "{what}");
+            assert_eq!(shown["name"], "Hat", "{what}");
+            assert_eq!(shown["description"], "A hat", "{what}");
+            assert_eq!(shown["mappings"], mappings, "{what}");
+            assert_eq!(
+                shown["contents"],
+                super::support::contents_of(&[
+                    ("model.glb", b"approved model"),
+                    ("thumbnail.png", b"approved thumbnail")
+                ]),
+                "{what}"
+            );
+            if key == COMMITTEE_KEY {
+                assert_eq!(shown["local_content_hash"], json!(first), "{what}");
+            }
+        }
+    }
+    sqlx::query("UPDATE builder.items SET mappings = NULL WHERE id = $1")
+        .bind(item)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    for (key, missing) in [(MANAGER_KEY, 1), (COMMITTEE_KEY, 0), (STRANGER_KEY, 0)] {
+        let path = format!("/v1/collections/{id}/items?mappingStatus=missing_mapping");
+        let (status, body) = get(&w.app, Some(key), path).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["data"].as_array().unwrap().len(),
+            missing,
+            "filtered by the mappings it shows: {body}"
+        );
+    }
+    w.state.denylist.operator_insert(&entity);
+    for key in [COMMITTEE_KEY, STRANGER_KEY] {
+        let shown = read(key).await;
+        assert_eq!(shown["unsent_changes"], "withheld", "a denied entity");
+        assert_eq!(shown["contents"], json!({}));
+    }
+}

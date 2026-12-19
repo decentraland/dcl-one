@@ -50,6 +50,9 @@ def path(text, request_uri):
 
 
 class SceneStorageModeTest(unittest.TestCase):
+    def test_custom_dns_validity(self):
+        self.assertIn("resolver 127.0.0.1 valid=3s;", scene_storage(GATEWAY_DNS_VALID_SECONDS="3"))
+
     def test_both_modes_log_each_request_with_its_time_and_its_upstream_time(self):
         for text in (render(), scene_storage()):
             self.assertEqual(re.findall(r"\baccess_log [^;]+;", text).count("access_log /dev/stdout timed;"), 1)

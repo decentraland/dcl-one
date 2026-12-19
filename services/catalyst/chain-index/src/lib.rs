@@ -22,6 +22,8 @@ pub mod curations;
 pub mod graph;
 pub mod logs;
 pub mod names;
+mod normalization;
+pub mod observation;
 pub mod portal;
 mod published;
 pub mod registries;

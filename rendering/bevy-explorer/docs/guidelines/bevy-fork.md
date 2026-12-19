@@ -339,9 +339,6 @@ across workers:
   also apply to the count of materials a bake waits for. A mesh that must still draw below a
   zero scale, as the particle renderer's does, needs `RenderZeroScaleMesh`. Nametags go without
   it: an avatar scaled to nothing shows no tag.
-- `animate_targets` uses Bevy’s parallel query with eight batches per worker so workers can
-  take more targets as they finish uneven curve workloads. Single-threaded queries keep the
-  serial path. Recheck the batch count when the animation evaluator or task pool changes.
 - `bevy_animation`: newly added graphs are threaded the same frame (no one-frame T-pose);
   evaluator hash maps replaced with dense index lists; the evaluator stack is cleared.
   `AnimationTransitions` fades a new clip in linearly over the current pose, also over a

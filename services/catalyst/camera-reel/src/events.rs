@@ -17,7 +17,8 @@
 //!   nothing).
 //!
 //! Trial writers can record a terminal receipt in the publication transaction.
-//! The Credits photo-goal worker reads `photo-taken` rows with a bounded
+//! Otherwise uploads schedule a best-effort `photo_taken` hint after commit.
+//! The Credits photo-goal handler reads `photo-taken` rows with a bounded
 //! cursor and periodic reconciliation for transactions that commit late.
 //! The test-only `read_after` helper checks the outbox's ordered read shape.
 //! The outbox keeps no per-consumer state.

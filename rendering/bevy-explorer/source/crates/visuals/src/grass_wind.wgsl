@@ -6,8 +6,9 @@
 //
 // Mesh: uv is the instance's root (x/z from the parcel's centre), uv_b its height share (0 at the
 // root, 1 at the top) and its part (grass/geometry.rs PART_*), colour (x, y) where it reads the
-// blade mask. To the fragment, uv carries the root's world x/z, uv_b the height share and the
-// part, and colour the mask position.
+// blade mask. To the fragment, uv carries the mask position, uv_b the height share and the part,
+// and colour its patch of ground's colour: the vertex stage reads the ground's textures, which
+// the fragment stage has no binding left for.
 
 #import bevy_pbr::{
     mesh_functions,
@@ -142,10 +143,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 
     out.world_position = vec4(world, 1.0);
     out.position = position_world_to_clip(world);
-    out.uv = root.xz;
+    out.uv = vertex.color.xy;
     // the part is whole: half a step up, interpolation never moves it to its neighbour
     out.uv_b = vec2(vertex.uv_b.x, vertex.uv_b.y + 0.5);
-    out.color = vertex.color;
 
 #ifdef PREPASS_PIPELINE
 #ifdef NORMAL_PREPASS_OR_DEFERRED_PREPASS
@@ -164,6 +164,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 #else
     // lit as the slope the instance stands on, the same over the whole instance
     out.world_normal = terrain_slope_normal(root.xz, NORMAL_REACH);
+    // the root is the same over an instance: one colour per instance, its patch of ground's
+    out.color = vec4(scatter_colour(root.xz), 1.0);
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
@@ -187,7 +189,7 @@ fn cut_out(part: f32, mask_uv: vec2<f32>) {
 #ifdef PREPASS_FRAGMENT
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
-    cut_out(in.uv_b.y, in.color.xy);
+    cut_out(in.uv_b.y, in.uv);
 
     var out: FragmentOutput;
 #ifdef NORMAL_PREPASS
@@ -204,7 +206,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 #else
 @fragment
 fn fragment(in: VertexOutput) {
-    cut_out(in.uv_b.y, in.color.xy);
+    cut_out(in.uv_b.y, in.uv);
 }
 #endif
 
@@ -259,10 +261,9 @@ fn part_colour(part: u32) -> vec3<f32> {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    // the root is the same over an instance: one colour per instance, its patch of ground's
-    let ground = scatter_colour(in.uv);
+    let ground = in.color.rgb;
     // samples, so before any branch
-    cut_out(in.uv_b.y, in.color.xy);
+    cut_out(in.uv_b.y, in.uv);
 
     let height = in.uv_b.x;
     let part = u32(in.uv_b.y);

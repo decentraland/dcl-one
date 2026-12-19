@@ -516,6 +516,14 @@ async fn a_retry_is_claimed_before_new_work() {
     for at in 10..14 {
         deploy(&f.pool, &entity("p"), Some(&avatar()), at).await;
     }
+    let backfill = entity("b");
+    deploy(&f.pool, &backfill, Some(&avatar()), 20).await;
+    sqlx::query("UPDATE social.profile_image_jobs SET priority = $2 WHERE entity_id = $1")
+        .bind(&backfill)
+        .bind(jobs::PRIORITY_BACKFILL)
+        .execute(&f.pool)
+        .await
+        .unwrap();
     // As after a shared run that wrote nothing for it.
     sqlx::query("UPDATE social.profile_image_jobs SET alone = true WHERE entity_id = $1")
         .bind(&retry)
@@ -531,6 +539,7 @@ async fn a_retry_is_claimed_before_new_work() {
         vec![vec![retry]],
         "older than every new job, and first"
     );
+    assert_eq!(status(&f.pool, &backfill).await, "queued");
     f.stub.release(1);
     while runs.join_next().await.is_some() {}
 }
@@ -1149,6 +1158,68 @@ async fn reports(health: &Health, wanted: Readiness) {
             health.readiness()
         )
     });
+}
+
+#[tokio::test]
+async fn storage_outages_pause_claims_and_return_unfinished_work_uncounted() {
+    let Some(f) = fixture(Stub::held(), 1).await else {
+        return;
+    };
+    // Reopen the fixture's provisioned directories with fleet guards enabled.
+    let layout = crate::storage::StorageLayout::legacy(&f.dir);
+    let storage = Arc::new(Storage::open_layout(layout, true).await.unwrap());
+    let cache = ImageCache::new(f.pool.clone(), storage.clone(), 0, None);
+    let worker = Arc::new(Worker::new(
+        f.pool.clone(),
+        storage,
+        cache,
+        f.stub.clone(),
+        f.worker.settings.clone(),
+    ));
+    let id = entity("waiting");
+    deploy(&f.pool, &id, Some(&avatar()), 1).await;
+    let tree = f.dir.join("item-files");
+    std::fs::remove_dir(&tree).unwrap();
+    let health = worker.health();
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(worker.run(cancel.clone()));
+    reports(&health, Readiness::StorageUnavailable).await;
+    assert_eq!(job(&f.pool, &id).await.1, 0);
+    assert!(f.stub.sizes().is_empty());
+
+    // Lose a tree again while the renderer has the job. Its failed write
+    // must leave the job immediately available to another worker.
+    std::fs::create_dir(&tree).unwrap();
+    started(&f.stub, 1).await;
+    assert_eq!(health.readiness(), Readiness::Ready);
+    std::fs::remove_dir(&tree).unwrap();
+    reports(&health, Readiness::StorageUnavailable).await;
+    f.stub.release(1);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&f.pool, &id).await != "queued" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("unfinished job returned");
+    let (_, attempts, alone, error) = job(&f.pool, &id).await;
+    assert_eq!(attempts, 0);
+    assert!(!alone);
+    assert_eq!(error.as_deref(), Some("blob storage unavailable"));
+
+    std::fs::create_dir(&tree).unwrap();
+    f.stub.release(1);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while status(&f.pool, &id).await != "done" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("job completed after recovery");
+    assert_eq!(job(&f.pool, &id).await.1, 1);
+    assert_eq!(health.readiness(), Readiness::Ready);
+    cancel.cancel();
+    running.await.unwrap();
 }
 
 #[tokio::test]

@@ -101,15 +101,8 @@ pub fn cluster_lookup_submitted() {
     counter!(CLUSTER_LOOKUP_REPLIES).increment(1);
 }
 
-/// Refused observations are visible without per-producer labels or acknowledgments.
-pub fn statistics_observation_rejected() {
-    counter!("pulse_statistics_observations_rejected_total").increment(1);
-}
-
-/// Expose the statistics capacity and member series before any handover, refusal or member.
-pub fn register_statistics_capacity_series() {
-    statistics_retained_connector_generations(0);
-    let _ = counter!("pulse_statistics_registration_capacity_refused_total");
+/// Expose the statistics member and recovery series before any member.
+pub fn register_statistics_series() {
     statistics_members(0);
     for reason in [RECOVERY_BACKLOG, RECOVERY_TRANSFER] {
         let _ = counter!(STATISTICS_FORCED_RECOVERIES, "reason" => reason);
@@ -157,18 +150,6 @@ pub fn statistics_checkpoint_bytes(bytes: usize) {
 /// A complete snapshot was forced out of turn, by `reason` (`backlog` or `transfer`).
 pub fn statistics_forced_recovery(reason: &'static str) {
     counter!(STATISTICS_FORCED_RECOVERIES, "reason" => reason).increment(1);
-}
-
-/// Retained outgoing connector generations, independent of the peer population.
-/// Initialized at Pulse startup so the capacity gauge is visible before handovers.
-pub fn statistics_retained_connector_generations(retained: usize) {
-    gauge!("pulse_statistics_retained_connector_generations")
-        .set(crate::casts::usize_f64(retained));
-}
-
-/// Counts capacity refusals without producer or generation labels.
-pub fn statistics_registration_capacity_refused() {
-    counter!("pulse_statistics_registration_capacity_refused_total").increment(1);
 }
 
 const NATS_PUBLISHED: &str = "pulse_nats_published_total";

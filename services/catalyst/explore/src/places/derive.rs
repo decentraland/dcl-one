@@ -1,9 +1,8 @@
 //! The place catalogue derived from this node's own scene deployments (the
 //! old `place-catalog-sync`, `PLACES_DERIVE_FROM_CONTENT`), a job over
-//! `content.deployments` that composes with the places mirror:
+//! `content.deployments`.
 //!
-//! - [`DeriveScope::All`] (`PLACES_DERIVE_FROM_CONTENT` without
-//!   `PLACES_MIRROR_UPSTREAM`, the old production mode): every active scene
+//! - With [`DeriveScope::All`] (`PLACES_DERIVE_FROM_CONTENT`), every active scene
 //!   becomes a place row, `raw.source = "content"`, keyed by the UUIDv5 of
 //!   its base parcel so a scene keeps one id across redeployments.
 //! - [`DeriveScope::Local`] (every other node): only the scenes this node

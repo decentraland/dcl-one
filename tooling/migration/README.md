@@ -107,20 +107,16 @@ are charged back, `sources/credits-server/MAPPING.md`).
 - **Event posters.** After `run events`, `migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"`
   reads each poster the node's events name (`/poster[-vertical]/<file>`) from upstream's bucket
   (`https://events-assets-099ac00.decentraland.org/`, or `--from-url`, or `--from-dir` laid out
-  by path) into the store and indexes it in `explore.poster`. The node's poster read-through
-  stops with `EVENTS_MIRROR_UPSTREAM`, so run it before events API traffic switches to the node,
+  by path) into the store and indexes it in `explore.poster`. Set `EVENTS_POSTER_UPSTREAM_URL` to an empty
+  value to disable the fallback. Run the copy before switching API traffic,
   then `blobs events --verify` (`services/catalyst/docs/events.md`, "Cutover by import";
   `sources/events/MAPPING.md`).
 - **Badge schema.** The badges steps need the badge catalog schema
   (publication columns, `criteria_steps`, the progress document,
   `social.presence_badges`) and stop without it.
-- **Mirrors off.** Turn off the node's mirrors of a migrated service
-  (`PLACES_MIRROR_UPSTREAM`, `EVENTS_MIRROR_UPSTREAM`,
-  `COMMUNITIES_MIRROR_UPSTREAM`, `WORLDS_MIRROR_UPSTREAM`, ...) before its
-  import, or the next mirror pass turns imported rows back into mirrored ones.
-  The per-source `MAPPING.md` says which mirror applies. The events import is
-  the exception: the mirror never overwrites the imported (local) rows, so it
-  can stay on while the import repeats, and goes off at cutover
+- **Scheduled imports.** Stop older replicas that still mirror places, worlds,
+  events or communities before migrating. Current servers do not schedule
+  these imports. Keep manual imports separate from the migration
   (`services/catalyst/docs/events.md`, "Cutover by import").
 - **Freeze writers and scheduled jobs before the authoritative snapshot.**
   Re-runs do not see upstream deletes (except the `whole` reconcile steps a

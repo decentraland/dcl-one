@@ -385,7 +385,7 @@ pub async fn admin_set_world_blocked(
     }
     tx.commit().await?;
     if res.rows_affected() > 0 {
-        crate::jobs::shared_cache::hint(pool, "world-index-reload");
+        crate::jobs::hint(pool, "world-index-reload");
     }
     Ok(res.rows_affected() > 0)
 }
@@ -409,6 +409,7 @@ pub async fn admin_block_wallet(pool: &PgPool, wallet: &Address) -> Result<(), A
     .bind(wallet)
     .execute(pool)
     .await?;
+    crate::jobs::notify(pool, crate::comms::interfaces::CONNECTED_BANS).await;
     Ok(())
 }
 
