@@ -160,7 +160,7 @@ impl Publisher {
         reports.extend(jobs.expiry_reports());
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
-        reports.extend(jobs.local_group_reports());
+        reports.extend(jobs.group_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -223,7 +223,7 @@ fn samples(
     maintenance_handlers.extend(jobs.expiry_names());
     maintenance_handlers.extend(jobs.media_reports().into_iter().map(|r| r.name));
     let mut matched = HashSet::new();
-    maintenance_handlers.extend(jobs.local_group_reports().into_iter().map(|r| r.name));
+    maintenance_handlers.extend(jobs.group_reports().into_iter().map(|r| r.name));
     let mut handlers = jobs.delivery_names();
     handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));
     let mut samples: Vec<_> = reports
