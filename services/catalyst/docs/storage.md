@@ -17,6 +17,56 @@ opens the same paths it always has. The upload spools keep their names under
 the scratch root: `content-uploads`, `worlds-uploads` and `item-videos`.
 `UPLOAD_SPOOL_FOLDER` still overrides the content upload spool.
 
+### Runtime availability checks
+
+Storage checks are required by default when `FLEET_API_PROCESSES` exceeds one
+or `FLEET_JOBS_STANDBY=true`. Declare the total API process count on every
+replica, profile image worker and maintenance command. A single process
+without a standby role keeps the diagnostic check and automatic directory
+creation. The process count must be configured explicitly.
+
+`STORAGE_REQUIRE_AVAILABLE=true` forces checks for a single process.
+An explicit `false` disables protection even in a fleet. Reserve this
+override for a managed rollback. Use the same policy everywhere.
+Before upgrading a fleet, provision content and item files directories
+and any configured report evidence directory.
+Opening these trees has a five-second deadline. A missing directory stops
+startup. Writers can create shards but cannot recreate the tree root.
+
+With protection enabled each process shares a one-second check across readiness,
+blob mutations and collection. The check lists each root and creates,
+writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
+Results are reused for 250 ms from completion. Collection probes before
+taking the exclusive lock for each unlink batch. The 250 ms hold budget
+is checked between keys, so a stalled filesystem call can keep the
+fleet-wide lock held past that budget.
+History pruning also checks storage before committing each deletion batch.
+Worlds can release expired reservations that need no file removed while
+storage is unavailable. A failed storage check defers the rest of the run.
+`storage_probe_duration_seconds` records one observation per probe
+with outcome `ok`, `error` or `timeout`. Alert on `storage_available == 0`
+per replica for ongoing outages. The gauge appears after the first guarded
+probe and stays at zero after an error or timeout until a fresh probe passes.
+A blocked probe keeps its slot until the filesystem call returns, so it
+records only one timeout even during a long outage. A failure or timeout
+makes `/health/ready` return 503 and refuses new mutations and collection.
+`/health` includes the required storage check in its one-second snapshot.
+Liveness stays independent. After storage recovers the next successful
+check restores admission automatically.
+
+Route WebSocket upgrades using `/health/connector` independently of HTTP
+readiness. The connector lease holder can still accept sockets during a
+blob outage. That probe skips storage while retaining listener readiness,
+the other required checks and the connector term and broker checks.
+
+The node fails closed on the first failure. To tolerate a single latency
+spike, configure consecutive readiness failures at the load balancer.
+Writes still stop immediately on a failed probe.
+A shared outage can withdraw every guarded replica from the HTTP pool. The probe cannot
+verify volume identity, prevent a failure after admission or cancel an
+in-flight filesystem call. Scratch spools have separate capacity and
+cleanup policies.
+
 The report-evidence tree exists only when `STORAGE_REPORT_EVIDENCE_DIR` names
 it. New player-report attachments then go there, and only the moderator
 evidence route reads them, so knowing a CID reveals nothing through the
@@ -74,12 +124,14 @@ file's size is an error, never a short answer.
 
 ## Commands that open the store
 
-`serve`, `storage gc`, `storage migrate-report-evidence`, `camera-reel import`
-and `content repair-profile-snapshots` read the same five settings, as
+`serve`, `profile-images`, `storage gc`, `storage migrate-report-evidence`,
+`camera-reel import` and `content repair-profile-snapshots` read the same
+directory settings, as
 variables or as `--storage-root-folder`, `--storage-content-dir`,
 `--storage-item-files-dir`, `--storage-report-evidence-dir` and
-`--storage-scratch-dir`. Run maintenance with the environment `serve` uses, so
-it opens the same trees.
+`--storage-scratch-dir`. The same commands accept `--fleet-api-processes`,
+`--fleet-jobs-standby` and `--storage-require-available`. Run maintenance
+with the environment `serve` uses, so it opens the same trees.
 
 ## Moving existing report attachments
 
@@ -340,8 +392,12 @@ Profile pictures are drawn by the separate `catalyst profile-images` worker,
 not by `serve`; it scales by its job backlog and keeps its render work in its
 own container. It opens the blob store from the same `STORAGE_*` settings as
 `serve` and stores pictures through the same store lock, so set the same
-`STORAGE_*_DIR` values on both. `GENERATOR_CONFINEMENT` does not apply to the
-worker's renderer; confining it is a follow-up.
+`STORAGE_*_DIR` values and fleet settings on both. With storage checks
+enabled, a failed probe makes the worker unready and pauses claims. It
+retries the probe every five seconds. If storage fails during an image
+read or write, a failed probe returns the outstanding jobs to the queue
+immediately without charging a retry. `GENERATOR_CONFINEMENT` does not
+apply to the worker's renderer. Confining it is a follow-up.
 
 Each caller keeps its existing ownership lock through execution, reading the
 result and publication. The child and its descendants receive write access only

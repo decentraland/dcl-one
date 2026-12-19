@@ -725,35 +725,46 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.livekit.configured {
         return;
     }
-    let inventory = state.clone();
-    jobs.spawn_periodic(
-        "comms-room-inventory",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(60)),
-        move |_ctx| {
-            let state = inventory.clone();
-            async move {
-                super::moderation::maintenance::refresh(&state)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{}", error.message))
-            }
-        },
-    );
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "comms-room-metadata",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)),
-        move |_ctx| {
-            let state = state.clone();
-            async move {
-                recover(&state)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{}", error.message))
-            }
-        },
-    );
+    // Inventory RPCs can outlast several repair intervals. All operations
+    // run on every configured replica, including those without fleet leases.
+    jobs.spawn_local_group("comms-room-recovery", |recovery| {
+        let webhooks = state.clone();
+        recovery.register(
+            super::webhook::RECOVERY,
+            crate::jobs::PeriodicCfg::every(Duration::from_secs(5)),
+            move |_| super::webhook::recover(webhooks.clone()),
+        );
+        let inventory = state.clone();
+        recovery.register(
+            "comms-room-inventory",
+            crate::jobs::PeriodicCfg::every(Duration::from_secs(60))
+                .with_jitter(Duration::from_secs(15)),
+            move |_ctx| {
+                let state = inventory.clone();
+                async move {
+                    super::moderation::maintenance::refresh(&state)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("{}", error.message))
+                }
+            },
+        );
+        let state = state.clone();
+        recovery.register(
+            "comms-room-metadata",
+            crate::jobs::PeriodicCfg::every(Duration::from_secs(5)),
+            move |_ctx| {
+                let state = state.clone();
+                async move {
+                    recover(&state)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("{}", error.message))
+                }
+            },
+        );
+    });
 }
 
-async fn recover(state: &CommsState) -> Result<(), ApiError> {
+pub(super) async fn recover(state: &CommsState) -> Result<(), ApiError> {
     // Durable due work includes apparently successful writes: a successful
     // acknowledgement is not proof that an older request cannot arrive later.
     let mut tx = durable::begin(&state.pool).await?;
@@ -762,11 +773,15 @@ async fn recover(state: &CommsState) -> Result<(), ApiError> {
     tx.commit().await?;
     use futures::StreamExt;
     futures::stream::iter(due)
-        .for_each_concurrent(4, |room| async move {
-            if let Err(error) = recover_room(state, &room).await {
-                tracing::warn!(room, %error, "room metadata remains pending");
-            }
-        })
+        .for_each_concurrent(
+            crate::gatekeeper::ROOM_PASS_CONCURRENCY,
+            |room| async move {
+                let _permit = state.background_room().await;
+                if let Err(error) = recover_room(state, &room).await {
+                    tracing::warn!(room, %error, "room metadata remains pending");
+                }
+            },
+        )
         .await;
     Ok(())
 }

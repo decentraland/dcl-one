@@ -5,7 +5,7 @@
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -144,7 +144,7 @@ impl FakeRoom {
             .send_modify(|room| room.metadata = metadata.to_string());
     }
     fn participants(&self, count: usize) {
-        self.state.send_modify(|room| room.participants = count);
+        self.state.send_modify(|room| room.set_participants(count));
     }
 }
 
@@ -153,6 +153,7 @@ impl FakeRoom {
 /// runs before it.
 struct FakeLauncher {
     room_metadata: String,
+    initially_empty: bool,
     /// The room metadata once the bot sends its first data packet.
     metadata_on_first_data: Option<String>,
     /// How long a connect takes.
@@ -169,6 +170,7 @@ impl FakeLauncher {
     fn slow(room_metadata: Value, delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             room_metadata: room_metadata.to_string(),
+            initially_empty: false,
             metadata_on_first_data: None,
             delay,
             dialed: Mutex::new(Vec::new()),
@@ -209,7 +211,8 @@ impl BotLauncher for FakeLauncher {
         let (state_tx, room) = watch::channel(RoomState {
             sid: "RM_test".to_owned(),
             metadata: self.room_metadata.clone(),
-            participants: 1,
+            participants: usize::from(!self.initially_empty),
+            empty_since: self.initially_empty.then(tokio::time::Instant::now),
             media_ended: None,
         });
         let state = Arc::new(state_tx);
@@ -1332,22 +1335,51 @@ async fn a_bot_that_ends_without_leaving_is_removed_from_its_room() {
 }
 
 #[tokio::test]
+async fn stopping_releases_the_idle_room_watcher() {
+    let (presenter, launcher, info) = presenting(1).await;
+    let (_, room) = launcher.last();
+    presenter.stop(&info.id).await;
+    settle_until(|| room.state.receiver_count() == 0).await;
+}
+
+#[tokio::test]
+async fn initially_empty_room_gets_the_full_grace_period() {
+    let mut launcher = FakeLauncher::new(json!({}));
+    Arc::get_mut(&mut launcher).unwrap().initially_empty = true;
+    let presenter = Presenter::new(launcher.clone(), target(), 1, None);
+    presenter.set_room_service(TestRooms::offline());
+    presenter
+        .create(test_pdf(1), &GOOD, "a.pdf", None)
+        .await
+        .unwrap();
+    let (bot, _) = launcher.last();
+    tokio::time::pause();
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(presenter.active_sessions(), 1);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
+    assert_eq!(presenter.active_sessions(), 0);
+}
+
+#[tokio::test]
 async fn sessions_without_participants_stop_after_five_minutes() {
     let (presenter, launcher, _) = presenting(1).await;
     let (bot, events) = launcher.last();
-    let start = Instant::now();
-    // With a participant the session stays active.
-    presenter.reap_idle(start + IDLE_TIMEOUT * 2).await;
+    tokio::time::pause();
+    tokio::time::advance(IDLE_TIMEOUT * 2).await;
     assert_eq!(presenter.active_sessions(), 1);
     events.participants(0);
-    settle().await;
-    presenter
-        .reap_idle(start + IDLE_TIMEOUT * 2 + Duration::from_secs(60))
-        .await;
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    // Even a brief visit coalesced by watch resets the empty-room deadline.
+    events.participants(1);
+    events.participants(0);
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
     assert_eq!(presenter.active_sessions(), 1);
-    presenter
-        .reap_idle(start + IDLE_TIMEOUT * 3 + Duration::from_secs(1))
-        .await;
+    // A duplicate empty report does not extend the deadline.
+    events.participants(0);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle_until(|| bot.sent.lock().last() == Some(&Sent::Shutdown)).await;
     assert_eq!(presenter.active_sessions(), 0);
     assert_eq!(bot.sent.lock().last(), Some(&Sent::Shutdown));
 }

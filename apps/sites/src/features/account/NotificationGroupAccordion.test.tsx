@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 vi.hoisted(() => {
@@ -26,16 +27,24 @@ describe("NotificationGroupAccordion", () => {
   let user: ReturnType<typeof userEvent.setup>;
   let header: HTMLElement;
 
-  function show(disabled: boolean) {
-    render(
+  /** The list holds which category is open; this stands in for it. */
+  function Host({ disabled }: { disabled: boolean }) {
+    const [expanded, setExpanded] = useState(false);
+    return (
       <NotificationGroupAccordion
         group="marketplace"
         details={details}
         disabled={disabled}
+        expanded={expanded}
+        onToggle={() => setExpanded((open) => !open)}
         onToggleType={onToggleType}
-      />,
+      />
     );
-    header = screen.getByRole("button", { name: "Marketplace" });
+  }
+
+  function show(disabled: boolean) {
+    render(<Host disabled={disabled} />);
+    header = screen.getByRole("button", { name: "Shop" });
   }
 
   beforeEach(() => {

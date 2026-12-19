@@ -140,10 +140,8 @@ CREATE INDEX place_local_upstream_idx ON explore.place (id)
     WHERE raw->>'local' = 'true' AND origin = 'upstream';
 CREATE INDEX place_positions_path_gin ON explore.place USING gin ((raw->'positions') jsonb_path_ops);
 
--- No index on base_position: the destinations feed probes road_positions by
--- it (rp.position = base_position, served by road_positions_pkey), the ranking
--- CASE base_position WHEN is not sargable and PARCEL_ALIAS_SQL reads the leg;
--- the old place_base_position_idx served no statement (metrics/schema-review.md).
+-- Resolve current ownership for the requested place's pointers.
+CREATE INDEX place_visit_base_idx ON explore.place(base_position) WHERE world IS FALSE AND disabled IS FALSE;
 
 -- The default order of /api/places, /api/worlds, the map and the destinations
 -- (PlaceOrderBy::LikeScore) sorts on the recount-merged score (query.rs
@@ -417,17 +415,8 @@ CREATE TABLE explore.place_interaction_counts (
     CONSTRAINT place_interaction_counts_nonnegative CHECK (favorites >= 0 AND likes >= 0 AND dislikes >= 0)
 );
 
--- The distinct wallets this node's presence archive saw in each Genesis place
--- over the last 30 days (presence.scene_occupancy, mapped to the enabled
--- non-world place whose base position is the occupancy pointer, else to one
--- whose positions hold it). Derived: the leased `place-visits` job
--- (src/explore/places/visits.rs) recomputes the whole table hourly in one
--- statement, so a place no longer seen, deleted or disabled drops out on the
--- next pass. A row exists only for a place with at least one visitor. The read
--- column `user_visits` (src/explore/places/rows.rs place_columns) answers the
--- mirrored `user_visits`, else this count (one PK probe per row without a
--- mirrored figure), else 0. No FK to explore.place: the mirror's sweep deletes
--- places without touching this table.
+-- Kept for legacy readers and writers during rollout. New readers use
+-- explore.place_visit_totals with an exact fallback after expiry.
 CREATE TABLE explore.place_visits (
     place_id    text PRIMARY KEY,
     visits_30d  integer NOT NULL,

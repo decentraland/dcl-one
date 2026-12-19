@@ -110,7 +110,7 @@ describe("the profile page's Referral Rewards tab", () => {
 
     open(`/profile/${A}`);
 
-    await screen.findByRole("tab", { name: "My Photos" });
+    await screen.findByRole("tab", { name: "Photos" });
     await waitFor(() => expect(net.fetchProfileFlags).toHaveBeenCalled());
     expect(screen.queryByRole("tab", { name: "Referral Rewards" })).toBeNull();
   });

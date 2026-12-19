@@ -96,9 +96,13 @@ describe('Photo', () => {
     const outline = rule(".root[data-appearance='hud']::after")
     expect(outline).toMatch(/border-width: 3px;/)
     expect(outline).not.toMatch(/border-image|border-color/)
+    // The HUD trigger keeps the base square: 40% black, 60% under the pointer.
+    const placed = sheet.indexOf('The menu instance sits 10 px')
+    const base = sheet.slice(sheet.lastIndexOf('{', placed), sheet.indexOf('}', placed))
+    expect(base).toMatch(/background: var\(--dcl-transparencies-black-40\);/)
+    expect(rule('\n  .menu:hover')).toMatch(/background: var\(--dcl-transparencies-black-60\);/)
     const trigger = rule(".root[data-appearance='hud'] .menu")
-    expect(trigger).toMatch(/background: var\(--dcl-transparencies-black-60\);/)
-    expect(trigger).not.toMatch(/\b(width|height|top|right):/)
+    expect(trigger).not.toMatch(/\b(background|width|height|top|right):/)
   })
 
   it('marks a photo picked in a selection, loaded or not', () => {
@@ -106,6 +110,32 @@ describe('Photo', () => {
     expect(container.firstElementChild).toHaveClass('selected')
     rerender(<Photo appearance="hud" src="/thumbnail.jpg" label="Photo" selected={false} />)
     expect(container.firstElementChild).not.toHaveClass('selected')
+  })
+
+  it('picks the photo from its corner checkbox without opening it', async () => {
+    const onOpen = vi.fn()
+    const onPick = vi.fn()
+    const user = userEvent.setup()
+    const { container, rerender } = render(
+      <Photo appearance="hud" src="/thumbnail.jpg" label="Open photo" onOpen={onOpen} pick={{ label: 'Select photo', checked: false, onChange: onPick }} />
+    )
+    await user.click(screen.getByRole('checkbox', { name: 'Select photo' }))
+    expect(onPick).toHaveBeenCalledWith(true)
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(container.firstElementChild).not.toHaveClass('selected')
+    rerender(
+      <Photo appearance="hud" src="/thumbnail.jpg" label="Open photo" onOpen={onOpen} pick={{ label: 'Select photo', checked: true, shown: true, onChange: onPick }} />
+    )
+    expect(screen.getByRole('checkbox', { name: 'Select photo' })).toBeChecked()
+    expect(container.firstElementChild).toHaveClass('selected')
+    expect(container.firstElementChild).toHaveClass('picking')
+    // While picking, the checkbox is the one control: the photo stays a pointer target only.
+    expect(screen.queryByRole('button', { name: 'Open photo' })).toBeNull()
+    const photo = container.querySelector('button[aria-label="Open photo"]') as HTMLButtonElement
+    expect(photo).toHaveAttribute('aria-hidden', 'true')
+    expect(photo).toHaveAttribute('tabindex', '-1')
+    await user.click(photo)
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
   it('waits for the new thumbnail if the previous source was already ready', () => {
