@@ -18,6 +18,10 @@ const PERIOD: Duration = Duration::from_secs(30);
 const CLEANUP_BATCH: usize = 1024;
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 const DB_TIMEOUT: Duration = Duration::from_secs(5);
+const PRESENCE_LOCK_MS: i32 = 500;
+// A release can hold our shared generation lock while it waits for a
+// busy call row. Leave time for that wait to expire and roll back.
+const RENEWAL_LOCK_MS: i32 = 1_000;
 
 #[derive(Default)]
 pub(super) struct Presence {
@@ -133,7 +137,7 @@ impl Presence {
         let id = Uuid::new_v4();
         let confirmed = Instant::now();
         socket_io(pool, async |connection| {
-            let mut tx = configure_presence(connection.begin().await?).await?;
+            let mut tx = configure_presence(connection.begin().await?, PRESENCE_LOCK_MS).await?;
             sqlx::query(
                 "INSERT INTO social.voice_generation(id,valid_until)
                 VALUES ($1,timezone('UTC',clock_timestamp()) + interval '2 minutes')",
@@ -194,31 +198,33 @@ impl Drop for Membership {
 
 // A client deadline cannot release server locks on a stalled connection.
 // Only tighten disabled or looser limits, and only for this transaction.
-async fn cap_presence_waits(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
+async fn cap_presence_waits(tx: &mut Transaction<'_, Postgres>, lock_ms: i32) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT set_config(setting, cap_ms::text || 'ms', true)
-         FROM (VALUES ('lock_timeout', 500),
+         FROM (VALUES ('lock_timeout', $1::integer),
                       ('statement_timeout', 1500),
                       ('idle_in_transaction_session_timeout', 2000)) AS limits(setting, cap_ms)
          WHERE current_setting(setting)::interval = interval '0'
             OR current_setting(setting)::interval > cap_ms * interval '1 ms'",
     )
+    .bind(lock_ms)
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
 async fn begin_presence(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
-    configure_presence(pool.begin().await?).await
+    configure_presence(pool.begin().await?, PRESENCE_LOCK_MS).await
 }
 
 async fn configure_presence(
     mut tx: Transaction<'_, Postgres>,
+    lock_ms: i32,
 ) -> sqlx::Result<Transaction<'_, Postgres>> {
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
-    cap_presence_waits(&mut tx).await?;
+    cap_presence_waits(&mut tx, lock_ms).await?;
     Ok(tx)
 }
 
@@ -226,7 +232,7 @@ async fn serialized<'a>(
     tx: Transaction<'a, Postgres>,
     wallet: &str,
 ) -> sqlx::Result<Transaction<'a, Postgres>> {
-    let mut tx = configure_presence(tx).await?;
+    let mut tx = configure_presence(tx, PRESENCE_LOCK_MS).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('private-voice:' || $1))")
         .bind(wallet)
         .execute(&mut *tx)
@@ -339,7 +345,7 @@ async fn renew_generation(
     id: Uuid,
     abandoned: &[Uuid],
 ) -> sqlx::Result<bool> {
-    let mut tx = configure_presence(connection.begin().await?).await?;
+    let mut tx = configure_presence(connection.begin().await?, RENEWAL_LOCK_MS).await?;
     // An exclusive advisory waiter queues ahead of later shared requests.
     // Read the deadline only after all in-flight admissions have committed.
     lock_generation_exclusive(&mut tx, id).await?;
@@ -357,6 +363,8 @@ async fn renew_generation(
         return Ok(false);
     }
     if !abandoned.is_empty() {
+        // Keep token cleanup on the ordinary lock budget.
+        cap_presence_waits(&mut tx, PRESENCE_LOCK_MS).await?;
         sqlx::query(
             "DELETE FROM social.voice_socket s USING social.voice_socket_owner o
             WHERE s.token=o.token AND o.generation=$1 AND o.token=ANY($2)",
@@ -890,7 +898,7 @@ mod tests {
             .fetch_one(&mut *held)
             .await
             .unwrap();
-        // Exercise the same exclusive lock without the production 500ms
+        // Exercise the same exclusive lock without the production
         // wait budget while the test coordinates three connections.
         let renewal = async {
             let mut tx = pool.begin().await.unwrap();
@@ -1042,7 +1050,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn release_preserves_stricter_operator_timeouts() {
+    async fn renewal_outlasts_a_blocked_release_and_cleanup_restores_the_normal_budget() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = 0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        cap_presence_waits(&mut tx, RENEWAL_LOCK_MS).await.unwrap();
+        let waits: bool = sqlx::query_scalar(
+            "SELECT current_setting('lock_timeout')::interval = interval '1 second'
+             AND current_setting('statement_timeout')::interval <= interval '1500 ms'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(waits);
+        cap_presence_waits(&mut tx, PRESENCE_LOCK_MS).await.unwrap();
+        let restored: bool = sqlx::query_scalar(
+            "SELECT current_setting('lock_timeout')::interval = interval '500 ms'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(restored);
+    }
+
+    #[tokio::test]
+    async fn renewal_and_release_preserve_stricter_operator_timeouts() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -1055,7 +1092,8 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
-        cap_presence_waits(&mut tx).await.unwrap();
+        cap_presence_waits(&mut tx, RENEWAL_LOCK_MS).await.unwrap();
+        cap_presence_waits(&mut tx, PRESENCE_LOCK_MS).await.unwrap();
         let preserved: bool = sqlx::query_scalar(
             "SELECT current_setting('lock_timeout')::interval=interval '200ms'
             AND current_setting('statement_timeout')::interval=interval '800ms'
