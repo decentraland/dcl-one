@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000
+Subject: Start small text on a 128 pixel glyph atlas
+Date: 2026-12-18T17:10:56+00:00
+
+---
+diff --git a/crates/bevy_text/src/font_atlas_set.rs b/crates/bevy_text/src/font_atlas_set.rs
+index 0d2ac801263c3e9e6ff02cef92ff27ae0fa45b23..7a5e17ba95e85d67efeb931a4315c6407e2d964a 100644
+--- a/crates/bevy_text/src/font_atlas_set.rs
++++ b/crates/bevy_text/src/font_atlas_set.rs
+@@ -11,6 +11,8 @@ use bevy_render::{
+ 
+ use crate::{error::TextError, Font, FontAtlas, FontSmoothing, GlyphAtlasInfo};
+ 
++const SMALL_TEXT_MAX_PHYSICAL_SIZE: f32 = 14.0;
++
+ /// A map of font faces to their corresponding [`FontAtlasSet`]s.
+ #[derive(Debug, Default, Resource)]
+ pub struct FontAtlasSets {
+@@ -136,9 +138,16 @@ impl FontAtlasSet {
+                 .size
+                 .height
+                 .max(glyph_texture.width());
+-            // Most size and smoothing combinations only need a few glyphs.
+-            // Grow subsequent pages normally and leave room for glyph padding.
+-            let minimum = if font_atlases.is_empty() { 256 } else { 512 };
++            // Sparse small text fits a 128 px page. Overflow adds a page
++            // without resizing existing pages or moving their glyphs.
++            // Round strictly up to fit the first glyph plus its padding.
++            let small = f32::from_bits(physical_glyph.cache_key.font_size_bits)
++                <= SMALL_TEXT_MAX_PHYSICAL_SIZE;
++            let minimum = match (small, font_atlases.len()) {
++                (true, 0) => 128,
++                (true, 1) | (false, 0) => 256,
++                _ => 512,
++            };
+             let containing = (1u32 << (32 - glyph_max_size.leading_zeros())).max(minimum);
+             font_atlases.push(FontAtlas::new(
+                 textures,
+diff --git a/crates/bevy_text/src/text2d.rs b/crates/bevy_text/src/text2d.rs
+index fac01d1322f9416d4bffbb690abd7d25991f6e54..74464682f9849e4d56a4cf0fbd0e6b9b305993ba 100644
+--- a/crates/bevy_text/src/text2d.rs
++++ b/crates/bevy_text/src/text2d.rs
+@@ -411,7 +411,7 @@ mod tests {
+         let mut images = Assets::default();
+         let mut system = CosmicFontSystem::default();
+         let mut cache = SwashCache::default();
+-        let mut render = |text: &str, font_size| {
++        let mut render = |text: &str, font_size, scale| {
+             let style = TextFont {
+                 font: font.clone(),
+                 font_size,
+@@ -423,7 +423,7 @@ mod tests {
+                     &mut info,
+                     &fonts,
+                     std::iter::once((Entity::PLACEHOLDER, 0, text, &style, Color::WHITE)),
+-                    1.0,
++                    scale,
+                     &TextLayout::new_with_no_wrap(),
+                     TextBounds::default(),
+                     &mut sets,
+@@ -450,13 +450,27 @@ mod tests {
+                 .sum::<usize>()
+         };
+ 
+-        assert_eq!(render("A", 80.0), 256 * 256 * 4);
++        assert_eq!(render("A", 14.0, 1.0), 128 * 128 * 4);
+         let alphabet: String = ('!'..='~').collect();
+-        let dense = render(&alphabet, 80.0);
+-        assert!(dense > 256 * 256 * 4);
+-        assert_eq!(render(&alphabet, 80.0), dense);
++        assert_eq!(render(&alphabet, 14.0, 1.0), 128 * 128 * 4);
++        // Repeating the alphabet shifts glyphs into different subpixel bins.
++        let extended = alphabet.repeat(3);
++        let small = render(&extended, 14.0, 1.0);
++        assert_eq!(small, (128 * 128 + 256 * 256) * 4);
++        assert_eq!(render(&extended, 14.0, 1.0), small);
++        assert_eq!(render("A", 80.0, 1.0), small + 256 * 256 * 4);
++        let dense = render(&alphabet, 80.0, 1.0);
++        assert!(dense > small + 256 * 256 * 4);
++        assert_eq!(render(&alphabet, 80.0, 1.0), dense);
+         // Allocate just the oversized page, without an empty small page first.
+-        assert_eq!(render("W", 480.0), dense + 512 * 512 * 4);
++        let oversized = render("W", 480.0, 1.0);
++        assert_eq!(oversized, dense + 512 * 512 * 4);
++        let above = render("A", 14.5, 1.0);
++        assert_eq!(above, oversized + 256 * 256 * 4);
++        // Use fresh physical sizes on both sides of the cutoff.
++        let downscaled = render("A", 24.0, 0.5);
++        assert_eq!(downscaled, above + 128 * 128 * 4);
++        assert_eq!(render("A", 8.0, 2.0), downscaled + 256 * 256 * 4);
+     }
+ 
+     const FIRST_TEXT: &str = "Sample text.";
