@@ -572,8 +572,8 @@ pub struct ShopConfig {
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
 
-    /// Retained for rolling upgrades. True requires a credits admin token on
-    /// writers. Neither value enables wallet decisions over PostgreSQL.
+    /// When true, writers require a credits admin token at startup.
+    /// Neither value enables wallet decisions over PostgreSQL.
     #[arg(long, env = "CREDITS_WALLET_FLAGS_API_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
     pub credits_wallet_flags_api_only: bool,
 

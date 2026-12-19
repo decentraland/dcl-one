@@ -6848,7 +6848,7 @@ and optional IP. An unflag includes its action and address. The audit detail
 records the key digest in `idempotencyKeyHash`. Keep receipts after an unflag
 or operator unblock so replaying an acknowledged decision cannot undo a
 later one. Distinct keys convey no ordering. Coordinate commands per wallet
-as described in [the cutover procedure](infra/containers/README.md#switching-wallet-flags-to-the-admin-api).
+as described in [Wallet flag decisions](infra/containers/README.md#wallet-flag-decisions).
 
 The shared listener counts stray messages without applying them. Setting
 `CREDITS_WALLET_FLAGS_API_ONLY=true` requires the admin bearer on writers.

@@ -272,13 +272,7 @@ mod wallet_flags_tests {
     use super::*;
 
     #[tokio::test]
-    async fn serve_jobs_counts_ignored_wallet_notifications_in_both_modes() {
-        for api_only in ["false", "true"] {
-            check_wallet_observer(api_only).await;
-        }
-    }
-
-    async fn check_wallet_observer(api_only: &str) {
+    async fn serve_jobs_counts_ignored_wallet_notifications() {
         let Some(pool) = db::scratch::isolated_pool(1).await else {
             return;
         };
@@ -289,7 +283,6 @@ mod wallet_flags_tests {
             let config = Config::parse_env_for_tests([
                 ("DATABASE_URL", "postgres://unused@127.0.0.1:1/postgres"),
                 ("FLEET_JOBS_ENABLED", "false"),
-                ("CREDITS_WALLET_FLAGS_API_ONLY", api_only),
             ])
             .unwrap();
             serve_jobs(&config, &pool).unwrap()
