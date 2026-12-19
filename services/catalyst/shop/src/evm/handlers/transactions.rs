@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::evm::SharedState;
 use crate::evm::errors::ApiError;
+use crate::evm::replay::{Previous, SignedCall};
 use crate::evm::transaction::{
     MetaTxSender, ReservationDisposition, TransactionData, TransactionRow, VerifiedSignature,
     confirm_reservation_with, is_paid_call, meta_tx_inner_call, parse_send_transaction_request,
@@ -45,13 +46,9 @@ pub async fn send_transaction(
             .as_secs()
             .saturating_add(u64::from(wait.subsec_nanos() != 0))
             .max(1);
-        // A named request may already have been sent by another post. Throttling
-        // does not read its claim and therefore cannot promise it was not sent.
-        let mut response = if headers.contains_key(auth_relays::HEADER) {
-            ApiError::RateLimited.into_response()
-        } else {
-            ApiError::RateLimited.into_not_sent_response()
-        };
+        // Throttling precedes parsing and cannot rule out an earlier relay,
+        // even when the request carries no approval ID.
+        let mut response = ApiError::RateLimited.into_response();
         response
             .headers_mut()
             .insert(header::RETRY_AFTER, retry.into());
@@ -105,16 +102,33 @@ async fn relay(
         return answer;
     }
 
-    // A named post that fails the checks of the chain's current state may have lost to another
-    // device that claimed and sent the request meanwhile (spending the nonce, changing what gas
-    // or the guard see): it is answered from that claim, not `not_sent`, when it is the same
-    // reviewed call by the same sender.
-    let (sender, verified) = match state
+    let sender = match state.transaction.check_envelope(&tx) {
+        Ok(sender) => sender,
+        Err(err) if named.is_some() => return reconciled(state, named.as_deref(), &tx, err).await,
+        Err(err) => return Err(NotSent(err)),
+    };
+    // Checkout posts the same signed execution again after a lost response.
+    // Recover it before mutable checks, including the chain nonce and quota.
+    let replay = if named.is_none() {
+        let call = SignedCall::new(state.settings.collections_chain_id, &tx)
+            .map_err(|e| Failure::MaybeSent(e.into()))?;
+        if let Some(previous) = call
+            .lookup(&state.pool)
+            .await
+            .map_err(|e| Failure::MaybeSent(e.into()))?
+        {
+            return previous_answer(previous);
+        }
+        Some(call)
+    } else {
+        None
+    };
+    let verified = match state
         .transaction
-        .check_data(&state.settings, &state.contracts, &tx)
+        .check_data(&state.settings, &state.contracts, &tx, &sender)
         .await
     {
-        Ok(checked) => checked,
+        Ok(verified) => verified,
         Err(err) => return reconciled(state, named.as_deref(), &tx, err).await,
     };
 
@@ -155,33 +169,25 @@ async fn relay(
     let claim = claim.as_ref();
 
     // Sales and credits spends are never held back by the free-call budget.
-    let reserved = if is_paid_call(&state.settings, &tx) {
-        state
-            .transaction
-            .reserve_quota(
-                state.settings.max_transactions_per_day,
-                &sender,
-                &session_id,
-                state.settings.collections_chain_id,
-                &tx.params[0],
-                crate::evm::now(),
-            )
-            .await
-    } else {
-        state
-            .transaction
-            .reserve_free_call(
-                state.settings.max_transactions_per_day,
-                state.settings.max_relayed_transactions_per_day,
-                &sender,
-                &session_id,
-                state.settings.collections_chain_id,
-                &tx.params[0],
-                crate::evm::now(),
-            )
-            .await
-    };
-    if let Err(err) = reserved {
+    let free_budget = (!is_paid_call(&state.settings, &tx))
+        .then_some(state.settings.max_relayed_transactions_per_day);
+    if let Err(err) = state
+        .transaction
+        .reserve(
+            state.settings.max_transactions_per_day,
+            free_budget,
+            &sender,
+            &session_id,
+            state.settings.collections_chain_id,
+            &tx.params[0],
+            crate::evm::now(),
+            replay.as_ref(),
+        )
+        .await
+    {
+        if claim.is_none() {
+            return reconciled(state, None, &tx, err).await;
+        }
         settle_claim(state, claim, Settled::Released).await;
         return Err(NotSent(err));
     }
@@ -280,6 +286,18 @@ fn held_answer(request_id: &str, held: RelayClaim, call_hash: &str) -> Result<Re
     }
 }
 
+fn previous_answer(previous: Previous) -> Result<Response, Failure> {
+    match previous {
+        Previous::Sent(hash) => Ok(Json(json!({
+            "ok": true, "txHash": hash, "deduplicated": true, "same_call": true,
+        }))
+        .into_response()),
+        Previous::Unknown => Err(Failure::MaybeSent(ApiError::RelayUnknown(
+            "An earlier post of this signed call has no confirmed result.".into(),
+        ))),
+    }
+}
+
 /// A post refused by a check before any claim (`err`, proving nothing of this post went out):
 /// for a named request, answered from the request's claim if another post holds it for this same
 /// call ([`recovered`]), read once the request row's lock is held ([`ClaimRead::Settled`]), so a
@@ -293,7 +311,16 @@ async fn reconciled(
     err: ApiError,
 ) -> Result<Response, Failure> {
     let Some(request_id) = named else {
-        return Err(Failure::NotSent(err));
+        // Another replica may have committed the same call while this one
+        // was validating it or waiting for the quota lock.
+        let call = SignedCall::new(state.settings.collections_chain_id, tx)
+            .map_err(|e| Failure::MaybeSent(e.into()))?;
+        return match call.settled(&state.pool, &tx.from).await {
+            Ok(Some(previous)) => previous_answer(previous),
+            Ok(None) if matches!(err, ApiError::RelayUnknown(_)) => Err(Failure::MaybeSent(err)),
+            Ok(None) => Err(Failure::NotSent(err)),
+            Err(unread) => Err(Failure::MaybeSent(unread.into())),
+        };
     };
     match recovered(state, request_id, tx, ClaimRead::Settled).await {
         Ok(Recovered::Answer(answer)) => answer,
@@ -508,16 +535,21 @@ async fn record_relay_hash(
     if claim.is_none() {
         super::super::recovery::record_response(&state.pool, session_id, tx_hash).await;
     }
-    confirm_reservation_hash(state, session_id, tx_hash).await;
+    confirm_reservation_hash(state, session_id, tx_hash, true).await;
     settle_sent(state, claim, Some(tx_hash)).await;
 }
 
 /// Records `tx_hash`, the hash a relayer observed, on the quota reservation, which still counts
 /// toward the buyer's quota if this fails.
-async fn confirm_reservation_hash(state: &SharedState, session_id: &str, tx_hash: &str) {
+async fn confirm_reservation_hash(
+    state: &SharedState,
+    session_id: &str,
+    tx_hash: &str,
+    accepted: bool,
+) {
     if let Err(err) = state
         .transaction
-        .confirm_reservation(session_id, tx_hash)
+        .confirm_reservation(session_id, tx_hash, accepted)
         .await
     {
         tracing::error!(
@@ -680,7 +712,7 @@ async fn try_settle_named_sent(
 ) -> sqlx::Result<()> {
     let mut settlement =
         auth_relays::begin_settlement(pool, &claim.request_id, &claim.token).await?;
-    confirm_reservation_with(settlement.conn(), session_id, hash).await?;
+    confirm_reservation_with(settlement.conn(), session_id, hash, true).await?;
     // A failure between the confirmation and the settlement drops the transaction: neither
     // commits.
     #[cfg(test)]
@@ -713,7 +745,7 @@ pub(crate) async fn recover_approvals(
             if !settlement.owns_unsettled() || !item.current(&mut settlement).await? {
                 return Ok(true);
             }
-            if !confirm_reservation_with(settlement.conn(), &item.token, &hash).await? {
+            if !confirm_reservation_with(settlement.conn(), &item.token, &hash, true).await? {
                 // E.g. a terminal OZ failure already consumed the reservation.
                 item.retire(settlement).await?;
                 return Ok(true);
@@ -736,12 +768,13 @@ pub(crate) async fn recover_approvals(
         }
     }
     let extra = super::super::recovery::recover(state, ctx).await?;
+    let sweep_full = super::super::replay::sweep(&state.pool).await?;
     ctx.progress(format!(
         "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed checked {extra}",
         pending.len()
     ));
     Ok(Duration::from_secs(
-        if pending.len() == recovery::LIMIT || extra == recovery::LIMIT {
+        if pending.len() == recovery::LIMIT || extra == recovery::LIMIT || sweep_full {
             1
         } else {
             15
@@ -847,7 +880,7 @@ async fn failed_send(
     err: ApiError,
 ) -> Failure {
     if let ApiError::BroadcastFailed { tx_hash, .. } = &err {
-        confirm_reservation_hash(state, session_id, tx_hash).await;
+        confirm_reservation_hash(state, session_id, tx_hash, false).await;
         settle_claim(state, claim, Settled::Unknown).await;
         return Failure::MaybeSent(err);
     }

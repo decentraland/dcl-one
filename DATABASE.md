@@ -13305,9 +13305,25 @@ Workers move expired and already settled records out of the due range by
 setting `next_attempt` to infinity. The retained evidence remains available
 for investigation. Review live due records, especially those with zero
 attempts, before removing a provider. A hosted or forwarded request lost before a lookup
-ID or response is recorded can remain unknown. A fresh client POST without
-an approval ID is a separate operation. Never automatically replay an
-ambiguous POST.
+ID or response is recorded can remain unknown. Never automatically replay
+an ambiguous POST.
+
+For unnamed POSTs the reservation also creates an `economy.relay_requests`
+row in the same transaction. Its unique key covers the chain and digest
+of the sender, contract and exact signed calldata. Replicas return the
+original accepted hash on an identical retry for 24 hours. An unresolved
+or terminal failed operation returns 409 without `not_sent`. Throttling
+before parsing returns 429 without `not_sent` because the call's history
+is unknown. A proven refusal releases the key with the reservation.
+
+Only upgraded replicas enforce this protection. Drain older senders before
+relying on it. No key can be backfilled from prior reservation metadata.
+Another signature, a different chain, or a POST after expiry goes through
+fresh validation. This includes an intentional retry of a reverted grant
+whose signed nonce is still usable. A recorded broadcast hash alone cannot
+authorize early resubmission. The worker removes expired keys through
+`relay_requests_expiry_idx` in batches of 256. New reservations can replace
+expired keys independently of cleanup.
 
 ```sql
 SELECT count(*) FILTER (WHERE live AND due) AS live_due,
