@@ -39,6 +39,7 @@ jobs:
           python3 tooling/index-proof/extract.py
           RUSTFLAGS=--edition=2024 kani tooling/index-proof/Arithmetic.rs
           RUSTFLAGS=--edition=2024 kani .agent-work/index-proof/Bounds.rs
+          RUSTFLAGS=--edition=2024 kani .agent-work/index-proof/Runtime.rs
       - name: Install pinned Anneal
         run: |
           cargo install --locked cargo-anneal --version 0.2.0-alpha.19
@@ -102,6 +103,8 @@ jobs:
         run: |
           python3 tooling/index-proof/verify.py --models
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/sql_bridge.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/write_bridge.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/transactions.py
           python3 tooling/index-proof/verify.py --tlc "$RUNNER_TEMP/tla2tools.jar" --large
           python3 tooling/index-proof/mutations.py
       - name: Exercise production readers, writers and PostgreSQL triggers

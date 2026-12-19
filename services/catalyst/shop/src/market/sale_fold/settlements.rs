@@ -954,7 +954,7 @@ mod tests {
             assert!(pool.is_some(), "test database required");
         }
         let cases = include_str!("payout_cases.txt");
-        assert_eq!(cases.lines().count(), 112);
+        assert_eq!(cases.lines().count(), 224);
         for line in cases.lines() {
             let mut fields = line.split_whitespace();
             let gross: U256 = fields.next().unwrap().parse().unwrap();
@@ -963,12 +963,13 @@ mod tests {
             p.rate = Some(fields.next().unwrap().parse().unwrap());
             p.royalty_rate = Some(fields.next().unwrap().parse().unwrap());
             let n: usize = fields.next().unwrap().parse().unwrap();
+            let collector: bool = fields.next().unwrap().parse().unwrap();
             let recipients: Vec<_> = (1..=n)
                 .map(|i| Address::repeat_byte(u8::try_from(i).unwrap()))
                 .collect();
             p.extra = Some(format!(
                 "0x{}",
-                hex::encode((true, U256::from(n), recipients.clone()).abi_encode_params())
+                hex::encode((collector, U256::from(n), recipients.clone()).abi_encode_params())
             ));
             let result = trade_payout(ChainNet::Matic, &p, gross);
             let seller = fields.next().unwrap();
@@ -980,7 +981,12 @@ mod tests {
             let fee = fields.next().unwrap();
             let share = fields.next().unwrap();
             let retained = fields.next().unwrap();
-            let mut wanted = vec![("venue_fee", "collector".to_owned(), fee)];
+            let mut wanted = Vec::new();
+            if collector || n == 0 {
+                wanted.push(("venue_fee", "collector".to_owned(), fee));
+            } else {
+                assert_eq!(fee, "0");
+            }
             for a in recipients {
                 wanted.push(("royalty", format!("{a:#x}"), share));
             }

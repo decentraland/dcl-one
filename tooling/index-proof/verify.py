@@ -5,8 +5,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
+import guards
 import inputs
 
 HERE = Path(__file__).resolve().parent
@@ -92,7 +94,7 @@ def receipt(unit, path):
 
 def evidence():
     drift(False)
-    files = [BASELINE, WORK / "Bounds.rs", ROOT / ".github/workflows/index-verification.yml",
+    files = [BASELINE, WORK / "Bounds.rs", WORK / "Runtime.rs", ROOT / ".github/workflows/index-verification.yml",
              ROOT / ".github/workflows/development.yml"]
     files.extend(ROOT / entry.split("  ", 1)[1] for entry in BASELINE.read_text().splitlines())
     for unit in UNITS:
@@ -126,7 +128,7 @@ def models():
     for unit in ["ordered", "coverage", "checkpoint", "land"]:
         spec = (UNITS[unit][0] / "Spec.lean").read_text()
         definition += f"namespace {unit}\n" + spec[spec.index("def allowed"):spec.index("def call")] + f"end {unit}\n"
-    (WORK / "Transition.lean").write_text(definition)
+    (WORK / "Transition.lean").write_text(definition + guards.lean())
     subprocess.run(["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true",
                     "-o", "Transition.olean", "Transition.lean"], cwd=WORK, check=True)
     required = {
@@ -141,13 +143,19 @@ def models():
                      "Protocol.published_index_correct", "Protocol.staleRollback"},
         "Accounting": {"Accounting.cutExact", "Accounting.bounded", "Accounting.conserved",
                        "Accounting.refund", "Accounting.noWrap", "Accounting.saveExact",
-                       "Accounting.byCurrency"},
+                       "Accounting.byCurrency", "Accounting.allocation", "Accounting.refunds"},
         "Ingestion": {"Ingestion.positionOrder", "Ingestion.exactlyOnce", "Ingestion.resume"},
         "Decisions": {"Decisions.positions", "Decisions.range", "Decisions.candidate", "Decisions.landRead"},
-        "Authenticated": {"authenticatedCoverage"},
+        "Authenticated": {"authenticatedCoverage", "Anchored.unique", "Anchored.exactRange"},
         "Normalization": {"Normalize.fieldExact", "Normalize.sticky", "Normalize.complete", "Normalize.rejects", "Normalize.refines"},
         "SqlOperators": {"SQL.whereAndOr", "SQL.ownership", "SQL.grouped", "SQL.nullItemExcluded", "Walker.rates"},
         "Reader": {"Reader.noPending", "Reader.requiredAck", "Reader.safeRead"},
+        "Routing": {"Routing.solo", "Routing.grouped", "Routing.clipped", "Routing.decode",
+                    "Routing.padded", "Routing.bounded", "Routing.mergeTopics", "Routing.compiled"},
+        "Persistence": {"Persistence.refused", "Persistence.atomic", "Persistence.snapshot",
+                        "Persistence.takeover", "Persistence.migration", "Persistence.write",
+                        "Persistence.rewind", "Persistence.branch", "Persistence.stale", "Persistence.cap",
+                        "Persistence.fenceAgreement"},
         "Recovery": {"Recovery.atTip", "Recovery.replay"},
     }
     for module, roots in required.items():
@@ -163,7 +171,7 @@ def models():
 
     for module, path, count, inputs in [
         ("ReadCases", "index_tests/reader_cases.txt", 162, 5),
-        ("PayoutCases", "sale_fold/payout_cases.txt", 112, 4),
+        ("PayoutCases", "sale_fold/payout_cases.txt", 224, 5),
     ]:
         oracle = subprocess.check_output(
             ["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true", "--run", module + ".lean"],
@@ -173,6 +181,7 @@ def models():
                 and (MARKET / path).read_text() == oracle,
                 f"Review and regenerate {path} from {module}.lean")
 
+    subprocess.run([sys.executable, HERE / "history.py"], check=True)
 
 def tlc(jar, large):
     require(sha(jar) == TLC_SHA, "Expected the pinned TLC 1.7.4 jar")

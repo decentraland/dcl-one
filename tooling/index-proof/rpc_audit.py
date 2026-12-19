@@ -1,6 +1,7 @@
 """Audit a Cancun block against an independently supplied header hash."""
 import argparse
 import json
+import re
 from pathlib import Path
 import subprocess
 import rlp
@@ -14,11 +15,12 @@ def check(ok, msg):
 
 
 def raw(s):
-    check(s.startswith("0x"), "missing hex prefix")
+    check(re.fullmatch(r"0x(?:[a-fA-F0-9]{2})*", s), "invalid byte string")
     return bytes.fromhex(s[2:])
 
 
 def q(s):
+    check(re.fullmatch(r"0x[a-fA-F0-9]+", s), "invalid unsigned hexadecimal")
     return int(s, 16)
 
 
@@ -55,6 +57,8 @@ def audit(height, anchor, b, receipts, logs):
     def position(l):
         check(raw(l["blockHash"]) == raw(anchor) and q(l["blockNumber"]) == height
               and l.get("removed") is False, "wrong block or removed")
+        if l.get("blockTimestamp") is not None:
+            check(q(l["blockTimestamp"]) == q(b["timestamp"]), "wrong log timestamp")
         return (q(l["transactionIndex"]), raw(l["transactionHash"]), q(l["logIndex"]),
                 raw(l["address"]), list(map(raw, l["topics"])), raw(l["data"]))
 
@@ -79,12 +83,26 @@ def audit(height, anchor, b, receipts, logs):
     check(expected == list(map(position, logs)), "log mismatch")
 
 
+def audit_range(first, last, anchor, blocks, logs):
+    """Verify a single ordered range response against a trusted final block."""
+    check(0 <= first <= last and len(blocks) == last - first + 1, "wrong range length")
+    end = len(logs)
+    for height, (block, receipts) in zip(range(last, first - 1, -1), reversed(blocks), strict=True):
+        start = end - sum(len(r["logs"]) for r in receipts)
+        check(start >= 0, "missing log")
+        audit(height, anchor, block, receipts, logs[start:end])
+        anchor = block["parentHash"]
+        end = start
+    check(end == 0, "extra log")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("height", type=int)
     p.add_argument("anchor", help="trusted block hash from an independent source")
     p.add_argument("file", type=Path)
     p.add_argument("--rpc")
+    p.add_argument("--first", type=int, help="inclusive first height for range mode")
     a = p.parse_args()
     if a.rpc:
         def call(method, *params):
@@ -93,10 +111,18 @@ def main():
                               "-H", "Content-Type: application/json", "--data-binary", "@-", a.rpc], input=payload.encode()))
             check("result" in data, str(data.get("error")))
             return data["result"]
-        n = hex(a.height)
-        data = [call("eth_getBlockByNumber", n, True), call("eth_getBlockReceipts", n),
-                call("eth_getLogs", dict(fromBlock=n, toBlock=n))]
+        first = a.height if a.first is None else a.first
+        check(0 <= first <= a.height, "invalid bounds")
+        blocks = [[call("eth_getBlockByNumber", hex(h), True), call("eth_getBlockReceipts", hex(h))]
+                  for h in range(first, a.height + 1)]
+        logs = call("eth_getLogs", dict(fromBlock=hex(first), toBlock=hex(a.height)))
+        data = [*blocks[0], logs] if a.first is None else [blocks, logs]
         a.file.write_text(json.dumps(data))
+    if a.first is not None:
+        blocks, logs = json.loads(a.file.read_text())
+        audit_range(a.first, a.height, a.anchor, blocks, logs)
+        print(len(blocks), "linked blocks,", len(logs), "logs match authenticated receipts in order")
+        return
     block, receipts, logs = json.loads(a.file.read_text())
     audit(a.height, a.anchor, block, receipts, logs)
     print(a.height, len(receipts), "receipts,", len(logs), "logs match both authenticated tries")

@@ -60,6 +60,29 @@ def paths(*args):
     return {p.decode("utf-8", "surrogateescape") for p in git(*args).split(b"\0") if p}
 
 
+# Ignore only the prose in ordinary standalone Rust line comments. Consume
+# literals before looking for comments, preserving SQL, docs and line numbers.
+# Fall back to byte comparison for block comments and unclosed literals.
+TOKEN = re.compile(rb'//[^\n]*|/\*|\b[bc]?r(#*)".*?"\1|\x27"\x27|"(?:[^"\\]|\\.)*"|"', re.S)
+
+
+def review_bytes(path, data):
+    if not path.startswith(CATALYST) or not path.endswith(".rs"):
+        return data
+    chunks = []
+    start = 0
+    for token in TOKEN.finditer(data):
+        value = token[0]
+        if value in (b"/*", b'"'):
+            return data
+        if value.startswith(b"//") and not value.startswith((b"///", b"//!")):
+            line = data.rfind(b"\n", 0, token.start()) + 1
+            if not data[line:token.start()].strip(b" \t"):
+                chunks.append(data[start:token.start()] + b"//")
+                start = token.end()
+    return b"".join(chunks) + data[start:]
+
+
 def reviewed():
     names = paths("ls-files", "-z", "--cached", "--", *TREES, LAND, *FILES)
     entries = {}
@@ -68,7 +91,7 @@ def reviewed():
             continue
         data = (ROOT / p).read_bytes()
         if not p.startswith(MIGRATIONS) or INDEX_SQL.search(data):
-            entries[p] = hashlib.sha256(data).hexdigest()
+            entries[p] = hashlib.sha256(review_bytes(p, data)).hexdigest()
     return entries
 
 

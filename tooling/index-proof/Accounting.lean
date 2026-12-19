@@ -108,3 +108,53 @@ end Accounting
 #print axioms Accounting.noWrap
 #print axioms Accounting.saveExact
 #print axioms Accounting.byCurrency
+
+
+namespace Accounting
+
+-- Polygon pays the collector if requested or if there are no royalty recipients.
+def allocate (gross feeRate royaltyRate count : Nat) (collector : Bool) :=
+  split gross (if collector || count == 0 then cut gross feeRate else 0)
+    (if count == 0 then 0 else cut gross royaltyRate) count
+
+def legs (p : Payout) (count : Nat) :=
+  [p.fee] ++ List.replicate count p.perRecipient ++ [p.seller, p.retained]
+
+theorem allocation {g f r n : Nat} {collect : Bool} {p : Payout}
+    (h : allocate g f r n collect = some p) (fits : g < 2^256) :
+    accumulate (2^256) 0 (legs p n) = some g := by
+  rw [saveExact _ _ fits]
+  have eq := (conserved h).1
+  unfold total at eq
+  simp [legs, List.sum_replicate_nat]
+  omega
+
+-- Refund each actual recipient at most what that recipient received.
+def refundLegs : List Nat → List Nat → Option (List Nat)
+  | [], [] => some []
+  | x :: xs, y :: ys =>
+    if y ≤ x then (refundLegs xs ys).map ((x - y) :: ·) else none
+  | _, _ => none
+
+theorem refunds {xs ys zs : List Nat} (h : refundLegs xs ys = some zs) :
+    zs.sum + ys.sum = xs.sum ∧ xs.length = ys.length := by
+  induction xs generalizing ys zs with
+  | nil => cases ys <;> simp [refundLegs] at h <;> simp [h]
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [refundLegs] at h
+    | cons y ys =>
+      by_cases le : y ≤ x
+      · cases e : refundLegs xs ys with
+        | none => simp [refundLegs, le, e] at h
+        | some rest =>
+          simp [refundLegs, le, e] at h
+          subst zs
+          have := ih e
+          simp only [List.sum_cons, List.length_cons]
+          constructor <;> omega
+      · simp [refundLegs, le] at h
+
+end Accounting
+#print axioms Accounting.allocation
+#print axioms Accounting.refunds

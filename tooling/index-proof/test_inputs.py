@@ -11,6 +11,21 @@ import inputs
 import verify
 
 
+class Review(unittest.TestCase):
+    def test_rust_prose(self):
+        path = inputs.CHAIN + "lib.rs"
+        def normalized(text):
+            return inputs.review_bytes(path, text.encode())
+
+        self.assertEqual(normalized("  // old\ncall();"), normalized("  // new\ncall();"))
+        for before, after in [
+            ("/// ", ""), ("//! ", ""), ('r##"\n// ', '\n"##'), ('"\n// ', '\n"'),
+            ("fn ", "() {}"), ("/*\n// ", "\n*/"), ("call(); // ", ""),
+        ]:
+            self.assertNotEqual(normalized(before + "a" + after), normalized(before + "b" + after))
+        self.assertEqual(inputs.review_bytes("x.sql", b"// data"), b"// data")
+
+
 class Replay(unittest.TestCase):
     def test_each_shop_suite_must_pass_a_test(self):
         workflow = (inputs.ROOT / inputs.WORKFLOW).read_text()
