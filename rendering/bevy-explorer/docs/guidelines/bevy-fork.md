@@ -77,6 +77,10 @@ across workers:
 
 ## GPU upload and render assets
 
+- Bloom shares one texture view per mip between its bind groups and render passes.
+  Each camera reserves its texture from the pool every frame. It rebuilds the
+  views when the texture ID changes. WebGL uses the default view of
+  each single-mip texture.
 - Byte-budgeted, prioritised per-frame uploads: `RenderAssetTransferPriority`,
   `RenderAssetBytesPerFrame::new_with_priorities`, `request_bytes`. `RenderAssets` keeps the
   previous GPU copy while a re-upload is pending (`get_latest`, `set_stale`), and GPU textures

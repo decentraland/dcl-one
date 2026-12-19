@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000
+Subject: Reuse bloom mip views while the camera keeps the same texture
+Date: 2026-12-18T11:19:03+00:00
+
+---
+diff --git a/crates/bevy_core_pipeline/src/bloom/mod.rs b/crates/bevy_core_pipeline/src/bloom/mod.rs
+index 8717b9096e1887fb2f39c8f755c9a4656e52a868..8f009c3fb61f61536fbd009966b83a77aecf5678 100644
+--- a/crates/bevy_core_pipeline/src/bloom/mod.rs
++++ b/crates/bevy_core_pipeline/src/bloom/mod.rs
+@@ -22,7 +22,7 @@ use bevy_render::{
+     render_graph::{NodeRunError, RenderGraphApp, RenderGraphContext, ViewNode, ViewNodeRunner},
+     render_resource::*,
+     renderer::{RenderContext, RenderDevice},
+-    texture::{CachedTexture, TextureCache},
++    texture::TextureCache,
+     view::ViewTarget,
+     Render, RenderApp, RenderSet,
+ };
+@@ -179,7 +179,7 @@ impl ViewNode for BloomNode {
+                     )),
+                 );
+ 
+-                let view = &bloom_texture.view(0);
++                let view = bloom_texture.view(0);
+                 let mut downsampling_first_pass =
+                     command_encoder.begin_render_pass(&RenderPassDescriptor {
+                         label: Some("bloom_downsampling_first_pass"),
+@@ -203,7 +203,7 @@ impl ViewNode for BloomNode {
+ 
+             // Other downsample passes
+             for mip in 1..bloom_texture.mip_count {
+-                let view = &bloom_texture.view(mip);
++                let view = bloom_texture.view(mip);
+                 let mut downsampling_pass =
+                     command_encoder.begin_render_pass(&RenderPassDescriptor {
+                         label: Some("bloom_downsampling_pass"),
+@@ -227,7 +227,7 @@ impl ViewNode for BloomNode {
+ 
+             // Upsample passes except the final one
+             for mip in (1..bloom_texture.mip_count).rev() {
+-                let view = &bloom_texture.view(mip - 1);
++                let view = bloom_texture.view(mip - 1);
+                 let mut upsampling_pass =
+                     command_encoder.begin_render_pass(&RenderPassDescriptor {
+                         label: Some("bloom_upsampling_pass"),
+@@ -304,41 +304,19 @@ impl ViewNode for BloomNode {
+ 
+ #[derive(Component)]
+ struct BloomTexture {
+-    // First mip is half the screen resolution, successive mips are half the previous
+     #[cfg(any(
+         not(feature = "webgl"),
+         not(target_arch = "wasm32"),
+         feature = "webgpu"
+     ))]
+-    texture: CachedTexture,
+-    // WebGL does not support binding specific mip levels for sampling, fallback to separate textures instead
+-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+-    texture: Vec<CachedTexture>,
++    texture_id: TextureId,
++    mip_views: Box<[TextureView]>,
+     mip_count: u32,
+ }
+ 
+ impl BloomTexture {
+-    #[cfg(any(
+-        not(feature = "webgl"),
+-        not(target_arch = "wasm32"),
+-        feature = "webgpu"
+-    ))]
+-    fn view(&self, base_mip_level: u32) -> TextureView {
+-        self.texture.texture.create_view(&TextureViewDescriptor {
+-            base_mip_level,
+-            mip_level_count: Some(1u32),
+-            ..Default::default()
+-        })
+-    }
+-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+-    fn view(&self, base_mip_level: u32) -> TextureView {
+-        self.texture[base_mip_level as usize]
+-            .texture
+-            .create_view(&TextureViewDescriptor {
+-                base_mip_level: 0,
+-                mip_level_count: Some(1u32),
+-                ..Default::default()
+-            })
++    fn view(&self, mip: u32) -> &TextureView {
++        &self.mip_views[mip as usize]
+     }
+ }
+ 
+@@ -347,6 +325,12 @@ fn prepare_bloom_textures(
+     mut texture_cache: ResMut<TextureCache>,
+     render_device: Res<RenderDevice>,
+     views: Query<(Entity, &ExtractedCamera, &Bloom)>,
++    #[cfg(any(
++        not(feature = "webgl"),
++        not(target_arch = "wasm32"),
++        feature = "webgpu"
++    ))]
++    previous: Query<&BloomTexture>,
+ ) {
+     for (entity, camera, bloom) in &views {
+         if let Some(UVec2 {
+@@ -382,28 +366,61 @@ fn prepare_bloom_textures(
+                 not(target_arch = "wasm32"),
+                 feature = "webgpu"
+             ))]
+-            let texture = texture_cache.get(&render_device, texture_descriptor);
++            {
++                // Reserve the texture every frame, even when its mip views can be reused.
++                let texture = texture_cache
++                    .get(&render_device, texture_descriptor)
++                    .texture;
++                let texture_id = texture.id();
++                if previous
++                    .get(entity)
++                    .is_ok_and(|old| old.texture_id == texture_id)
++                {
++                    continue;
++                }
++
++                let mip_views = (0..mip_count)
++                    .map(|base_mip_level| {
++                        texture.create_view(&TextureViewDescriptor {
++                            base_mip_level,
++                            mip_level_count: Some(1),
++                            ..Default::default()
++                        })
++                    })
++                    .collect();
++                commands.entity(entity).insert(BloomTexture {
++                    texture_id,
++                    mip_views,
++                    mip_count,
++                });
++            }
++
++            // WebGL uses a separate single-mip texture for each level.
+             #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+-            let texture: Vec<CachedTexture> = (0..mip_count)
+-                .map(|mip| {
+-                    texture_cache.get(
+-                        &render_device,
+-                        TextureDescriptor {
+-                            size: Extent3d {
+-                                width: (texture_descriptor.size.width >> mip).max(1),
+-                                height: (texture_descriptor.size.height >> mip).max(1),
+-                                depth_or_array_layers: 1,
+-                            },
+-                            mip_level_count: 1,
+-                            ..texture_descriptor.clone()
+-                        },
+-                    )
+-                })
+-                .collect();
+-
+-            commands
+-                .entity(entity)
+-                .insert(BloomTexture { texture, mip_count });
++            {
++                let mip_views = (0..mip_count)
++                    .map(|mip| {
++                        texture_cache
++                            .get(
++                                &render_device,
++                                TextureDescriptor {
++                                    size: Extent3d {
++                                        width: (texture_descriptor.size.width >> mip).max(1),
++                                        height: (texture_descriptor.size.height >> mip).max(1),
++                                        depth_or_array_layers: 1,
++                                    },
++                                    mip_level_count: 1,
++                                    ..texture_descriptor.clone()
++                                },
++                            )
++                            .default_view
++                    })
++                    .collect();
++                commands.entity(entity).insert(BloomTexture {
++                    mip_views,
++                    mip_count,
++                });
++            }
+         }
+     }
+ }
+@@ -434,7 +451,7 @@ fn prepare_bloom_bind_groups(
+                 "bloom_downsampling_bind_group",
+                 &downsampling_pipeline.bind_group_layout,
+                 &BindGroupEntries::sequential((
+-                    &bloom_texture.view(mip - 1),
++                    bloom_texture.view(mip - 1),
+                     sampler,
+                     uniforms.binding().unwrap(),
+                 )),
+@@ -447,7 +464,7 @@ fn prepare_bloom_bind_groups(
+                 "bloom_upsampling_bind_group",
+                 &upsampling_pipeline.bind_group_layout,
+                 &BindGroupEntries::sequential((
+-                    &bloom_texture.view(mip),
++                    bloom_texture.view(mip),
+                     sampler,
+                     uniforms.binding().unwrap(),
+                 )),
