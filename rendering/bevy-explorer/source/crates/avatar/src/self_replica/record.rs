@@ -161,7 +161,7 @@ pub(super) fn side_json(side: &Side) -> Value {
 }
 
 /// The movement a state of the path shows: what it announces, else falling off the ground, else
-/// the gait of its blend; `None` where the far tier sends no blend.
+/// the gait of its blend; `None` where the state carries no blend.
 fn point_kind(point: &Point) -> Option<&'static str> {
     match point.announced {
         Announced::Jump => Some(move_kind_name(MoveKind::Jump)),

@@ -3035,46 +3035,9 @@ fn a_receipt_reads_on_the_real_clocks_elapsed_scale() {
         seq: 1,
         clock_epoch: 0,
         received_at: startup + Duration::from_millis(3400),
-        carries_motion: true,
     };
     assert_eq!(real.elapsed_secs_f64(), 0.5);
     assert!((receipt.received_secs(&real) - 0.4).abs() < 1e-9);
-}
-
-/// A full state brings its own velocity and gait blend, and so does a delta that carries either;
-/// one that carries neither, as every far-tier delta, leaves the ones held.
-#[test]
-fn a_receipt_says_whether_the_state_carries_its_own_motion() {
-    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
-    let carries = |events: Vec<PulseEvent>| only_receipt(&events).carries_motion;
-    assert!(carries(decoder.handle(server_msg(joined(
-        1,
-        (1.0, 2.0, 3.0),
-        0
-    )))));
-    assert!(!carries(decoder.handle(delta(SUBJECT, 1, 2, 1100, 2.0))));
-    let moving = pulse::PlayerStateDeltaTier0 {
-        subject_id: SUBJECT,
-        baseline_seq: 2,
-        new_seq: 3,
-        server_tick: 1200,
-        velocity_x: Some(pulse::PlayerStateDeltaTier0::velocity_x_quantized(6.0)),
-        ..Default::default()
-    };
-    let message = |delta: pulse::PlayerStateDeltaTier0| {
-        server_msg(pulse::server_message::Message::PlayerStateDelta(delta))
-    };
-    assert!(carries(decoder.handle(message(moving.clone()))));
-    let blended = pulse::PlayerStateDeltaTier0 {
-        baseline_seq: 3,
-        new_seq: 4,
-        server_tick: 1300,
-        velocity_x: None,
-        movement_blend: Some(pulse::PlayerStateDeltaTier0::movement_blend_quantized(3.0)),
-        ..moving
-    };
-    assert!(carries(decoder.handle(message(blended))));
-    assert!(!carries(decoder.handle(delta(SUBJECT, 4, 5, 1400, 3.0))));
 }
 
 /// Every new connection follows a reset, and its server ticks are not comparable with the last

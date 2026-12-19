@@ -1085,9 +1085,9 @@ fn status(
     for (side, point) in [("past", past), ("next", next)] {
         if point.is_some() {
             report["unavailable"][format!("ghost.{side}.vel")] =
-                json!("The state brought no velocity of its own: the far tier sends none");
+                json!("The state carries no velocity");
             report["unavailable"][format!("ghost.{side}.kind")] =
-                json!("The state brought no gait of its own: the far tier sends none");
+                json!("The state carries no gait");
         }
     }
     report

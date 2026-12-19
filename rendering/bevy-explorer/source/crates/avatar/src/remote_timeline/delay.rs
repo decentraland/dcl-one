@@ -253,8 +253,8 @@ impl DelayController {
     /// was due to change once the body had crossed one step of its grid at that velocity, and the
     /// need is how long after that, on the server's clock as this client reads it, the delta
     /// arrived. A delta that arrived before its position was due measures a need of zero: the
-    /// margin alone covers it. One after a state that stood still or carried no velocity (the far
-    /// tier) measures nothing.
+    /// margin alone covers it. One after a state that stood still or carried no velocity measures
+    /// nothing.
     ///
     /// A state that stands in for a lost part of the stream (a resync's reply, a full state)
     /// measures a need as a delta does: a stop that was lost is measured when the reply to the

@@ -15,9 +15,9 @@
 //! 6. [`silence_probe::probe_silent_avatars`] asks Pulse for the state of an avatar whose newest
 //!    state moves and that has heard nothing since: the delta that stopped it may be lost.
 //!
-//! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne. On
-//! the far tier, which sends no blend, it comes from that velocity: the path's derivative at the
-//! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
+//! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne. The
+//! clip's pace follows the path's velocity: its derivative at the playhead, the speed the body is
+//! drawn moving at.
 //! A scene's clip that came with a Pulse state plays when the playhead reaches that state
 //! ([`PendingSceneAnim`]). One from the standalone packet, which carries no server time, is still
 //! applied from the newest received state, not from the playhead.
@@ -79,24 +79,15 @@ pub(crate) const SENDER_CLOCK_EPOCH: u32 = u32::MAX;
 /// its samples rather than held at the oldest one kept.
 const PRUNE_MARGIN_SECS: f64 = 0.6;
 
-/// Regular delta gaps the cadence reads the tier from: enough that loss rarely lengthens all of
-/// them at once. At 30% random loss, six gaps in a row lengthened by a loss come about once in
-/// three and a half minutes.
+/// Regular delta gaps the cadence reads the tier from: enough that loss rarely lengthens most of
+/// them at once.
 const CADENCE_GAPS: usize = 6;
-/// The far tier sends a delta every 200 ms, the nearer ones every 100 ms, and a lost delta leaves
-/// one 200 ms gap among 100 ms ones. A delta is stamped when its input reached the server, up to a
-/// sender's interval before the tick that sends it, so one far pair can be under 140 ms apart,
-/// but never two in a row: they span at least 300 ms, and six at least 1.1 s. That holds while
-/// the lead stays under 100 ms and no far delta is lost; a longer sender interval or a lost uplink
-/// input breaks it, and so does a gap over the cap, which is skipped and leaves the gaps on either
-/// side of it in the same window. A sender paced over 100 ms apart (125 ms at 24 fps, about 111 ms
-/// at 45 or 72 fps) leaves such a pair every two to five gaps, with no jitter or loss. So the far
-/// tier is taken once the last [`CADENCE_GAPS`] gaps average over the first bound with none under
-/// the second, or once that many windows in a row average over the first bound with no two gaps
-/// in a row under the second; and left once they average no more than the first bound, on two
-/// gaps in a row under the second, or on a delta that carries a velocity or a gait blend.
+/// The far tier sends a delta every 200 ms, the nearer ones every 100 ms or at a sender's slower
+/// pace (125 ms at 24 fps). A delta is stamped when its input reached the server, up to a sender's
+/// interval before the tick that sends it, so one far gap can be as short as 100 ms, but six of
+/// them still average about 200 ms; a nearer tier's average over this bound only while it loses
+/// more than two in five of its deltas. So the far tier is the last [`CADENCE_GAPS`] gaps averaging over it.
 const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
-const NEAR_CADENCE_BELOW_SECS: f64 = 0.14;
 
 /// Half a step of the `movement_blend` Pulse sends, 5 bits over 0 to 3: a blend at a gait's
 /// index, the top of its speed range, arrives up to this much above it.
@@ -390,8 +381,8 @@ struct PulseClock {
 }
 
 /// The gait blend a remote avatar's sender sends, read at the playhead
-/// ([`Locomotion::movement_blend`]). `None` where the server sends none (the far tier): the
-/// animation then reads the gait from the drawn speed.
+/// ([`Locomotion::movement_blend`]). `None` where the path carries none: the animation then
+/// reads the gait from the drawn speed.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
 pub struct RemoteGait(pub(crate) Option<f32>);
 
@@ -542,7 +533,7 @@ impl RemoteTimeline {
         frame_dt_real: f64,
         pulse_clock: &mut PulseClock,
     ) -> bool {
-        let mut sample = received.sample;
+        let sample = received.sample;
         if self.starts_new_clock(&sample) {
             self.sender_clock = ClockFloor::default();
             self.buffer.reset(self.cadence.tier());
@@ -567,22 +558,12 @@ impl RemoteTimeline {
         };
         let theta = clock.theta_for(&sample);
 
+        // Every tier sends the velocity and gait blend whenever they change, so the ones the
+        // decoder holds are the sender's: the tier sets only which gaps are the regular stream.
         let tier = self.cadence.tier();
-        self.cadence
-            .observe(&sample, received.carries_motion == Some(true));
+        self.cadence.observe(&sample);
         if self.cadence.tier() != tier {
             self.buffer.set_tier(self.cadence.tier());
-        }
-        if self.cadence.tier() == Tier::Far {
-            // The far tier sends neither velocity nor gait blend: what the decoder holds is from
-            // the last nearer state. A change's pose brings a velocity of its own, never a blend.
-            let held = received.carries_motion == Some(false);
-            if held {
-                sample.pose.velocity = None;
-            }
-            if held || sample.kind == SampleKind::Change {
-                sample.pose.movement_blend = None;
-            }
         }
 
         self.delay.observe(&sample, theta, frame_dt_real);
@@ -652,15 +633,11 @@ fn new_sampler() -> PoseSampler {
 #[derive(Clone, Copy)]
 struct Received {
     sample: Sample,
-    /// As received, before the far tier's is dropped from the sample.
+    /// As received.
     velocity: Vec3,
     teleport: bool,
     /// The Pulse sequence of the state; 0 for a state without a receipt.
     seq: u32,
-    /// Whether the velocity and gait blend are the Pulse state's own
-    /// ([`comms::pulse::PulseReceipt::carries_motion`]). `None` for a state without a receipt:
-    /// they always are its own, and say nothing of a Pulse tier.
-    carries_motion: Option<bool>,
 }
 
 impl Received {
@@ -677,20 +654,18 @@ impl Received {
             parent: SceneEntityId::WORLD_ORIGIN,
         }
         .to_bevy_transform();
-        let (kind, received_secs, clock_epoch, seq, carries_motion) = match ev.receipt {
+        let (kind, received_secs, clock_epoch, seq) = match ev.receipt {
             Some(receipt) => (
                 sample_kind(receipt.kind),
                 receipt.received_secs(real),
                 receipt.clock_epoch,
                 receipt.seq,
-                Some(receipt.carries_motion),
             ),
             None => (
                 SampleKind::Delta,
                 real.elapsed_secs_f64(),
                 SENDER_CLOCK_EPOCH,
                 0,
-                None,
             ),
         };
         let yaw = transform
@@ -728,7 +703,6 @@ impl Received {
             velocity: ev.velocity,
             teleport: ev.teleport,
             seq,
-            carries_motion,
         }
     }
 }
@@ -745,16 +719,14 @@ fn sample_kind(kind: PulseSampleKind) -> SampleKind {
     }
 }
 
-/// The server-time gaps between one avatar's regular deltas, and the fields they carry: the
-/// receiver's only view of the interest tier the server serves that avatar at. Nothing received
-/// names the tier, and the observer's distance does not settle it either: the server's tier radii
-/// are configurable, and a parcel-set realm serves everyone at the near tier. The near and middle
-/// tiers both carry the sender's 100 ms cadence (they differ in the tick a delta waits for, which
-/// the measured delay covers), the far tier one delta per 200 ms tick. So the cadence tells the
-/// far tier alone, and every other avatar plays as the middle tier.
-///
-/// The far tier never sends a velocity or a gait blend; a nearer one sends each whenever it
-/// changes. So a delta that carries either is a nearer tier's, whatever its gap.
+/// The server-time gaps between one avatar's regular deltas: the receiver's only view of the
+/// interest tier the server serves that avatar at. Nothing received names the tier, and the
+/// observer's distance does not settle it either: the server's tier radii are configurable, and a
+/// parcel-set realm serves everyone at the near tier. The near and middle tiers both carry the
+/// sender's 100 ms cadence (they differ in the tick a delta waits for, which the measured delay
+/// covers), the far tier one delta per 200 ms tick. So the cadence tells the far tier alone, and
+/// every other avatar plays as the middle tier. Every tier sends the same movement fields, so the
+/// tier sets only how long a gap is still the regular stream ([`Tier::interval_cap`]).
 #[derive(Default)]
 struct Cadence {
     previous: Option<f64>,
@@ -763,28 +735,12 @@ struct Cadence {
     next: usize,
     /// Gaps taken in, up to [`CADENCE_GAPS`].
     filled: usize,
-    /// The newest gap was under [`NEAR_CADENCE_BELOW_SECS`].
-    short: bool,
-    /// Windows in a row, up to [`CADENCE_GAPS`], that average over [`FAR_CADENCE_ABOVE_SECS`]
-    /// with no two gaps in a row under [`NEAR_CADENCE_BELOW_SECS`].
-    steady: usize,
     far: bool,
 }
 
 impl Cadence {
-    /// Takes in a state, `carries_motion` telling whether it is a Pulse state that brought a
-    /// velocity or a gait blend of its own ([`Received::carries_motion`]). Any delta that carries
-    /// either leaves the far tier, a resync's reply or a held delta replayed too; a full state
-    /// carries both at any tier. The tier's cadence is read from the regular deltas alone.
-    fn observe(&mut self, sample: &Sample, carries_motion: bool) {
-        let delta = matches!(
-            sample.kind,
-            SampleKind::Delta | SampleKind::ResyncReply | SampleKind::Replay
-        );
-        if carries_motion && delta {
-            self.far = false;
-            self.steady = 0;
-        }
+    /// Takes in a state; the tier's cadence is read from the regular deltas alone.
+    fn observe(&mut self, sample: &Sample) {
         if sample.kind != SampleKind::Delta {
             return;
         }
@@ -798,26 +754,13 @@ impl Cadence {
         }
         // A longer gap is a pause or a loss, not the cadence.
         if gap > Tier::Far.interval_cap() {
-            self.short = false;
             return;
         }
         self.gaps[self.next] = gap;
         self.next = (self.next + 1) % CADENCE_GAPS;
         self.filled = (self.filled + 1).min(CADENCE_GAPS);
-        let short = gap < NEAR_CADENCE_BELOW_SECS;
-        let two_short = std::mem::replace(&mut self.short, short) && short;
-        let Some(shortest) = self.interval().filter(|_| !carries_motion) else {
-            return;
-        };
-        let mean = self.gaps.iter().sum::<f64>() / CADENCE_GAPS as f64;
-        let steady = mean > FAR_CADENCE_ABOVE_SECS && !two_short;
-        self.steady = if steady {
-            (self.steady + 1).min(CADENCE_GAPS)
-        } else {
-            0
-        };
-        self.far = steady
-            && (self.far || shortest >= NEAR_CADENCE_BELOW_SECS || self.steady == CADENCE_GAPS);
+        self.far = self.filled == CADENCE_GAPS
+            && self.gaps.iter().sum::<f64>() / CADENCE_GAPS as f64 > FAR_CADENCE_ABOVE_SECS;
     }
 
     /// The shortest of the last [`CADENCE_GAPS`] gaps between regular deltas, server seconds,
@@ -838,7 +781,6 @@ impl Cadence {
     /// distance to the avatar did not change.
     fn restart(&mut self) {
         self.previous = None;
-        self.short = false;
     }
 }
 
@@ -1372,7 +1314,6 @@ mod tests {
             seq: 0,
             clock_epoch,
             received_at: real.first_update().unwrap() + Duration::from_secs_f64(received_secs),
-            carries_motion: true,
         });
         (received_secs, ev)
     }
@@ -2258,8 +2199,7 @@ mod tests {
         assert_eq!(report["target"], json!([5.0, 0.0, 0.0]));
     }
 
-    /// A regular delta at `s`, at `x = s` and moving at `velocity`, as playback takes it in: with
-    /// its own velocity and gait blend.
+    /// A regular delta at `s`, at `x = s` and moving at `velocity`, as playback takes it in.
     fn received(s: f64, velocity: Vec3) -> Received {
         Received {
             sample: Sample {
@@ -2278,15 +2218,6 @@ mod tests {
             velocity,
             teleport: false,
             seq: 0,
-            carries_motion: Some(true),
-        }
-    }
-
-    /// [`received`] as the far tier sends it: without a velocity or a gait blend of its own.
-    fn received_far(s: f64) -> Received {
-        Received {
-            carries_motion: Some(false),
-            ..received(s, Vec3::X)
         }
     }
 
@@ -2356,21 +2287,22 @@ mod tests {
     fn cadence_of(times: impl IntoIterator<Item = f64>) -> Cadence {
         let mut cadence = Cadence::default();
         for s in times {
-            cadence.observe(&received_far(s).sample, false);
+            cadence.observe(&received(s, Vec3::X).sample);
         }
         cadence
     }
 
-    /// Losing every other delta for half a second, each loss alone, leaves five 200 ms gaps in a
-    /// row among the 100 ms ones: the tier stays put.
+    /// Losing every third delta leaves a 200 ms gap after each 100 ms one: the tier stays put.
+    /// A burst that loses every other delta for over a second averages 200 ms and reads as the
+    /// far tier while it lasts, which only lets a longer gap count as the regular stream.
     #[test]
     fn a_tenth_of_a_second_cadence_with_lost_deltas_stays_off_the_far_tier() {
         let mut cadence = Cadence::default();
         for k in 0..200 {
-            if matches!(k % 20, 1 | 3 | 5 | 7 | 9) {
+            if k % 3 == 1 {
                 continue;
             }
-            cadence.observe(&received_far(0.1 * k as f64).sample, false);
+            cadence.observe(&received(0.1 * k as f64, Vec3::X).sample);
             assert_eq!(cadence.tier(), Tier::Mid, "at delta {k}");
         }
         assert!((cadence.interval().unwrap() - 0.1).abs() < 1e-9);
@@ -2380,24 +2312,20 @@ mod tests {
     fn a_steady_fifth_of_a_second_cadence_is_the_far_tier() {
         let mut cadence = cadence_of((0..6).map(|k| 0.2 * k as f64));
         assert_eq!(cadence.tier(), Tier::Mid, "five gaps are too few");
-        cadence.observe(&received_far(1.2).sample, false);
+        cadence.observe(&received(1.2, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Far);
         // A lost far delta leaves a longer gap, not a shorter one.
-        cadence.observe(&received_far(1.6).sample, false);
+        cadence.observe(&received(1.6, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Far);
         // An input that reached the server late in one tick and early in the next leaves one
         // short pair: still the far tier.
-        cadence.observe(&received_far(1.7).sample, false);
+        cadence.observe(&received(1.7, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Far);
-        cadence.observe(&received_far(1.9).sample, false);
+        cadence.observe(&received(1.9, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Far);
-        // A delta that carries a velocity or a gait blend is a nearer tier's.
-        cadence.observe(&received(2.1, Vec3::X).sample, true);
-        assert_eq!(cadence.tier(), Tier::Mid);
     }
 
-    /// Far gaps jittered by up to 50 ms either way average over 170 ms, and none is under 140 ms:
-    /// the far tier.
+    /// Far gaps jittered by up to 50 ms either way average over 170 ms: the far tier.
     #[test]
     fn a_jittered_fifth_of_a_second_cadence_is_the_far_tier() {
         let lead = [0.0, 0.05, 0.0, 0.05, 0.01, 0.05, 0.0];
@@ -2408,16 +2336,20 @@ mod tests {
     /// A sender paces its movement at least 100 ms apart, on the first frame past that: 125 ms
     /// at 24 fps, about 111 ms at 45 or 72 fps, 133 ms at 15 fps. A far delta carries the newest
     /// input that reached the server before its 200 ms tick, so a gap under 140 ms comes every two
-    /// to five gaps, never two in a row: the far tier shows after eleven gaps, 2.2 s, and stays.
-    /// The same sender at a nearer tier, one delta per input, never shows it.
+    /// to five gaps: the far tier shows once six gaps are in, and stays. The same sender at a
+    /// nearer tier, one delta per input, never shows it.
     #[test]
     fn a_far_tier_sender_paced_over_a_tenth_of_a_second_is_the_far_tier() {
         for spacing_ms in [111u32, 125, 133] {
             let mut far = Cadence::default();
             for k in 1..=40u32 {
                 let input_ms = 200 * k / spacing_ms * spacing_ms;
-                far.observe(&received_far(f64::from(input_ms) / 1000.0).sample, false);
-                let tier = if k < 12 { Tier::Mid } else { Tier::Far };
+                far.observe(&received(f64::from(input_ms) / 1000.0, Vec3::X).sample);
+                let tier = if k <= CADENCE_GAPS as u32 {
+                    Tier::Mid
+                } else {
+                    Tier::Far
+                };
                 assert_eq!(far.tier(), tier, "{spacing_ms} ms apart, at far delta {k}");
             }
             let near = cadence_of((0..40u32).map(|i| f64::from(i * spacing_ms) / 1000.0));
@@ -2429,65 +2361,36 @@ mod tests {
         }
     }
 
-    /// Two 100 ms gaps in a row, which the far tier never sends, leave it: a nearer tier at a
-    /// steady velocity, whose deltas carry none until it changes.
-    #[test]
-    fn two_short_gaps_in_a_row_leave_the_far_tier() {
-        let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
-        assert_eq!(cadence.tier(), Tier::Far);
-        // short pairs apart, each after a long one, are the far tier's jitter
-        for s in [1.3, 1.6, 1.7, 2.0, 2.1] {
-            cadence.observe(&received_far(s).sample, false);
-            assert_eq!(cadence.tier(), Tier::Far, "at {s}");
-        }
-        cadence.observe(&received_far(2.2).sample, false);
-        assert_eq!(cadence.tier(), Tier::Mid);
-    }
-
     /// A nearer tier that losses took to the far tier leaves it once its gaps average 170 ms or
-    /// less, short gaps in a row or not; six far gaps span at least 1.1 s.
+    /// less.
     #[test]
     fn gaps_that_average_under_the_far_bound_leave_the_far_tier() {
         let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
         assert_eq!(cadence.tier(), Tier::Far);
         for s in [1.3, 1.5] {
-            cadence.observe(&received_far(s).sample, false);
+            cadence.observe(&received(s, Vec3::X).sample);
             assert_eq!(cadence.tier(), Tier::Far, "at {s}");
         }
-        cadence.observe(&received_far(1.6).sample, false);
+        cadence.observe(&received(1.6, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Mid);
     }
 
-    /// A new clock measures its first gap afresh: a short gap on the old one does not make a
-    /// pair with it.
+    /// Every tier sends a velocity and a gait blend whenever they change, so no state, whatever
+    /// it carries, takes the avatar off the far tier: its gaps alone do.
     #[test]
-    fn a_new_clock_forgets_the_last_short_gap() {
-        // 300 ms gaps, then a short one
-        let mut cadence = cadence_of((0..7).map(|k| 0.3 * k as f64).chain([1.9]));
-        assert_eq!(cadence.tier(), Tier::Far);
-        cadence.restart();
-        for s in [50.0, 50.1] {
-            cadence.observe(&received_far(s).sample, false);
-        }
-        assert_eq!(cadence.tier(), Tier::Far);
-    }
-
-    /// A delta that answers a resync, or one held and replayed, leaves the far tier when it
-    /// carries a velocity; a full state, which carries one at any tier, does not.
-    #[test]
-    fn a_delta_off_the_regular_stream_that_carries_motion_leaves_the_far_tier() {
-        for (kind, tier) in [
-            (SampleKind::ResyncReply, Tier::Mid),
-            (SampleKind::Replay, Tier::Mid),
-            (SampleKind::Full, Tier::Far),
-            (SampleKind::Join, Tier::Far),
-            (SampleKind::Change, Tier::Far),
+    fn no_state_off_the_regular_stream_leaves_the_far_tier() {
+        for kind in [
+            SampleKind::ResyncReply,
+            SampleKind::Replay,
+            SampleKind::Full,
+            SampleKind::Join,
+            SampleKind::Change,
         ] {
             let mut cadence = cadence_of((0..7).map(|k| 0.2 * k as f64));
-            let mut state = received(1.3, Vec3::X);
+            let mut state = received(1.3, Vec3::Z);
             state.sample.kind = kind;
-            cadence.observe(&state.sample, true);
-            assert_eq!(cadence.tier(), tier, "{kind:?}");
+            cadence.observe(&state.sample);
+            assert_eq!(cadence.tier(), Tier::Far, "{kind:?}");
         }
     }
 
@@ -2505,31 +2408,23 @@ mod tests {
         assert!((walked.interval().unwrap() - 0.1).abs() < 1e-9);
     }
 
-    /// The far tier sends no velocity and no gait blend, so its states are drawn without the
-    /// ones the decoder kept, through a short pair too; the report still shows the velocity as
-    /// received. A delta that carries them leaves the far tier, and the ones a delta leaves out
-    /// are then the sender's.
+    /// The far tier sends the velocity and gait blend whenever they change, so its states are
+    /// drawn with the ones the decoder holds, as a nearer tier's are.
     #[test]
-    fn the_far_tier_drops_the_velocity() {
+    fn the_far_tier_keeps_the_velocity() {
         let mut timeline = RemoteTimeline::new();
         let mut clock = PulseClock::default();
-        let mut ingest = |state: Received| {
-            timeline.ingest(state, 1.0 / 60.0, &mut clock);
+        for k in 0..9 {
+            timeline.ingest(received(0.2 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
             let newest = timeline.buffer.points().last().unwrap();
-            assert_eq!(timeline.newest.unwrap().velocity, Vec3::X);
-            (newest.velocity.is_some(), newest.movement_blend.is_some())
-        };
-        for k in 0..8 {
-            let kept = ingest(received_far(0.2 * k as f64));
-            assert_eq!(kept, (k < 6, k < 6), "delta {k}");
+            assert_eq!(newest.velocity, Some(Vec3::X), "delta {k}");
+            assert_eq!(newest.movement_blend, Some(1.0), "delta {k}");
         }
-        assert_eq!(ingest(received_far(1.5)), (false, false), "a short pair");
-        assert_eq!(ingest(received(1.7, Vec3::X)), (true, true));
-        assert_eq!(ingest(received_far(1.8)), (true, true));
+        assert_eq!(timeline.cadence.tier(), Tier::Far);
     }
 
-    /// One far-tier delta from the state at sequence `from_seq` to the one at `seq`: the fields
-    /// that changed, without the velocity and the gait blend, which the far tier never sends.
+    /// One far-tier delta from the state at sequence `from_seq` to the one at `seq`, as Pulse
+    /// builds it for any tier: the fields that changed, the velocity and gait blend included.
     fn far_delta(
         (from_seq, from): (u32, &pulse::PlayerState),
         (seq, to): (u32, &pulse::PlayerState),
@@ -2548,29 +2443,48 @@ mod tests {
                     position_y: changed(from.position_y, to.position_y),
                     position_z: changed(from.position_z, to.position_z),
                     rotation_y: changed(from.rotation_y, to.rotation_y),
+                    velocity_x: changed(from.velocity_x, to.velocity_x),
+                    velocity_y: changed(from.velocity_y, to.velocity_y),
+                    velocity_z: changed(from.velocity_z, to.velocity_z),
+                    movement_blend: changed(from.movement_blend, to.movement_blend),
                     ..Default::default()
                 },
             )),
         }
     }
 
-    /// A player who joined standing runs on at the far tier, whose deltas carry no velocity and
-    /// no gait blend, each stamped when its input reached the server: up to 90 ms before the 200
-    /// ms tick that sends it, so a pair every 0.8 s is under 140 ms apart, from the join. The
-    /// velocity and blend the decoder still holds are the join's, zero, and are not the runner's:
-    /// once the cadence shows the far tier, the avatar is never drawn stepping back while the
-    /// player runs forward, nor plays the idle gait, short pairs or not.
+    /// A player who joined standing runs on at the far tier: steadily, then speeding up and
+    /// slowing down between a jog and a run, then steadily again. Each far delta brings the
+    /// velocity and gait blend when they changed since the one before, and is stamped when its
+    /// input reached the server: up to 90 ms before the 200 ms tick that sends it, so a pair every
+    /// 0.8 s is under 140 ms apart. Once the cadence shows the far tier, it stays through the
+    /// changes of pace; every state is drawn with a velocity and a blend, the sender's; the delay
+    /// is measured from them, the far tier's wait for its tick included, so the avatar is seldom
+    /// drawn past the newest state; and it is never drawn stepping back while the player runs
+    /// forward, nor plays the idle gait.
     #[test]
-    fn a_far_tier_runner_is_drawn_running_through_short_pairs() {
+    fn a_far_tier_runner_is_drawn_at_the_velocity_it_sends() {
         use comms::{
             global_crdt::position_event,
             pulse::{from_movement, PulseDecoder, PulseEvent, PulseParcelGrid},
         };
         use dcl_component::proto_components::kernel::comms::rfc4;
 
-        const RUN: f32 = 6.0;
         const X0: f32 = 8.0;
         const PATH: f64 = 0.05;
+        // The pace changes for 2.4 s after 2.4 s of a steady run, by up to 1.5 m/s either way.
+        const STEADY: f64 = 2.4;
+        const SWING: f64 = 2.4;
+        let speed_at = |t: f64| {
+            let swing = (t - STEADY).clamp(0.0, SWING);
+            5.0 + 1.5 * (std::f64::consts::TAU * swing / SWING).sin()
+        };
+        let x_at = |t: f64| {
+            let swing = (t - STEADY).clamp(0.0, SWING);
+            let swung = 1.5 * SWING / std::f64::consts::TAU
+                * (1.0 - (std::f64::consts::TAU * swing / SWING).cos());
+            X0 + (5.0 * t + swung) as f32
+        };
         let (mut app, avatar) = app_with_avatar(FRAME);
         let first = app.world().resource::<Time<Real>>().first_update().unwrap();
         let grid = PulseParcelGrid::default();
@@ -2635,7 +2549,10 @@ mod tests {
         for k in 1..=36 {
             let tick_s = start + 0.2 * k as f64;
             let s = tick_s - lead(k);
-            let state = state_at(X0 + RUN * (s - start) as f32, RUN, 3.0);
+            let speed = speed_at(s - start);
+            // a jog at 3.5 m/s and slower, a run at 6.5 and faster
+            let blend = (2.0 + (speed - 3.5) / 3.0).clamp(2.0, 3.0) as f32;
+            let state = state_at(x_at(s - start), speed as f32, blend);
             let seq = 1 + 2 * k as u32;
             let message = far_delta((held.0, &held.1), (seq, &state), tick(s));
             let received = tick_s - SERVER_AHEAD + PATH;
@@ -2649,17 +2566,34 @@ mod tests {
         let mut feed = feed(states);
         until_first_state(&mut app, avatar, &mut feed);
         let mut previous: Option<f32> = None;
-        let mut checked = 0;
+        let (mut checked, mut extrapolated) = (0, 0);
         for _ in 0..1000 {
             frame(&mut app, &mut feed);
             let t = t_play(&app, avatar);
             if t >= last - 0.1 {
                 break;
             }
-            // with a short gap in every six, the far tier shows after eleven gaps, by 2.4 s
-            if t < start + 3.0 {
+            // six gaps in, by 1.4 s
+            if t < start + 1.6 {
                 continue;
             }
+            let playback = timeline(&app, avatar);
+            assert_eq!(
+                playback.cadence.tier(),
+                Tier::Far,
+                "off the far tier at {:.3} s",
+                t - start
+            );
+            for point in playback.buffer.points() {
+                assert!(
+                    point.velocity.is_some() && point.movement_blend.is_some(),
+                    "a state at {:.3} s drawn without the velocity or blend sent",
+                    point.s - start
+                );
+            }
+            let sent = playback.newest.unwrap();
+            assert_eq!(sent.sample.pose.velocity, Some(sent.velocity));
+            extrapolated += usize::from(playback.pose.is_none_or(|pose| pose.extrapolating));
             let x = rendered_x(&app, avatar);
             if let Some(before) = previous {
                 assert!(
@@ -2679,7 +2613,18 @@ mod tests {
             );
             checked += 1;
         }
-        assert!(checked > 150, "{checked} frames checked");
+        assert!(checked > 250, "{checked} frames checked");
+        // the latest-input delta of a tick can come up to 90 ms later than the delay saw: a frame
+        // in a hundred past the newest state, as live runs show
+        assert!(
+            extrapolated * 50 <= checked,
+            "{extrapolated} of {checked} frames drawn past the newest state"
+        );
+        let delay = timeline(&app, avatar).target_delay();
+        assert!(
+            delay > crate::remote_timeline::delay::DELAY_SECS,
+            "the delay was not measured: {delay}"
+        );
     }
 
     /// One movement state with no receipt, stamped with the virtual clock, then the frames until
