@@ -144,7 +144,7 @@ def models():
         "Ingestion": {"Ingestion.positionOrder", "Ingestion.exactlyOnce", "Ingestion.resume"},
         "Decisions": {"Decisions.positions", "Decisions.range", "Decisions.candidate", "Decisions.landRead"},
         "Authenticated": {"authenticatedCoverage"},
-        "Normalization": {"Normalize.sticky", "Normalize.complete", "Normalize.rejects", "Normalize.refines"},
+        "Normalization": {"Normalize.fieldExact", "Normalize.sticky", "Normalize.complete", "Normalize.rejects", "Normalize.refines"},
         "SqlOperators": {"SQL.whereAndOr", "SQL.ownership", "SQL.grouped", "SQL.nullItemExcluded", "Walker.rates"},
         "Reader": {"Reader.noPending", "Reader.requiredAck", "Reader.safeRead"},
         "Recovery": {"Recovery.atTip", "Recovery.replay"},

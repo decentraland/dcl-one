@@ -8,6 +8,53 @@ variable (pos : Event → Nat)
 def collision (xs : List Event) :=
   ∃ a ∈ xs, ∃ b ∈ xs, pos a = pos b ∧ a ≠ b
 
+-- Model each optional field at a fixed position after decoding its value.
+-- A failed merge is terminal. Some none denotes successful absence.
+def field (kept : Option Nat) : List (Option Nat) → Option (Option Nat)
+  | [] => some kept
+  | none :: tail => field kept tail
+  | some x :: tail =>
+    if transition false true (kept.isNone || kept == some x) = 1 then
+      field (some x) tail
+    else none
+
+-- Success records exactly the observed values. A missing observation
+-- cannot erase a previous value or hide contradictory evidence.
+theorem fieldExact (xs : List (Option Nat)) (kept result : Option Nat) :
+    field kept xs = some result ↔
+    ∀ v, result = some v ↔ kept = some v ∨ some v ∈ xs := by
+  induction xs generalizing kept with
+  | nil =>
+    simp [field]
+    constructor
+    · rintro rfl v
+      rfl
+    · intro h
+      cases result with
+      | some v => exact (h v).mp rfl
+      | none =>
+        cases kept with
+        | none => rfl
+        | some v => exact absurd ((h v).mpr rfl) (by simp)
+  | cons x xs ih =>
+    cases x with
+    | none => simp [field, ih]
+    | some n =>
+      cases kept with
+      | none => simp [field, transition, ih, eq_comm]
+      | some m =>
+        by_cases h : m = n
+        · subst m
+          simp [field, transition, ih, eq_comm]
+        · have fail : field (some m) (some n :: xs) = none := by
+            simp [field, transition, h]
+          rw [fail]
+          refine iff_of_false (by simp) ?_
+          intro all
+          have a := (all m).mpr (.inl rfl)
+          have b := (all n).mpr (.inr (by simp))
+          exact h (Option.some.inj (a.symm.trans b))
+
 -- Vec::dedup_by compares the next element with the last retained one.
 -- Once rejected, no subsequent callback can change the error result.
 theorem sticky (same identical : Bool) : transition true same identical = 2 := by
@@ -107,6 +154,7 @@ theorem refines (xs ys : List Event) (acceptedWindow : accept xs = some ys) :
       (fun e => (proof.2 e).trans (members e).symm))
 
 end Normalize
+#print axioms Normalize.fieldExact
 #print axioms Normalize.sticky
 #print axioms Normalize.complete
 #print axioms Normalize.rejects

@@ -187,10 +187,18 @@ log groups preserves their union through the smaller upper bound. Strictly
 ordered streams with the same events are equal. `Protocol.conflict` proves
 that two distinct events at one position cannot both survive normalization
 to strict order. The [RPC source](../../services/catalyst/chain-index/src/logs.rs)
-collapses identical decoded logs and rejects the window on disagreement.
-This includes differences in optional provenance and hex spelling. A
-provider that varies these fields can delay indexing until a consistent
-retry. The proof concerns the events supplied by the provider.
+compares numeric positions and timestamps by value and hexadecimal byte
+strings without regard to case. Padding a byte string changes its value.
+At one position, the required payload must agree. Missing timestamps and
+hashes can be filled by another response. Different supplied values reject
+the window and increment the RPC refusal counter with reason `log_conflict`.
+
+The ordering proof treats the event payload as a canonical identity.
+`Normalize.fieldExact` applies the shared transition to each decoded
+optional field and proves that a successful merge retains exactly the
+observed values. The Rust comparison and decoding that produce these
+inputs are exercised by regression tests. The proof assumes faithful
+decoding and concerns only the events supplied by the provider.
 
 Recovery selects the
 highest matching checkpoint from a descending list or starts over. This
