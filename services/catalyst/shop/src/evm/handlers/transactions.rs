@@ -1,3 +1,6 @@
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::Extension;
 use axum::Json;
 use axum::body::Bytes;
@@ -732,17 +735,78 @@ async fn try_settle_named_sent(
     Ok(())
 }
 
-/// Resume only the database side of a named relay. Two owners can observe
-/// the same provider response, but only the original token can commit it.
+#[derive(sqlx::FromRow)]
+struct DueQueues {
+    named: bool,
+    unnamed: bool,
+    replay: bool,
+}
+
+impl DueQueues {
+    const ALL: Self = Self {
+        named: true,
+        unnamed: true,
+        replay: true,
+    };
+
+    // A negative answer skips just this pass. Provider matching, ownership
+    // and deadlines are checked again by the claims and sweep.
+    async fn poll(pool: &sqlx::PgPool) -> sqlx::Result<Self> {
+        use tokio::time::{Duration, Instant, timeout_at};
+
+        static SQL: LazyLock<String> = LazyLock::new(|| {
+            format!(
+                "SELECT {} AS named,
+                    EXISTS (SELECT 1 FROM economy.relay_recovery
+                            WHERE next_attempt <= timezone('UTC', now())) AS unnamed,
+                    EXISTS (SELECT 1 FROM economy.relay_requests
+                            WHERE expires_at <= timezone('UTC', now())) AS replay",
+                recovery::DUE_SQL
+            )
+        });
+        // A table lock on a later queue must not hold up the earlier claims
+        // for the entire statement timeout, even with a single pool slot.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut conn = timeout_at(deadline, pool.acquire())
+            .await
+            .map_err(|_| sqlx::Error::PoolTimedOut)??;
+        let poll = sqlx::query_as(SQL.as_str()).fetch_one(&mut *conn);
+        match timeout_at(deadline, poll).await {
+            Ok(result) => result,
+            Err(_) => {
+                conn.close_on_drop();
+                Err(sqlx::Error::PoolTimedOut)
+            }
+        }
+    }
+}
+
+/// Resume only the database side of a relay. A full page goes straight
+/// back to the claims on the next pass, bypassing the idle poll.
 pub(crate) async fn recover_approvals(
     state: &SharedState,
     ctx: &crate::jobs::JobContext,
+    catch_up: &AtomicBool,
 ) -> anyhow::Result<std::time::Duration> {
     use std::time::Duration;
-    let providers = state
-        .transaction
-        .recovery_providers(state.settings.collections_chain_id);
-    let pending = recovery::take_due(&state.pool, providers).await?;
+    let due = if catch_up.swap(false, Ordering::Relaxed) {
+        DueQueues::ALL
+    } else {
+        ctx.interruptible(DueQueues::poll(&state.pool))
+            .await?
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "relay queue poll failed, checking all queues");
+                DueQueues::ALL
+            })
+    };
+    let pending = if due.named {
+        let providers = state
+            .transaction
+            .recovery_providers(state.settings.collections_chain_id);
+        recovery::take_due(&state.pool, providers).await?
+    } else {
+        Vec::new()
+    };
     let mut unresolved = 0;
     let mut oldest = 0;
     for item in &pending {
@@ -781,19 +845,19 @@ pub(crate) async fn recover_approvals(
             }
         }
     }
-    let extra = super::super::recovery::recover(state, ctx).await?;
-    let sweep_full = super::super::replay::sweep(&state.pool).await?;
+    let extra = if due.unnamed {
+        super::super::recovery::recover(state, ctx).await?
+    } else {
+        0
+    };
+    let sweep_full = due.replay && super::super::replay::sweep(&state.pool).await?;
     ctx.progress(format!(
         "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed claimed {extra}",
         pending.len()
     ));
-    Ok(Duration::from_secs(
-        if pending.len() == recovery::LIMIT || extra == recovery::LIMIT || sweep_full {
-            1
-        } else {
-            15
-        },
-    ))
+    let full = pending.len() == recovery::LIMIT || extra == recovery::LIMIT || sweep_full;
+    catch_up.store(full, Ordering::Relaxed);
+    Ok(Duration::from_secs(if full { 1 } else { 15 }))
 }
 
 /// Transient settlement failures a test injects, per approval request.

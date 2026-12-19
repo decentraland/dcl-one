@@ -1,7 +1,8 @@
 //! Replacement replicas recover durable evidence without a second submission.
+use super::super::handlers::transactions::recover_approvals;
 use super::*;
 use crate::jobs::Jobs;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn due(pool: &PgPool) {
     sqlx::query("UPDATE explore_api.auth_relay_recovery SET next_attempt = timezone('UTC', now()) - interval '1 minute'")
@@ -38,28 +39,35 @@ pub(super) async fn recover(state: &SharedState) {
     assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }
 
+async fn unnamed_checkpoint(pool: &PgPool, age_hours: i32, due_in_hours: i32) {
+    sqlx::query(
+        "WITH reservation AS (
+            INSERT INTO economy.transactions
+                (session_id,user_address,chain_id,contract_address,created_at)
+            VALUES ('session','buyer',137,'contract',timezone('UTC',now()) - make_interval(hours => $1))
+            RETURNING id
+        ) INSERT INTO economy.relay_recovery (transaction_id,next_attempt,accepted_hash)
+          SELECT id,timezone('UTC',now()) + make_interval(hours => $2),'0x' || repeat('a',64)
+          FROM reservation",
+    )
+    .bind(age_hours)
+    .bind(due_in_hours)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn expired_unnamed_evidence_leaves_the_due_queue_without_settling() {
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
-    sqlx::query(
-        "WITH reservation AS (
-            INSERT INTO economy.transactions
-                (session_id,user_address,chain_id,contract_address,created_at)
-            VALUES ('expired','buyer',137,'contract',timezone('UTC',now()) - interval '25 hours')
-            RETURNING id
-        ) INSERT INTO economy.relay_recovery (transaction_id,next_attempt,accepted_hash)
-          SELECT id,timezone('UTC',now()),'0x' || repeat('a',64) FROM reservation",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    unnamed_checkpoint(&pool, 25, 0).await;
     recover(&state(pool.clone(), Settings::for_tests())).await;
     let parked: bool = sqlx::query_scalar(
         "SELECT next_attempt='infinity'::timestamp AND attempts=0 AND tx_hash IS NULL
          FROM economy.relay_recovery r JOIN economy.transactions t ON t.id=r.transaction_id
-         WHERE t.session_id='expired'",
+         WHERE t.session_id='session'",
     )
     .fetch_one(&pool)
     .await
@@ -67,9 +75,17 @@ async fn expired_unnamed_evidence_leaves_the_due_queue_without_settling() {
     assert!(parked);
 }
 
+async fn recovery_context(jobs: &Jobs) -> crate::jobs::JobContext {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    jobs.spawn("recovery-test", |ctx| async move {
+        let _ = tx.send(ctx);
+        Ok(())
+    });
+    rx.await.unwrap()
+}
+
 #[tokio::test]
 async fn a_full_page_of_parked_lookups_keeps_the_fast_poll_for_live_work() {
-    use super::super::handlers::transactions::recover_approvals;
     use crate::shared::auth_relays::recovery::LIMIT;
 
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -98,24 +114,171 @@ async fn a_full_page_of_parked_lookups_keeps_the_fast_poll_for_live_work() {
     .unwrap();
 
     let jobs = Jobs::new();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    jobs.spawn("recovery-test", |ctx| async move {
-        let _ = tx.send(ctx);
-        Ok(())
-    });
-    let ctx = rx.await.unwrap();
+    let ctx = recovery_context(&jobs).await;
+    let catch_up = AtomicBool::new(false);
     let service = state(pool.clone(), Settings::for_tests());
     assert_eq!(
-        recover_approvals(&service, &ctx).await.unwrap(),
+        recover_approvals(&service, &ctx, &catch_up).await.unwrap(),
         Duration::from_secs(1)
     );
     assert!(confirmed_hash(&pool, "live").await.is_none());
     assert_eq!(
-        recover_approvals(&service, &ctx).await.unwrap(),
+        recover_approvals(&service, &ctx, &catch_up).await.unwrap(),
         Duration::from_secs(15)
     );
     assert_eq!(
         confirmed_hash(&pool, "live").await,
+        Some(format!("0x{}", "a".repeat(64)))
+    );
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn relay_poll_skips_idle_queues_but_checks_all_after_a_full_sweep() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let id = seed_auth_request(
+        &pool,
+        VICTIM,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    sqlx::query(
+        "WITH claim AS (
+            INSERT INTO explore_api.auth_request_relays
+                (request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until)
+            VALUES ($1,'call','review','verified','session','in_flight',
+                    timezone('UTC',now()),timezone('UTC',now())+interval '5 minutes')
+            RETURNING request_id, in_flight_until
+         ) INSERT INTO explore_api.auth_relay_recovery(request_id,next_attempt,accepted_hash)
+           SELECT request_id,in_flight_until,'0x'||repeat('c',64) FROM claim",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    unnamed_checkpoint(&pool, 0, 1).await;
+    // Statement triggers also record a claim or sweep that finds no rows.
+    sqlx::raw_sql(
+        "CREATE TABLE economy.operations (queue text);
+         CREATE FUNCTION economy.track_queue() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO economy.operations VALUES (TG_TABLE_NAME); RETURN NULL; END $$;
+         CREATE TRIGGER track BEFORE UPDATE ON explore_api.auth_relay_recovery
+            FOR EACH STATEMENT EXECUTE FUNCTION economy.track_queue();
+         CREATE TRIGGER track BEFORE UPDATE ON economy.relay_recovery
+            FOR EACH STATEMENT EXECUTE FUNCTION economy.track_queue();
+         CREATE TRIGGER track BEFORE DELETE ON economy.relay_requests
+            FOR EACH STATEMENT EXECUTE FUNCTION economy.track_queue();
+         INSERT INTO economy.relay_requests(chain_id,signed_call,expires_at,retry)
+         VALUES (137,'0x'||repeat('a',64),timezone('UTC', now()) + interval '1 hour',false);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let jobs = Jobs::new();
+    let ctx = recovery_context(&jobs).await;
+    let catch_up = AtomicBool::new(false);
+    let service = state(pool.clone(), Settings::for_tests());
+    let poll = || recover_approvals(&service, &ctx, &catch_up);
+    let operations = || async {
+        let mut rows =
+            sqlx::query_scalar::<_, String>("DELETE FROM economy.operations RETURNING queue")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        rows.sort();
+        rows
+    };
+    assert_eq!(poll().await.unwrap(), Duration::from_secs(15));
+    assert!(operations().await.is_empty());
+
+    sqlx::query(
+        "INSERT INTO economy.relay_requests(chain_id,signed_call,expires_at,retry)
+         SELECT 137,'0x'||repeat('b',64),timezone('UTC', now()),false FROM generate_series(1,257)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(poll().await.unwrap(), Duration::from_secs(1));
+    assert_eq!(operations().await, ["relay_requests"]);
+    assert_eq!(poll().await.unwrap(), Duration::from_secs(15));
+    assert_eq!(
+        operations().await,
+        ["auth_relay_recovery", "relay_recovery", "relay_requests"]
+    );
+    assert_eq!(poll().await.unwrap(), Duration::from_secs(15));
+    assert!(operations().await.is_empty());
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM economy.relay_requests")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 1);
+    ctx.cancel.cancel();
+    assert!(poll().await.is_err());
+    assert!(operations().await.is_empty());
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_blocked_sweep_table_cannot_hold_up_earlier_claims() {
+    // The lock holder leaves only one checkout available for the worker.
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    unnamed_checkpoint(&pool, 25, 0).await;
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE economy.relay_requests IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let jobs = Jobs::new();
+    let ctx = recovery_context(&jobs).await;
+    let service = state(pool.clone(), Settings::for_tests());
+    let catch_up = AtomicBool::new(false);
+    let (poll, ()) = tokio::join!(recover_approvals(&service, &ctx, &catch_up), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT next_attempt='infinity'::timestamp FROM economy.relay_recovery",
+            )
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("fallback must park expired rows before the sweep can run");
+        blocker.rollback().await.unwrap();
+    });
+    assert_eq!(poll.unwrap(), Duration::from_secs(15));
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_queue_poll_still_recovers_before_reporting_the_broken_sweep() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    unnamed_checkpoint(&pool, 0, 0).await;
+    sqlx::query("ALTER TABLE economy.relay_requests RENAME COLUMN expires_at TO missing")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let jobs = Jobs::new();
+    let ctx = recovery_context(&jobs).await;
+    let service = state(pool.clone(), Settings::for_tests());
+    assert!(
+        recover_approvals(&service, &ctx, &AtomicBool::new(false))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        confirmed_hash(&pool, "buyer").await,
         Some(format!("0x{}", "a".repeat(64)))
     );
     assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());

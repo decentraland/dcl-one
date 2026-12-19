@@ -13339,8 +13339,13 @@ lookup data with the accepted hash. Never store a signing key, raw signed
 transaction, provider URL or credentials here.
 
 Shop uses `auth_relay_recovery_due_idx` to reserve up to eight due records
-with `SKIP LOCKED` for one minute. Each enabled fleet worker runs one
-due-page query every 15 seconds when idle. Before the page limit, accept
+with `SKIP LOCKED` for one minute. Every 15 seconds when idle, each enabled
+fleet worker checks the next attempts for named and unnamed checkpoints
+and the replay expiry in one indexed read. A negative result skips that
+queue for this pass only. The worker checks every queue if the read
+fails or exceeds 500 ms. It also checks every queue on the one-second
+retry after a full page. The claims and expiry sweep recheck their own
+deadlines. Before the page limit, accept
 confirmed hashes on any worker and restrict lookups to that worker's RPC
 chain or hosted endpoint digest. A worker can scan past incompatible rows
 but cannot change their deadlines or attempts. Monitor due rows separately
