@@ -344,13 +344,15 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
     metadata
 }
 
-/// PostgreSQL cancels blocked or slow statements even if the Rust future is
-/// dropped. SET LOCAL is transaction-scoped and never leaks into pooled users.
+/// The statement timeout for each kind of notification transaction.
 pub(super) enum Budget {
     Scan,
     Delivery,
 }
 
+/// PostgreSQL cancels blocked or slow statements even if the Rust future is
+/// dropped. The final argument to `set_config` scopes both timeouts to this
+/// transaction so later pool users keep their own settings.
 pub(super) async fn timed_transaction(
     pool: &PgPool,
     budget: Budget,

@@ -5336,9 +5336,13 @@ its publication deadline. The first Social pass seeds the singleton
 passes the registry read checks up to 32 published logs after the cursor.
 A shorter result with no transfer from either registry skips the page
 transaction until the next wake or safety pass. A match or a full probe
-requires a locked cursor read. Each page
-reads at most 200 log positions. Just before committing
-a seed or a page with its notices, Social verifies the publication with
+requires a locked cursor read. Each page selects up to 200 registry
+transfers. If the page is empty, a second check advances to the last actual
+published log only when the remaining range contains no transfer at all.
+This avoids repeated locked scans after long approval runs. A transfer from
+another registry keeps the range open in case the registry changes.
+Just before committing a seed, an empty advance or a page with its notices,
+Social verifies the publication with
 `FOR SHARE SKIP LOCKED` on `land_authz.index_cursor`. A concurrent writer
 or changed history rolls back that transaction. The next pass reads the
 current publication. An already delivered notice whose recipient changes
