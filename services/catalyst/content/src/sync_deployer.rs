@@ -418,7 +418,8 @@ impl<T> FlushBatch<T> {
         if rows.len() >= BATCH_SIZE {
             self.take(&mut rows, "full", flush);
         } else if rows.len() == 1 {
-            // Preserve a 200 ms tick grid even after long idle periods.
+            // Use the next shared tick boundary. Starting a fresh interval here
+            // would delay rows arriving just before the next scheduled flush.
             let now = tokio::time::Instant::now();
             let period = u128::from(BATCH_TIMEOUT_MS) * 1_000_000;
             let remaining = period - now.duration_since(self.epoch).as_nanos() % period;
@@ -429,6 +430,11 @@ impl<T> FlushBatch<T> {
             }));
             crate::metrics::SYNC_BATCH_PENDING.handle([]).increment(1.0);
         }
+    }
+
+    async fn drain(&self, trigger: &'static str, flush: impl FnOnce(Vec<T>)) {
+        let mut rows = self.rows.lock().await;
+        self.take(&mut rows, trigger, flush);
     }
 
     // Start in-flight accounting before making the empty buffer visible.
@@ -1437,11 +1443,9 @@ impl LiveSyncDeployer {
 
     /// Flushes the buffer and waits for every in-flight flush to finish.
     pub async fn flush(&self) -> Result<(), SyncError> {
-        {
-            let mut rows = self.batch.rows.lock().await;
-            self.batch
-                .take(&mut rows, "explicit", |batch| self.trigger_flush(batch));
-        }
+        self.batch
+            .drain("explicit", |batch| self.trigger_flush(batch))
+            .await;
 
         loop {
             let notified = self.idle_notify.notified();
