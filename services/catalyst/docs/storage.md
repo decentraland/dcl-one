@@ -384,8 +384,12 @@ Profile pictures are drawn by the separate `catalyst profile-images` worker,
 not by `serve`; it scales by its job backlog and keeps its render work in its
 own container. It opens the blob store from the same `STORAGE_*` settings as
 `serve` and stores pictures through the same store lock, so set the same
-`STORAGE_*_DIR` values on both. `GENERATOR_CONFINEMENT` does not apply to the
-worker's renderer; confining it is a follow-up.
+`STORAGE_*_DIR` values and fleet settings on both. With storage checks
+enabled, a failed probe makes the worker unready and pauses claims. It
+retries the probe every five seconds. If storage fails during an image
+read or write, a failed probe returns the outstanding jobs to the queue
+immediately without charging a retry. `GENERATOR_CONFINEMENT` does not
+apply to the worker's renderer. Confining it is a follow-up.
 
 Each caller keeps its existing ownership lock through execution, reading the
 result and publication. The child and its descendants receive write access only
