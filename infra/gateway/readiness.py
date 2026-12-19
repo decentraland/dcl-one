@@ -107,6 +107,8 @@ class Membership:
     def __init__(self, cfg):
         self.apis = cfg["apis"]
         self.primary = cfg["primary"]
+        self.primary_ttl = cfg["dns_valid"]
+        self.primary_expires = None
         self.connectors = cfg["connector"] or self.primary or self.apis
         self.endpoints = set(self.apis + self.primary + self.connectors)
         self.addresses = {}
@@ -118,24 +120,36 @@ class Membership:
     def sample(self, samples):
         answers = samples.collect([(name,) for name in self.endpoints], resolve, INTERVAL, keep_late=True)
         addresses = self.addresses
+        fresh = False
         for name in self.endpoints:
             answer = answers.get((name,), ResolutionError.TEMPORARY)
             if answer is ResolutionError.TEMPORARY and name in addresses:
                 continue
             if isinstance(answer, ResolutionError):
                 addresses.pop(name, None)
+                if name in self.primary:
+                    self.primary_expires = None
                 if self.excluded.get(name) != answer:
                     print(f"gateway excluding {name}: {answer.value}", file=sys.stderr, flush=True)
                     self.excluded[name] = answer
             else:
                 addresses[name] = answer
+                if name in self.primary:
+                    fresh = True
+                    self.primary_expires = time.monotonic() + self.primary_ttl
                 self.excluded.pop(name, None)
         probes = {(addresses[name], path) for name in self.apis + self.primary
                   if name in addresses for path in (READY, REPORT)}
         probes.update((addresses[name], CONNECTOR) for name in self.connectors if name in addresses)
-        return self.select(addresses, samples.collect(probes, probe, SAMPLE_TIMEOUT))
+        results = samples.collect(probes, probe, SAMPLE_TIMEOUT)
+        # An unrelated process can take over a stale IP and pass /health/ready.
+        # Only DNS confirms Cast ownership. The connector has its own lease check.
+        if not fresh and self.primary_expires is not None and time.monotonic() >= self.primary_expires:
+            self.primary_expires = None
+            print("gateway withdrawing Cast primary: DNS answer expired", file=sys.stderr, flush=True)
+        return self.select(addresses, results, primary_fresh=self.primary_expires is not None)
 
-    def select(self, addresses, results):
+    def select(self, addresses, results, *, primary_fresh=True):
         admitted = set()
 
         def eligible(names, path):
@@ -156,7 +170,7 @@ class Membership:
             return peers
 
         apis = eligible(self.apis, READY)
-        primary = eligible(self.primary, READY)
+        primary = eligible(self.primary, READY) if primary_fresh else []
         connectors = eligible(self.connectors, CONNECTOR)
         self.admitted = admitted
         self.degraded.intersection_update(apis + primary)
@@ -204,6 +218,34 @@ def reload_interval(current, members):
     return RECOVERY_INTERVAL
 
 
+def worker_count(pid):
+    """The nginx master owns its serving and draining workers on Linux."""
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children", "rb") as children:
+            return len(children.read().split())
+    except OSError:
+        return None
+
+
+class WorkerWatch:
+    def __init__(self, pid):
+        self.pid = pid
+        self.baseline = worker_count(pid)
+        self.high = False
+
+    def sample(self):
+        if not self.baseline:
+            return
+        count = worker_count(self.pid)
+        if count is None:
+            return
+        high = count >= 4 * self.baseline
+        if high and not self.high:
+            print(f"warning: gateway nginx worker count high: workers={count} startup={self.baseline}",
+                  file=sys.stderr, flush=True)
+        self.high = high
+
+
 def supervise(cfg, command, conf, render):
     membership = Membership(cfg)
     # Allow three HTTP probes per destination even while DNS is pending.
@@ -225,12 +267,19 @@ def supervise(cfg, command, conf, render):
         current = {"apis": [], "primary": [], "connector": []}
         sock = conf.parent / "status.sock"
         confirm(sock, revision, nginx, stopped)
+        workers = None
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
+            if workers is not None:
+                workers.sample()
             members = membership.sample(samples)
             if members != current and not stopped.is_set() and (
                 last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members)
             ):
+                # The first worker can answer confirm() while nginx is still
+                # forking the rest. Measure the baseline just before the first HUP.
+                if workers is None:
+                    workers = WorkerWatch(nginx.pid)
                 revision += 1
                 candidate = conf.with_suffix(".next")
                 candidate.write_text(render(members, revision))

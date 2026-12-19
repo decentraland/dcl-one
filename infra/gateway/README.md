@@ -123,7 +123,11 @@ and pins traffic to the address it probed. It accepts one address per
 family and prefers IPv4 when both are present. If the name disappears or
 returns multiple distinct addresses in one family, the supervisor logs
 the exclusion and drops the address. During a slow lookup or a temporary
-resolver failure, it keeps probing the last address. A changed address
+resolver failure, it keeps probing the last address. Cast accepts a lookup
+from the current sampling round or a cached answer no older than
+`GATEWAY_DNS_VALID_SECONDS` (default 10). An expired cached answer
+withdraws only Cast at the next membership update, even
+when a single API serves all roles. A changed address
 must qualify before it can receive traffic.
 Use at most 32 distinct destinations across these three settings.
 Sites and scene insights continue to use nginx DNS and passive failover.
@@ -158,7 +162,13 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   to drain even during confirmation. Nginx closes remaining connections
   after `GATEWAY_WORKER_DRAIN_SECONDS`.
   Allow enough time for the longest expected upload. Clients with longer
-  sessions should reconnect. Monitor worker count when endpoints flap.
+  sessions should reconnect.
+- Alert on `gateway nginx worker count high` in the supervisor log. On Linux
+  with procfs available, the supervisor warns once when the nginx master's
+  child count reaches four times the startup count. It counts serving and
+  draining workers together and rearms below that threshold. Check for
+  flapping peers and long-lived sockets before shortening the drain time.
+  Where procfs is unavailable, monitor the worker count externally.
 
 During rollout, send continuous reads and uniquely identifiable writes
 through each gateway. Withdraw A, confirm new requests go to B, then

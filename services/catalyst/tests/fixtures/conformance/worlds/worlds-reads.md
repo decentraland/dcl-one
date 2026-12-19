@@ -173,7 +173,7 @@ mount (`content/src/get_content.rs:99-167,187-349`) at both paths under the pref
 | 400 | Invalid key: empty body. | Not answered: an invalid key is a 404 (WR-02). |
 | 404 | Missing: empty body. | Empty body (`get_world_content`) (WR-03). |
 | 500 | A storage error other than `RangeError` rethrows → `{"error":"Internal Server Error"}` (`content-file-handler.ts:163-173`). | A storage fault → 500 `{"error":"Internal Server Error"}` (`content/src/errors.rs:56-61`). MATCH. |
-| Full GET with `STORAGE_X_ACCEL_BASE` | n/a | The app answers 200 with `X-Accel-Redirect` and its content headers; nginx serves the file with the app's `Content-Type`, `Cache-Control`, `ETag`, expose list and `Content-Security-Policy` (one value each) plus `Access-Control-Allow-Origin: *`, and gives a range the app does not support the whole file (`get_content.rs:323-336`, `infra/gateway/gateway.py:265-272`). MATCH (WR-25). |
+| Full GET with `STORAGE_X_ACCEL_BASE` | n/a | The app answers 200 with `X-Accel-Redirect` and its content headers; nginx serves the file with the app's `Content-Type`, `Cache-Control`, `ETag`, expose list and `Content-Security-Policy` (one value each) plus `Access-Control-Allow-Origin: *`, and gives a range the app does not support the whole file (`content/src/get_content.rs` in `handoff_response`, `infra/gateway/gateway.py` in `render`). MATCH (WR-25). |
 | CORS | `Access-Control-Allow-Origin: *` on a request with `Origin`. | `shared::cors` (WR-06; shape WR-32). |
 
 ### Data dependency

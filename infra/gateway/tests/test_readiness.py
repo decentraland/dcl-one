@@ -275,6 +275,50 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(membership.sample(samples)["apis"], [])
             self.assertIn("a:5210: multiple addresses", log.getvalue())
 
+    def test_stale_primary_expires_without_losing_api_or_connector(self):
+        for primary in ["a:1", ""]:
+            cfg = config(GATEWAY_APIS_UPSTREAMS="a:1", GATEWAY_PRIMARY_UPSTREAMS=primary,
+                         GATEWAY_DNS_VALID_SECONDS="5")
+            membership = health.Membership(cfg)
+            lookup = {("a:1",): A}
+            pending = {}
+            failed = {("a:1",): health.ResolutionError.TEMPORARY}
+            healthy = {(A, path): True for path in (health.READY, health.REPORT, health.CONNECTOR)}
+            samples = Mock()
+            with self.subTest(primary=primary), patch.object(health, "time") as clock, \
+                    patch.object(health.sys, "stderr", io.StringIO()) as log:
+                for now, answer, expected in [(0, lookup, []), (1, lookup, [A]), (5, pending, [A]),
+                                              (6, failed, []), (7, pending, []), (8, lookup, [A])]:
+                    clock.monotonic.return_value = now
+                    samples.collect.side_effect = [answer, healthy]
+                    result = membership.sample(samples)
+                    self.assertEqual(result["primary"], expected)
+                    if now:
+                        self.assertEqual(result["apis"], [A])
+                        self.assertEqual(result["connector"], [A])
+                self.assertEqual(log.getvalue().count("DNS answer expired"), 1)
+                stale = {"apis": [A], "primary": [], "connector": [A]}
+                rendered = gateway.render(TABLE, cfg, "/mime", stale)
+                self.assertIn("upstream primary { zone primary 64k; server unix:/tmp/gateway/status.sock;", rendered)
+                self.assertIn("proxy_pass http://primary;", rendered)
+
+    def test_worker_alert_rearms_after_old_workers_exit(self):
+        with patch.object(health, "worker_count", side_effect=[2, 7, 8, None, 9, 2, 10]), \
+                patch.object(health.sys, "stderr", io.StringIO()) as log:
+            watch = health.WorkerWatch(123)
+            for _ in range(6):
+                watch.sample()
+            self.assertEqual(log.getvalue().count("nginx worker count high"), 2)
+            self.assertIn("workers=8 startup=2", log.getvalue())
+            self.assertIn("workers=10 startup=2", log.getvalue())
+
+    def test_worker_count_tolerates_missing_procfs(self):
+        with patch("builtins.open", side_effect=FileNotFoundError):
+            self.assertIsNone(health.worker_count(123))
+            health.WorkerWatch(123).sample()
+        with patch("builtins.open", return_value=io.BytesIO(b"101 202 303 ")):
+            self.assertEqual(health.worker_count(123), 3)
+
     def test_pending_lookup_keeps_last_address_and_late_answer_is_consumed_once(self):
         membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="a:1"))
         late = Future()

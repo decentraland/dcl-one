@@ -224,6 +224,8 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
             raise ValueError("Active readiness supports at most 32 distinct destinations")
         if len(apis) > 1 and not primary:
             raise ValueError("Set GATEWAY_PRIMARY_UPSTREAMS for Cast before enabling active readiness")
+        # Even a single API needs a separate Cast pool when its DNS answer expires.
+        primary = primary or apis
     return {
         "active": active == "true",
         "worker_drain": count(env.get("GATEWAY_WORKER_DRAIN_SECONDS", "600"), "GATEWAY_WORKER_DRAIN_SECONDS"),
