@@ -2523,6 +2523,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Mesh detail and zoom.** Renderer groups and landscape trees share the screen-height calculation
+  and keep the finer level at equality. Both default to the player camera's reference field of
+  view so zoom leaves switch distances alone. A group can follow live zoom by setting
+  `reference_fov` to `None`. A single selection serves all passes because the renderer carries
+  one fade value. A texture camera affects it only if the owner selects that camera explicitly.
+  A timed fade continues after the camera stops. Bevy's `VisibilityRange` bands track distance
+  and would hold both meshes partway through a transition when the camera stops.
+  The group bias starts at the landscape bias of 1. The session control changes groups only.
+  Changing the landscape bias would also require rebuilding spawn bounds and visibility ranges.
+- **Dither during mesh changes.** Colour, depth and shadows compare both draws against the same
+  64 × 64 blue-noise tile. It spreads surviving pixels out and has 16 copies of each rank, so
+  a half fade keeps exactly 2,048 fine pixels per tile. The camera fade's coordinate hash offers
+  no such count. Binding 104 holds 4 KiB of ranks and 16 KiB for 4,096 simultaneous fades.
+  Each group keeps a stable slot so a weight change needs one buffer update across all draws
+  and leaves mesh extraction alone. Extra fades carry their threshold directly in the mesh tag,
+  including a distinct code for equality. WebGL2 lacks storage buffers and uses the camera
+  hash with an inline threshold. Neither path needs another sampled texture.
 - **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
   flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
