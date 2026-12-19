@@ -1746,8 +1746,8 @@ fn visit_projections(
     }
 }
 
-/// Register accounting in the sales group and the corresponding category
-/// cleanup in expiry dispatch. Both require the same enabled network and RPC.
+/// Schedule accounting alongside listings and category cleanup in expiry
+/// dispatch. Both require the same enabled network and RPC.
 fn register_sales(
     state: &Arc<MarketplaceState>,
     jobs: &Jobs,
@@ -1796,9 +1796,8 @@ pub(super) fn register_listings(group: &mut crate::jobs::PeriodicGroup<'_>, pool
     super::item_offer::register(group, pool);
 }
 
-/// Start `market-listings` and `sales-accounting` alongside the independent
-/// `chain-walk-ethereum` and `chain-walk-matic` supervisors. Report enabled
-/// projections that lack an endpoint.
+/// Schedule listings and per-network sales accounting under `market-listings`.
+/// The chain supervisors ingest blocks independently of accounting RPCs.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
     log_switches(state, rentals);
     // The open-trade listing legs the catalogue reads serve from (#2852):
@@ -1808,8 +1807,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
     jobs.spawn_leased_group("market-listings", |group| {
         register_listings(group, state.pool.clone());
         super::account_listing::register_build(state, group);
-    });
-    jobs.spawn_leased_group("sales-accounting", |group| {
         register_sales(state, jobs, group);
     });
     for net in ChainNet::ALL {

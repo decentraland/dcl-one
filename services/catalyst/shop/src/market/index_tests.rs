@@ -10461,7 +10461,8 @@ async fn enabled_roles_register_market_dispatchers() {
     index.root_token().cancel();
     api.root_token().cancel();
     let names: Vec<_> = index.report().into_iter().map(|j| j.name).collect();
-    for expected in ["market-listings", "market-imports", "sales-accounting"] {
+    assert!(!names.iter().any(|n| n == "sales-accounting"));
+    for expected in ["market-listings", "market-imports"] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing {expected} in {names:?}"
