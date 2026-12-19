@@ -14679,7 +14679,8 @@ Invariants:
 
 - The job receives `new_deployment` and `world_authority` hints through
   `job-wakes` independently of LiveKit or scene hosting. The reconcile
-  reads the underlying tables and also runs every minute without hints.
+  reads the underlying tables. Early reconciles on hints or backlog leave
+  the next one-minute sweep and catch-up deadline unchanged.
 - An entity has at most one row. A `sent`, `converted` or `failed` row stays
   while its entity is active, because the reconcile inserts only an entity
   without a row and a deleted row would send it again. The catch-up reconcile

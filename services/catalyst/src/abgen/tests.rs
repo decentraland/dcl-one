@@ -868,7 +868,7 @@ async fn the_hand_off_does_not_start_with_a_missing_or_bad_setting() {
 
 #[tokio::test]
 async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
-    let Some(pool) = scratch_pool(2).await else {
+    let Some(pool) = scratch_pool(1).await else {
         return;
     };
     let world = id("held-") + ".dcl.eth";
@@ -878,6 +878,9 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
     set_status(&pool, &entity, "skipped").await;
 
     // Inside the window the row stays, so the entity is not queued again.
+    let mut schedule = ReconcileSchedule::default();
+    let now = Instant::now();
+    assert_eq!(schedule.start(now, true), Some(ReconcilePass::CatchUp));
     assert_eq!(sweep(&pool, 100).await.unwrap(), 0);
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
 
@@ -889,6 +892,20 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
     .execute(&pool)
     .await
     .unwrap();
+    // A steady stream of local deployments reconciles between sweeps.
+    // Even after the skip expires, those passes alone cannot requeue it.
+    for elapsed in [10, 20, 30, 40, 50] {
+        assert_eq!(
+            schedule.start(now + Duration::from_secs(elapsed), true),
+            Some(ReconcilePass::Early)
+        );
+        assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
+        assert_eq!(row(&pool, &entity).await.0, "skipped");
+    }
+    assert_eq!(
+        schedule.start(now + RECONCILE_EVERY, true),
+        Some(ReconcilePass::CatchUp)
+    );
     assert_eq!(sweep(&pool, 100).await.unwrap(), 1);
     assert!(queued(&pool).await.is_empty());
     assert_eq!(

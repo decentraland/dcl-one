@@ -456,6 +456,35 @@ struct Claimed {
     sends: i32,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum ReconcilePass {
+    CatchUp,
+    Early,
+}
+
+/// A deployment stream or a full queue can request early passes indefinitely.
+/// Only a catch-up may move the sweep deadline, including on sweep failure.
+#[derive(Default)]
+struct ReconcileSchedule {
+    next_sweep: Option<Instant>,
+    next_early: Option<Instant>,
+}
+
+impl ReconcileSchedule {
+    fn start(&mut self, now: Instant, woken: bool) -> Option<ReconcilePass> {
+        let pass = if self.next_sweep.is_none_or(|at| now >= at) {
+            self.next_sweep = Some(now + RECONCILE_EVERY);
+            ReconcilePass::CatchUp
+        } else if woken && self.next_early.is_none_or(|at| now >= at) {
+            ReconcilePass::Early
+        } else {
+            return None;
+        };
+        self.next_early = Some(now + MIN_GAP);
+        Some(pass)
+    }
+}
+
 impl Worker {
     fn spawn(self: Arc<Self>, jobs: &Jobs) {
         if jobs.fleet_jobs() {
@@ -480,7 +509,7 @@ impl Worker {
     async fn work(&self, ctx: &JobContext) -> anyhow::Result<()> {
         let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last_reconcile: Option<Instant> = None;
+        let mut schedule = ReconcileSchedule::default();
         let mut woken = true;
         loop {
             let ticked = tokio::select! {
@@ -491,12 +520,8 @@ impl Worker {
                     false
                 }
             };
-            let catch_up = last_reconcile.is_none_or(|at| at.elapsed() >= RECONCILE_EVERY);
-            let due =
-                catch_up || (woken && last_reconcile.is_none_or(|at| at.elapsed() >= MIN_GAP));
-            if due {
-                last_reconcile = Some(Instant::now());
-                if catch_up {
+            if let Some(pass) = schedule.start(Instant::now(), woken) {
+                if pass == ReconcilePass::CatchUp {
                     match sweep(&self.pool, SWEEP_LIMIT).await {
                         Ok(0) => {}
                         Ok(swept) => ctx.progress(format!("swept {swept}")),
