@@ -8,9 +8,10 @@
 //! announced. The first pass starts at the newest published transfer: the
 //! history is never replayed as notifications. Progress is
 //! `social.land_transfer_cursor` (one row, the last `(block_number,
-//! log_index)` handled), advanced with the notifications of each page in
-//! one transaction; the notification id is a uuid v5 of the event position,
-//! so a retried page inserts nothing twice.
+//! log_index)` handled). A page advances it in the transaction that queues
+//! its notifications. An empty page can advance through a published tail
+//! without transfers. The notification id is a uuid v5 of the event
+//! position, so a retried page inserts nothing twice.
 
 use std::time::Duration;
 
@@ -111,18 +112,16 @@ impl Registries {
 pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
     // A full prefix is inconclusive. The locked page checks the remaining
     // published range and can advance past a tail containing only non-transfers.
-    // A fixed limit also lets PostgreSQL reuse the plan across passes.
     let registries: Option<Registries> = sqlx::query_as(
         "SELECT i.network, i.rewrites, i.land_registry, i.estate_registry, i.folded_block,
                 c.id IS NOT NULL AS has_cursor,
-                (SELECT count(*) = probe.size OR COALESCE(bool_or(
+                (SELECT count(*) = 32 OR COALESCE(bool_or(
                             e.kind = 'transfer' AND e.token_address IN (i.land_registry, i.estate_registry)), false)
                  FROM (SELECT kind, token_address FROM land_authz.authz_event
                        WHERE (block_number, log_index) > (c.block_number, c.log_index)
                          AND block_number <= i.folded_block
-                       ORDER BY block_number, log_index LIMIT probe.size) e) AS needs_page
+                       ORDER BY block_number, log_index LIMIT 32) e) AS needs_page
          FROM land_authz.index_cursor i
-         CROSS JOIN (VALUES (32)) AS probe(size)
          LEFT JOIN social.land_transfer_cursor c ON c.id = 1
          WHERE i.folded_block IS NOT NULL ORDER BY i.network LIMIT 1",
     )
@@ -181,7 +180,9 @@ pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
         let Some(last) = rows.last() else {
             // A long approval sweep would otherwise force a locked scan on every
             // pass. Check the tail and its last actual position in one snapshot.
-            // Keep transfers from other registries visible if the registries change.
+            // Only this empty-page advance stops at a transfer from another
+            // registry. A later matching transfer can still move the cursor
+            // past it in a normal page.
             // Order both lookups by the primary key to avoid scanning older history.
             let advanced = sqlx::query(
                 "UPDATE social.land_transfer_cursor c

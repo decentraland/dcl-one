@@ -5339,8 +5339,11 @@ transaction until the next wake or safety pass. A match or a full probe
 requires a locked cursor read. Each page selects up to 200 registry
 transfers. If the page is empty, a second check advances to the last actual
 published log only when the remaining range contains no transfer at all.
-This avoids repeated locked scans after long approval runs. A transfer from
-another registry keeps the range open in case the registry changes.
+This avoids repeated locked scans after long approval runs. On an empty
+page a transfer from a different registry keeps the range open in case the
+registry changes. When at least 32 logs remain, this can repeat the locked
+scan on each pass. A later matching transfer advances the cursor past the
+unrelated transfer in a normal page.
 Just before committing a seed, an empty advance or a page with its notices,
 Social verifies the publication with
 `FOR SHARE SKIP LOCKED` on `land_authz.index_cursor`. A concurrent writer
