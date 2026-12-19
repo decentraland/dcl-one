@@ -1462,9 +1462,28 @@ pub fn spawn_job(
 mod tests {
     use super::*;
 
+    // Exercise each deadline without pausing the database driver's clock.
+    impl PollSchedule {
+        fn updates_due(&mut self) {
+            self.next_update = Instant::now();
+        }
+
+        fn request_in(&mut self, delay: Duration) {
+            self.next_request = Instant::now() + delay;
+        }
+
+        fn finish_cooldown(&mut self) {
+            assert!(
+                self.combine_after
+                    .is_some_and(|until| until > Instant::now())
+            );
+            self.combine_after = Some(Instant::now());
+        }
+    }
+
     async fn poll_both(schedule: &mut PollSchedule, pool: &PgPool) -> PollResult {
-        schedule.next_update = Instant::now();
-        schedule.next_request = schedule.next_update;
+        schedule.updates_due();
+        schedule.request_in(Duration::ZERO);
         schedule.poll(pool, "/content", None).await
     }
 
@@ -1583,7 +1602,7 @@ mod tests {
         let request_at = schedule.next_request;
         schedule.refreshed(0, request_at - POLL_INTERVAL / 2);
         assert!(schedule.next_update > request_at);
-        schedule.combine_after = Some(Instant::now());
+        schedule.finish_cooldown();
         assert!(poll_both(&mut schedule, pool).await.refreshed.is_none());
         db.drop().await;
     }
@@ -1665,15 +1684,15 @@ mod tests {
         assert_eq!(fallback.request.unwrap().unwrap(), asked);
         assert_eq!(schedule.update_delay, Duration::from_secs(4));
         let retry = schedule.next_update;
-        schedule.next_request = Instant::now();
+        schedule.request_in(Duration::ZERO);
         let request_only = schedule.poll(pool, "/content", None).await;
         assert!(request_only.refreshed.is_none());
         assert_eq!(request_only.request.unwrap().unwrap(), asked);
         assert_eq!(schedule.next_update, retry);
 
-        schedule.next_request = Instant::now() + Duration::from_secs(60);
+        schedule.request_in(Duration::from_secs(60));
         for secs in [8, 16, 30, 30] {
-            schedule.next_update = Instant::now();
+            schedule.updates_due();
             let update_only = schedule.poll(pool, "/content", None).await;
             assert!(update_only.refreshed.unwrap().is_err());
             assert!(update_only.request.is_none());
@@ -1683,7 +1702,7 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        schedule.next_update = Instant::now();
+        schedule.updates_due();
         let request_at = schedule.next_request;
         let recovered = schedule.poll(pool, "/content", None).await;
         assert_eq!(recovered.refreshed.unwrap().unwrap(), 0);
