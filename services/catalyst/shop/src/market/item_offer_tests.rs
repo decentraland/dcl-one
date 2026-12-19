@@ -2162,6 +2162,22 @@ async fn item_idle_probe_preserves_new_work_and_checks_the_published_decision() 
         assert!(!item_offer::can_skip(&fx.pool).await.unwrap(), "{change}");
         fx.refresh().await;
     }
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    fx.sql(&format!(
+        "UPDATE shop.trade_listing_state SET predicate_version={}, drained_at=timezone('UTC',now())",
+        trade_listing::PREDICATE_VERSION + 1
+    )).await;
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.refresh().await, Refreshed::StoodDown);
+    fx.sql(&format!(
+        "UPDATE shop.trade_listing_state SET predicate_version={}",
+        trade_listing::PREDICATE_VERSION
+    ))
+    .await;
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    fx.sql("DELETE FROM shop.item_offer_state").await;
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
     fx.drop().await;
 }
 

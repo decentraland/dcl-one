@@ -237,7 +237,11 @@ static CONSUME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
              RETURNING kind, network, trade_id, asset_id, contract_address, token_id, item_id),
          summary AS (SELECT count(*) AS entries, COALESCE(bool_or(kind='rebuild'),false) AS rebuild FROM gone)
          SELECT entries, rebuild,
-                CASE WHEN entries=0 OR rebuild THEN ARRAY[]::record[]
+                CASE WHEN entries=0 OR rebuild
+                       OR NOT EXISTS (SELECT FROM shop.item_offer_state
+                                      WHERE singleton AND version=$2 AND decision_sha256=$3
+                                        AND ethereum_chain_id=$4 AND matic_chain_id=$5)
+                     THEN ARRAY[]::record[]
                      ELSE ARRAY(SELECT m FROM ({mapping} LIMIT {limit}) m) END AS keys
          FROM summary",
         limit=FULL_BUILD_PAST_KEYS+1,
@@ -334,7 +338,7 @@ pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
 }
 
 /// Registers the independently leased refresh `item-offer-refresh`, every
-/// [`REFRESH_EVERY`], apart from the legs drains (`trade_listing::spawn`):
+/// [`REFRESH_EVERY`], apart from the legs drains (`trade_listing::register`):
 /// a held refresh lock or a slow decision delays only the offers. The
 /// drains' copies stay in their own transactions, so nothing they consumed
 /// is lost while the refresh waits.
@@ -349,6 +353,7 @@ pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool)
     )
 }
 
+/// Keep this probe in sync with every rebuild reason in [`refresh_at`].
 /// A clean snapshot may skip a tick. Only the locked refresh consumes work.
 /// A later commit stays journaled for the next pass. Any newer predicate
 /// delegates to the normal stand-down and takeover checks.
@@ -446,8 +451,15 @@ pub(crate) async fn refresh_at<'e>(
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.item_offer', 0))")
         .execute(&mut *tx)
         .await?;
+    // The refresh lock keeps the offer state stable. A mismatched state
+    // always rebuilds or stands down, so it needs no mapped keys. Keep the
+    // predicate takeover check after DELETE to see concurrent legs drains.
     let batch: Batch = sqlx::query_as(CONSUME.as_str())
         .bind(c_pass)
+        .bind(VERSION)
+        .bind(fingerprint.as_ref())
+        .bind(eth)
+        .bind(matic)
         .fetch_one(&mut *tx)
         .await?;
     #[allow(clippy::cast_precision_loss, reason = "a bounded count")]

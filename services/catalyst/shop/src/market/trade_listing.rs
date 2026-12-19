@@ -649,8 +649,9 @@ pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
 /// One pass of the job. While every network waits out a failure, it first
 /// waits for the earliest to become eligible, so a shared outage neither
 /// completes a pass nor reads the database until a network may run; then
-/// [`drain_due`]. It fails when every network it ran failed, and when the
-/// wait is cancelled (shutdown or a lost lease): it drained nothing.
+/// [`drain_due`]. It fails when every network it ran failed. Cancellation
+/// before any drain returns an error. The dispatcher treats lease loss as
+/// an interruption and returns to standby.
 async fn job_pass(
     pool: &PgPool,
     backoff: &mut Backoff,
@@ -677,27 +678,23 @@ async fn job_pass(
     }
 }
 
-/// Starts the listing scheduler. Its fleet-wide drain runs as `trade-listing-legs`, every
+/// Registers the fleet-wide drain. It runs as `trade-listing-legs`, every
 /// [`DRAIN_EVERY`]. A network whose drain fails waits [`NETWORK_BACKOFF`]
 /// on its own ([`drain_due`]) while the other drains on time; while every
 /// network waits, the next pass waits for the first ([`job_pass`]).
 /// Meanwhile the journaled trades are read live. The process installs its
 /// served chains first (`catalog::install_served_chains`): without them the
 /// legs are built for mainnet's.
-pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
+pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
     if !super::catalog::served_chains_installed() {
         tracing::warn!(
             "trade listing legs: this process installed no served chains; the legs are built for mainnet (1, 137)"
         );
     }
-    jobs.spawn_leased_group("market-listings", |group| {
-        register_drain(group, pool.clone(), DRAIN_EVERY, NETWORK_BACKOFF);
-        super::land_listing::register(group, pool.clone());
-        super::item_offer::register(group, pool);
-    });
+    register_drain(group, pool, DRAIN_EVERY, NETWORK_BACKOFF);
 }
 
-/// [`spawn`] at `every`, with `network_backoff` after a network's failure.
+/// [`register`] at `every`, with `network_backoff` after a network's failure.
 fn register_drain(
     group: &mut crate::jobs::PeriodicGroup<'_>,
     pool: PgPool,
@@ -1305,7 +1302,7 @@ mod tests {
             .await
             .unwrap();
         let jobs = crate::jobs::Jobs::new();
-        spawn(&jobs, pool.clone());
+        crate::market::chain_jobs::spawn_listings(&jobs, pool.clone());
         assert_eq!(jobs.report().len(), 1);
         assert_eq!(jobs.report()[0].name, "market-listings");
         let reports = jobs.group_reports();
@@ -1451,7 +1448,7 @@ mod tests {
             drain_job(&jobs)
                 .progress
                 .as_deref()
-                .is_some_and(|p| p == "success"),
+                .is_some_and(|p| p.contains(" success in ")),
             "{:?}",
             drain_job(&jobs).progress
         );
@@ -1501,7 +1498,9 @@ mod tests {
         passes_reach(&jobs, 2, Duration::from_secs(2)).await;
         let job = drain_job(&jobs);
         assert!(
-            job.progress.as_deref().is_some_and(|p| p == "error"),
+            job.progress
+                .as_deref()
+                .is_some_and(|p| p.starts_with("pass 2 error in ")),
             "{:?}",
             job.progress
         );

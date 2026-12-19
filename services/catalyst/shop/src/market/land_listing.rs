@@ -580,7 +580,7 @@ const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 const REFRESH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Registers the independently leased refresh `land-listing-refresh`, every
-/// [`REFRESH_EVERY`], apart from the legs drain (`trade_listing::spawn`): a
+/// [`REFRESH_EVERY`], apart from the legs drain (`trade_listing::register`): a
 /// held refresh lock or a slow staging delays only the offers. The drain's
 /// copy stays in its own transaction, so nothing it consumed is lost while
 /// the refresh waits.
@@ -595,6 +595,7 @@ pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool)
     )
 }
 
+/// Keep this probe in sync with every rebuild reason in [`refresh_at`].
 /// A clean snapshot may skip a tick. Only the locked refresh consumes work.
 /// A later commit stays journaled for the next pass. Any newer predicate
 /// delegates to the normal stand-down and takeover checks. Without state,
@@ -703,7 +704,10 @@ pub(crate) async fn refresh_at<'e>(
     static CONSUME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
             "WITH gone AS (DELETE FROM shop.land_listing_dirty RETURNING kind, trade_id, asset_id)
-             SELECT CASE WHEN EXISTS (SELECT FROM gone WHERE kind IN ('order','rebuild')) THEN true
+             SELECT CASE WHEN NOT EXISTS (SELECT FROM shop.land_listing_state
+                                           WHERE network='ethereum' AND version=$1 AND served_chain_id=$2
+                                             AND land_registry=$3 AND estate_registry=$4) THEN false
+                         WHEN EXISTS (SELECT FROM gone WHERE kind IN ('order','rebuild')) THEN true
                          ELSE EXISTS (SELECT FROM (SELECT DISTINCT trade_id FROM gone WHERE trade_id IS NOT NULL) d WHERE {trade})
                            OR EXISTS (SELECT FROM (SELECT DISTINCT asset_id FROM gone WHERE asset_id IS NOT NULL) d WHERE {asset})
                     END",
@@ -711,7 +715,13 @@ pub(crate) async fn refresh_at<'e>(
             asset = relevant_asset_sql("d.asset_id"),
         )
     });
+    // A mismatched state always rebuilds or stands down under this lock.
+    // The predicate takeover check must still follow the journal deletion.
     let journal: bool = sqlx::query_scalar(CONSUME.as_str())
+        .bind(VERSION)
+        .bind(eth)
+        .bind(land.land_registry)
+        .bind(land.estate_registry)
         .fetch_one(&mut *tx)
         .await?;
     // Under the lock, after consuming: a newer version's worker owns the

@@ -1719,6 +1719,15 @@ fn visit_projections(
     }
 }
 
+/// Each projection keeps its own lease, retry schedule and transaction.
+pub(super) fn spawn_listings(jobs: &Jobs, pool: PgPool) {
+    jobs.spawn_leased_group("market-listings", |group| {
+        super::trade_listing::register(group, pool.clone());
+        super::land_listing::register(group, pool.clone());
+        super::item_offer::register(group, pool);
+    });
+}
+
 /// Spawns `chain-walk-ethereum` and `chain-walk-matic` for the projections
 /// `state` enables, logging each switch that is on with no endpoint for it.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
@@ -1727,7 +1736,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
     // one fleet-wide drain of the journal its triggers keep. The LAND
     // on-sale offers and the item offers it copies into are refreshed by
     // independent leases and transactions under one scheduler.
-    super::trade_listing::spawn(jobs, state.pool.clone());
+    spawn_listings(jobs, state.pool.clone());
     for net in ChainNet::ALL {
         if state.settings.market.indexes.sales_enabled
             && state.settings.market.indexes.serves_mainnet(net)
