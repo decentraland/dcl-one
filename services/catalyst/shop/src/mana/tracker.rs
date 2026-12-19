@@ -822,10 +822,49 @@ pub async fn step(
     Ok(status)
 }
 
-/// One pass over the due rows.
-pub async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<()> {
+pub(super) const WAKE: &str = "shop.executions";
+
+fn idle_delay(next: Option<NaiveDateTime>, now: NaiveDateTime, idle: Duration) -> Duration {
+    next.map_or(idle, |at| {
+        (at - now)
+            .to_std()
+            .unwrap_or_default()
+            .max(Duration::from_millis(100))
+            .min(idle)
+    })
+}
+
+#[test]
+fn idle_delay_respects_receipt_deadlines_and_the_recovery_timer() {
     let now = Utc::now().naive_utc();
-    let rows = due(&state.pool, now, DUE_BATCH).await?;
+    let idle = Duration::from_secs(60);
+    assert_eq!(idle_delay(None, now, idle), idle);
+    assert_eq!(
+        idle_delay(Some(now + ChronoDuration::minutes(5)), now, idle),
+        idle
+    );
+    assert_eq!(
+        idle_delay(Some(now + ChronoDuration::seconds(3)), now, idle),
+        Duration::from_secs(3)
+    );
+    assert_eq!(idle_delay(Some(now), now, idle), Duration::from_millis(100));
+}
+
+/// An earlier submission can always wake this sleep. Keep the normal
+/// cadence after work and never extend past the next known receipt check.
+async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<Duration> {
+    let now = Utc::now().naive_utc();
+    let interval = state.settings.track_interval;
+    let idle = state.settings.idle_interval;
+    let rows = if idle > interval {
+        let (rows, next) = super::executions::due_or_next(&state.pool, now, DUE_BATCH).await?;
+        if rows.is_empty() {
+            return Ok(idle_delay(next, Utc::now().naive_utc(), idle));
+        }
+        rows
+    } else {
+        due(&state.pool, now, DUE_BATCH).await?
+    };
     let mut moved = BTreeMap::new();
     for row in &rows {
         if ctx.is_cancelled() {
@@ -837,7 +876,7 @@ pub async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<()> {
     if !rows.is_empty() {
         ctx.progress(format!("executions: {} due, {:?}", rows.len(), moved));
     }
-    Ok(())
+    Ok(interval)
 }
 
 /// Attaches `executions-track` when at least one chain of the book has a
@@ -850,16 +889,16 @@ pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic_leased(
-        "executions-track",
-        PeriodicCfg::every(state.settings.track_interval)
-            .with_jitter(Duration::from_secs(2))
-            .with_error_backoff(Duration::from_secs(300)),
-        move |ctx| {
-            let state = state.clone();
-            async move { run_pass(&state, &ctx).await }
-        },
-    );
+    let mut cfg = PeriodicCfg::every(state.settings.track_interval)
+        .with_jitter(Duration::from_secs(2))
+        .with_error_backoff(Duration::from_secs(300));
+    if state.settings.idle_interval > state.settings.track_interval {
+        cfg = cfg.with_wake(WAKE).with_batched_wakes();
+    }
+    jobs.spawn_periodic_leased_with_delay("executions-track", cfg, move |ctx| {
+        let state = state.clone();
+        async move { run_pass(&state, &ctx).await }
+    });
 }
 
 /// The topic constants this module matches receipts with (the tests pin them).

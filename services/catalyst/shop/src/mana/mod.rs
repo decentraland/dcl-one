@@ -52,6 +52,8 @@ pub struct Settings {
     pub writes_enabled: bool,
     /// Between two tracker passes (`MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS`).
     pub track_interval: Duration,
+    /// Extend only empty passes, with committed submissions waking the owner.
+    pub idle_interval: Duration,
     /// `COLLECTIONS_CHAIN_ID`: which book of venues the process settles on
     /// ([`settlement_book`]).
     pub collections_chain_id: u64,
@@ -62,6 +64,7 @@ impl Default for Settings {
         Self {
             writes_enabled: false,
             track_interval: Duration::from_secs(15),
+            idle_interval: Duration::ZERO,
             collections_chain_id: ChainId::POLYGON.0,
         }
     }
