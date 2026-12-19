@@ -47,7 +47,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 use tokio::time::Instant;
 
-use super::derive_control::{self, RebuildIntent};
+use super::derive_control::{self, POLL_INTERVAL, RebuildIntent};
 use super::ingestion_notices::{
     Change, Kind, Notices, PassNotices, Problem, Pruned, SceneError, commit_with_notices,
 };
@@ -60,7 +60,6 @@ pub const PAGE: i64 = 1000;
 /// row it can hold.
 pub const BEFORE_FIRST_SCENE: i32 = i32::MIN;
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(300);
-const WORLD_UPDATE_INTERVAL: Duration = Duration::from_secs(2);
 const WORLD_UPDATE_MAX_RETRY: Duration = Duration::from_secs(30);
 const WORLD_UPDATE_BATCH: usize = 64;
 
@@ -1241,7 +1240,9 @@ struct PollSchedule {
     next_update: Instant,
     next_request: Instant,
     update_delay: Duration,
-    combine_after: Instant,
+    // None while the control row is unreadable. A successful standalone
+    // read starts the cooldown, even after a long outage.
+    combine_after: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -1254,33 +1255,52 @@ impl PollSchedule {
     fn new() -> Self {
         let now = Instant::now();
         Self {
-            next_update: now + WORLD_UPDATE_INTERVAL,
-            next_request: now + derive_control::POLL_INTERVAL,
-            update_delay: WORLD_UPDATE_INTERVAL,
-            combine_after: now,
+            next_update: now + POLL_INTERVAL,
+            next_request: now + POLL_INTERVAL,
+            update_delay: POLL_INTERVAL,
+            combine_after: Some(now),
         }
+    }
+
+    fn can_combine(&self, at: Instant) -> bool {
+        self.update_delay == POLL_INTERVAL && self.combine_after.is_some_and(|until| until <= at)
+    }
+
+    fn refreshed(&mut self, worlds: usize, finished: Instant) {
+        self.update_delay = POLL_INTERVAL;
+        self.next_update = if worlds == WORLD_UPDATE_BATCH {
+            finished
+        } else if self.next_request > finished && self.can_combine(self.next_request) {
+            // Keep the request deadline set by the read, even when refreshing
+            // the batch took time. Only bring a world check forward.
+            (finished + POLL_INTERVAL).min(self.next_request)
+        } else {
+            finished + POLL_INTERVAL
+        };
     }
 
     async fn poll(&mut self, pool: &PgPool, url: &str, notices: Option<&Notices>) -> PollResult {
         let now = Instant::now();
         let mut result = PollResult::default();
-        if self.next_update <= now && self.next_request <= now && self.combine_after <= now {
+        if self.next_update <= now && self.next_request <= now && self.can_combine(now) {
             match derive_control::read_with_queue(pool).await {
                 Ok(poll) => {
                     let checked = Instant::now();
-                    self.next_request = checked + derive_control::POLL_INTERVAL;
+                    self.next_request = checked + POLL_INTERVAL;
                     result.request = Some(Ok(poll.intent));
                     if !poll.queued {
-                        self.update_delay = WORLD_UPDATE_INTERVAL;
-                        self.next_update = checked + WORLD_UPDATE_INTERVAL;
+                        self.refreshed(0, checked);
                         return result;
                     }
                 }
+                // The queue cannot cause a missing singleton. The refresh
+                // still runs, but another control read would be redundant.
+                Err(error @ sqlx::Error::RowNotFound) => result.request = Some(Err(error)),
                 Err(error) => {
-                    // Either table may be unavailable. Run both paths separately
-                    // this time and during the cooldown.
-                    self.combine_after = Instant::now() + WORLD_UPDATE_MAX_RETRY;
-                    tracing::warn!(%error, "polling world updates and place rebuild requests separately");
+                    // Either table may be unavailable. Check each separately
+                    // and let those paths report their own failures.
+                    self.combine_after = Some(Instant::now() + WORLD_UPDATE_MAX_RETRY);
+                    tracing::debug!(%error, "polling world updates and place rebuild requests separately");
                 }
             }
         }
@@ -1289,21 +1309,7 @@ impl PollSchedule {
             let refreshed = refresh_queued_worlds(pool, url, notices).await;
             let finished = Instant::now();
             match refreshed {
-                Ok(worlds) => {
-                    self.update_delay = WORLD_UPDATE_INTERVAL;
-                    self.next_update = finished + WORLD_UPDATE_INTERVAL;
-                    if worlds == WORLD_UPDATE_BATCH {
-                        self.next_update = finished;
-                    } else if worlds == 0
-                        && result.request.is_none()
-                        && self.next_request > finished
-                        && self.next_request >= self.combine_after
-                    {
-                        // After a backlog or retry, bring only an idle world check
-                        // forward. Never postpone a request to align the timers.
-                        self.next_update = self.next_update.min(self.next_request);
-                    }
-                }
+                Ok(worlds) => self.refreshed(worlds, finished),
                 Err(_) => {
                     self.update_delay = (self.update_delay * 2).min(WORLD_UPDATE_MAX_RETRY);
                     self.next_update = finished + self.update_delay;
@@ -1312,8 +1318,19 @@ impl PollSchedule {
             result.refreshed = Some(refreshed);
         }
         if self.next_request <= now {
-            result.request = Some(derive_control::read(pool).await);
-            self.next_request = Instant::now() + derive_control::POLL_INTERVAL;
+            let request = match result.request {
+                Some(missing) => missing,
+                None => derive_control::read(pool).await,
+            };
+            let checked = Instant::now();
+            self.next_request = checked + POLL_INTERVAL;
+            if request.is_ok() {
+                self.combine_after
+                    .get_or_insert(checked + WORLD_UPDATE_MAX_RETRY);
+            } else {
+                self.combine_after = None;
+            }
+            result.request = Some(request);
         }
         result
     }
@@ -1451,6 +1468,25 @@ mod tests {
         schedule.poll(pool, "/content", None).await
     }
 
+    #[test]
+    fn empty_and_partial_refreshes_align_without_delaying_a_request() {
+        for worlds in [0, 1] {
+            let mut schedule = PollSchedule::new();
+            let request_at = schedule.next_request;
+            schedule.refreshed(worlds, request_at - POLL_INTERVAL / 2);
+            assert_eq!(schedule.next_update, request_at);
+            assert_eq!(schedule.next_request, request_at);
+
+            // A request that fell due during the refresh stays due. It must
+            // not trigger another immediate refresh of a drained queue.
+            for finished in [request_at, request_at + POLL_INTERVAL] {
+                schedule.refreshed(worlds, finished);
+                assert_eq!(schedule.next_update, finished + POLL_INTERVAL);
+                assert_eq!(schedule.next_request, request_at);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn quiet_poll_skips_delete_and_a_later_commit_drains_in_pages() {
         let Some(db) = crate::db::scratch::OwnedDatabase::new(
@@ -1538,23 +1574,74 @@ mod tests {
             .expect("both control reads are bounded");
         assert_eq!(fallback.refreshed.unwrap().unwrap(), 1);
         assert!(fallback.request.unwrap().is_err());
+        assert!(!schedule.can_combine(Instant::now() + 2 * WORLD_UPDATE_MAX_RETRY));
         held.commit().await.unwrap();
 
         let separate = poll_both(&mut schedule, pool).await;
         assert_eq!(separate.refreshed.unwrap().unwrap(), 0);
         assert!(separate.request.unwrap().is_ok());
-        schedule.next_update = Instant::now();
-        schedule.next_request = schedule.next_update + Duration::from_secs(1);
-        let update = schedule.poll(pool, "/content", None).await;
-        assert_eq!(update.refreshed.unwrap().unwrap(), 0);
-        assert!(schedule.next_update > schedule.next_request);
-        schedule.combine_after = Instant::now();
+        let request_at = schedule.next_request;
+        schedule.refreshed(0, request_at - POLL_INTERVAL / 2);
+        assert!(schedule.next_update > request_at);
+        schedule.combine_after = Some(Instant::now());
         assert!(poll_both(&mut schedule, pool).await.refreshed.is_none());
         db.drop().await;
     }
 
     #[tokio::test]
-    async fn queue_failures_back_off_independently_and_an_empty_check_realigns_the_timers() {
+    async fn a_missing_control_row_allows_a_backlog_to_drain_and_keeps_polls_separate() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_missing",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        sqlx::query("DELETE FROM explore.place_derive_control")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore.world_place_updates (world_name)
+             SELECT i || '.dcl.eth' FROM generate_series(1, 100) i",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let mut schedule = PollSchedule::new();
+        let first = poll_both(&mut schedule, pool).await;
+        assert!(matches!(first.request, Some(Err(sqlx::Error::RowNotFound))));
+        assert_eq!(first.refreshed.unwrap().unwrap(), 64);
+        assert!(schedule.next_update <= Instant::now());
+        let second = schedule.poll(pool, "/content", None).await;
+        assert_eq!(second.refreshed.unwrap().unwrap(), 36);
+        assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 0);
+
+        let offline = poll_both(&mut schedule, pool).await;
+        assert!(matches!(
+            offline.request,
+            Some(Err(sqlx::Error::RowNotFound))
+        ));
+        assert_eq!(offline.refreshed.unwrap().unwrap(), 0);
+        assert!(!schedule.can_combine(Instant::now() + 2 * WORLD_UPDATE_MAX_RETRY));
+
+        sqlx::query("INSERT INTO explore.place_derive_control DEFAULT VALUES")
+            .execute(pool)
+            .await
+            .unwrap();
+        let recovered = poll_both(&mut schedule, pool).await;
+        assert!(recovered.request.unwrap().is_ok());
+        assert_eq!(recovered.refreshed.unwrap().unwrap(), 0);
+        assert!(schedule.can_combine(Instant::now() + WORLD_UPDATE_MAX_RETRY));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn queue_failures_back_off_independently_and_recover_without_delaying_a_check() {
         let Some(db) = crate::db::scratch::OwnedDatabase::new(
             "derive_poll_retry",
             crate::db::scratch::Schema::Full,
@@ -1596,15 +1683,13 @@ mod tests {
             .execute(pool)
             .await
             .unwrap();
-        schedule.combine_after = Instant::now();
         schedule.next_update = Instant::now();
-        let request_at = Instant::now() + Duration::from_secs(1);
-        schedule.next_request = request_at;
+        let request_at = schedule.next_request;
         let recovered = schedule.poll(pool, "/content", None).await;
         assert_eq!(recovered.refreshed.unwrap().unwrap(), 0);
         assert!(recovered.request.is_none());
-        assert_eq!(schedule.update_delay, WORLD_UPDATE_INTERVAL);
-        assert_eq!(schedule.next_update, request_at);
+        assert_eq!(schedule.update_delay, POLL_INTERVAL);
+        assert!(schedule.next_update <= request_at);
         assert_eq!(schedule.next_request, request_at);
         db.drop().await;
     }

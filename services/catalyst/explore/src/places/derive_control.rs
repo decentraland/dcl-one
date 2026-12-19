@@ -36,7 +36,7 @@ use sqlx::{PgConnection, PgPool};
 
 use crate::jobs::{Fence, JobContext};
 
-/// How often the leaseholder looks for a request.
+/// The leaseholder uses one interval for rebuild requests and world updates.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// The longest [`request_gap`]. Shorter under test, so a test can wait it
