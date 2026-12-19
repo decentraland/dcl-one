@@ -117,7 +117,12 @@ function ProfileContent({
   sid: string;
 }) {
   const address = profile.address;
-  const tabs = profileTabs(own, { referral }).map(({ id, label }) => ({ id, label, href: profileHref(address, id) }));
+  const tabs = profileTabs(own, { referral }).map(({ id, label, menuLabel }) => ({
+    id,
+    label,
+    menuLabel,
+    href: profileHref(address, id),
+  }));
   const onTab = (next: string) => track("profile_tab_changed", { tab: next as ProfileTab }, { sid, story: STORY });
 
   // The same tab nodes must survive selection for the outgoing and incoming underlines to animate together.

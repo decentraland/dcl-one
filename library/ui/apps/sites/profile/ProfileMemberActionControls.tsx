@@ -7,7 +7,8 @@ import {
   useMediaQuery,
   type FriendCTAStatus
 } from '../../../index'
-import { GeneralCheck, GeneralForbidden, MenusShare } from '../../../foundations/icons'
+import { GeneralCheck, MenusBlock } from '../../../foundations/icons'
+import { GeneralShareOutline } from '../../../foundations/icon-additions'
 
 import styles from './ProfileMemberActionControls.module.css'
 import { ProfileMoreActions, type MoreAction } from './ProfileMoreActions'
@@ -136,8 +137,9 @@ export function ProfileMemberActionControls({
     ...(signedIn && !blockingFailed
       ? [
           {
-            label: blocked ? 'Unblock' : 'Block',
-            icon: <GeneralForbidden {...ICON} />,
+            label: blocked ? 'Unblock user' : 'Block user',
+            icon: <MenusBlock {...ICON} />,
+            danger: !blocked,
             disabled: busy || !blockListReady,
             onSelect: () => setBlock(!blocked)
           }
@@ -166,16 +168,17 @@ export function ProfileMemberActionControls({
           {(copy) => (
             <ProfileMoreActions
               triggerRef={moreActionsRef}
+              // Figma's order: Share profile, then the destructive Block user.
               actions={[
-                ...more,
                 {
-                  label: 'Share',
-                  icon: <MenusShare {...ICON} />,
+                  label: 'Share profile',
+                  icon: <GeneralShareOutline {...ICON} />,
                   onSelect: () => {
                     onDismissNotice()
                     copy()
                   }
-                }
+                },
+                ...more
               ]}
             />
           )}

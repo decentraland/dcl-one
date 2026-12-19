@@ -182,6 +182,8 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         voice_expired_batch_size: config.social.voice_chat_expired_batch_size,
         report_evidence_daily_mib: config.social.report_evidence_daily_mib,
         cast2_url: config.social.cast2_url.clone(),
+        cast_relay_bin: non_empty(&config.social.cast_relay_bin),
+        cast_max_relays: config.social.cast_max_relays as usize,
         commit_hash: config.node.commit_hash.clone(),
         allow_local_preview: config.social.allow_local_preview,
         realm_name: non_empty(&config.node.realm_name),
@@ -536,6 +538,49 @@ mod tests {
                 (Ok(_), None) => {}
                 (result, expected) => panic!("{:?}, expected {expected:?}", result.map(|_| ())),
             }
+        }
+    }
+
+    #[test]
+    fn connector_candidacy_is_independent_of_fleet_work() {
+        for (fleet, candidate, leased, valid) in [
+            ("true", "false", "false", true),
+            ("false", "true", "false", false),
+            ("false", "true", "true", true),
+            ("true", "false", "true", false),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", fleet),
+                ("CONNECTOR_ENABLED", candidate),
+                ("CONNECTOR_ROLE_LEASED", leased),
+                ("JOB_LEASES_ENABLED", "true"),
+                ("NATS_URL", "nats://localhost"),
+            ])
+            .unwrap();
+            assert_eq!(config.node.connector_primary(), candidate == "true");
+            assert_eq!(config.node.runs_fleet_jobs(), fleet == "true");
+            assert_eq!(config.validate_serve_messaging().is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn the_default_connector_requires_job_leases_even_in_standalone_mode() {
+        for (broker, standalone) in [("nats://localhost", "false"), ("", "true")] {
+            let mut config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("NATS_URL", broker),
+                ("SERVE_STANDALONE", standalone),
+            ])
+            .unwrap();
+            assert!(config.node.connector_primary());
+            assert!(!config.node.connector_role_leased);
+            config.validate_serve_messaging().unwrap();
+            config.node.job_leases_enabled = false;
+            let error = config.validate_serve_messaging().unwrap_err();
+            assert!(error.to_string().contains("JOB_LEASES_ENABLED"));
+            config.node.connector_enabled = Some(false);
+            config.validate_serve_messaging().unwrap();
         }
     }
 

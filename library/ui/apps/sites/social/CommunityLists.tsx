@@ -1,4 +1,4 @@
-import { useId, type Ref } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type Ref } from 'react'
 
 import { Button, Spinner, Tag } from '../../../index'
 import { GeneralCalendar, GeneralVerified } from '../../../foundations/icons'
@@ -75,7 +75,36 @@ export type CommunityMembersListProps = {
   scrollerRef?: Ref<HTMLDivElement>
 }
 
-/** The community's members, scrolling inside a fixed height as source. */
+type Edges = { above: boolean; below: boolean }
+
+/**
+ * Which ends of a scroller hide rows, so each fades only while there is more to scroll to. Read again on scroll, on a
+ * size change of the scroller or its list, and when rows arrive.
+ */
+function useScrollEdges(rows: number) {
+  const [node, setNode] = useState<HTMLDivElement | null>(null)
+  const [edges, setEdges] = useState<Edges>({ above: false, below: false })
+  useEffect(() => {
+    if (!node) return
+    const read = () => {
+      const above = node.scrollTop > 1
+      const below = node.scrollTop + node.clientHeight < node.scrollHeight - 1
+      setEdges((last) => (last.above === above && last.below === below ? last : { above, below }))
+    }
+    read()
+    node.addEventListener('scroll', read, { passive: true })
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(read) : null
+    sizes?.observe(node)
+    if (node.firstElementChild) sizes?.observe(node.firstElementChild)
+    return () => {
+      node.removeEventListener('scroll', read)
+      sizes?.disconnect()
+    }
+  }, [node, rows])
+  return [setNode, edges] as const
+}
+
+/** The community's members, scrolling inside a height the page sets; the ends fade where more rows are hidden. */
 export function CommunityMembersList({
   total,
   status,
@@ -85,6 +114,19 @@ export function CommunityMembersList({
   scrollerRef
 }: CommunityMembersListProps) {
   const titleId = useId()
+  const [edgesRef, edges] = useScrollEdges(members.length)
+  const callerRef = useRef(scrollerRef)
+  callerRef.current = scrollerRef
+  // Both refs get the scroller: the caller's, which the next page's read watches, and the fade's.
+  const setScroller = useCallback(
+    (node: HTMLDivElement | null) => {
+      edgesRef(node)
+      const ref = callerRef.current
+      if (typeof ref === 'function') ref(node)
+      else if (ref) ref.current = node
+    },
+    [edgesRef]
+  )
   return (
     <section
       className={styles.section}
@@ -105,8 +147,10 @@ export function CommunityMembersList({
       ) : (
         // Focusable so a keyboard can scroll it: its rows hold no control.
         <div
-          ref={scrollerRef}
+          ref={setScroller}
           className={styles.membersScroller}
+          data-fade-above={edges.above || undefined}
+          data-fade-below={edges.below || undefined}
           role="group"
           aria-labelledby={titleId}
           tabIndex={0}

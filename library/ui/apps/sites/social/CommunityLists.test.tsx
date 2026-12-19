@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { UpcomingEventCardProps } from '../events/types'
 import {
   CommunityEventsList,
+  CommunityMembersList,
   type CommunityEventsListProps,
   type CommunityListMore
 } from './CommunityLists'
@@ -133,5 +136,70 @@ describe('CommunityEventsList', () => {
         "Couldn't update your reminder. Try again."
       )
     })
+  })
+})
+
+describe('CommunityMembersList fades', () => {
+  const members = Array.from({ length: 10 }, (_, index) => ({
+    address: '0x' + String(index).padStart(40, '0'),
+    name: 'Member ' + index,
+    role: 'Member',
+    claimedName: false
+  }))
+
+  /** The scroller with a 1000px list in a 400px window, scrolled to `top`. */
+  function scrolled(top: number) {
+    const scrollerRef = { current: null as HTMLDivElement | null }
+    render(
+      <CommunityMembersList
+        total={10}
+        status="ready"
+        members={members}
+        onRetry={() => {}}
+        more={more}
+        scrollerRef={scrollerRef}
+      />
+    )
+    const scroller = scrollerRef.current!
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 })
+    scroller.scrollTop = top
+    fireEvent.scroll(scroller)
+    return scroller
+  }
+
+  it('fades only the bottom at the start of the list', () => {
+    const scroller = scrolled(0)
+    expect(scroller.dataset.fadeAbove).toBeUndefined()
+    expect(scroller.dataset.fadeBelow).toBe('true')
+  })
+
+  it('fades both ends in the middle of the list', () => {
+    const scroller = scrolled(300)
+    expect(scroller.dataset.fadeAbove).toBe('true')
+    expect(scroller.dataset.fadeBelow).toBe('true')
+  })
+
+  it('fades only the top at the end of the list', () => {
+    const scroller = scrolled(600)
+    expect(scroller.dataset.fadeAbove).toBe('true')
+    expect(scroller.dataset.fadeBelow).toBeUndefined()
+  })
+
+  it('still hands the scroller to the caller, which the next page read watches', () => {
+    expect(scrolled(0).getAttribute('role')).toBe('group')
+  })
+})
+
+describe('the members list focus ring', () => {
+  it('is drawn on the section, which the fades do not mask', () => {
+    const css = readFileSync(
+      join(process.cwd(), 'apps/sites/social/CommunityLists.module.css'),
+      'utf8'
+    )
+    expect(css).toMatch(/\.membersScroller:focus-visible \{\s*outline: none;\s*\}/)
+    expect(css).toMatch(
+      /\.section:has\(> \.membersScroller:focus-visible\) \{[^}]*outline: 2px solid/
+    )
   })
 })

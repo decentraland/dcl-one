@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -17,10 +17,9 @@ are external. Explorer images: pipeline.
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 
-- Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
-- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
-- `CONNECTOR_ROLE_LEASED=true` (default false) puts the primary's connector role under a job lease: a lost lease session closes every `/ws` socket until the primary has the lease again. It does not allow a second primary. See [the connector role under a lease](../../docs/adr/2026-12-11-connector-role-lease.md).
-- Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
+- For a replacement with API replicas, see [Rolling a Catalyst API](#rolling-a-catalyst-api). By default the fleet primary owns the connector and Cast. Stop an unleased connector before starting a replacement. A leased connector can hand off to another configured candidate.
+- An API replica with `COMMS_CLEANUP_STANDBY=true` can take four cleanup jobs. All serving replicas are eligible for the SQL-only `comms-webhook-compaction` lease. Use session-affine PostgreSQL connections. See [standby requirements](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
+- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. Configure connector candidacy separately. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
 - Translation has no built-in upstream under any posture. An operator sets
   `TRANSLATE_BACKEND_URL` to a standalone translation engine's base address,
@@ -169,6 +168,10 @@ are external. Explorer images: pipeline.
   body shapes, no secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set; its
   failure neither holds nor fails the profile-images image. Pair it
   with the APIs image of the same commit: the job speaks the builder's validator routes.
+- The APIs image sets `CAST_RELAY_BIN` to `cast-relay` (`nix build .#cast-relay`), the
+  process that forwards approved public broadcast media to a separate LiveKit audience room.
+  For local development, set `cast_relay_bin` in the stack's settings.json to the absolute
+  path of `result/bin/cast-relay`.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
@@ -216,18 +219,77 @@ are external. Explorer images: pipeline.
   record that points to the gateway and a certificate that covers it. Post-deploy check:
   `curl -s -o /dev/null -w '%{http_code}\n' https://cast-presenter-service.<base domain>/presentations/x/slides/x.png`
   prints `404`, the API's answer for an unknown slide; a DNS or TLS error or a `502` means that
-  the host does not reach the API. The Cast presenter's sessions live in the memory of one
-  `serve` process, so only the primary (`FLEET_JOBS_ENABLED=true`) mounts
-  `/cast-presenter-service`; an API replica answers `404` there. With more than one API
-  process, set `GATEWAY_PRIMARY_UPSTREAMS` on the gateway to the primary's address: it then
-  sends `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to it. The setting
-  takes one address, and the gateway warns at start when `GATEWAY_APIS_UPSTREAMS` lists
-  several servers and no primary is named. Without it, most slide requests answer
-  `404` and a client that composes the slides draws a black one. Presentations stop while
-  the primary is down, as `/ws` does.
+  the host does not reach the API. The Cast presenter's sessions live in one process. Set
+  `GATEWAY_PRIMARY_UPSTREAMS` to that process when running multiple API replicas.
+  If a different process serves a slide it can return 404 and the client draws a black slide.
+  See [Rolling a Catalyst API](#rolling-a-catalyst-api) for separate connector routing.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## Rolling a Catalyst API
+
+Roles default to one primary. A split deployment can use these settings. All rows
+run `catalyst serve`. Only one presenter may receive presentation traffic.
+
+| Role | FLEET_JOBS_ENABLED | CONNECTOR_ENABLED | CONNECTOR_ROLE_LEASED | CAST_PRESENTER_ENABLED |
+| --- | --- | --- | --- | --- |
+| Worker primary | true | false | false | false |
+| Ordinary API | false | false | false | false |
+| Each connector candidate | false | true | true | false |
+| Presenter | false | false | false | true |
+
+**Single-primary deployments also require reconnect support.** The primary
+always takes `comms-connector-primary`, even with `CONNECTOR_ROLE_LEASED=false`.
+A PostgreSQL restart, failover or keepalive timeout that loses the lease closes
+all signalling sockets on the holder with code 1012. Clients must retry 503
+responses until a candidate reacquires the lease. Existing LiveKit rooms can
+continue during this gap. See the [connector lease decision](../../docs/adr/2026-12-11-connector-role-lease.md).
+
+1. Check schema overlap with both builds and compatibility of
+   the application and worker protocols. Budget database connections and storage
+   for all overlapping processes. Verify the shared volumes and NATS before routing.
+2. **Deploy [gateway PR #5110](https://github.com/decentraland/dcl-one/pull/5110)
+   before splitting the routes.** Earlier gateways send connector sockets to the
+   presenter, which returns 404. Point `GATEWAY_PRIMARY_UPSTREAMS` at the presenter. Set
+   `GATEWAY_CONNECTOR_UPSTREAMS` to two stable candidate addresses or one filtered service on a gateway that supports this override.
+   Keep the existing routes until those destinations are ready. For the initial cutover
+   stop the unleased connector before allowing leased candidates to start. Never mix
+   unleased and leased owners. This one-time transition can interrupt signalling.
+3. Give every candidate the same database, `JOB_LEASE_NAMESPACE`, NATS, LiveKit
+   settings, control audience and authentication material. Keep `JOB_LEASES_ENABLED=true`
+   with session-affine connections. Even the default primary now takes the lease.
+   If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
+   exactly one connector is ready and the other refuses upgrades with 503.
+4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
+   for HTTP selection and `/health/connector` for connector selection. Inspect
+   `/health` for dependency diagnostics. Shared database, storage and NATS failures
+   can leave HTTP readiness green. Exercise a representative read and write on the
+   new replica before retiring the old one.
+5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
+   (default 0, maximum 300000) to cover measured probe, discovery and gateway
+   convergence. During that delay the listener still serves requests. Allow additional
+   termination time for socket shutdown (18 seconds), workers (30 seconds) and
+   outstanding HTTP responses. Set the orchestrator grace period above the configured
+   delay plus 48 seconds and the longest outstanding request. Observe the last new assignment at every gateway.
+6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
+   connector lease. When the owner exits, clients reconnect after close code 1012.
+   The holder releases its lease during worker shutdown after the socket drain.
+   A client that retries immediately can receive 503 while the old owner drains
+   or the next candidate waits to poll. Honor `Retry-After` and retry with jitter.
+   By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
+   For faster takeover on dedicated candidates set `JOB_LEASE_KEEPALIVE_MS=3000`
+   and `JOB_LEASE_POLL_MS=3000` together. This limits the polling interval to
+   3.75 seconds and increases database activity for every leased job on those
+   processes. Discovery and client retry add to the gap. Verify a new upgrade and island assignment.
+   Before reverting to an unleased build, stop all leased candidates.
+   Confirm the pinned destination accepts upgrades before resuming traffic.
+
+Keep the presenter running during API rolls. To replace it, block new presentation
+uploads at ingress, finish pending uploads and continue serving slides. Verify
+the latest `Cast presenter occupancy` count for this process is zero using complete,
+ordered logs from startup. If logs are missing, verify occupancy before stopping. Then replace its process
+and restore uploads. Killing an occupied presenter ends those presentations.
 
 ## API process count
 
@@ -475,7 +537,7 @@ python3 tooling/image-smoke.py
   compiles, the build builds the Sites dependencies, so those failures report
   within minutes.
 - Image caches separate Catalyst dependencies, Sites dependencies/toolchain and
-  the compiled API (`catalyst` and `cast-bot`), Sites app and UI gallery (`ui-gallery`) runtime closures, keyed by exact Nix derivation
+  the compiled API (`catalyst`, `cast-bot`, `cast-relay` and `message-router`), Sites app and UI gallery (`ui-gallery`) runtime closures, keyed by exact Nix derivation
   identities and architecture. The Sites app (`sites-app`) is the compiled server and
   client with their production dependencies; the Explorer build and the docs media are
   assembled beside it as their own store paths, so neither changes its identity or its
