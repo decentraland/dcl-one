@@ -363,4 +363,42 @@ describe('TabsBar sliding indicator', () => {
   it('leaves a variant without an underline as it is', () => {
     expect(bar('slide', 'pill').querySelector('[role="presentation"]')).toBeNull()
   })
+
+  describe('with tabs that come and go', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('stops observing a tab once it is removed, and observes one that is added', async () => {
+      // jsdom has no ResizeObserver: this one records what is observed.
+      const observed = new Set<Element>()
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(target: Element) {
+            observed.add(target)
+          }
+          disconnect() {
+            observed.clear()
+          }
+          unobserve(target: Element) {
+            observed.delete(target)
+          }
+        }
+      )
+      const strip = (labels: string[]) => (
+        <TabsBar label="Sections" indicator="slide">
+          {labels.map((label, index) => (
+            <Tabs key={label} label={label} selected={index === 0} />
+          ))}
+        </TabsBar>
+      )
+      const { rerender } = render(strip(['One', 'Two', 'Three']))
+      const three = screen.getByRole('tab', { name: 'Three' })
+      expect(observed.has(three)).toBe(true)
+
+      rerender(strip(['One', 'Two', 'Four']))
+      const four = screen.getByRole('tab', { name: 'Four' })
+      await vi.waitFor(() => expect(observed.has(four)).toBe(true))
+      expect(observed.has(three)).toBe(false)
+    })
+  })
 })
