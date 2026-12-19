@@ -139,6 +139,14 @@ async fn migration_adds_relay_tables_to_existing_reservations() {
             assert_ne!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
             return;
         };
+        // Exercise missing indexes on each surviving table as well.
+        sqlx::query(
+            "DROP INDEX economy.transactions_user_created_idx, economy.transactions_free_created_idx,
+             economy.relay_recovery_due_idx, economy.relay_requests_expiry_idx",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
         sqlx::query(statement).execute(&db.pool).await.unwrap();
         assert_eq!(
             status(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
@@ -193,7 +201,38 @@ async fn check_relay_expansion(db: &OwnedDatabase, missing: &[&str]) {
         check_blocked_migration(db, missing).await;
     }
     writer.commit().await.unwrap();
-    migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
+    let upgraded = migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
+    if !missing.is_empty() {
+        use catalyst::db::schema_migrate::Object;
+        for (table, index) in [
+            (
+                "economy.transactions",
+                "economy.transactions_user_created_idx",
+            ),
+            (
+                "economy.transactions",
+                "economy.transactions_free_created_idx",
+            ),
+            ("economy.relay_recovery", "economy.relay_recovery_due_idx"),
+            (
+                "economy.relay_requests",
+                "economy.relay_requests_expiry_idx",
+            ),
+        ] {
+            let index = Object::Index(index.into());
+            if missing.contains(&table) {
+                assert!(
+                    upgraded.created.contains(&index),
+                    "{index} must be built with its table"
+                );
+            } else {
+                assert!(
+                    upgraded.built_concurrently.contains(&index),
+                    "{index} must be built after commit"
+                );
+            }
+        }
+    }
     assert_eq!(
         status(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
             .await
@@ -214,8 +253,16 @@ async fn check_relay_expansion(db: &OwnedDatabase, missing: &[&str]) {
     .execute(&db.pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO economy.relay_requests (transaction_id,chain_id,signed_call,expires_at)
+         VALUES ($1,137,'0x' || repeat('b',64),timezone('UTC',now()) + interval '1 day')",
+    )
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
     // Execute the incumbent's cached query after expansion, then switch back
-    // to a fresh connection with no knowledge of the new lookup table.
+    // to a fresh connection with no knowledge of the new lookup tables.
     let mut writer = old.begin().await.unwrap();
     sqlx::query_scalar::<_, i64>(reserve)
         .bind("overlap")
@@ -245,10 +292,13 @@ async fn check_relay_expansion(db: &OwnedDatabase, missing: &[&str]) {
         .execute(&mut rollback)
         .await
         .unwrap();
-    let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM economy.relay_recovery")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(pending, 0);
+    let remaining: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM economy.relay_recovery),
+                (SELECT count(*) FROM economy.relay_requests)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, (0, 0), "deletion must cascade to both tables");
     rollback.close().await.unwrap();
 }
