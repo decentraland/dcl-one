@@ -190,8 +190,9 @@ pub async fn check_and_record(
     Ok(())
 }
 
-/// Share the schedule while the caller supplies its domain's pool,
-/// trusted table name and existing lease key for rolling upgrades.
+/// Register replay cleanup for one domain. Keep the domain's existing job
+/// name as `lease` so replicas share ownership during rolling upgrades.
+/// Use a trusted constant for `table` because the SQL embeds it directly.
 pub fn register_nonce_sweep(
     jobs: &catalyst_jobs::Jobs,
     pool: &PgPool,
