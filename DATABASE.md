@@ -17674,7 +17674,7 @@ the base already has both tables.
 With a reservation uncommitted, the migration must fail immediately
 with SQLSTATE `55P03` and leave the missing tables absent. The test uses
 the regular migration connection settings. It commits the reservation
-and retries the migration. The fixture also drops the four non-unique
+and retries the migration. The fixture also drops the five non-unique
 indexes, checks that only existing tables receive concurrent builds and
 runs the migration again with a new write open to check that a current
 schema skips the foreign key lock. A rollback deletion must remove both

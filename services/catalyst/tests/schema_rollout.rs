@@ -142,7 +142,8 @@ async fn migration_adds_relay_tables_to_existing_reservations() {
         // Exercise missing indexes on each surviving table as well.
         sqlx::query(
             "DROP INDEX economy.transactions_user_created_idx, economy.transactions_free_created_idx,
-             economy.relay_recovery_due_idx, economy.relay_requests_expiry_idx",
+             economy.relay_recovery_due_idx, economy.relay_requests_call_idx,
+             economy.relay_requests_expiry_idx",
         )
         .execute(&db.pool)
         .await
@@ -214,6 +215,7 @@ async fn check_relay_expansion(db: &OwnedDatabase, missing: &[&str]) {
                 "economy.transactions_free_created_idx",
             ),
             ("economy.relay_recovery", "economy.relay_recovery_due_idx"),
+            ("economy.relay_requests", "economy.relay_requests_call_idx"),
             (
                 "economy.relay_requests",
                 "economy.relay_requests_expiry_idx",
@@ -254,8 +256,8 @@ async fn check_relay_expansion(db: &OwnedDatabase, missing: &[&str]) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO economy.relay_requests (transaction_id,chain_id,signed_call,expires_at)
-         VALUES ($1,137,'0x' || repeat('b',64),timezone('UTC',now()) + interval '1 day')",
+        "INSERT INTO economy.relay_requests (transaction_id,chain_id,signed_call,expires_at,retry)
+         VALUES ($1,137,'0x' || repeat('b',64),timezone('UTC',now()) + interval '1 day',false)",
     )
     .bind(id)
     .execute(&db.pool)
