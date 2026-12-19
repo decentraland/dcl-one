@@ -816,7 +816,7 @@ async fn a_partial_batch_keeps_its_first_deadline_and_cannot_steal_the_next_batc
     assert!(replacement.as_mut().now_or_never().is_none());
     advance(1).await;
     assert!(waiter.as_mut().now_or_never().is_none());
-    batch.take(&mut rows, |rows| assert_eq!(rows, [1, 2]));
+    batch.take(&mut rows, "explicit", |rows| assert_eq!(rows, [1, 2]));
     drop(rows);
     assert!(replacement.as_mut().now_or_never().is_some());
     assert!(waiter.as_mut().now_or_never().is_none());
@@ -829,6 +829,8 @@ async fn a_partial_batch_keeps_its_first_deadline_and_cannot_steal_the_next_batc
 
 #[tokio::test(start_paused = true)]
 async fn full_batches_disarm_the_timeout_and_a_late_waiter_still_finds_pending_rows() {
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _guard = dcl_metrics::set_default_local_recorder(&recorder);
     let batch = FlushBatch::new();
     let mut count = 0;
     for id in 0..BATCH_SIZE {
@@ -840,6 +842,36 @@ async fn full_batches_disarm_the_timeout_and_a_late_waiter_still_finds_pending_r
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     batch.flush_due(|rows| assert_eq!(rows, [42])).await;
     assert!(batch.deadline.borrow().is_none());
+    batch.push(43, |_| panic!()).await;
+    let mut rows = batch.rows.lock().await;
+    batch.take(&mut rows, "explicit", |rows| assert_eq!(rows, [43]));
+    batch.take(&mut rows, "explicit", |_| panic!("empty handoff"));
+    drop(rows);
+    batch.push(44, |_| panic!()).await;
+    assert!(
+        recorder
+            .handle()
+            .render()
+            .contains("content_sync_batches_pending 1")
+    );
+    drop(batch);
+    let rendered = recorder.handle().render();
+    assert!(
+        rendered.contains("content_sync_batches_pending 0"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("content_sync_batch_age_seconds_count 3"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("content_sync_batch_age_seconds_sum 1"),
+        "{rendered}"
+    );
+    for trigger in ["full", "timeout", "explicit"] {
+        let expected = format!("content_sync_batch_handoffs_total{{trigger=\"{trigger}\"}} 1");
+        assert!(rendered.lines().any(|line| line == expected), "{rendered}");
+    }
 }
 
 #[tokio::test]
@@ -1720,6 +1752,8 @@ async fn a_flush_that_panics_lets_flush_return_and_records_its_entities_for_retr
     };
     let prefix = unique();
     let ids = [format!("{prefix}-a"), format!("{prefix}-b")];
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
     let deployer = LiveSyncDeployer {
         pool: pool.clone(),
         ..lazy_deployer()
@@ -1744,6 +1778,12 @@ async fn a_flush_that_panics_lets_flush_return_and_records_its_entities_for_retr
         .expect("flush returned")
         .unwrap();
 
+    assert!(
+        recorder
+            .handle()
+            .render()
+            .contains("content_sync_flush_duration_seconds_count 1")
+    );
     let descriptions: Vec<String> = sqlx::query_scalar(
         "SELECT error_description FROM content.failed_deployments WHERE entity_id = ANY($1)",
     )

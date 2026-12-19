@@ -379,13 +379,28 @@ impl Default for SyncMemoryLimits {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BatchDeadline {
+    started: tokio::time::Instant,
+    at: tokio::time::Instant,
+}
+
 /// Only an empty-to-partial transition arms a timer. The watch value is
 /// retained even if the owning job has not started yet. Update it under the
 /// row lock so a timer and an explicit flush cannot take the same rows.
 struct FlushBatch<T> {
     rows: Mutex<Vec<T>>,
     epoch: tokio::time::Instant,
-    deadline: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    deadline: tokio::sync::watch::Sender<Option<BatchDeadline>>,
+}
+
+impl<T> Drop for FlushBatch<T> {
+    fn drop(&mut self) {
+        // A cancelled lease may discard a partial buffer before handoff.
+        if self.deadline.borrow().is_some() {
+            crate::metrics::SYNC_BATCH_PENDING.handle([]).decrement(1.0);
+        }
+    }
 }
 
 impl<T> FlushBatch<T> {
@@ -401,23 +416,34 @@ impl<T> FlushBatch<T> {
         let mut rows = self.rows.lock().await;
         rows.push(row);
         if rows.len() >= BATCH_SIZE {
-            self.take(&mut rows, flush);
+            self.take(&mut rows, "full", flush);
         } else if rows.len() == 1 {
             // Preserve a 200 ms tick grid even after long idle periods.
             let now = tokio::time::Instant::now();
             let period = u128::from(BATCH_TIMEOUT_MS) * 1_000_000;
             let remaining = period - now.duration_since(self.epoch).as_nanos() % period;
             let nanos = u64::try_from(remaining).expect("batch interval fits in u64 nanos");
-            self.deadline
-                .send_replace(Some(now + std::time::Duration::from_nanos(nanos)));
+            self.deadline.send_replace(Some(BatchDeadline {
+                started: now,
+                at: now + std::time::Duration::from_nanos(nanos),
+            }));
+            crate::metrics::SYNC_BATCH_PENDING.handle([]).increment(1.0);
         }
     }
 
     // Start in-flight accounting before making the empty buffer visible.
-    fn take(&self, rows: &mut Vec<T>, flush: impl FnOnce(Vec<T>)) {
+    fn take(&self, rows: &mut Vec<T>, trigger: &'static str, flush: impl FnOnce(Vec<T>)) {
         if !rows.is_empty() {
-            self.deadline.send_replace(None);
+            if let Some(deadline) = self.deadline.send_replace(None) {
+                crate::metrics::SYNC_BATCH_PENDING.handle([]).decrement(1.0);
+                crate::metrics::SYNC_BATCH_AGE
+                    .handle([])
+                    .record(deadline.started.elapsed().as_secs_f64());
+            }
             flush(std::mem::take(rows));
+            crate::metrics::SYNC_BATCH_HANDOFFS
+                .handle([trigger])
+                .increment(1);
         }
     }
 
@@ -425,7 +451,7 @@ impl<T> FlushBatch<T> {
         let mut changes = self.deadline.subscribe();
         loop {
             let deadline = *changes.borrow_and_update();
-            if let Some(at) = deadline {
+            if let Some(BatchDeadline { at, .. }) = deadline {
                 tokio::select! {
                     _ = changes.changed() => continue,
                     () = tokio::time::sleep_until(at) => {}
@@ -434,7 +460,7 @@ impl<T> FlushBatch<T> {
                 // A complete batch or an explicit flush can win the lock.
                 // Only a batch still due at this boundary may be taken.
                 if !changes.has_changed().unwrap_or(true) && tokio::time::Instant::now() >= at {
-                    self.take(&mut rows, flush);
+                    self.take(&mut rows, "timeout", flush);
                     return;
                 }
             } else {
@@ -552,6 +578,7 @@ fn spawn_flush_with<F>(
     tokio::spawn(async move {
         let _flushing = flushing;
         let _permit = flush_sem.acquire().await;
+        let started = std::time::Instant::now();
         // A panic is a failed flush: its entities are recorded for retry.
         let flushed =
             crate::jobs::catch_panic(async { flush(&pool, storage.as_deref(), &entities).await })
@@ -561,6 +588,9 @@ fn spawn_flush_with<F>(
                         "the batch flush panicked: {panic}"
                     )))
                 });
+        crate::metrics::SYNC_FLUSH_DURATION
+            .handle([])
+            .record(started.elapsed().as_secs_f64());
         let failed = match flushed {
             Ok(dropped) if dropped.is_empty() => return,
             Ok(dropped) => {
@@ -1410,7 +1440,7 @@ impl LiveSyncDeployer {
         {
             let mut rows = self.batch.rows.lock().await;
             self.batch
-                .take(&mut rows, |batch| self.trigger_flush(batch));
+                .take(&mut rows, "explicit", |batch| self.trigger_flush(batch));
         }
 
         loop {
