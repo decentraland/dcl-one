@@ -984,6 +984,13 @@ struct PendingCalls<'a> {
     todo: Vec<RequestGroup>,
 }
 
+/// Save the prefix before another response like the last one would cross
+/// the target. A slower next response or a lock wait can still time out.
+fn flush_due(deadline: tokio::time::Instant, sent: tokio::time::Instant) -> bool {
+    let now = tokio::time::Instant::now();
+    deadline.saturating_duration_since(now) <= now.duration_since(sent)
+}
+
 impl<'a> PendingCalls<'a> {
     fn new(requests: &'a [(&'a str, Value)]) -> Self {
         let todo = (0..requests.len())
@@ -1004,7 +1011,6 @@ impl<'a> PendingCalls<'a> {
         out: &mut Vec<Value>,
     ) -> anyhow::Result<()> {
         let requests = self.requests;
-        let due = || flush.is_some_and(|at| tokio::time::Instant::now() >= at);
         let single = |i: usize| {
             let (method, params) = &requests[i];
             async move {
@@ -1016,6 +1022,8 @@ impl<'a> PendingCalls<'a> {
             }
         };
         while let Some(group) = self.todo.pop() {
+            let timing = flush.map(|deadline| (deadline, tokio::time::Instant::now()));
+            let due = || timing.is_some_and(|(deadline, start)| flush_due(deadline, start));
             let (start, len) = match group {
                 RequestGroup::Single(i) => {
                     out.push(single(i).await?);
@@ -1036,6 +1044,9 @@ impl<'a> PendingCalls<'a> {
                 Ok(answers) if answers.is_empty() => {
                     self.todo
                         .extend((start..start + len).rev().map(RequestGroup::Single));
+                    if !out.is_empty() && due() {
+                        break;
+                    }
                     continue;
                 }
                 Ok(answers) => {
@@ -1068,7 +1079,8 @@ impl<'a> PendingCalls<'a> {
                 self.todo.push(RequestGroup::Batch(start, half));
             } else if refused {
                 self.todo.push(RequestGroup::Single(start));
-            } else if due() {
+            }
+            if !out.is_empty() && due() {
                 break;
             }
         }
@@ -1266,36 +1278,48 @@ async fn refresh_hints_every(
                     // rewound since the reads began: a rewind makes the rows it
                     // finds read past it provisional, and a chunk read before
                     // it must not finalize them again.
-                    let mut tx = pool.begin().await?;
-                    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
-                        .bind(READS_LOCK)
-                        .bind(net.chain_id_i32())
+                    let saved = async {
+                        let mut tx = pool.begin().await?;
+                        sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+                            .bind(READS_LOCK)
+                            .bind(net.chain_id_i32())
+                            .execute(&mut *tx)
+                            .await?;
+                        anyhow::ensure!(
+                            reads_token(&mut *tx, net).await? == token,
+                            "the walk rewound while the factory lists were read; the next attempt reads them again"
+                        );
+                        let added = sqlx::query(
+                            "INSERT INTO shop.collection_hint \
+                                 (network, factory, idx, address, finalized, read_block, read_hash) \
+                             SELECT $1, $2, i, a, $5, $6, $7 FROM UNNEST($3::int[], $4::text[]) AS u(i, a) \
+                             ON CONFLICT (network, address) DO UPDATE \
+                             SET finalized = true, factory = EXCLUDED.factory, idx = EXCLUDED.idx, \
+                                 read_block = EXCLUDED.read_block, read_hash = EXCLUDED.read_hash, verified = false \
+                             WHERE EXCLUDED.finalized AND NOT shop.collection_hint.finalized",
+                        )
+                        .bind(net.db_name())
+                        .bind(factory)
+                        .bind(&idxs)
+                        .bind(&addrs)
+                        .bind(finalized)
+                        .bind(finalized.then_some(final_block))
+                        .bind(finalized.then_some(final_hash.as_str()))
                         .execute(&mut *tx)
-                        .await?;
-                    anyhow::ensure!(
-                        reads_token(&mut *tx, net).await? == token,
-                        "the walk rewound while the factory lists were read; the next attempt reads them again"
-                    );
-                    out.added += sqlx::query(
-                        "INSERT INTO shop.collection_hint \
-                             (network, factory, idx, address, finalized, read_block, read_hash) \
-                         SELECT $1, $2, i, a, $5, $6, $7 FROM UNNEST($3::int[], $4::text[]) AS u(i, a) \
-                         ON CONFLICT (network, address) DO UPDATE \
-                         SET finalized = true, factory = EXCLUDED.factory, idx = EXCLUDED.idx, \
-                             read_block = EXCLUDED.read_block, read_hash = EXCLUDED.read_hash, verified = false \
-                         WHERE EXCLUDED.finalized AND NOT shop.collection_hint.finalized",
-                    )
-                    .bind(net.db_name())
-                    .bind(factory)
-                    .bind(&idxs)
-                    .bind(&addrs)
-                    .bind(finalized)
-                    .bind(finalized.then_some(final_block))
-                    .bind(finalized.then_some(final_hash.as_str()))
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_usize();
-                    tx.commit().await?;
+                        .await?
+                        .rows_usize();
+                        tx.commit().await?;
+                        Ok::<_, anyhow::Error>(added)
+                    }.await;
+                    out.added += match (saved, &result) {
+                        (Err(save), Err(read)) => {
+                            return Err(save.context(format!(
+                                "saving partial factory hints after RPC failure: {read:#}"
+                            )));
+                        }
+                        (saved, _) => saved?,
+                    };
+                    // A chunk with no validated addresses is not gate progress.
                     if !idxs.is_empty() {
                         completed("factory chunk commit");
                     }
@@ -1567,6 +1591,8 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
     }
     for number in heights {
         if !out.contains_key(number) {
+            // Unlike the batch decoder, block_header validates the requested
+            // height and 32-byte hash before returning a successful reply.
             let header = rpc
                 .block_header(*number)
                 .await
@@ -6831,6 +6857,40 @@ mod tests {
         .unwrap();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_response_reserves_time_to_save_before_the_next_request() {
+        let start = tokio::time::Instant::now();
+        let deadline = start + HINT_FLUSH_AFTER;
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert!(!flush_due(deadline, start));
+        tokio::time::advance(std::time::Duration::from_millis(28_900)).await;
+        assert!(flush_due(deadline, start));
+        assert!(tokio::time::Instant::now() < deadline);
+    }
+
+    #[tokio::test]
+    async fn invalid_fallback_headers_cannot_refresh_the_gate() {
+        use super::super::chain_jobs::gate;
+        let http = crate::http::Outbound::for_tests();
+        for reply in [format!("0x65 0x{:064x}", 101), "0x64 0x1234".to_owned()] {
+            let calls = HashMap::from([(("block".into(), "0x64".into(), String::new()), reply)]);
+            let url = fake_rpc(
+                Arc::new(std::sync::Mutex::new(calls)),
+                Batches::Refused,
+                Arc::default(),
+            )
+            .await;
+            let rpc = Rpc::at(&http, &url);
+            gate::solo(std::time::Duration::from_secs(60), async {
+                assert!(block_hashes(&rpc, &[100]).await.is_err());
+                assert_eq!(gate::last_step(), "start");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn full_factory_batches_also_observe_the_flush_deadline() {
         let http = crate::http::Outbound::for_tests();
@@ -6853,6 +6913,64 @@ mod tests {
         page.clear();
         pending.read_into(&rpc, None, &mut page).await.unwrap();
         assert_eq!(page.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rewind_epoch_change_between_flushes_rejects_the_second_prefix() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        bind_collections_cursor(&pool, 137).await;
+        // Model the rewind epoch changing at the first commit, without a timer race.
+        sqlx::raw_sql(
+            "CREATE FUNCTION public.advance_epoch() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               INSERT INTO shop.collection_walk (network, epoch) VALUES ('matic', 1)
+               ON CONFLICT (network) DO UPDATE SET epoch = shop.collection_walk.epoch + 1;
+               RETURN NULL;
+             END $$;
+             CREATE TRIGGER advance_epoch AFTER INSERT ON shop.collection_hint
+             FOR EACH STATEMENT EXECUTE FUNCTION public.advance_epoch()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (v2, v3) = (FACTORIES[0].0, FACTORIES[1].0);
+        let size = Factory::collectionsSizeCall {}.abi_encode();
+        let mut calls = HashMap::new();
+        for block in ["0x64", "latest"] {
+            calls.insert(call_key(v2, size.clone(), block), word(U256::from(2)));
+            calls.insert(call_key(v3, size.clone(), block), word(U256::ZERO));
+        }
+        for i in 0..2 {
+            calls.insert(
+                call_key(v2, nth(i), "0x64"),
+                addr(&format!("0x{:040x}", 0x1000 + i)),
+            );
+        }
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Refused,
+            Arc::default(),
+        )
+        .await;
+        let http = crate::http::Outbound::for_tests();
+        let err = refresh_hints_every(
+            POLYGON,
+            &pool,
+            &Rpc::at(&http, &url),
+            &final_at(100),
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("walk rewound"), "{err:#}");
+        let saved: Vec<i32> =
+            sqlx::query_scalar("SELECT idx FROM shop.collection_hint WHERE finalized")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(saved, [0]);
     }
 
     #[tokio::test]
@@ -6879,9 +6997,18 @@ mod tests {
         // Four size reads and two addresses succeed. The last request gets a 502.
         let url = fake_rpc(calls.clone(), Batches::FailSingleAfter(6), Arc::default()).await;
         let rpc = Rpc::at(&http, &url);
-        refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+        let error =
+            super::super::chain_jobs::gate::solo(std::time::Duration::from_secs(60), async {
+                let result = refresh_hints(POLYGON, &pool, &rpc, &final_at(100)).await;
+                assert_eq!(
+                    super::super::chain_jobs::gate::last_step(),
+                    "factory chunk commit"
+                );
+                result
+            })
             .await
             .unwrap_err();
+        assert!(error.to_string().contains("eth_call"), "{error:#}");
         let saved: Vec<i32> =
             sqlx::query_scalar("SELECT idx FROM shop.collection_hint WHERE finalized ORDER BY idx")
                 .fetch_all(&pool)

@@ -139,11 +139,12 @@ timeout prevents the walk from starting. Neither timer limits the walk
 after admission. Preserve committed progress and revalidate mutable
 prerequisites at the write boundary when required for correctness.
 
-Collections normally commits up to 200 factory hints together. The first
-batch or individual response after 30 seconds of reading ends the group
-early. If a fallback call fails, the gate saves validated addresses from
-the preceding responses before reporting the error. This leaves
-time to save validated addresses before a gate timeout. A pending call
+Collections normally commits up to 200 factory hints together. After each
+response, the reader saves any pending answers if another request with
+the same latency would reach the 30-second target. A chunk with no valid
+addresses does not extend the gate deadline. If a fallback call fails,
+the gate saves validated addresses from the preceding responses before
+reporting the error. A pending call
 keeps its position across these writes. Each write checks for a rewind
 under the reads lock. A retry skips saved finalized positions and reads
 provisional ones again. Missing or invalid answers still fail admission.
