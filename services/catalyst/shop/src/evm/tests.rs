@@ -7784,7 +7784,7 @@ async fn a_malformed_relayer_hash_leaves_the_claim_unknown() {
         chrono::TimeDelta::minutes(5),
     )
     .await;
-    let (_, body) = post_for_request(
+    let (code, body) = post_for_request(
         &app,
         &user,
         COLLECTION,
@@ -7792,12 +7792,56 @@ async fn a_malformed_relayer_hash_leaves_the_claim_unknown() {
         &id,
     )
     .await;
+    assert_eq!(code, 504, "{body}");
+    assert_eq!(body["ok"], false);
+    assert!(body.get("txHash").is_none());
+    assert_eq!(confirmed_hash(&pool, &user).await, None);
     assert_eq!(
         relay_claim_row(&pool, &id).await,
         Some(("unknown".into(), None)),
         "{body}"
     );
+    let lookup: String =
+        sqlx::query_scalar("SELECT oz_id FROM explore_api.auth_relay_recovery WHERE request_id=$1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(lookup, "oz-tx");
     cleanup_user(&pool, &user).await;
+}
+
+#[tokio::test]
+async fn an_invalid_hosted_broadcast_hash_keeps_the_unnamed_lookup() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let pending = json!({"success":true,"data":{"id":"oz-tx","hash":null,"status":"pending"}});
+    let malformed =
+        json!({"success":true,"data":{"id":"oz-tx","hash":"0xfeed","status":"submitted"}});
+    for submission in [pending, malformed.clone()] {
+        let url = spawn_oz_answering(submission, malformed.clone()).await;
+        let app = oz_app_over(&pool, url).await;
+        let key = PrivateKeySigner::random();
+        let user = format!("{:#x}", key.address());
+        let (code, body) =
+            post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+        assert_eq!(code, 504, "{body}");
+        assert_eq!(body["ok"], false);
+        assert!(body.get("txHash").is_none());
+        assert!(body.get("not_sent").is_none());
+        let pending: bool = sqlx::query_scalar(
+            "SELECT t.tx_hash IS NULL AND t.session_id IS NOT NULL AND r.oz_id='oz-tx'
+             FROM economy.transactions t JOIN economy.relay_recovery r ON r.transaction_id=t.id
+             WHERE t.user_address=$1",
+        )
+        .bind(&user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(pending);
+    }
 }
 
 /// A relayer that gave up on a call it broadcast (a terminal `failed`, `canceled` or `expired`
