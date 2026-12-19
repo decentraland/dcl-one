@@ -297,6 +297,10 @@ pub enum Refreshed {
 /// Refreshes the offers ([`refresh_at`]) with the cutoff
 /// [`CUTOFF_MARGIN_MS`] before this host's clock.
 pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
+    if can_skip(pool).await? {
+        JOURNAL_ENTRIES.handle([]).set(0.0);
+        return Ok(Refreshed::Idle);
+    }
     let now = chrono::Utc::now().timestamp_millis() - CUTOFF_MARGIN_MS;
     let cutoff = chrono::DateTime::from_timestamp_millis(now)
         .unwrap_or_default()
@@ -304,13 +308,13 @@ pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
     refresh_at(pool, cutoff, AfterStaging::Publish).await
 }
 
-/// Spawns the refresh as the fleet-wide job `item-offer-refresh`, every
+/// Registers the independently leased refresh `item-offer-refresh`, every
 /// [`REFRESH_EVERY`], apart from the legs drains (`trade_listing::spawn`):
 /// a held refresh lock or a slow decision delays only the offers. The
 /// drains' copies stay in their own transactions, so nothing they consumed
 /// is lost while the refresh waits.
-pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::CancellationToken {
-    jobs.spawn_periodic_leased(
+pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
+    group.register(
         "item-offer-refresh",
         crate::jobs::PeriodicCfg::every(REFRESH_EVERY).with_error_backoff(REFRESH_BACKOFF),
         move |_| {
@@ -320,8 +324,29 @@ pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::Cancel
     )
 }
 
-/// One pass of the job: [`refresh`], its failure counted and returned, so
-/// the job runner reports it and waits its backoff.
+/// A clean snapshot may skip a tick. Only the locked refresh consumes work.
+/// A later commit stays journaled for the next pass. Any newer predicate
+/// delegates to the normal stand-down and takeover checks.
+pub(super) async fn can_skip(pool: &PgPool) -> sqlx::Result<bool> {
+    let (eth, matic) = served_chains();
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM shop.item_offer_dirty)
+            AND EXISTS (SELECT FROM shop.item_offer_state
+                        WHERE singleton AND version=$1 AND decision_sha256=$2
+                        AND ethereum_chain_id=$3 AND matic_chain_id=$4
+                        AND refreshed_at > timezone('UTC',statement_timestamp()) - make_interval(secs => $5))
+            AND NOT EXISTS (SELECT FROM shop.trade_listing_state WHERE predicate_version > $6)",
+    )
+    .bind(VERSION)
+    .bind(decision_sha256().as_ref())
+    .bind(eth)
+    .bind(matic)
+    .bind(super::trade_listing::HEARTBEAT_EVERY.as_secs_f64())
+    .bind(super::trade_listing::PREDICATE_VERSION)
+    .fetch_one(pool)
+    .await
+}
+
 async fn refresh_pass(pool: &PgPool) -> anyhow::Result<()> {
     match refresh(pool).await {
         Ok(_) => Ok(()),
