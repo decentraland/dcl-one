@@ -5439,8 +5439,8 @@ they do not establish equal latency with the source's combined lookup.
 
 The `community-ranking-maintenance` dispatcher keeps two independent fleet
 leases. The event collector can progress while a score batch waits for its
-database. Both lease names stay the same during rollout and rollback. The
-event cursor resets when its replica takes the lease again. Durable receipts
+database. The event lease is named `community-ranking-events`. Its
+cursor resets when its replica takes the lease again. Durable receipts
 prevent duplicate credits. The score operation (`community-ranking`) runs
 on each lease acquisition and checks for retries hourly. It scans the full
 local set daily and retries failed batches one community at a time between
@@ -5453,7 +5453,7 @@ Community ranking reads current membership, posts, places and thumbnail facts in
 pages of 100 communities. One PostgreSQL statement per page groups each
 count by community before joining the facts, applies the weights and age
 boost in double precision, then updates only changed scores at `real`
-precision. The two-second statement timeout now covers the calculation and
+precision. The two-second statement timeout covers the calculation and
 write together. Five lifetime counters on `social.communities` retain
 photos, ended events, event attendees, ended streams and ended voice chats. The
 ranking job updates scores for local authoritative communities and preserves their

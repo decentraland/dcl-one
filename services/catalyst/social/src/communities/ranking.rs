@@ -27,6 +27,7 @@ pub struct Metrics {
     pub age_in_days: i32,
 }
 
+/// Reference implementation for parity tests against `ranking_score.sql`.
 pub fn score(metrics: &Metrics) -> f64 {
     let values = [
         (metrics.has_thumbnail, 1.0_f64, false, 0.15),

@@ -1510,9 +1510,11 @@ async fn ranking_batch_groups_facts_and_skips_unchanged_inactive_or_imported_row
     };
     let now = seconds(Utc::now().naive_utc());
     let live = community(&pool, now).await;
+    let places = community(&pool, now).await;
+    let empty = community(&pool, now).await;
     let deleted = community(&pool, now).await;
     let imported = community(&pool, now).await;
-    let ids = [live, deleted, imported];
+    let ids = [live, places, empty, deleted, imported];
     sqlx::query(
         "UPDATE social.communities SET ranking_score=-1,
         created_at=$1, active=(id<>$2), origin=CASE WHEN id=$3 THEN 'upstream' ELSE 'local' END
@@ -1543,6 +1545,14 @@ async fn ranking_batch_groups_facts_and_skips_unchanged_inactive_or_imported_row
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO social.community_places(community_id, place_id, added_by)
+        SELECT $1, gen_random_uuid()::text, '0x'||repeat('2',40) FROM generate_series(1,3)",
+    )
+    .bind(places)
+    .execute(&pool)
+    .await
+    .unwrap();
     let read = || {
         sqlx::query_as::<_,(Uuid,f32,String)>(
         "SELECT id, ranking_score, ctid::text FROM social.communities WHERE id=ANY($1) ORDER BY id")
@@ -1550,14 +1560,25 @@ async fn ranking_batch_groups_facts_and_skips_unchanged_inactive_or_imported_row
     };
     recalculate_ids(&pool, &ids, now, None).await.unwrap();
     let first = read().await.unwrap();
-    assert_eq!(first.len(), 3);
+    assert_eq!(first.len(), ids.len());
     let expected = crate::casts::narrow_f32(score(&Metrics {
         new_members_count: 3,
         posts_count: 2,
         ..Default::default()
     }));
     for &(id, value, _) in &first {
-        let wanted = if id == live { expected } else { -1.0 };
+        let wanted = if id == live {
+            expected
+        } else if id == places {
+            crate::casts::narrow_f32(score(&Metrics {
+                places_count: 3,
+                ..Default::default()
+            }))
+        } else if id == empty {
+            crate::casts::narrow_f32(score(&Metrics::default()))
+        } else {
+            -1.0
+        };
         assert_eq!(value.to_bits(), wanted.to_bits());
     }
     recalculate_ids(&pool, &ids, now, None).await.unwrap();
@@ -1612,7 +1633,8 @@ async fn stale_score_batches_roll_back_and_stop_before_the_next_page_or_retry() 
                 .is_some_and(FenceError::is_fenced)
         );
         let (pages, unchanged): (i64, i64) = sqlx::query_as(
-            "SELECT last_value, (SELECT count(*) FROM social.communities WHERE ranking_score=-1)
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END,
+                    (SELECT count(*) FROM social.communities WHERE ranking_score=-1)
              FROM social.score_attempts",
         )
         .fetch_one(&pool)

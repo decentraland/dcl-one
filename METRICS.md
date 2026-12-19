@@ -2412,9 +2412,8 @@ connection latency, commit and any waiting during a takeover.
 
 ### Earlier measurements
 
-A disposable PostgreSQL 18.6 database uses the schema and query text in
-`services/catalyst/social/src/communities/ranking.rs` and `compliance.rs`,
-including the cache expiry recheck. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
+The historical PostgreSQL 18.6 sample used a separate ranking facts query.
+It also measured photo processing and compliance cache expiry. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
 1,000 community places, 100,000 photos, 100,000 ended local event occurrences and
 100,000 compliance results. These are single `EXPLAIN (ANALYZE, BUFFERS)` samples
 from a developer machine during a concurrent build, with uncontrolled cache state.
