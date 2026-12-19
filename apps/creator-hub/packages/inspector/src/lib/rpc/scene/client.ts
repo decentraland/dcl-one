@@ -24,6 +24,8 @@ enum Method {
   NOTIFY_READY = 'notify_ready',
   NOTIFY_SCENE_EDITED = 'notify_scene_edited',
   RECORD_EVENTS = 'record_events',
+  GET_TEXTURE_TOOLS = 'get_texture_tools',
+  RESIZE_TEXTURES = 'resize_textures',
   NOTIFY_SMART_ITEMS = 'notify_smart_items',
 }
 
@@ -48,8 +50,25 @@ type Params = {
   [Method.NOTIFY_READY]: Record<string, never>;
   [Method.NOTIFY_SCENE_EDITED]: Record<string, never>;
   [Method.RECORD_EVENTS]: { events: RecordedEvent[] };
+  [Method.GET_TEXTURE_TOOLS]: Record<string, never>;
+  [Method.RESIZE_TEXTURES]: { textures: TextureResizeRequest[] };
   [Method.NOTIFY_SMART_ITEMS]: SmartItemsNotice;
 };
+
+// What a texture's alpha channel is: how much of each pixel shows (`coverage`), or data the
+// colour does not depend on (`data`). The host resizes the two differently.
+export type TextureAlpha = 'coverage' | 'data';
+
+// One texture for the host to resize to an exact size, in the format it has.
+export type TextureResizeRequest = {
+  data: Uint8Array;
+  width: number;
+  height: number;
+  alpha: TextureAlpha;
+};
+
+// Whether the host has the toolchain that resizes textures, and the download it takes otherwise.
+export type TextureTools = { installed: boolean; downloadSizeMb: number };
 
 // The AI assistant's quick actions: write the game design document, or social media posts.
 export type AiQuickAction = 'plan_game' | 'social_posts';
@@ -96,6 +115,8 @@ type Result = {
   [Method.NOTIFY_READY]: void;
   [Method.NOTIFY_SCENE_EDITED]: void;
   [Method.RECORD_EVENTS]: void;
+  [Method.GET_TEXTURE_TOOLS]: TextureTools;
+  [Method.RESIZE_TEXTURES]: { textures: Uint8Array[] };
   [Method.NOTIFY_SMART_ITEMS]: void;
 };
 
@@ -165,6 +186,15 @@ export class SceneClient extends RPC<Method, Params, Result> {
 
   optimizeScene = () => {
     return this.request('optimize_scene', {});
+  };
+
+  getTextureTools = () => {
+    return this.request('get_texture_tools', {});
+  };
+
+  // The host resizes with its optimizer's toolchain, which it downloads first when it is missing.
+  resizeTextures = (textures: TextureResizeRequest[]) => {
+    return this.request('resize_textures', { textures });
   };
 
   // Ask the host to pop the debug console out into a separate window (#1272), or to close it

@@ -36,6 +36,7 @@ struct LiveKitFixture {
     fail_metadata: std::sync::atomic::AtomicBool,
     metadata_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     metadata_started: tokio::sync::Notify,
+    held_updates: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
     participants_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     participants_started: tokio::sync::Notify,
     participant_states: Mutex<HashMap<String, Value>>,
@@ -217,8 +218,12 @@ impl LiveKitFixture {
                     let failing = e.fail_metadata.load(Ordering::SeqCst);
                     let sid = e.room_sids.lock().get(&name).cloned().unwrap_or_else(|| "RM_cast".to_owned());
                     let gate=e.metadata_gate.lock().take();
+                    let held=e.held_updates.lock().remove(&name);
                     let fixture=e.clone();
                     async move {
+                        if let Some(held) = held {
+                            held.acquire().await.unwrap().forget();
+                        }
                         if let Some(gate)=gate {
                             fixture.metadata_started.notify_one();
                             gate.notified().await;
@@ -5747,6 +5752,12 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
         .with_first_pass_now(true);
     let began = std::time::Instant::now();
     metadata::spawn_recovery(&h.state, &jobs);
+    let tasks = jobs.report();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].name, "comms-room-recovery");
+    assert!(!tasks[0].fleet_wide);
+    assert_eq!(jobs.local_group_reports().len(), 2);
+    assert!(jobs.local_group_reports().iter().all(|op| !op.fleet_wide));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while h.livekit.metadata(&scene.room) != desired {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -6867,6 +6878,118 @@ async fn optional_admin_capture_releases_slow_provider_within_inline_budget() {
 }
 
 #[tokio::test]
+async fn inventory_and_repairs_share_six_slots_before_sql_and_provider_work() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let h = harness(pool, None, PermissionDecision::Allowed, None).await;
+    let all = h.state.background_rooms.try_acquire_many(6).unwrap();
+    assert_eq!(h.state.background_rooms.available_permits(), 0);
+    let inventory = crate::gatekeeper::moderation::maintenance::refresh(&h.state);
+    tokio::pin!(inventory);
+    assert!(futures::poll!(&mut inventory).is_pending());
+    assert_eq!(h.livekit.full_inventory_calls.load(Ordering::SeqCst), 0);
+    drop(all);
+    inventory.await.unwrap();
+    assert_eq!(h.livekit.full_inventory_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.state.background_rooms.available_permits(), 6);
+}
+
+#[tokio::test]
+async fn held_inventory_projections_leave_all_four_due_repair_slots_available() {
+    use crate::gatekeeper::{moderation::maintenance, room_metadata as metadata};
+    use tokio::sync::Semaphore;
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    let h = harness(pool.clone(), None, PermissionDecision::Allowed, None).await;
+    let inventory_gate = Arc::new(Semaphore::new(0));
+    let repair_gate = Arc::new(Semaphore::new(0));
+    let mut repairs = Vec::new();
+    // Only these three rooms exist when inventory takes its snapshot.
+    for _ in 0..3 {
+        let room = format!("scene:preview:{}", tag());
+        h.livekit
+            .set_metadata(&room, json!({"presenters":["removed"]}));
+        metadata::observe(&h.state, &room, None, true)
+            .await
+            .unwrap();
+        h.livekit
+            .held_updates
+            .lock()
+            .insert(room, inventory_gate.clone());
+    }
+    sqlx::query("UPDATE social.room_presenters SET enabled=false")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE social.room_metadata_projection SET revision=revision+1,next_attempt_at='infinity'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Keep the runtime runnable while waiting on real HTTP and SQL. With
+    // time paused the five-second provider timeout cannot release a write
+    // before the test permits it. Bound the whole phase by real elapsed time.
+    tokio::time::pause();
+    let watchdog = async {
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(30) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let wait_for_held = || async {
+        while h.livekit.held_updates.lock().len() != 1 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let exercise = async {
+        let state = h.state.clone();
+        let inventory = tokio::spawn(async move { maintenance::refresh(&state).await });
+        wait_for_held().await;
+        assert_eq!(h.state.background_rooms.available_permits(), 4);
+        for _ in 0..4 {
+            let room = format!("scene:preview:{}", tag());
+            h.livekit
+                .set_metadata(&room, json!({"presenters":["removed"]}));
+            metadata::observe(&h.state, &room, None, true)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE social.room_presenters SET enabled=false WHERE room_name=$1")
+                .bind(&room)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE social.room_metadata_projection SET revision=revision+1,next_attempt_at=now() WHERE room_name=$1").bind(&room).execute(&pool).await.unwrap();
+            h.livekit
+                .held_updates
+                .lock()
+                .insert(room.clone(), repair_gate.clone());
+            repairs.push(room);
+        }
+        let state = h.state.clone();
+        let repair = tokio::spawn(async move { metadata::recover(&state).await });
+        wait_for_held().await;
+        assert_eq!(h.state.background_rooms.available_permits(), 0);
+        repair_gate.add_permits(4);
+        repair.await.unwrap().unwrap();
+        assert!(!inventory.is_finished());
+        for room in repairs {
+            assert_eq!(h.livekit.metadata(&room)["presenters"], json!([]));
+        }
+        inventory_gate.add_permits(3);
+        inventory.await.unwrap().unwrap();
+        assert_eq!(h.state.background_rooms.available_permits(), 6);
+    };
+    tokio::select! {
+        () = exercise => {}
+        () = watchdog => panic!("inventory and repair writes did not settle"),
+    }
+    tokio::time::resume();
+}
+
+#[tokio::test]
 async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty_seconds() {
     use crate::gatekeeper::room_metadata as metadata;
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -6896,7 +7019,7 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
             if h.livekit.full_inventory_calls.load(Ordering::SeqCst) == 1
                 && h.livekit.metadata(&room)["presenters"] == json!([])
                 && jobs
-                    .report()
+                    .local_group_reports()
                     .iter()
                     .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
             {
@@ -6908,14 +7031,14 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
     .await
     .expect("due repair completes while the full inventory response is held");
     assert!(
-        jobs.report()
+        jobs.local_group_reports()
             .iter()
             .any(|job| job.name == "comms-room-inventory" && job.passes == 0)
     );
     gate.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !jobs
-            .report()
+            .local_group_reports()
             .iter()
             .any(|job| job.name == "comms-room-inventory" && job.passes == 1)
         {
@@ -6930,7 +7053,7 @@ async fn slow_full_inventory_does_not_block_due_repair_and_full_scans_wait_sixty
         tokio::time::advance(std::time::Duration::from_millis(5001)).await;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let report = jobs.report();
+            let report = jobs.local_group_reports();
             let due_finished = report
                 .iter()
                 .any(|job| job.name == "comms-room-metadata" && job.passes > tick);
@@ -7080,7 +7203,7 @@ async fn complete_inventory_absence_parks_then_rediscovery_repairs_but_errors_ne
     metadata::spawn_recovery(&h.state, &jobs);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !jobs
-            .report()
+            .local_group_reports()
             .iter()
             .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
         {

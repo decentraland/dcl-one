@@ -2228,7 +2228,7 @@ pub enum MigrateError {
     )]
     InvalidIndex(String),
     #[error(
-        "the steps and every object but the listed concurrent indexes are committed; building those concurrently \
+        "the schema changes are committed. A post-commit backfill or concurrent index build \
          failed: {0}. Run `catalyst schema migrate` again."
     )]
     AfterCommit(Box<MigrateError>),
@@ -2874,8 +2874,55 @@ async fn migrate_in_one(
             MigrateError::InvalidIndex(_) => e,
             other => MigrateError::AfterCommit(Box::new(other)),
         })?;
+    // Run only after the indexes used by the backfill are valid. Each
+    // batch commits its cursor with its results so a retry can resume.
+    for &(namespace, function, query) in POST_COMMIT_BACKFILLS {
+        if plan.iter().any(|p| {
+            matches!(
+                &p.step, Step::Create { object: Object::Function { schema, name }, .. }
+                    if schema == namespace && name == function
+            )
+        }) {
+            run_backfill(pool, namespace, function, query)
+                .await
+                .map_err(|e| MigrateError::AfterCommit(Box::new(e.into())))?;
+        }
+    }
     Ok(done)
 }
+
+/// One session per backfill, with a separate transaction per batch. A dense
+/// batch must be able to finish even when it exceeds the normal request limit.
+/// Detaching keeps the session settings out of the pool, including on error.
+async fn run_backfill(
+    pool: &PgPool,
+    namespace: &str,
+    function: &str,
+    query: &'static str,
+) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?.detach();
+    sqlx::raw_sql("SET statement_timeout = 0; SET client_connection_check_interval = '10s'")
+        .execute(&mut conn)
+        .await?;
+    while sqlx::query_scalar::<_, bool>(query)
+        .fetch_one(&mut conn)
+        .await?
+    {
+        tracing::debug!(
+            namespace,
+            function,
+            "schema migrate completed a backfill batch"
+        );
+    }
+    Ok(())
+}
+
+/// Idempotent functions returning true while another batch is needed.
+const POST_COMMIT_BACKFILLS: &[(&str, &str, &str)] = &[(
+    "presence",
+    "seed_visitors",
+    "SELECT presence.seed_visitors()",
+)];
 
 /// The layout's indexes the migration builds with `CREATE INDEX CONCURRENTLY`,
 /// after its transaction commits, when their table was there before the run
@@ -2896,6 +2943,7 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",
     "explore.place_source_fetched_idx",
+    "explore.place_visit_base_idx",
     "explore.place_local_upstream_idx",
     "social.livekit_webhook_events_room_sid_idx",
 ];
@@ -3956,6 +4004,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rental_ownership_objects_upgrade_and_replay() {
+        let Some(pool) = crate::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "DROP INDEX signatures.rentals_open_token_idx;
+             DROP TABLE signatures.rental_recheck;
+             DROP FUNCTION signatures.check_rental_asset() CASCADE;
+             DROP FUNCTION signatures.request_rental_check() CASCADE;
+             DROP FUNCTION signatures.offer_updated;
+             DROP FUNCTION signatures.offer_status;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let installed: bool = sqlx::query_scalar(
+            "SELECT to_regclass('signatures.rental_recheck_due') IS NOT NULL
+             AND to_regclass('signatures.rentals_open_token_idx') IS NOT NULL
+             AND signatures.offer_status('open', timestamp '2001-01-01')='cancelled'
+             AND (SELECT count(*) FROM pg_trigger WHERE tgfoid IN
+             ('signatures.check_rental_asset()'::regprocedure,
+              'signatures.request_rental_check()'::regprocedure))=5",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(installed);
+        let replay = migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert!(replay.created.is_empty());
+    }
+
+    #[tokio::test]
     async fn schema_migrate_installs_the_pulse_world_avatar_admission_objects() {
         let Some(pool) = crate::scratch::isolated_pool(2).await else {
             return;
@@ -3984,6 +4069,56 @@ mod tests {
             .await
             .unwrap();
         assert!(replay.created.is_empty());
+    }
+
+    #[tokio::test]
+    async fn place_visits_seed_existing_observations_and_accept_new_samples() {
+        let Some(pool) = crate::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            r#"DROP TABLE presence.scene_visitor;
+               DROP TABLE presence.visitor_seed;
+               DROP TABLE presence.visitor_seed_pointer;
+               DROP TABLE explore.place_visit_totals;
+               DROP FUNCTION explore.remap_visits() CASCADE;
+               DROP INDEX explore.place_visit_base_idx;
+               DROP FUNCTION presence.observe_visitors() CASCADE;
+               DROP FUNCTION presence.expire_visitors() CASCADE;
+               DROP FUNCTION explore.local_visits;
+               DROP FUNCTION explore.distinct_visitors;
+               INSERT INTO explore.place(id,base_position,raw) VALUES ('test','0,0','{}');
+               WITH sample AS (INSERT INTO presence.snapshots(taken_at)
+                    VALUES (timezone('UTC',now()) - interval '2 days') RETURNING id,taken_at)
+               INSERT INTO presence.scene_occupancy(snapshot_id,taken_at,pointer,addresses,count)
+                   SELECT id,taken_at,'0,0','["a","b"]',2 FROM sample;
+               -- Force the first observation into the second committed batch.
+               INSERT INTO presence.snapshots(taken_at)
+                   SELECT timezone('UTC',now()) FROM generate_series(1,64);"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let visits = || {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT visitors FROM explore.place_visit_totals WHERE place_id = 'test'",
+            )
+            .fetch_one(&pool)
+        };
+        assert_eq!(visits().await.unwrap(), 2);
+        sqlx::raw_sql(
+            r#"WITH sample AS (INSERT INTO presence.snapshots DEFAULT VALUES RETURNING id,taken_at)
+               INSERT INTO presence.scene_occupancy(snapshot_id,taken_at,pointer,addresses,count)
+                   SELECT id,taken_at,'0,0','["a","c"]',2 FROM sample;
+               DELETE FROM presence.snapshots WHERE taken_at < timezone('UTC',now()) - interval '1 day';"#,
+        ).execute(&pool).await.unwrap();
+        migrate(&pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert_eq!(visits().await.unwrap(), 2);
     }
 
     #[tokio::test]

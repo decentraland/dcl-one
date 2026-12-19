@@ -255,6 +255,11 @@ fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::
         .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
             config.node.comms_cleanup_standby,
         ));
+    let jobs = if config.node.connector_primary() {
+        jobs.with_standby_jobs(&[comms::gatekeeper::CONNECTOR_ROLE_JOB])
+    } else {
+        jobs
+    };
     let jobs = if config.shop.credits_wallet_flags_api_only {
         jobs.with_channel_observer(
             shop::credits::wallet_flags::CHANNEL,
@@ -322,6 +327,26 @@ mod wallet_flags_tests {
     }
 }
 
+/// Read-only deployment checks shared by serve and the schema rollout command.
+/// These precede any backfill, storage initialization or background work.
+pub async fn check_database(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    if db::sessions_read_only(pool)
+        .await
+        .context("reading whether DATABASE_URL is writable")?
+    {
+        anyhow::bail!(
+            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
+             default_transaction_read_only set): serve writes blob pins, job leases and other \
+             rows, so it needs a writable primary"
+        );
+    }
+    db::bootstrap(pool).await?;
+    worlds::rooms::ensure_world_scene_ban_release(pool).await?;
+    worlds::rooms::ensure_scene_admin_place_release(pool).await?;
+    worlds::rooms::ensure_genesis_scene_ban_release(pool).await?;
+    Ok(())
+}
+
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
@@ -351,23 +376,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await
     .context("connecting to DATABASE_URL")?;
-    if db::sessions_read_only(&pool)
-        .await
-        .context("reading whether DATABASE_URL is writable")?
-    {
-        anyhow::bail!(
-            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
-             default_transaction_read_only set): serve writes blob pins, job leases and other \
-             rows, so it needs a writable primary"
-        );
-    }
-    db::bootstrap(&pool).await?;
+    check_database(&pool).await?;
     crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
-    worlds::rooms::ensure_world_scene_ban_release(&pool).await?;
-    worlds::rooms::ensure_scene_admin_place_release(&pool).await?;
-    worlds::rooms::ensure_genesis_scene_ban_release(&pool).await?;
     if config.writes.social_writes_enabled {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
@@ -1197,7 +1209,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let mut files = jobs::file_maintenance::FileMaintenance::default();
     explorer_api.register_file_maintenance(&mut files);
     stage5_ops.imposters.register_file_maintenance(&mut files);
-    files.spawn(&jobs);
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
@@ -1288,19 +1299,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         live_presence.clone(),
     )
     .await?;
-    // One process holds every connector socket: the primary mounts /ws, /ws/v4
-    // and the routes that read them, and runs the island subscriber that mints
-    // for them; an API replica keeps the feed job (/core-status, /about).
     let primary = config.node.connector_primary();
-    if primary {
-        tracing::info!(
-            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4, the socket-reading connector routes and /cast-presenter-service and runs the island subscriber; run exactly one such process per node"
-        );
-    } else {
-        tracing::info!(
-            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4, socket-reading connector route or /cast-presenter-service and mints no island; the primary serves them"
-        );
-    }
+    tracing::info!(
+        connector_candidate = primary,
+        cast_presenter = config.node.hosts_cast(),
+        "serve role configuration"
+    );
     // The gatekeeper's room events feed the worlds access log. The badge
     // and Credits stores enqueue their own facts before webhook acknowledgement.
     let presence_badges = config.writes.social_writes_enabled;
@@ -1856,10 +1860,19 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             snapshot_gen,
         },
     );
+    // Register every file sweep before this point. Late registration panics.
+    files.spawn(&jobs);
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
-    let server = run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone());
+    let server = run_http(
+        addr,
+        Duration::from_millis(config.node.serve_drain_delay_ms),
+        app,
+        connector_lifecycle,
+        &jobs,
+        social.badges.clone(),
+    );
     tokio::pin!(server);
     if let Some(host) = &stage5.scene_host {
         // Poll HTTP first. An optional development file must never gate readiness.
@@ -1920,7 +1933,7 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 
 /// A new lease holder checks each CID tree's last completed walk before listing shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
         jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
         move |ctx| {
@@ -1978,12 +1991,14 @@ mod staging_sweep_tests {
         assert_eq!(stale.len(), 2, "the content and item-files trees");
         let jobs = jobs::Jobs::new();
         spawn_staging_sweep(&jobs, storage);
+        jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+        assert_eq!(jobs.report()[0].name, "file-maintenance");
 
-        let report = jobs.report();
+        let report = jobs.file_maintenance_reports();
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].name, "storage-staging-sweep");
         assert!(
-            crate::shared::test_wait::until(async || jobs.report()[0].passes >= 1).await,
+            crate::shared::test_wait::until(async || jobs.file_maintenance_reports()[0].passes >= 1).await,
             "the sweep never ran a pass"
         );
         for path in stale.iter().flatten() {

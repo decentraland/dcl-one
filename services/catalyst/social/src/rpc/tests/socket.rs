@@ -156,6 +156,7 @@ async fn a_socket_handshake_checks_a_contract_wallet_under_its_client_source() {
     let jobs = Jobs::new();
     state.start_topology(&jobs, Arc::new(crate::comms::topology::Topology::default()));
     state.spawn_jobs(&jobs);
+    jobs.start_expiry_dispatcher();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = crate::shared::eip1654_budget::scope_client_source(

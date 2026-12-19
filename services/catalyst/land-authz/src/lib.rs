@@ -594,6 +594,16 @@ impl LandAuthzState {
     /// are set: one periodic job with a 15 s first-fire jitter and a 1 h
     /// error cap (an RPC outage doubles the pause, never hammers).
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        self.spawn_jobs_with(jobs, || async {});
+    }
+
+    /// Give derived consumers a chance to drain changed keys after a
+    /// successful pass, including when no further logs were found.
+    pub fn spawn_jobs_with<F, Fut>(self: &Arc<Self>, jobs: &Jobs, after: F)
+    where
+        F: Fn() -> Fut + Send + Sync + Clone + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
         if !self.settings.index_enabled {
             tracing::info!(
                 "LAND_AUTHZ_INDEX_ENABLED is false: the LAND authorization indexer is off; the readers answer \
@@ -613,7 +623,12 @@ impl LandAuthzState {
             index_schedule(self.settings.interval),
             move |ctx| {
                 let state = state.clone();
-                async move { indexer::run_job_pass(&state, &ctx).await.map(|_| ()) }
+                let after = after.clone();
+                async move {
+                    indexer::run_job_pass(&state, &ctx).await?;
+                    after().await;
+                    Ok(())
+                }
             },
         );
     }

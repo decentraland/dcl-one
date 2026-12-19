@@ -740,7 +740,7 @@ impl ContentState {
             Err(err) => errors.push(format!("dropping the lists of removed URLs: {err:#}")),
         }
         if changed {
-            crate::jobs::shared_cache::hint(&self.pool, "content-denylist-remote-reload");
+            crate::jobs::hint(&self.pool, "content-denylist-remote-reload");
         }
         (self.denylist.remote_len(), errors)
     }

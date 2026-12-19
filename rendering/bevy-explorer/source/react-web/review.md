@@ -129,10 +129,16 @@ a web link and jumping to coordinates, opened from a link in a chat message; the
 loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
 `chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
 
-Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter and
-storage-full mark, the grid, the loading and empty states; `?mock=1&mockphotos=<n>` sets the reel's size and
-`mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
+Not yet baselined: the Gallery page (`features/gallery/GalleryPage.tsx`: the header's storage meter,
+storage-full card and public hint, the grid, the select bar, the loading and empty states;
+`?mock=1&mockphotos=<n>` sets the reel's size and `mockaccount=empty` empties it). Its photos are remote images, which a baseline blanks. Its contract is
 tier-1, in `library/ui/apps/hud/test`: `hosted/gallery.page.test.tsx`, `reelGrid.test.tsx`.
+
+Not yet baselined: photo mode (`features/photoMode/PhotoModeOverlay.tsx`: the frame, its close button,
+the Gallery, Shoot and Camera Controls row, the controls panel and the full-Gallery message in Shoot's
+place; `?mock=1&mockphotos=500` fills the Gallery and `mocknoname=1` with `previousLogin=1` gives the
+player no NAME). Its contract is tier-1, in `library/ui/apps/hud/test/hosted`: `photoModeOverlay.test.tsx`
+and `photoMode.test.tsx`.
 
 **Updating baselines** (only when the change is intentional):
 ```bash
@@ -186,7 +192,7 @@ from the communities the account is a member of; `library/ui/apps/hud/test/hoste
 `apps/bevy-explorer/e2e/specs/community-chat.test.ts` with a member account), creating, editing
 and deleting a community (it needs an account with a claimed NAME), linking places to it (an account
 that owns a LAND or a World with a deployed scene; `library/ui/apps/hud/test/hosted/communities.clicks.test.tsx` covers the
-form, the places picker, the card's ADD PLACE and place delete, the content-check screens, the picture checks, the card's Edit and Delete, the member row and menu, and the browse grid's search, paging and card buttons (Join on a public card, Request to Join on a private one, and a sent request's two labels under the name of what pressing does; no member count) and the card's stream tag (the listeners, or Listening for the stream the user is in); `library/ui/apps/hud/test/hosted/communities.invites.test.tsx` covers the Invites & Requests section and its counter, accepting and rejecting invites (Reject asks first), a received request's card (the member's profile, REJECT, ACCEPT and the menu as separate controls), the card's Banned, Join Requests and Invited sections, the Invite to Community submenu and the notifications that open a card; `library/ui/apps/hud/test/hosted/communities.announcements.test.tsx` covers the Announcements tab's paging, posting, deleting, liking, marks and toasts, `library/ui/apps/hud/test/hosted/communities.photos.test.tsx` covers the card's Places and Photos tabs (a place's creator, a World's access, the empty texts, the photos' paging and the photo viewer), and `src/test/bridgeCommunities.test.ts` the bridge's posts and photos calls and the service's official mark; posting needs an owner or moderator account, and the official mark an author in the explorer feature flags' `alfa-official-wallets` list on a dcl-one node; acting on a member needs a second account in a community the first owns or moderates, an invite or a join request needs a second account too, and finding a community past the first browse page needs a service with more than 20) — these need seeded
+form, the places picker, the card's ADD PLACE and place delete, the content-check screens, the picture checks, the card's Edit and Delete, the member row and menu, the browse grid's search, paging and card buttons (Join on a public card, Request to Join on a private one, and a sent request's two labels under the name of what pressing does; no member count) the card's stream tag (the listeners, or Listening for the stream the user is in), and the page's title bar and left column (the Voice Streaming switch and its empty state, Create, Invites & Requests, My Communities with VIEW ALL and Back, its loading rows, a failed read, the fade under its title, role tags and stream tags, and the Discover Communities panel); `library/ui/apps/hud/test/hosted/communities.invites.test.tsx` covers the Invites & Requests section and its counter, accepting and rejecting invites (Reject asks first), a received request's card (the member's profile, REJECT, ACCEPT and the menu as separate controls), the card's Banned, Join Requests and Invited sections, the Invite to Community submenu and the notifications that open a card; `library/ui/apps/hud/test/hosted/communities.announcements.test.tsx` covers the Announcements tab's paging, posting, deleting, liking, marks and toasts, `library/ui/apps/hud/test/hosted/communities.photos.test.tsx` covers the card's Places and Photos tabs (a place's creator, a World's access, the empty texts, the photos' paging and the photo viewer), and `src/test/bridgeCommunities.test.ts` the bridge's posts and photos calls and the service's official mark; posting needs an owner or moderator account, and the official mark an author in the explorer feature flags' `alfa-official-wallets` list on a dcl-one node; acting on a member needs a second account in a community the first owns or moderates, an invite or a join request needs a second account too, and finding a community past the first browse page needs a service with more than 20) — these need seeded
 data and are covered deterministically in tier 1. **TODO to deepen tier 2** (would need engine query commands or
 fixtures): map *UI* teleport by clicking a parcel, a `/mic_state` query to confirm the mic toggle,
 logout via the profile chip.
@@ -673,11 +679,21 @@ owns the mode as a surface. Expectations:
   reads only the camera's own keys above that. A popup opening on top of it closes it; a scene
   permission prompt waits until it ends (`App.tsx`).
 - **The overlay** replaces the chrome (no rail, minimap or chat): the frame at 0.87 of the tighter
-  screen dimension in 16:9, the thirds grid, Gallery / Shoot / camera controls under it, the camera
-  controls panel whose keys follow the bindings (scene movement actions included), and the
-  storage-full notice in Shoot's place. Shoot is disabled while a photo is in flight, the storage
-  is unknown or the capture effect plays; a capture plays the flash once per event seq and the
-  photo flies into the Gallery button.
+  screen dimension in 16:9 on 60% black, 4px white corners 90px long and a 2px thirds grid at 20%
+  white, the shared filled `CloseButton` top right, and under the frame `GALLERY [K]` and
+  `CAMERA CONTROLS` (the shared `Button`, `secondaryDark`, `md`) either side of `design/ShootButton`
+  (the shared primary `Button` at 220x46, the shortcut under the label). The controls are drawn at their reference size and scaled
+  by `--ui-scale` from the corner they hold to; the frame follows the window. Shoot grows on hover
+  and springs back on release (off under reduced motion); a pointer press leaves no focus on any of
+  the three, so Space, the shoot key, never presses one again. The camera controls panel is
+  the menu surface, 299 wide, 12px above its button: a `CAMERA CONTROLS` caption, then the rows,
+  whose keys follow the bindings (scene movement actions included), outlined with the key in orange.
+  A press outside, or Escape (before the camera's own), closes it. Shoot is named `Shoot`, stays focusable and is `aria-disabled` while a
+  photo is in flight, the storage is unknown or the capture effect plays; a pointer press leaves no
+  focus on it. A full Gallery puts `design/GalleryFullMessage` (an alert) in Shoot's place: a player
+  who holds a NAME, or a guest, is told to clear space; anyone else is offered `GET A NAME` to unlock
+  500 more photos, which closes the camera and opens the NAMEs page (`useShopLinks().names`). A
+  capture plays the flash once per event seq and the photo flies into the Gallery button.
 - Tests: `library/ui/apps/hud/test/hosted/photoMode.test.tsx` (the session contract above), `library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx`
   (the overlay's buttons, bindings, notice and effect); the e2e camera scenarios
   (`apps/bevy-explorer/e2e/specs/camera.test.ts`) drive the real engine.
@@ -885,28 +901,39 @@ Expectations:
 - **The header** is a 68px band of 50% black, darker than the other menu pages' band. The storage
   meter is there from the first frame: `Storage -/- photos taken` over an empty bar until the reel
   answers with a limit, then the counts over the shared `ProgressBar` (240x10, named `Storage`, with
-  `N of M photos` as its value text). At the limit a warning mark shows right of the bar; the
-  pointer on it shows why (the shared HUD `Tooltip`), and the mark is an image named by the same
-  sentence. The first read shows the 60px `chase` `Spinner`. An empty reel shows the shared
-  `EmptyState` with the picture on the page's centre and the title and the line under it.
+  `N of M photos` as its value text). At the limit a warning button named `Your Gallery is full`
+  shows right of the bar; pressing it opens `design/GalleryFullCard` beside it (with a fade), and a
+  press anywhere else, or Escape (a cancel layer), closes it and leaves the Gallery open. Opened from
+  the keyboard, the card takes the focus; a pointer press leaves none on the warning. The card tells a player who holds a NAME, or a guest, to clear
+  space; anyone else is offered `GET A NAME` to unlock 500 more photos, which opens the NAMEs page.
+  Until it is dismissed once on the device (`PREF.galleryPublicHintDismissed`), a hint centred on
+  the band says to set photos public to show them in the Profile and Places; it is the shared inline
+  `Toast` with a close button, and it hides while selecting and while the full card is open. The
+  first read shows the 60px `chase` `Spinner`. An empty reel shows the shared large `EmptyState`:
+  a 96px washed circle with the gallery icon, `You Haven't Taken Any Photos Yet`, a line, and
+  `TAKE A PHOTO`, which opens the camera (the lobby's compact Gallery offers no button).
 - **The grid** (`ReelGrid`) mounts only the rows near the viewport; it reports what is on screen only
-  once it has measured it. Gallery: 6 x 306x230 with month headers; passport: 4 columns at 272:155
-  (16:9), no headers. A thumbnail is disabled until its image has loaded. Each is the shared `Photo` with
-  `appearance="hud"`: the photo fills its cell, so photos are 4px apart, and hover, keyboard focus or
-  an open menu draw a 3px Cerise outline over the cell's edge and show the 32px options button; keyboard
-  focus adds a white ring inside the outline. In
-  selection mode a picked tile keeps that outline. The Gallery, full page and compact, fades the
+  once it has measured it. Gallery: 5 x 368x207 with month headers, 32px in from the page; the lobby's
+  compact Gallery 292x219; passport: 4 columns at 272:155 (16:9), no headers. A thumbnail does not
+  open until its image has loaded. Each is the shared `Photo` with `appearance="hud"`: the photo fills
+  its cell, so photos are 4px apart, and hover, keyboard focus or an open menu draw a 3px Cerise
+  outline over the cell's edge and show the 32px options button (40% black, 60% on hover); keyboard
+  focus adds a white ring inside the outline. In your own Gallery hover or focus also shows the
+  photo's checkbox in its top-left corner (`Photo`'s `pick`), and a month heading's checkbox before
+  its title; a picked photo keeps a solid Ruby outline over 30% black, and while anything is picked
+  every checkbox stays shown. On a device that does not hover they are always shown. The Gallery, full page and compact, fades the
   scroller's top and bottom 50px and draws the shared `ScrollThumb` 8px from the right edge in place
   of the browser's scrollbar (`edgeFade`, `scrollThumb` of the grid's layout); the passport fades
   nothing and draws the thumb in its dark 12px look (`scrollThumb: 'dark'`), as its other tabs do.
-- **The options menu** (`design/AnchoredMenu` around `ContextMenu`): Make public, Share on X, Copy
-  link, Download, Delete, in that order (`reelActions.ts`, `useOwnReelActions.ts`), 186 wide with 20px
-  icons. The passport offers
+- **The options menu** (`design/AnchoredMenu` around `ContextMenu`): Set as Public, Share on X, Copy
+  Link, Download, Delete (in the destructive colour), in that order (`reelActions.ts`,
+  `useOwnReelActions.ts`), 240 wide with 20px icons. It is offered while selecting too, and a photo
+  deleted from it leaves the selection. The passport offers
   it only on your own passport, and making a photo private there drops it at once (back in place if
   the write fails). It is portaled with `--ui-scale`, opens below-right of the ⋮ and flips or clamps
   at the screen edges: check it visually near the edges. From the keyboard (Enter or Space on the ⋮,
-  or a screen reader's press), the focus moves to Make public; Up, Down, Home and End move between
-  rows, Space toggles Make public, Cancel gives the focus back to the ⋮ and Tab closes the menu and
+  or a screen reader's press), the focus moves to Set as Public; Up, Down, Home and End move between
+  rows, Space toggles Set as Public, Cancel gives the focus back to the ⋮ and Tab closes the menu and
   moves on from it (§7). A pointer click leaves no focus. On native, Download needs the engine's CEF
   download handler (`crates/cef_offscreen`): it saves to `Downloads` under the home folder and
   reports how each save ended, and the toast waits for that report. That toast shows the folder,
@@ -914,18 +941,24 @@ Expectations:
   bridge scene to open the post in the user's browser (`openExternalUrl`, `https:` only); on web
   it opens a tab.
 - **Selecting** (your own Gallery, the full page and the lobby's compact one; never the passport):
-  SELECT in the header turns each thumbnail into a checkbox (the whole tile is its target, a photo
-  whose thumbnail failed to load can still be picked, and a picked tile keeps the grid's accent
-  outline, on a dark plate so it reads on a bright photo); the header then shows the count,
-  SELECT ALL, DOWNLOAD, DELETE (both disabled at 0) and CANCEL, and the `Gallery` heading and
-  storage meter stay. SELECT ALL reads DESELECT ALL once every photo is picked and none is left to
-  load, and then clears the picks. The picks are photo ids, so they survive scrolling and new pages. Escape still closes the page; leaving the Gallery clears the selection.
-  SELECT ALL first reads every remaining page (`useReelList.loadAll`); if a page fails nothing is
-  selected and the grid's RETRY row shows. A full page that adds nothing with no deletion in flight
-  also shows RETRY in both Gallery and Passport. Cancelling or starting a new selection discards
-  the old Select All result. Each photo download has a 60 second fetch limit. Leaving the Gallery (or the lobby's unmounting) during it
-  ends the read quietly, with no failure message; it is disabled while a batch runs, and a page
-  that holds only photos a batch is deleting waits for the batch rather than being asked again. DELETE asks once (`N photos`), then the photos leave the
+  picking a photo's checkbox starts it, and unpicking the last one ends it. While selecting, pressing a
+  photo picks it rather than opening it (a photo whose thumbnail failed to load can still be picked).
+  The header band then holds the filled `CloseButton` (`Clear selection`), `N photos selected`, a
+  `Set as Public` switch, and download and delete buttons (`Download selected photos`,
+  `Delete selected photos`). The switch reads on when every picked photo is public; turning it writes
+  only the photos whose visibility differs, 4 at a time, with one notice for the batch (how many were
+  refused, if any). The picks are photo ids, so they survive scrolling and new pages. Escape still
+  closes the page; leaving the Gallery clears the selection.
+  A month's checkbox picks or unpicks that month; it is mixed while part of the month is picked or
+  more of it may be unread. Picking a month that may go on picks the loaded photos at once, reads the
+  remaining pages (`useReelList.loadAll`), then picks the rest of that month; if a page fails, the
+  loaded photos stay picked, a notice says so and the grid's RETRY row shows. A full page that adds
+  nothing with no deletion in flight also shows RETRY in both Gallery and Passport. Clearing the
+  selection, or picking a month again, discards an older read's result. Each photo download has a
+  60 second fetch limit. Leaving the Gallery (or the lobby's unmounting) during a read ends it
+  quietly, with no failure message; while a batch runs, a month that may go on is not offered, and a
+  page that holds only photos a batch is deleting waits for the batch rather than being asked again.
+  DELETE asks once (`N photos`), then the photos leave the
   grid and the storage meter at once (`removeMany`) while up to 4 deletes run through the bridge
   (`reelBatch.ts`), with a "Deleting n of N" toast. The batch runs on after the Gallery closes. The
   photos whose delete failed come back where they were, selected, with a toast offering Try again
@@ -940,8 +973,9 @@ Expectations:
   handler saves it to `Downloads` and the toast names the folder; `download_photo` is sent once
   for each photo in a saved zip. Download and Delete wait while a batch runs. A photo already
   deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
-  accepts `mockreel=flaky` (every fifth photo's delete is refused) and `mockphotos=<n>` (the reel's
-  size, up to 1000).
+  accepts `mockreel=flaky` (every fifth photo's delete is refused), `mockphotos=<n>` (the reel's
+  size, up to 1000; 500 fills the Gallery and the camera) and, with `previousLogin=1`, `mocknoname=1`
+  (the signed-in player holds no NAME, so a full Gallery offers one).
 - **Notices** (`reelToast`, and the batch's own delete and download notices): each replaced in place.
   While the full Gallery page is open a notice's centre sits on the middle of the header band (104px
   down); while a photo is open, 44px under the top of the photo and on the photo's middle, which is
@@ -959,7 +993,8 @@ Expectations:
   `photoDetail.test.tsx` (the opened photo), `toastHost.test.tsx` (placed notices and their rows),
   `reelActions.test.ts` (whose place a notice takes),
   `profile.passport.test.tsx` (passport photos), `reelGrid.test.tsx` (rows, virtualization, menu
-  placement, selection mode), `reelList.test.tsx` (batch removal and Select all), `reelBatch.test.ts`
+  placement, the photo and month checkboxes), `reelList.test.tsx` (batch removal and reading the
+  whole reel), `reelBatch.test.ts`
   (the batch delete and zip download) and `zipStore.test.ts` (the zip writer);
   here, `src/test/bridgeGallery.test.ts` (the bridge's requests and replies).
 

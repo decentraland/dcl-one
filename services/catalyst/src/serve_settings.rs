@@ -542,6 +542,49 @@ mod tests {
     }
 
     #[test]
+    fn connector_candidacy_is_independent_of_fleet_work() {
+        for (fleet, candidate, leased, valid) in [
+            ("true", "false", "false", true),
+            ("false", "true", "false", false),
+            ("false", "true", "true", true),
+            ("true", "false", "true", false),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", fleet),
+                ("CONNECTOR_ENABLED", candidate),
+                ("CONNECTOR_ROLE_LEASED", leased),
+                ("JOB_LEASES_ENABLED", "true"),
+                ("NATS_URL", "nats://localhost"),
+            ])
+            .unwrap();
+            assert_eq!(config.node.connector_primary(), candidate == "true");
+            assert_eq!(config.node.runs_fleet_jobs(), fleet == "true");
+            assert_eq!(config.validate_serve_messaging().is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn the_default_connector_requires_job_leases_even_in_standalone_mode() {
+        for (broker, standalone) in [("nats://localhost", "false"), ("", "true")] {
+            let mut config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("NATS_URL", broker),
+                ("SERVE_STANDALONE", standalone),
+            ])
+            .unwrap();
+            assert!(config.node.connector_primary());
+            assert!(!config.node.connector_role_leased);
+            config.validate_serve_messaging().unwrap();
+            config.node.job_leases_enabled = false;
+            let error = config.validate_serve_messaging().unwrap_err();
+            assert!(error.to_string().contains("JOB_LEASES_ENABLED"));
+            config.node.connector_enabled = Some(false);
+            config.validate_serve_messaging().unwrap();
+        }
+    }
+
+    #[test]
     fn a_leased_connector_role_is_for_a_leased_primary_with_a_broker() {
         for (primary, leases, broker, expected) in [
             (

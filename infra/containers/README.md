@@ -17,10 +17,9 @@ are external. Explorer images: pipeline.
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 
-- Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
-- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
-- `CONNECTOR_ROLE_LEASED=true` (default false) puts the primary's connector role under a job lease: a lost lease session closes every `/ws` socket until the primary has the lease again. It does not allow a second primary. See [the connector role under a lease](../../docs/adr/2026-12-11-connector-role-lease.md).
-- Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
+- For a replacement with API replicas, see [Rolling a Catalyst API](#rolling-a-catalyst-api). By default the fleet primary owns the connector and Cast. Stop an unleased connector before starting a replacement. A leased connector can hand off to another configured candidate.
+- An API replica with `COMMS_CLEANUP_STANDBY=true` can take four cleanup jobs. All serving replicas are eligible for the SQL-only `comms-webhook-compaction` lease. Use session-affine PostgreSQL connections. See [standby requirements](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
+- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. Configure connector candidacy separately. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
 - Translation has no built-in upstream under any posture. An operator sets
   `TRANSLATE_BACKEND_URL` to a standalone translation engine's base address,
@@ -220,18 +219,77 @@ are external. Explorer images: pipeline.
   record that points to the gateway and a certificate that covers it. Post-deploy check:
   `curl -s -o /dev/null -w '%{http_code}\n' https://cast-presenter-service.<base domain>/presentations/x/slides/x.png`
   prints `404`, the API's answer for an unknown slide; a DNS or TLS error or a `502` means that
-  the host does not reach the API. The Cast presenter's sessions live in the memory of one
-  `serve` process, so only the primary (`FLEET_JOBS_ENABLED=true`) mounts
-  `/cast-presenter-service`; an API replica answers `404` there. With more than one API
-  process, set `GATEWAY_PRIMARY_UPSTREAMS` on the gateway to the primary's address: it then
-  sends `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to it. The setting
-  takes one address, and the gateway warns at start when `GATEWAY_APIS_UPSTREAMS` lists
-  several servers and no primary is named. Without it, most slide requests answer
-  `404` and a client that composes the slides draws a black one. Presentations stop while
-  the primary is down, as `/ws` does.
+  the host does not reach the API. The Cast presenter's sessions live in one process. Set
+  `GATEWAY_PRIMARY_UPSTREAMS` to that process when running multiple API replicas.
+  If a different process serves a slide it can return 404 and the client draws a black slide.
+  See [Rolling a Catalyst API](#rolling-a-catalyst-api) for separate connector routing.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## Rolling a Catalyst API
+
+Roles default to one primary. A split deployment can use these settings. All rows
+run `catalyst serve`. Only one presenter may receive presentation traffic.
+
+| Role | FLEET_JOBS_ENABLED | CONNECTOR_ENABLED | CONNECTOR_ROLE_LEASED | CAST_PRESENTER_ENABLED |
+| --- | --- | --- | --- | --- |
+| Worker primary | true | false | false | false |
+| Ordinary API | false | false | false | false |
+| Each connector candidate | false | true | true | false |
+| Presenter | false | false | false | true |
+
+**Single-primary deployments also require reconnect support.** The primary
+always takes `comms-connector-primary`, even with `CONNECTOR_ROLE_LEASED=false`.
+A PostgreSQL restart, failover or keepalive timeout that loses the lease closes
+all signalling sockets on the holder with code 1012. Clients must retry 503
+responses until a candidate reacquires the lease. Existing LiveKit rooms can
+continue during this gap. See the [connector lease decision](../../docs/adr/2026-12-11-connector-role-lease.md).
+
+1. Check schema overlap with both builds and compatibility of
+   the application and worker protocols. Budget database connections and storage
+   for all overlapping processes. Verify the shared volumes and NATS before routing.
+2. **Deploy [gateway PR #5110](https://github.com/decentraland/dcl-one/pull/5110)
+   before splitting the routes.** Earlier gateways send connector sockets to the
+   presenter, which returns 404. Point `GATEWAY_PRIMARY_UPSTREAMS` at the presenter. Set
+   `GATEWAY_CONNECTOR_UPSTREAMS` to two stable candidate addresses or one filtered service on a gateway that supports this override.
+   Keep the existing routes until those destinations are ready. For the initial cutover
+   stop the unleased connector before allowing leased candidates to start. Never mix
+   unleased and leased owners. This one-time transition can interrupt signalling.
+3. Give every candidate the same database, `JOB_LEASE_NAMESPACE`, NATS, LiveKit
+   settings, control audience and authentication material. Keep `JOB_LEASES_ENABLED=true`
+   with session-affine connections. Even the default primary now takes the lease.
+   If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
+   exactly one connector is ready and the other refuses upgrades with 503.
+4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
+   for HTTP selection and `/health/connector` for connector selection. Inspect
+   `/health` for dependency diagnostics. Shared database, storage and NATS failures
+   can leave HTTP readiness green. Exercise a representative read and write on the
+   new replica before retiring the old one.
+5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
+   (default 0, maximum 300000) to cover measured probe, discovery and gateway
+   convergence. During that delay the listener still serves requests. Allow additional
+   termination time for socket shutdown (18 seconds), workers (30 seconds) and
+   outstanding HTTP responses. Set the orchestrator grace period above the configured
+   delay plus 48 seconds and the longest outstanding request. Observe the last new assignment at every gateway.
+6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
+   connector lease. When the owner exits, clients reconnect after close code 1012.
+   The holder releases its lease during worker shutdown after the socket drain.
+   A client that retries immediately can receive 503 while the old owner drains
+   or the next candidate waits to poll. Honor `Retry-After` and retry with jitter.
+   By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
+   For faster takeover on dedicated candidates set `JOB_LEASE_KEEPALIVE_MS=3000`
+   and `JOB_LEASE_POLL_MS=3000` together. This limits the polling interval to
+   3.75 seconds and increases database activity for every leased job on those
+   processes. Discovery and client retry add to the gap. Verify a new upgrade and island assignment.
+   Before reverting to an unleased build, stop all leased candidates.
+   Confirm the pinned destination accepts upgrades before resuming traffic.
+
+Keep the presenter running during API rolls. To replace it, block new presentation
+uploads at ingress, finish pending uploads and continue serving slides. Verify
+the latest `Cast presenter occupancy` count for this process is zero using complete,
+ordered logs from startup. If logs are missing, verify occupancy before stopping. Then replace its process
+and restore uploads. Killing an occupied presenter ends those presentations.
 
 ## API process count
 
@@ -359,6 +417,20 @@ acquire timeout, 10 s, and the request then fails as it does while the database 
 A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Switching wallet flags to the admin API
+
+Before switching, inspect the multi-accounting detector as well as manual
+scripts. Its PostgreSQL transport sends both flags and unflags in the
+detector transaction. For the API transport, persist each outgoing decision
+and its key atomically with that transaction, then send after commit. Give
+each batch of up to 100 addresses a separate key. Retain pending decisions
+across restarts until acknowledged and preserve order for overlapping wallets.
+
+Monitor `credits_wallet_flags_received_total` on all writers before cutover.
+An increase on any replica means the channel was still in use. The leased
+listener counts each received message before validation, once across internal
+retries. This measures traffic, including malformed messages. Use the audit
+history to verify applied decisions. A quiet period alone cannot establish
+that producers have switched, particularly during listener downtime.
 
 1. Inventory all producers, including manual scripts. Keep detection policy,
    exemptions and enrollment checks upstream. A raw `addressesLinked`
@@ -889,7 +961,9 @@ and lowercases the rest, then adds and validates a check that keeps place ids lo
 holds an exclusive lock on the table for its first run and is safe to run again.
 Keep the pre-run database backup: rollback must restore it.
 
-Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the `rental-listing-status` job and the listing refresh route read and write; existing cancellations keep no reason.
+Run `catalyst schema migrate` before deploying the [rental offer changes](../../docs/adr/2026-12-18-rental-offer-lifecycle.md). Deploy index workers first. Verify the LAND owner can drain `signatures.rental_recheck` before replacing the old API workers.
+
+Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the ownership checks and the listing refresh route read and write; existing cancellations keep no reason.
 
 World-admission upgrade: the release script
 `schemas/releases/world-scene-ban-keys.sql` requires a maintenance window. Stop old API and

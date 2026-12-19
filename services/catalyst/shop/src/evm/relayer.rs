@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use super::errors::ApiError;
 use super::transaction::TransactionData;
 use crate::http::{Outbound, SendError, read_body_capped};
+use crate::shared::auth_relays::recovery::{ClaimRef, Evidence};
 
 const CANCEL_REQUEST_TIMEOUT: Duration = Duration::from_millis(5000);
 const OZ_BODY_CAP: usize = 256 * 1024;
@@ -429,6 +430,14 @@ impl Relayer {
     /// keeps the buyer's quota slot, which also counts against the shared daily relay budget until
     /// it ages out, so a long relayer outage can use that budget up: watch the rate of 504s.
     pub async fn send_meta_transaction(&self, tx: &TransactionData) -> Result<String, ApiError> {
+        self.send_with_claim(tx, None).await
+    }
+
+    pub(super) async fn send_with_claim(
+        &self,
+        tx: &TransactionData,
+        claim: Option<ClaimRef<'_>>,
+    ) -> Result<String, ApiError> {
         let resp = self
             .http
             .post(self.transactions_url())
@@ -493,7 +502,44 @@ impl Relayer {
         {
             return Ok(hash);
         }
-        self.wait_for_broadcast(&tx_data.id, signed).await
+        // Pending OZ submissions can only be looked up after the service
+        // returns an ID. Never store a bearer token, URL or unchecked path.
+        if let Some(claim) = claim
+            && valid_lookup_id(&tx_data.id)
+        {
+            let provider = self.recovery_provider();
+            let save = claim.save(Evidence::Oz {
+                provider: provider.as_slice(),
+                id: &tx_data.id,
+            });
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(1), save).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!(
+                    request_id = claim.request_id,
+                    "could not checkpoint hosted approval lookup"
+                );
+            }
+        }
+        self.wait_for_broadcast(&tx_data.id, signed, claim).await
+    }
+
+    pub(super) fn recovery_provider(&self) -> [u8; 32] {
+        alloy_primitives::keccak256(self.transactions_url()).0
+    }
+
+    /// Recovery only reads a matching transaction at the original provider.
+    /// In particular it never invokes the live poller's cancellation path.
+    pub(super) async fn recover_hash(&self, provider: &[u8], id: &str) -> Option<String> {
+        if provider != self.recovery_provider().as_slice() || !valid_lookup_id(id) {
+            return None;
+        }
+        let reply: OzResponse = self.get_json(self.transaction_url(id)).await.ok()?;
+        let data = reply.data.filter(|data| {
+            reply.success && data.id == id && BROADCAST_STATUSES.contains(&data.status.as_str())
+        })?;
+        crate::shared::auth_relays::tx_hash(&data.hash.flatten()?)
     }
 
     /// Polls `tx_id` until it has a hash in a broadcast status, a terminal status, or the budget
@@ -505,6 +551,7 @@ impl Relayer {
         &self,
         tx_id: &str,
         mut signed: Option<String>,
+        claim: Option<ClaimRef<'_>>,
     ) -> Result<String, ApiError> {
         let url = self.transaction_url(tx_id);
         // The checks run until the configured budget, `sleep × checks`: the
@@ -553,6 +600,7 @@ impl Relayer {
                 continue;
             };
             if FAILED_STATUSES.contains(&data.status.as_str()) {
+                Self::retire_lookup(claim, tx_id).await;
                 super::metrics::provider_event("oz", &data.status);
                 if let Some(err) = data.broadcast_failure() {
                     return Err(err);
@@ -586,7 +634,9 @@ impl Relayer {
                 signed = Some(hash);
             }
         }
-        self.cancel_transaction(tx_id).await;
+        if Self::retire_lookup(claim, tx_id).await {
+            self.cancel_transaction(tx_id).await;
+        }
         Err(ApiError::RelayerTimeout(
             "The relayer took too long to respond: The limit of status checks was reached".into(),
         ))
@@ -602,6 +652,23 @@ impl Relayer {
         })
     }
 
+    async fn retire_lookup(claim: Option<ClaimRef<'_>>, id: &str) -> bool {
+        let Some(claim) = claim else {
+            return true;
+        };
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(2), claim.retire_hosted(id)).await,
+            Ok(Ok(()))
+        ) {
+            return true;
+        }
+        tracing::warn!(
+            request_id = claim.request_id,
+            "could not retire hosted approval lookup, leaving provider transaction untouched"
+        );
+        false
+    }
+
     async fn cancel_transaction(&self, tx_id: &str) {
         let url = self.transaction_url(tx_id);
         let result = self
@@ -615,6 +682,13 @@ impl Relayer {
             tracing::warn!(tx_id, error = %e, "relayer cancel request failed");
         }
     }
+}
+
+fn valid_lookup_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn broadcaster_unknown() -> ApiError {
@@ -668,7 +742,7 @@ mod tests {
             );
             let result = tokio::time::timeout(
                 Duration::from_secs(2),
-                relayer.wait_for_broadcast("tx", None),
+                relayer.wait_for_broadcast("tx", None, None),
             )
             .await
             .unwrap()
@@ -715,7 +789,7 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            relayer.wait_for_broadcast("tx", None),
+            relayer.wait_for_broadcast("tx", None, None),
         )
         .await
         .unwrap();
@@ -748,6 +822,20 @@ mod tests {
             3,
             Duration::from_millis(10),
         )
+    }
+
+    #[tokio::test]
+    async fn recovery_rejects_a_different_provider_before_contacting_it() {
+        let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move || async move {
+            tx.send(()).unwrap();
+            axum::http::StatusCode::OK
+        });
+        let (url, server) = serve(app).await;
+        let other = relayer("https://other.invalid").recovery_provider();
+        assert_eq!(relayer(&url).recover_hash(&other, "tx").await, None);
+        assert!(requests.is_empty());
+        server.abort();
     }
 
     fn expire_broadcaster(relayer: &Relayer) {

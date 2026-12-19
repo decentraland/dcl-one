@@ -1,0 +1,53 @@
+# Recover named approval settlements without another send
+
+A named relay claim prevents duplicate submissions across devices. If the
+sending process exits before settlement, its retry task loses the result.
+
+Keep the live retry path. Add a bounded handler to the shared notification
+dispatcher. A replacement can complete the same atomic quota, claim and app
+outcome write using the original token. It has no send or cancellation path.
+
+For direct signing, require a durable lookup key before broadcasting. A
+checkpoint failure refuses the send. Recheck the nonce lock after writing.
+Recovery requires a matching chain, hash, signer and nonce from the RPC.
+For a pending hosted submission, record the provider ID and endpoint digest.
+Require a successful read of that ID in a broadcast status on that endpoint.
+For all routes, including forwarded requests, a validated send response
+can be saved independently before the settlement transaction.
+
+Apply the additive schema first. Each enabled fleet worker runs the handler
+in its existing notification dispatcher. A single route lease could leave
+the only worker with the matching credentials waiting behind an owner that
+cannot verify those rows. PostgreSQL assigns individual rows under
+`SKIP LOCKED` and a one-minute retry deadline. API-only replicas stand down.
+
+Any enabled worker can settle a provider-confirmed hash. For a signed hash,
+require a configured RPC for the recorded collections chain. For a hosted
+lookup, require the digest of the configured transaction endpoint including
+the relayer ID. Apply these filters before the eight-row limit. A skipped
+row keeps its attempt count and original deadline. After claiming, still
+verify the actual RPC chain ID or hosted response before settlement.
+
+Keep at least one matching worker for each active provider and chain.
+A missing lookup, provider change or lost response before a hosted ID or
+forwarded hash is saved can leave the outcome unknown. Dispatcher progress
+and logs cover claimed rows only. Monitor the count and oldest deadline
+of due rows with zero attempts separately. A growing backlog can indicate
+a chain or provider with no compatible worker.
+
+```sql
+SELECT count(*), min(next_attempt)
+FROM explore_api.auth_relay_recovery
+WHERE attempts = 0 AND next_attempt <= timezone('UTC', now());
+```
+
+Never infer acceptance from a signed hash or resubmit on timeout. Evidence
+expires with the existing claim. Older replicas still suppress duplicates
+but cannot create or process these checkpoints.
+
+Named approvals allow 16 waiters per signer and wait up to two seconds for
+admission. Saturation returns a retryable 503. Budget separate connections
+for the nonce lock and the checkpoint. Retire a hosted lookup before
+cancelling at the provider, on terminal failure or when the reservation
+has already been consumed. If retirement fails, skip cancellation so
+recovery can still verify the original transaction.

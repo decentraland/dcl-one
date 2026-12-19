@@ -379,6 +379,18 @@ pub(crate) const WEBHOOK_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const WEBHOOK_PENDING_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_pending_receipts",
+    "Database-wide unfinished webhook receipts, including claimed receipts and delayed retries.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const WEBHOOK_OLDEST_PENDING_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_oldest_pending_age_seconds",
+    "Seconds since the oldest unfinished webhook receipt was created, zero when none are pending.",
+    Some(Unit::Seconds),
+    &[],
+);
 pub(crate) const WEBHOOK_BUDGET_SAMPLE_OK: GaugeFamily<0> = GaugeFamily::new(
     "comms_webhook_budget_sample_ok",
     "Whether this replica's latest webhook budget sample succeeded; failed samples retain prior values.",
@@ -404,6 +416,8 @@ pub const FAMILIES: &[Descriptor] = &[
     LOGIN_CREDITS_FAILED.descriptor,
     WEBHOOK_RESERVED_BYTES.descriptor,
     WEBHOOK_RECEIPTS.descriptor,
+    WEBHOOK_PENDING_RECEIPTS.descriptor,
+    WEBHOOK_OLDEST_PENDING_AGE_SECONDS.descriptor,
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,
     WEBHOOK_COMPACTED_BYTES.descriptor,

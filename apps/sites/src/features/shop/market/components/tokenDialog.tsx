@@ -1,7 +1,7 @@
 // What the dialogs of one token share (the transfer, putting it up for sale, removing its listing): the purchase modal's row
 // for it, why this account can't act on it now, the profile an address has, how it ended well, and the token while it loads.
 
-import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopNameCardArt, cardRarity, shopModalIllustrationSuccessUrl } from "@dcl/one-ui";
+import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useLayoutEffect, useState, type ReactNode } from "react";
@@ -9,6 +9,8 @@ import { createPortal } from "react-dom";
 
 import { accountLabel, accountName, shortAddress } from "@shop/model/address";
 import { chainLabel, type ChainId } from "@shop/model/chain";
+import { SHOP_BASE } from "@shop/route-aliases";
+import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { DialogBody, DialogButton, DialogCtas, DialogShell, DialogWarning, ErrorBody, LoadingBody } from "../../checkout/components/CheckoutDialog";
 import { useShopProvider } from "./kit";
 import { useToken, type TokenRecord } from "./TokenAction";
@@ -18,8 +20,11 @@ const KIND: Record<string, string> = { wearable: "Wearable", emote: "Emote", ens
 export const tokenKind = (token: Pick<TokenRecord, "category">) => KIND[token.category] ?? "Item";
 export const tokenName = (token: Pick<TokenRecord, "category" | "name">) => (token.category === "ens" ? `${token.name}.dcl.eth` : token.name);
 
+/** What a dialog draws and names of a token, or of an item that an offer is on. */
+export type DialogAsset = Pick<TokenRecord, "category" | "name" | "image"> & { rarity?: string | null; issuedId?: string | null };
+
 /** The token as the purchase modals draw an item. */
-export function TokenAsset({ token, price = null }: { token: TokenRecord; price?: ReactNode }) {
+export function TokenAsset({ token, price = null }: { token: DialogAsset; price?: ReactNode }) {
   if (token.category === "ens")
     return <CartItem art={<ShopNameCardArt name={token.name} size="regular" />} title={tokenName(token)} creator={{ name: "Decentraland NAMEs", avatar: <DclLogo size={20} /> }} price={price} />;
   return (
@@ -66,7 +71,7 @@ export function AddressName({ address }: { address: string }) {
 }
 
 /** A token's name in a sentence. */
-export function TokenNameText({ token }: { token: TokenRecord }) {
+export function TokenNameText({ token }: { token: Pick<DialogAsset, "category" | "name"> }) {
   return (
     <b className={styles.strong}>
       <bdi dir="auto">{tokenName(token)}</bdi>
@@ -143,16 +148,101 @@ export function BlockedBody({ asset, block, onClose, testId }: { asset: ReactNod
   );
 }
 
-/** How it ended well: what happened, and where to go from there. */
-export function TokenDoneBody({ testId, text, children }: { testId: string; text: ReactNode; children: ReactNode }) {
+/** How it ended: what happened, and where to go from there. `failed`: with the cross, as a write that didn't go out. */
+export function TokenDoneBody({ testId, text, failed = false, children }: { testId: string; text: ReactNode; failed?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.done}>
-        <img className={styles.illustration} src={shopModalIllustrationSuccessUrl} alt="" width={64} height={64} />
-        <p className={styles.doneText}>{text}</p>
+        <img className={styles.illustration} src={failed ? shopModalIllustrationErrorUrl : shopModalIllustrationSuccessUrl} alt="" width={60} height={60} />
+        <p className={styles.doneText} role={failed ? "alert" : undefined}>
+          {text}
+        </p>
       </div>
       {children}
     </DialogBody>
+  );
+}
+
+/** The dialog's first words, over what it shows. */
+export function DialogLead({ children }: { children: ReactNode }) {
+  return <p className={styles.lead}>{children}</p>;
+}
+
+/** A line under the rest, in smaller type. */
+export function DialogHint({ testId, children }: { testId?: string; children: ReactNode }) {
+  return (
+    <p className={styles.hint} data-testid={testId}>
+      {children}
+    </p>
+  );
+}
+
+/** `centered`: the value is a picture with its name (a collection's badge), so the label faces its middle, not its foot. */
+export type SummaryRow = { label: string; value: ReactNode; testId?: string; centered?: boolean };
+
+/** What a write gives and gets, a row each: the label on the left, the value on the right. */
+export function SummaryRows({ rows, testId }: { rows: SummaryRow[]; testId?: string }) {
+  return (
+    <dl className={styles.summary} data-testid={testId}>
+      {rows.map((row) => (
+        <div key={row.label} className={row.centered ? `${styles.summaryRow} ${styles.summaryRowCentered}` : styles.summaryRow}>
+          <dt>{row.label}</dt>
+          <dd data-testid={row.testId}>{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** One figure of a write, such as its network fee: the label, then the amount and what it is worth. */
+export function FeeRow({ label, value, worth, testId }: { label: string; value: ReactNode; worth?: ReactNode; testId?: string }) {
+  return (
+    <div className={styles.feeRow} data-testid={testId}>
+      <span className={styles.feeLabel}>{label}</span>
+      <span className={styles.feeValue}>
+        <b>{value}</b>
+        {worth ? <span>{worth}</span> : null}
+      </span>
+    </div>
+  );
+}
+
+/** A link out of a review that leaves it open, as the review's links to a profile or a collection go: in a new tab. */
+export function NewTabLink({ children, ...props }: ShopCardLinkProps) {
+  return (
+    <a {...props} target="_blank" rel="noopener noreferrer">
+      {children}
+      <span className="u-sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
+/**
+ * Who an address is, for a row that names where something goes: its face and name as the item page shows a creator,
+ * linked to its account, over the whole address, which no name can change.
+ */
+export function AddressLines({ address, testId }: { address: string; testId: string }) {
+  const { profile } = useCreatorProfile(address);
+  const { name, tag } = accountName(address, profile);
+  const named = name !== shortAddress(address);
+  return (
+    <span className={styles.addressLines}>
+      {named ? (
+        <bdi className={styles.addressName} dir="auto" data-testid={`${testId}-name`}>
+          <ShopCreatorBadge
+            size="md"
+            linkComponent={NewTabLink}
+            href={`${SHOP_BASE}/accounts/${address}`}
+            name={name + tag}
+            picture={profile?.picture}
+            fallback={{ initial: avatarInitial(name, address), color: addressAvatarColor(address) }}
+          />
+        </bdi>
+      ) : null}
+      <span className={styles.addressWhole} dir="ltr" data-testid={testId}>
+        {address}
+      </span>
+    </span>
   );
 }
 

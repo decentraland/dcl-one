@@ -741,19 +741,28 @@ pub(in crate::gatekeeper) async fn compact_pass(
 pub(crate) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
     use crate::metrics::declarations;
     let mut tx = begin(pool).await?;
-    let budget: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT events,payload_bytes FROM social.livekit_webhook_budget WHERE singleton",
+    let (count, bytes, pending, oldest_age): (i64, i64, i64, f64) = sqlx::query_as(
+        "SELECT COALESCE(b.events, 0), COALESCE(b.payload_bytes, 0), p.pending,
+                GREATEST(0, EXTRACT(EPOCH FROM statement_timestamp() - p.oldest))::float8
+         FROM (SELECT count(*) AS pending, min(created_at) AS oldest
+               FROM social.livekit_webhook_events WHERE NOT completed) p
+         LEFT JOIN social.livekit_webhook_budget b ON b.singleton",
     )
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    let (count, bytes) = budget.unwrap_or_default();
     declarations::WEBHOOK_RECEIPTS
         .handle([])
         .set(crate::casts::i64_f64(count));
     declarations::WEBHOOK_RESERVED_BYTES
         .handle([])
         .set(crate::casts::i64_f64(bytes));
+    declarations::WEBHOOK_PENDING_RECEIPTS
+        .handle([])
+        .set(crate::casts::i64_f64(pending));
+    declarations::WEBHOOK_OLDEST_PENDING_AGE_SECONDS
+        .handle([])
+        .set(oldest_age);
     Ok(())
 }
 
@@ -1980,6 +1989,63 @@ mod tests {
         .await;
         assert!(sample_budget(&pool).await.is_err());
         assert!(unleased.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn budget_sample_includes_claimed_and_delayed_receipts_until_completion() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        let handle = recorder.handle();
+        sample_budget(&pool).await.unwrap();
+        let empty = handle.render();
+        assert!(empty.contains("comms_webhook_pending_receipts 0"));
+        assert!(empty.contains("comms_webhook_oldest_pending_age_seconds 0"));
+
+        sqlx::query(
+            "INSERT INTO social.livekit_webhook_budget(singleton, events, payload_bytes)
+             VALUES (true, 3, 300)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO social.livekit_webhook_events
+                (event_id, payload, superseded, retain_until, storage_bytes, completed,
+                 created_at, claim, claimed_until, retry_at)
+             VALUES
+                ('done', '{}', false, 0, 100, true, now() - interval '1 day', NULL, NULL, now()),
+                ('claimed', '{}', false, 0, 100, false, now() - interval '1 hour',
+                 gen_random_uuid(), now() + interval '1 minute', now()),
+                ('delayed', '{}', false, 0, 100, false, now() - interval '5 minutes',
+                 NULL, NULL, now() + interval '5 minutes')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sample_budget(&pool).await.unwrap();
+        let sample = handle.render();
+        assert!(sample.contains("comms_webhook_receipts 3"));
+        assert!(sample.contains("comms_webhook_pending_receipts 2"));
+        let age: f64 = sample
+            .lines()
+            .find_map(|line| line.strip_prefix("comms_webhook_oldest_pending_age_seconds "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((3600.0..3660.0).contains(&age));
+
+        sqlx::query("UPDATE social.livekit_webhook_events SET completed=true, claim=NULL, claimed_until=NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sample_budget(&pool).await.unwrap();
+        let drained = handle.render();
+        assert!(drained.contains("comms_webhook_receipts 3"));
+        assert!(drained.contains("comms_webhook_pending_receipts 0"));
+        assert!(drained.contains("comms_webhook_oldest_pending_age_seconds 0"));
     }
 
     #[tokio::test]
