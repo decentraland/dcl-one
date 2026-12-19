@@ -597,9 +597,17 @@ mod tests {
                 logs.reverse();
             }
         }
+        // Two contradictions in a single window must add just one refusal.
+        let mut second = first.clone();
+        second.data.clear();
+        let mut third = first.clone();
+        third.address.clear();
+        assert!(normalize_logs(&mut vec![first, second, third]).is_err());
         let scrape = handle.render();
         assert!(
-            scrape.contains(r#"catalyst_chain_rpc_refusals_total{reason="log_conflict"} 16"#),
+            scrape.lines().any(
+                |line| line == r#"catalyst_chain_rpc_refusals_total{reason="log_conflict"} 17"#
+            ),
             "{scrape}"
         );
     }
