@@ -23,9 +23,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::chain::{ChainComponent, ChainError};
 use super::errors::ApiError;
+use super::recovery::Checkpoint;
 use super::rpc::{RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
 use super::transaction::TransactionData;
-use crate::shared::auth_relays::recovery::{ClaimRef, Evidence};
+use crate::shared::auth_relays::recovery::Evidence;
 
 fn within_gas_cap(estimate: u64, cap: u64) -> bool {
     cap == 0 || estimate <= cap
@@ -170,6 +171,18 @@ impl std::fmt::Debug for DirectSigner {
 
 impl DirectSigner {
     const MAX_APPROVAL_WAITERS: usize = 16;
+
+    async fn admit_send(
+        &self,
+        claim: Option<Checkpoint<'_>>,
+        deadline: tokio::time::Instant,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
+        if claim.is_some_and(Checkpoint::is_named) {
+            self.admit_approval(deadline).await
+        } else {
+            Ok(self.send_lock.clone().lock_owned().await)
+        }
+    }
 
     async fn admit_approval(
         &self,
@@ -366,7 +379,7 @@ impl DirectSigner {
     pub(super) async fn send_with_claim(
         &self,
         tx: &TransactionData,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let to = Address::from_str(tx.params[0].trim())
             .map_err(|e| ApiError::InvalidTransaction(format!("invalid `to` address: {e}")))?;
@@ -396,34 +409,33 @@ impl DirectSigner {
         to: Address,
         data: Bytes,
         log_msg: &'static str,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         // Bound admission only. After signing, the detached send must retain
         // the nonce lock even when the client disconnects.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        let guard = if claim.is_some() {
-            self.admit_approval(deadline).await?
-        } else {
-            self.send_lock.clone().lock_owned().await
-        };
+        let guard = self.admit_send(claim, deadline).await?;
         // Never queue for checkpoint capacity while holding the nonce lock.
         // Keep the reservation idle outside a transaction until signing completes.
         let reserved = if let Some(claim) = claim {
             let busy =
-                || ApiError::RelayerUnavailable("approval checkpoint capacity unavailable".into());
-            if self.nonce_lock.is_some() && claim.pool.options().get_max_connections() < 2 {
+                || ApiError::RelayerUnavailable("relay checkpoint capacity unavailable".into());
+            if self.nonce_lock.is_some() && claim.pool().options().get_max_connections() < 2 {
                 return Err(busy());
             }
-            Some(
-                tokio::time::timeout_at(deadline, claim.pool.acquire())
+            let acquire = claim.pool().acquire();
+            let connection = if claim.is_named() {
+                tokio::time::timeout_at(deadline, acquire)
                     .await
                     .map_err(|_| busy())?
-                    .map_err(|_| busy())?,
-            )
+            } else {
+                acquire.await
+            };
+            Some(connection.map_err(|_| busy())?)
         } else {
             None
         };
-        let mut lock = if reserved.is_some() {
+        let mut lock = if claim.is_some_and(Checkpoint::is_named) {
             tokio::time::timeout_at(deadline, self.lock_nonce())
                 .await
                 .map_err(|_| {
@@ -439,9 +451,7 @@ impl DirectSigner {
                 // A separate committed transaction must survive loss of this
                 // nonce-lock session during eth_sendRawTransaction.
                 let refused = || {
-                    ApiError::RelayerFailed(
-                        "could not checkpoint the approval before sending".into(),
-                    )
+                    ApiError::RelayerFailed("could not checkpoint the relay before sending".into())
                 };
                 let signer = format!("{:#x}", self.relayer_address);
                 let checkpoint = claim.save_reserved(
@@ -513,7 +523,7 @@ impl DirectSigner {
         .await?;
         if claim.is_some() && !sent.eq_ignore_ascii_case(&tx_hash) {
             return Err(ApiError::RelayerTimeout(
-                "mismatched approval transaction hash".into(),
+                "mismatched relay transaction hash".into(),
             ));
         }
         Ok(sent)
@@ -1908,6 +1918,28 @@ mod tests {
             Duration::from_millis(1),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unnamed_reservation_queues_even_when_approval_capacity_is_exhausted() {
+        let signer = signer_over(Reply::Null, Reply::Null).await;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let _slots = signer.approval_waiters.try_acquire_many(16).unwrap();
+        let held = signer.send_lock.lock().await;
+        let waiting = signer.admit_send(
+            Some(Checkpoint::Reservation(&pool, "session")),
+            tokio::time::Instant::now(),
+        );
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(held);
+        let _guard = waiting.await.unwrap();
     }
 
     #[tokio::test]

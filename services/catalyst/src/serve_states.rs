@@ -238,7 +238,7 @@ pub(super) async fn worlds_states(
                         .unwrap_or(worlds::core::upload_limits::DEFAULT_MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE),
                 }
                 .for_one_of(
-                    config.node.fleet_api_processes,
+                    config.node.fleet.api_processes,
                     worlds::core::deploy::MAX_UPLOAD_SIZE_BYTES as u64,
                 ),
             )

@@ -20,13 +20,14 @@ when moving another writer.
 Catalyst follows the chain by polling. Each projection declares which
 logs it needs. A **network supervisor** is a background job inside
 `catalyst index` that coordinates the projections registered for one
-blockchain network. It decides when each projection can run and which
-ones can share a read. A **chain walker** fetches and verifies a range
-of blocks. Each projection processes its matching logs. Readers query
-PostgreSQL and can run in other processes.
+blockchain network. It wakes when a projection is due. The network's
+driver decides which projections can share a read. A **chain walker**
+fetches and verifies a range of blocks. Each projection processes its
+matching logs. Readers query PostgreSQL and can run in other processes.
 
-The network supervisor and chain walker currently live in the
-`catalyst-shop` crate. Their projections also serve other domains.
+The supervisor loop, window reader and log router live in
+`catalyst-chain-index`. Shop supplies a driver that connects those parts
+to the projections, leases and PostgreSQL transactions it owns.
 
 For example, suppose Polygon block 108 revokes a committee membership.
 The Committee writer decodes the log and stores it with its position in
@@ -38,7 +39,7 @@ unavailable. An empty member list would be a different answer.
 
 ```mermaid
 flowchart LR
-    S["Network supervisor picks due work"] --> W["Walker plans filters"]
+    S["Network supervisor picks due work"] --> W["Projections supply filters"]
     W --> Q["Read and verify a block range"]
     Q --> R["Route matching logs"]
     R --> A["Committee events"]
@@ -77,18 +78,20 @@ database boxes represent tables in the same PostgreSQL database.
 ```mermaid
 flowchart TB
     subgraph Shop["catalyst-shop"]
-        Supervisor["Network supervisor"] --> Walker["Chain walker and projection adapters"]
+        Driver["ShopDriver"] --> Walker["Pass and projection adapters"]
     end
     subgraph Common["catalyst-chain-index"]
-        Slots["Scheduling slots"]
+        Supervisor["Network supervisor"] --> Slots["Scheduling slots"]
         Policy["Scan ranges and budgets"]
-        Source["LogSource"] --> RPC["RPC transport"]
+        Reader["Window verification and log routing"] --> Source["LogSource"]
+        Source --> RPC["RPC transport"]
     end
     Root["catalyst index"] --> Supervisor
     Root --> Land["LAND leased periodic job"]
-    Supervisor --> Slots
+    Supervisor --> Driver
     Walker --> Policy
     Land --> Policy
+    Walker --> Reader
     Walker --> Source
     Land --> RPC
     Walker --> ShopDB[("Shop events, cursors and projections")]
@@ -101,15 +104,23 @@ flowchart TB
   services. [Fleet eligibility](2026-12-11-fleet-jobs-standby.md) determines
   which processes can run them. Reader processes can use a publication
   produced by another process.
-- The [network supervisor](../../services/catalyst/shop/src/market/chain_jobs.rs)
-  owns lease acquisition, dispatch, retries and endpoint cooldowns. Each
-  acquisition gets a fresh projection instance. A group can share reads
-  only for compatible sources, checkpoints and filters. Membership grants
-  no authority over a peer's cursor.
-- The [chain walker](../../services/catalyst/shop/src/market/chain_walk.rs)
-  checks chain identity, verifies the branch, runs projection hooks and
-  coordinates PostgreSQL transactions. The [group walker](../../services/catalyst/shop/src/market/chain_group.rs)
-  routes each member's logs and commits in a fixed order.
+- The [network supervisor](../../services/catalyst/chain-index/src/runtime/supervisor.rs)
+  scans due slots, wakes on lease loss, collects completed tasks and drains
+  outstanding work at shutdown. It calls the network's driver at each step.
+- [`ShopDriver`](../../services/catalyst/shop/src/market/chain_jobs.rs)
+  requests leases, chooses compatible projections, dispatches solo or
+  grouped work and applies retry delays and endpoint cooldowns. Each lease
+  acquisition gets a fresh projection instance. Grouping grants no authority
+  over a peer's cursor.
+- The [shared window reader](../../services/catalyst/chain-index/src/runtime/walker.rs)
+  checks the requested range, timestamps and branch evidence. The
+  [router](../../services/catalyst/chain-index/src/runtime/routing.rs)
+  combines compatible filters and returns an ordered log batch per member.
+  Neither component writes a cursor.
+- The [solo](../../services/catalyst/shop/src/market/chain_walk.rs) and
+  [grouped](../../services/catalyst/shop/src/market/chain_group.rs) Shop
+  passes choose the target, verify chain identity, recover from branch
+  changes and commit each projection's rows under its ownership fence.
 - [LAND](../../services/catalyst/land-authz/src/indexer.rs) uses its own
   leased job, registry identities, checkpoint recovery, timestamp repair and
   rights fold. It consumes the same range and budget primitives as Shop.
@@ -124,13 +135,14 @@ flowchart TB
 At startup, [`spawn_jobs`](../../services/catalyst/shop/src/market/chain_jobs.rs)
 starts one network supervisor for each network with runnable projections.
 A process serving Ethereum and Polygon can therefore run two jobs,
-`chain-walk-ethereum` and `chain-walk-matic`. Each is an instance of the
-Rust type `Supervisor`. Networks without runnable projections skip this step.
+`chain-walk-ethereum` and `chain-walk-matic`. For each job, Shop builds its
+`NetworkConfig` and passes a `ShopDriver` to the shared loop.
+Networks without runnable projections skip this step.
 
 The supervisor keeps one scheduling slot per projection. In a fleet, a
 **lease** gives one process the turn to run one projection. For example,
 `nft-index-matic` covers Polygon NFT indexing. Sales has its own lease.
-The supervisor requests leases independently and wakes when a projection
+`ShopDriver` requests leases independently. The supervisor wakes when a projection
 is due, a task finishes or a lease is lost. With leases disabled, the
 process runs all its configured projections and still checks cursor ownership.
 
@@ -139,6 +151,22 @@ process runs all its configured projections and still checks cursor ownership.
   seconds after completion (`MARKETPLACE_INDEX_INTERVAL_SECS`, set to 30
   seconds by the mirror posture). A failed attempt increases that projection's
   retry delay. An endpoint cooldown can defer several users of that endpoint.
+- A gate checks prerequisites before a projection starts a walk. For
+  example, NFT checks catalogue readiness. Shared walks cap each gate
+  at 60 seconds to bound the delay for peers. A solo gate times out
+  after 60 seconds without progress or five minutes total. Collections and
+  Polygon Sales report intermediate progress. Sales renews the idle
+  interval after each successful venue check. A timeout cancels
+  the check and retries that projection after backoff. The gate timers
+  end at admission. Shared walks retain separate member deadlines for
+  opening, filters and commit. Close observes lease loss and shutdown
+  without a member deadline. A later change to a prerequisite
+  does not revoke admission. Recheck mutable prerequisites at the write boundary when
+  correctness depends on them. Walk and cursor commits check ownership.
+  Collections gate writes use the reads lock and rewind token.
+  See the [gate and retry rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
+- In-flight lease requests can finish during shutdown so the driver
+  can release any lock they acquire.
 - Even at the tip, a pass can check freshness or perform time-dependent
   work. With idle backoff enabled, only Committee passes that are neither
   grouped nor forced to walk alone can slow their polling. The 15-second
@@ -180,15 +208,20 @@ same endpoint. When one is due, the other can join if it is due or eligible
 for an early invitation. The [group walker](../../services/catalyst/shop/src/market/chain_group.rs)
 checks whether the projections can share this window.
 
-1. Each projection supplies its filters. The walker combines allowed first
-   topics per contract and groups addresses with the same resulting topic
-   set. One window can still require several `eth_getLogs` calls.
-2. After verification the walker tests each log against each member's
-   original filter. A transfer matching both reaches both. A sale matching
-   only Sales reaches Sales. Each member receives its own coverage even
-   when its matching set is empty.
-3. Members commit in order, each under its own ownership check. They can
-   finish folding and publishing at different times.
+1. Each projection supplies its filters. Shop calls `routing::filter_of`
+   for each member and `routing::union` for the group. The router combines
+   allowed first topics per contract and groups addresses by the resulting
+   topic set. One window can still require several `eth_getLogs` calls.
+2. Shop passes the combined filters and common checkpoint to
+   `walker::read_window`. The reader checks the returned prefix and the
+   headers around the read. If the checkpoint hash has changed, Shop
+   withdraws each affected publication and schedules independent recovery.
+3. On a matching branch, `routing::route` tests each log against the
+   original filters in the same member order. A transfer matching both
+   reaches both. A sale matching only Sales reaches Sales.
+4. Shop commits NFT before Sales because Sales can use NFT history to
+   determine the seller. Each member commits its own coverage, even for
+   an empty batch. They can finish folding and publishing at different times.
 
 A filter that cannot be expressed as allowed first topics per contract
 needs a solo walk. A writer can also request one for backfill. After a
@@ -202,6 +235,8 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Boundary | Contract | Invariant |
 | --- | --- | --- |
 | Registration | [`Registration::expected` and `bind`](../../services/catalyst/shop/src/market/chain_jobs/registration.rs) | Monitoring can retain a missing source. Execution needs a bound source, lease name and factory. |
+| Network driver | [`NetworkDriver`](../../services/catalyst/chain-index/src/runtime/supervisor.rs) | Keep slot identities stable, mark all participants busy at dispatch and handle a failed task by its ID. |
+| Network supervisor | `supervisor::run` | Observe shutdown, drain completions and release leases. Release builds also assert that expiry clears the acquisition and dispatch starts work, acquires a lease or defers the slot. A violation panics the network supervisor to prevent a busy loop. The jobs harness marks the job failed and does not restart it. Check lease handoff to another eligible replica and restart the affected process to restore its supervisor. A single replica stops indexing that network until restart. |
 | Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
 | Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The chain walker validates headers, timestamps and coverage before offering a window to a writer. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
@@ -215,25 +250,31 @@ Provider prices and billable units require separate evidence.
 
 ## A Shop pass
 
-The diagram follows a successful pass for one member. The commit step
+The diagram follows one solo pass. A grouped pass uses the same shared
+reader and adds the routing step above. The commit step
 includes the [ownership fence and lock order](2026-11-20-chain-index-cursor-ownership.md)
 required by that projection. Fold work can span multiple transactions.
 
 ```mermaid
 sequenceDiagram
     participant S as Network supervisor
-    participant W as Chain walker
-    participant R as Chain source
+    participant A as ShopDriver
+    participant W as Shop pass
+    participant V as Shared window reader
+    participant R as LogSource
     participant P as Projection
     participant D as PostgreSQL
-    S->>W: Dispatch under the current lease
+    S->>A: Dispatch a due slot
+    A->>W: Start task under the current lease
     W->>D: Load bound cursor and ownership
     W->>R: Check chain, stored hash and safe target
     loop While work is admitted
         W->>P: Plan filters from committed progress
-        W->>R: Request a bounded range
-        R-->>W: Return logs and header for a prefix
-        W->>W: Verify prefix, timestamps and branch
+        W->>V: Supply range, filters and checkpoint
+        V->>R: Read headers, logs and missing timestamps
+        R-->>V: Return evidence for a prefix
+        V-->>W: Return checked prefix and branch status
+        W->>W: Continue only on matching branch
         W->>P: Write events and coverage in the cursor transaction
         W->>D: Commit fenced rows, cursor and checkpoint together
         D-->>W: Commit acknowledged
@@ -247,7 +288,9 @@ sequenceDiagram
     else Ineligible
         W->>D: Apply the projection's withdrawal rules
     end
-    W-->>S: Report progress and remaining work
+    W-->>S: Task completes
+    S->>A: Settle result for the slot
+    A-->>S: Updated checkpoint and next due time
 ```
 
 The Shop cursor records three distinct facts. `last_block` and
@@ -404,19 +447,25 @@ that currently batches several blocks. Revisit this option if measured
 cross-replica duplication justifies storage, delivery and replay costs.
 Request counts alone cannot establish which reads were interchangeable.
 
-### What could move into the shared runtime
+### Reusing the runtime in another domain
 
-Today `catalyst-chain-index` supplies reusable policies. The network
-supervisor, solo and grouped walkers, `ChainIndex` and event adapters
-still live in Shop. LAND shares range and budget rules and runs its own
-job. Registering a writer with the supervisor currently requires a Shop
-implementation of `ChainIndex`.
+For a new Shop projection, implement the matching adapter and add it to
+the existing registration list. The driver dispatches the existing Shop passes,
+which fence writes, group filters, budget retries and publish results.
 
-A future extraction could start with the supervisor. Shop would supply
-the registrations, lease names and callbacks for running a pass. The
-shared code could handle timing, cancellation and retries. Moving the
-walkers would also require separating range verification and routing
-from Shop's cursor transactions, recovery rules and publication checks.
-Before adopting either change, replay a second domain through the proposed
-interface and verify independent progress, lease handoff and recovery
-without introducing a dependency on Shop tables.
+A domain with a different cursor schema can implement `NetworkDriver`
+directly. Bind each slot to a stable registration, expose the lease loss
+token and use the same shutdown token for work tasks and
+`NetworkDriver::shutdown`. On
+completion, advance from durable history and choose the next due time.
+During shutdown, collect any late acquisition and release it without
+starting another pass. Test lease loss during a write and a restart after
+a committed prefix before handing over a live writer.
+
+Shop shares a reader for solo and grouped passes. Historical bid repair,
+NFT estate repair and third-party registry repair each check their own
+block anchors around historical reads. Before a
+second domain adopts it, replay its history through its current reader and
+the shared reader. Compare checkpoints, persisted rows and consumer answers. LAND keeps
+its periodic job and authorization evidence. It uses `Budget` and
+`ScanRange` independently of the network supervisor.

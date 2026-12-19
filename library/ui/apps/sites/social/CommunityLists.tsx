@@ -79,7 +79,8 @@ type Edges = { above: boolean; below: boolean }
 
 /**
  * Which ends of a scroller hide rows, so each fades only while there is more to scroll to. Read again on scroll, on a
- * size change of the scroller or its list, and when rows arrive.
+ * size change of the scroller or of anything in it (the list, and the footer that turns into a spinner or an error),
+ * and when a child is added or removed.
  */
 function useScrollEdges(rows: number) {
   const [node, setNode] = useState<HTMLDivElement | null>(null)
@@ -94,10 +95,24 @@ function useScrollEdges(rows: number) {
     read()
     node.addEventListener('scroll', read, { passive: true })
     const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(read) : null
-    sizes?.observe(node)
-    if (node.firstElementChild) sizes?.observe(node.firstElementChild)
+    const observe = () => {
+      sizes?.disconnect()
+      sizes?.observe(node)
+      for (const child of node.children) sizes?.observe(child)
+    }
+    observe()
+    // The footer is swapped for another element (sentinel, spinner, error), so the children are observed afresh.
+    const children =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver(() => {
+            observe()
+            read()
+          })
+        : null
+    children?.observe(node, { childList: true })
     return () => {
       node.removeEventListener('scroll', read)
+      children?.disconnect()
       sizes?.disconnect()
     }
   }, [node, rows])

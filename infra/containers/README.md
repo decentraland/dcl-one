@@ -119,8 +119,9 @@ are external. Explorer images: pipeline.
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
   `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health check, `/health`:
-  200 once the worker has reached the database and 503 with the reason before that, while the database
-  is unreachable and after a renderer that could not start. Probe `/health` for readiness. It is not a
+  200 when ready and 503 during startup, while the database or guarded storage is unavailable,
+  and after a renderer that could not start. A failed storage probe pauses claims until the store
+  recovers. Probe `/health` for readiness. It is not a
   restart signal: a worker that cannot reach the database answers 503, and restarting it does not mend
   the database. `/health/ready` gives the same answer and `/health/live` answers 200 while the process
   is up, for probes already set on those paths. A probe or a scraper outside the pod cannot reach a loopback address:
@@ -249,6 +250,16 @@ continue during this gap. See the [connector lease decision](../../docs/adr/2026
 1. Check schema overlap with both builds and compatibility of
    the application and worker protocols. Budget database connections and storage
    for all overlapping processes. Verify the shared volumes and NATS before routing.
+
+   **Relay schema upgrade.** Run the candidate's `catalyst schema migrate` while
+   the incumbent serves traffic. Adding a relay foreign key tries the lock on
+   `economy.transactions` once with `NOWAIT`. An active purchase, autovacuum
+   or autoanalyze can cause `55P03` (could not obtain lock on that table).
+   Keep the incumbent serving and retry the migration job after the conflicting
+   transaction finishes. Space out retries and defer the rollout to a quieter
+   window if contention persists. Before switching traffic, run
+   `catalyst schema status` with both builds and verify that both pass.
+
 2. **Deploy [gateway PR #5110](https://github.com/decentraland/dcl-one/pull/5110)
    before splitting the routes.** Earlier gateways send connector sockets to the
    presenter, which returns 404. Point `GATEWAY_PRIMARY_UPSTREAMS` at the presenter. Set
@@ -263,9 +274,12 @@ continue during this gap. See the [connector lease decision](../../docs/adr/2026
    exactly one connector is ready and the other refuses upgrades with 503.
 4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
    for HTTP selection and `/health/connector` for connector selection. Inspect
-   `/health` for dependency diagnostics. Shared database, storage and NATS failures
-   can leave HTTP readiness green. Exercise a representative read and write on the
-   new replica before retiring the old one.
+   `/health` for dependency diagnostics. Keep connector selection independent
+   of HTTP readiness. A failed required storage check withdraws the replica
+   from the HTTP pool, but its connector lease and socket upgrades can remain
+   healthy. Shared database and NATS failures can leave HTTP readiness green.
+   Exercise a representative read and write on the new replica before retiring
+   the old one.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
    convergence. During that delay the listener still serves requests. Allow additional
@@ -296,6 +310,18 @@ and restore uploads. Killing an occupied presenter ends those presentations.
 Set `FLEET_API_PROCESSES` on every `serve` process, the primary included, to the number
 of `serve` processes the gateway spreads API requests over. It defaults to 1. Change it
 in the same rollout that changes the replica count.
+
+Before increasing the count or enabling a jobs standby, provision the content,
+item files and any configured evidence roots on all replicas. Check write
+access as the service user. A missing root prevents startup and an unwritable
+root keeps a new replica unready. Use a surge rollout and wait for the new
+replica's `/health/ready` to return 200 before draining an existing one.
+Declare the same API count for `profile-images` and storage maintenance commands.
+A count above one or `FLEET_JOBS_STANDBY=true` makes writable storage
+required by default. When replacing a single process with a temporary
+overlap, set `STORAGE_REQUIRE_AVAILABLE=true` on both. See
+[storage availability checks](../../services/catalyst/docs/storage.md#runtime-availability-checks)
+for rollout and rollback settings.
 
 A limit on one identity that is kept in process memory is divided by it, rounded up and
 never below 1, so the node's total is about the configured value and never below it:
@@ -1110,3 +1136,9 @@ systemctl --user status satellite-map-publisher.service
 ```
 
 On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.
+
+### Marketplace execution tracking
+
+Set `MARKETPLACE_EXECUTIONS_IDLE_SECS` on both API and tracking replicas to enable longer sleeps when no transaction receipt is due. The default of `0` keeps fixed polling. Only values above `MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS` enable the change, up to 60 seconds. A pass that processes receipts keeps the usual interval.
+
+After commit a new submission signals the local wake task without waiting for another database checkout. That task sends at most one notification per active interval per writer. A full pool, timeout or failed send leaves a single pending signal for the next interval. Monitor `dcl_job_wake_batches_total` by outcome (sent, busy, error or timeout). Wakes can shorten an idle sleep only after the active interval has elapsed. The next known receipt deadline can shorten an idle sleep. If a wake is missed or an older API writes the submission, discovery can take an idle interval during healthy operation. Enable the setting on writers first and turn it off on trackers first when rolling back. Lease handoff and error backoff can add time.

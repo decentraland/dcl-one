@@ -1235,16 +1235,36 @@ function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
 // `renderBusy` probe is best-effort (the engine build may not even expose `#shader-compiling`), so a
 // long cap turned a missed probe into a multi-second frozen-looking hold with the engine idle.
 const MIN_REVEAL_MS = 300
-const MAX_REVEAL_MS = 1500
+export const MAX_REVEAL_MS = 1500
 // While loading, the engine streams scenes and `visible` can briefly drop between one finishing
 // and the next starting. Revealing the world in that gap flashes the HUD (chat + sidebar) in and
 // out, so we only drop the loader once loading has been stably clear for this long.
-const REVEAL_DEBOUNCE_MS = 600
+export const REVEAL_DEBOUNCE_MS = 600
+// A bridge restart can lose a teleport reply. Drop the temporary cover after a short
+// wait. A longer stall can still delay the scene loader past this deadline.
+export const TELEPORT_REPLY_TIMEOUT_MS = 3000
 // The longest the Backpack's preview stays shut waiting for the engine's avatarPreviewReady: a bridge
 // that never sends it must not hide the preview for good.
 const AVATAR_PREVIEW_READY_TIMEOUT_MS = 3000
 // Likewise the minimap's Camera style, waiting for minimapReady.
 const MINIMAP_CAMERA_READY_TIMEOUT_MS = 3000
+
+// A loaded scene and a teleport without a loading update can both have models waiting
+// for shaders or textures. Give the renderer time to finish, with a cap for a stuck probe.
+function waitForRender(delay: number, busy: () => boolean | undefined, reveal: () => void): () => void {
+  const startedAt = performance.now()
+  let timer: ReturnType<typeof setTimeout>
+  const tick = (): void => {
+    const remaining = MAX_REVEAL_MS - (performance.now() - startedAt)
+    if (remaining <= 0 || !busy()) {
+      reveal()
+      return
+    }
+    timer = setTimeout(tick, Math.min(120, Math.ceil(remaining)))
+  }
+  timer = setTimeout(tick, delay)
+  return () => clearTimeout(timer)
+}
 
 /** A timeout started and cleared at will, and cleared on unmount. */
 function useFallbackTimer(ms: number): { start: (fire: () => void) => void; clear: () => void } {
@@ -1806,13 +1826,22 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // the latest counts: an earlier one is answered as superseded when a newer one replaces it.
   const travelSeq = useRef(0)
   const [travellingTo, setTravellingTo] = useState<string | null>(null)
-  // Chat's /goto answers once its request ends: the line for each outcome, by travel id. A teleport
-  // inside the realm takes its id from below zero, apart from the realm changes' own. One of each
-  // waits at a time: a realm change replaces the one before it, which is told so, and a teleport
-  // inside the realm is answered in the frame the engine reads it, so one still waiting when the
-  // next is asked for has lost its answer (the bridge scene started again).
+  // Only /goto records chat replies. Menu and /goto teleports share negative ids inside a
+  // realm. Realm changes use positive ids. The engine answers an in-realm /goto in the frame
+  // it reads it, so the next one discards a reply lost during a bridge restart.
   const gotoReplies = useRef(new Map<number, { ok: string; failed: (reason: string) => string }>())
-  const gotoTeleportSeq = useRef(0)
+  const teleportSeq = useRef(0)
+  // Cover HUD teleports from menus, the minimap and coordinate links. Scene updates carry
+  // no travel id, so a nearby scene can finish loading before the engine accepts the request.
+  const [pendingTeleport, setPendingTeleport] = useState<{ id: number; accepted: boolean } | null>(null)
+  useEffect(() => {
+    if (pendingTeleport == null) return
+    const release = () => setPendingTeleport((current) => current === pendingTeleport ? null : current)
+    // An already loaded parcel may never report loading. Allow time for a delayed update.
+    if (pendingTeleport.accepted) return waitForRender(REVEAL_DEBOUNCE_MS, () => driverRef.current?.renderBusy?.(), release)
+    const timer = setTimeout(release, TELEPORT_REPLY_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [pendingTeleport])
   // Counts the /goto commands typed: one that waits to learn its parcel gives way to a later one.
   const gotoSeq = useRef(0)
   const pushSystemMessageRef = useRef<(message: string) => void>(() => undefined)
@@ -2361,6 +2390,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setAuth((a) => (a == null ? a : { code: msg.code }))
           break
         case 'sceneLoading':
+          if (msg.state.visible) setPendingTeleport((pending) => pending?.accepted ? null : pending)
           setSceneLoading(msg.state)
           break
         case 'textureOptimization':
@@ -3200,8 +3230,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             gotoReplies.current.delete(msg.travelId)
             if (!banned) pushSystemMessageRef.current(msg.ok ? reply.ok : reply.failed(msg.message ?? 'unknown error'))
           }
-          // a teleport inside the realm: no realm was left, and no loader shown
-          if (msg.travelId < 0) break
+          if (msg.travelId < 0) {
+            setPendingTeleport((pending) => {
+              if (pending?.id !== msg.travelId) return pending
+              return msg.ok ? { ...pending, accepted: true } : null
+            })
+            break
+          }
           if (msg.ok) {
             travelCount.traveled()
             setArrivedRealm(msg.realm)
@@ -3666,6 +3701,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       gotoReplies.current.delete(id)
       pushSystemMessageRef.current(GOTO_CANCELED)
     }
+    setPendingTeleport(null)
     setTravellingTo(msg.realm)
     driverRef.current?.send({ ...msg, travelId })
     return travelId
@@ -3732,7 +3768,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       const { spawnPoint } = plan
       if (plan.kind === 'teleport') {
-        const travelId = --gotoTeleportSeq.current
+        const travelId = --teleportSeq.current
         for (const id of gotoReplies.current.keys()) if (id < 0) gotoReplies.current.delete(id)
         gotoReplies.current.set(travelId, { ok: plan.reply, failed: (reason) => `🔴 Error: ${reason}` })
         driverRef.current?.send({ kind: 'teleport', x: plan.x, y: plan.y, spawnPoint, travelId })
@@ -4427,7 +4463,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   const teleport = useCallback((x: number, y: number) => {
     setLobbyOpen(false)
-    driverRef.current?.send({ kind: 'teleport', x, y })
+    const travelId = --teleportSeq.current
+    setPendingTeleport({ id: travelId, accepted: false })
+    driverRef.current?.send({ kind: 'teleport', x, y, travelId })
   }, [])
   const teleportToPlace = useCallback(
     (x: number, y: number) => {
@@ -5618,6 +5656,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setAutoGraphicsNotice(null)
     setBanConfirmed(false)
     travelSeq.current++
+    setPendingTeleport(null)
     setTravellingTo(null)
   }, [closeAllPanels, resetEvents, setUiHidden])
   const logout = useCallback(() => signOut(true), [signOut])
@@ -6022,19 +6061,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     prevSceneVisible.current = visible
     if (!justLoaded || typeof driverRef.current?.renderBusy !== 'function') return
     setRevealing(true)
-    const startedAt = performance.now()
-    let timer: ReturnType<typeof setTimeout>
-    const tick = (): void => {
-      const elapsed = performance.now() - startedAt
-      const stillRendering = driverRef.current?.renderBusy?.() === true
-      if ((elapsed >= MIN_REVEAL_MS && !stillRendering) || elapsed >= MAX_REVEAL_MS) {
-        setRevealing(false)
-        return
-      }
-      timer = setTimeout(tick, 120)
-    }
-    timer = setTimeout(tick, MIN_REVEAL_MS)
-    return () => clearTimeout(timer)
+    return waitForRender(MIN_REVEAL_MS, () => driverRef.current?.renderBusy?.(), () => setRevealing(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sceneLoading?.visible])
 
@@ -6048,18 +6075,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
   // (on native the engine relay itself sends no loading state at all).
   const loadingNow = travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing
-  const [loaderActive, setLoaderActive] = useState(true)
+  const [holdingLoader, setHoldingLoader] = useState(true)
+  // Show the loader in the same render that closes the page. Only the reveal waits on an effect.
+  const loaderActive = pendingTeleport != null || loadingNow || holdingLoader
   useEffect(() => {
     if (loadingNow) {
-      setLoaderActive(true)
+      setHoldingLoader(true)
       return
     }
     // No engine to stream scenes (mock / tests) → nothing to bridge, reveal immediately.
     if (typeof driverRef.current?.renderBusy !== 'function') {
-      setLoaderActive(false)
+      setHoldingLoader(false)
       return
     }
-    const t = setTimeout(() => setLoaderActive(false), REVEAL_DEBOUNCE_MS)
+    const t = setTimeout(() => setHoldingLoader(false), REVEAL_DEBOUNCE_MS)
     return () => clearTimeout(t)
   }, [loadingNow])
 

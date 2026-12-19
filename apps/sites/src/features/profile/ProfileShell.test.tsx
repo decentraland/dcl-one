@@ -28,7 +28,7 @@ vi.mock("./ProfileOwnerActions", () => ({
 
 import { emptyProfile } from "@/data/lib/catalyst/social/profile";
 import { ProfileDialogNavigation } from "./profile-dialog";
-import { ProfileShell } from "./ProfileShell";
+import { OVERVIEW_SECTION_HASH, ProfileShell } from "./ProfileShell";
 import { profileHref, type ProfileTab } from "./tabs";
 
 const ADDRESS = "0x1111111111111111111111111111111111111111";
@@ -99,7 +99,7 @@ describe("ProfileShell on a phone", () => {
   });
 
   it("opens Overview from its fragment", () => {
-    page(`${profileHref(ADDRESS)}#overview`);
+    page(`${profileHref(ADDRESS)}${OVERVIEW_SECTION_HASH}`);
     expect(view()).toBe("section");
   });
 
@@ -110,7 +110,7 @@ describe("ProfileShell on a phone", () => {
 
   it("gives the Overview row the fragment on the page, and a plain link in a dialog", () => {
     page(profileHref(ADDRESS));
-    expect(menuRow("overview")?.getAttribute("href")).toBe(`${profileHref(ADDRESS)}#overview`);
+    expect(menuRow("overview")?.getAttribute("href")).toBe(`${profileHref(ADDRESS)}${OVERVIEW_SECTION_HASH}`);
     expect(menuRow("places")?.getAttribute("href")).toBe(profileHref(ADDRESS, "places"));
     cleanup();
 

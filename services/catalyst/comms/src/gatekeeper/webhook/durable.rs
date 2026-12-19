@@ -673,12 +673,14 @@ pub(in crate::gatekeeper) async fn finish_effect(
 }
 
 /// Lock one due receipt and claim it in the same transaction. Its delivery
-/// window starts only when this worker is ready to process it.
+/// window starts only when this worker is ready to process it. A stable retry
+/// cutoff lets the due index stop at future receipts. The claim still checks
+/// the current clock while holding the row lock.
 pub(in crate::gatekeeper) async fn claim_due(pool: &PgPool) -> Result<Option<Receipt>, ApiError> {
     let mut tx = begin(pool).await?;
     let id: Option<String> = sqlx::query_scalar(
         "SELECT event_id FROM social.livekit_webhook_events WHERE NOT completed
-         AND retry_at<=clock_timestamp() AND (claimed_until IS NULL OR claimed_until<clock_timestamp())
+         AND retry_at<=statement_timestamp() AND (claimed_until IS NULL OR claimed_until<clock_timestamp())
          ORDER BY retry_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED",
     ).fetch_optional(&mut *tx).await?;
     let receipt = match id {
@@ -2915,6 +2917,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_skips_locked_claimed_and_future_receipts() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let worker = state(pool.clone());
+        for id in ["locked", "claimed", "ready", "future"] {
+            let raw = serde_json::json!({"id":id, "event":"room_finished", "room":{"name":id,"sid":format!("RM_{id}")},"createdAt":1});
+            let event = ValidatedEvent::parse(&raw).unwrap();
+            admit(&worker, &event, crate::casts::unix_secs() + 300)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE social.livekit_webhook_events SET retry_at = CASE event_id
+            WHEN 'future' THEN now() + interval '1 day' WHEN 'ready' THEN now() - interval '1 minute'
+            ELSE now() - interval '1 hour' END,
+            claimed_until = CASE WHEN event_id='claimed' THEN now() + interval '1 hour' END")
+            .execute(&pool).await.unwrap();
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT event_id FROM social.livekit_webhook_events WHERE event_id='locked' FOR UPDATE",
+        )
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        assert_eq!(claim_due(&pool).await.unwrap().unwrap().event.id, "ready");
+        assert!(claim_due(&pool).await.unwrap().is_none());
+        lock.rollback().await.unwrap();
+        assert_eq!(claim_due(&pool).await.unwrap().unwrap().event.id, "locked");
+        assert!(claim_due(&pool).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn retries_persist_backoff_reject_http_bypass_and_fence_stale_owners() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
@@ -2988,7 +3022,9 @@ mod tests {
             return;
         };
         let settings = LeaseSettings::from_millis(Uuid::new_v4().to_string(), 3000, 3000).unwrap();
-        let state = Arc::new(state(pool.clone()));
+        let mut reader_state = state(pool.clone());
+        reader_state.livekit.configured = false;
+        let state = Arc::new(reader_state);
         let jobs = |fleet| {
             Jobs::with_leases(pool.clone(), settings.clone())
                 .with_fleet_jobs(fleet)
@@ -3006,17 +3042,26 @@ mod tests {
         }
         fn ran(jobs: &Jobs, name: &str) -> bool {
             jobs.report()
-                .iter()
+                .into_iter()
+                .chain(jobs.expiry_reports())
                 .any(|r| r.name == name && r.passes > 0 && r.last_error.is_none())
         }
 
         let writer = jobs(true);
         webhook::spawn_recovery(&state, &writer);
+        writer.start_expiry_dispatcher();
+        assert!(
+            !writer
+                .report()
+                .iter()
+                .any(|job| job.name == WEBHOOK_COMPACTION_JOB)
+        );
         wait_for(|| ran(&writer, WEBHOOK_COMPACTION_JOB)).await;
         let reader = jobs(false);
         webhook::spawn_recovery(&state, &reader);
+        reader.start_expiry_dispatcher();
         wait_for(|| {
-            reader.report().iter().any(|r| {
+            reader.expiry_reports().iter().any(|r| {
                 r.name == WEBHOOK_COMPACTION_JOB && r.state == JobState::Standby && r.passes == 0
             }) && ran(&reader, "comms-webhook-recovery")
         })

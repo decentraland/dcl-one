@@ -295,6 +295,16 @@ pub struct MarketplaceConfig {
     )]
     pub marketplace_executions_track_interval_secs: u64,
 
+    /// Upper bound for idle execution recovery. Zero keeps the fixed interval.
+    /// Set above the active interval to enable longer idle waits.
+    #[arg(
+        long,
+        env = "MARKETPLACE_EXECUTIONS_IDLE_SECS",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=60)
+    )]
+    pub marketplace_executions_idle_secs: u64,
+
     /// eth_getLogs calls one network's pass may make; the catch-up backpressure.
     #[arg(
         long,

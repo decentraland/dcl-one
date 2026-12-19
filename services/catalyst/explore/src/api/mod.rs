@@ -805,16 +805,6 @@ impl State {
         Ok(state)
     }
 
-    /// The mirror loops, each a periodic job: a failed pass backs off
-    /// (doubling to an hour) and the next one starts over from the persisted
-    /// marker. Upstream mirrors require `EXPLORER_MIRRORS_ENABLED`; the tile
-    /// grid is built from this node's own database whatever that switch says
-    /// (`explorer-map-grid`, leased: a build when its inputs change, watched
-    /// every 5 s, a failed pass backing off to five minutes), and so is the
-    /// world manifest (`explorer-world-manifest`, leased: recomputed every
-    /// 15 s); local maintenance, the denylist snapshot reload and the tile
-    /// grid observer (shared cache recovery and commit hints) run on every
-    /// process.
     fn spawn_projection_reload(self: &Arc<Self>, jobs: &Jobs, every: Duration) {
         projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
@@ -835,6 +825,15 @@ impl State {
         self.ab_cdn.register_cleanup(files);
     }
 
+    /// `EXPLORER_MIRRORS_ENABLED` starts the configured upstream mirrors
+    /// in `explorer-mirrors`. Each keeps its own lease and pass marker.
+    /// Failed passes back off up to an hour for upstream requests and
+    /// five minutes for the grouped comparison of a copied manifest.
+    /// The comparer wakes on a copy reload hint and checks at least every
+    /// five minutes. The standalone manifest watcher checks every 15 seconds.
+    /// `explorer-map-grid` checks local inputs every 5 seconds regardless of
+    /// mirroring and backs off up to five minutes. Each process reloads
+    /// its local projections.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::register_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
@@ -859,11 +858,13 @@ impl State {
         });
         // Computed from this node's own rows, like the grid: above the
         // mirrors gate, so a node with no upstream serves one.
-        let s = self.clone();
-        jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
-            let s = s.clone();
-            async move { world_manifest::native::watch(&s, &ctx).await }
-        });
+        if !self.settings.world_manifest_copied() || !self.settings.mirrors_enabled {
+            let s = self.clone();
+            jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
+                let s = s.clone();
+                async move { world_manifest::native::watch(&s, &ctx).await }
+            });
+        }
         ab_cdn::spawn_jobs(self, jobs);
         if !self.settings.mirrors_enabled {
             tracing::info!(
@@ -872,6 +873,10 @@ impl State {
             );
             return;
         }
+        jobs.spawn_leased_group("explorer-mirrors", |group| self.register_mirrors(group));
+    }
+
+    fn register_mirrors(self: &Arc<Self>, group: &mut crate::jobs::PeriodicGroup<'_>) {
         let cfg = |secs: u64, jitter: u64| {
             PeriodicCfg::every(Duration::from_secs(secs))
                 .with_jitter(Duration::from_secs(jitter))
@@ -894,7 +899,7 @@ impl State {
             "explorer-lists-mirror",
         ) {
             let s = self.clone();
-            jobs.spawn_periodic_leased("explorer-lists-mirror", cfg(900, 60), move |ctx| {
+            group.register("explorer-lists-mirror", cfg(900, 60), move |ctx| {
                 let s = s.clone();
                 async move { lists::run_pass(&s, &ctx).await }
             });
@@ -905,14 +910,14 @@ impl State {
             "explorer-denylist-mirror",
         ) {
             let s = self.clone();
-            jobs.spawn_periodic_leased("explorer-denylist-mirror", cfg(300, 30), move |ctx| {
+            group.register("explorer-denylist-mirror", cfg(300, 30), move |ctx| {
                 let s = s.clone();
                 async move { denylist::run_pass(&s, &ctx).await }
             });
         }
         if self.settings.satellite_upstream.is_some() {
             let s = self.clone();
-            jobs.spawn_periodic_leased(
+            group.register(
                 "explorer-satellite-mirror",
                 cfg(self.settings.satellite_interval.as_secs().max(60), 60),
                 move |ctx| {
@@ -931,13 +936,34 @@ impl State {
             &self.settings.world_manifest_upstream,
             "explorer-world-manifest-mirror",
         ) {
+            let interval = self
+                .settings
+                .world_manifest_interval
+                .max(Duration::from_secs(60));
             let s = self.clone();
-            jobs.spawn_periodic_leased(
+            group.register(
                 "explorer-world-manifest-mirror",
-                cfg(self.settings.world_manifest_interval.as_secs().max(60), 60),
+                cfg(interval.as_secs(), 60),
                 move |ctx| {
                     let s = s.clone();
                     async move { world_manifest::run_pass(&s, &ctx).await }
+                },
+            );
+            // A copied manifest is served solely by the mirror. Compare on
+            // publication, and periodically repair missed hints and local
+            // scene changes under the original independent lease.
+            let s = self.clone();
+            let watcher = Arc::new(tokio::sync::Mutex::new(
+                world_manifest::native::Watcher::default(),
+            ));
+            group.register(
+                world_manifest::native::JOB,
+                PeriodicCfg::every(interval.min(world_manifest::native::RECOMPUTE_INTERVAL))
+                    .with_error_backoff(world_manifest::native::RETRY_MAX)
+                    .with_wake("explorer-manifest-reload"),
+                move |ctx| {
+                    let (s, watcher) = (s.clone(), watcher.clone());
+                    async move { watcher.lock().await.compare_latest(&s, &ctx).await }
                 },
             );
         }
