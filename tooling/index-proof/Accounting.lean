@@ -113,17 +113,38 @@ end Accounting
 namespace Accounting
 
 -- Polygon pays the collector if requested or if there are no royalty recipients.
-def allocate (gross feeRate royaltyRate count : Nat) (collector : Bool) :=
-  split gross (if collector || count == 0 then cut gross feeRate else 0)
-    (if count == 0 then 0 else cut gross royaltyRate) count
+-- Rust checks signed ppm before rounding, and only consults rates for
+-- recipients that participate in this trade.
+def validRate (rate : Int) : Prop := 0 ≤ rate ∧ rate ≤ (unit : Int)
+
+instance (rate : Int) : Decidable (validRate rate) := by unfold validRate; infer_instance
+
+def allocate (gross : Nat) (feeRate royaltyRate : Int) (count : Nat) (collector : Bool) :=
+  if ((collector || count == 0) = true → validRate feeRate) ∧
+      (count ≠ 0 → validRate royaltyRate) then
+    split gross (if collector || count == 0 then cut gross feeRate.toNat else 0)
+      (if count == 0 then 0 else cut gross royaltyRate.toNat) count
+  else none
+
+theorem activeRates {g n : Nat} {f r : Int} {collect : Bool} {p : Payout}
+    (h : allocate g f r n collect = some p) :
+    ((collect = true ∨ n = 0) → validRate f) ∧ (n ≠ 0 → validRate r) := by
+  unfold allocate at h
+  split at h
+  · rename_i ok
+    simpa using ok
+  · contradiction
 
 def legs (p : Payout) (count : Nat) :=
   [p.fee] ++ List.replicate count p.perRecipient ++ [p.seller, p.retained]
 
-theorem allocation {g f r n : Nat} {collect : Bool} {p : Payout}
+theorem allocation {g n : Nat} {f r : Int} {collect : Bool} {p : Payout}
     (h : allocate g f r n collect = some p) (fits : g < 2^256) :
     accumulate (2^256) 0 (legs p n) = some g := by
   rw [saveExact _ _ fits]
+  unfold allocate at h
+  split at h
+  case isFalse => contradiction
   have eq := (conserved h).1
   unfold total at eq
   simp [legs, List.sum_replicate_nat]
@@ -158,3 +179,4 @@ theorem refunds {xs ys zs : List Nat} (h : refundLegs xs ys = some zs) :
 end Accounting
 #print axioms Accounting.allocation
 #print axioms Accounting.refunds
+#print axioms Accounting.activeRates

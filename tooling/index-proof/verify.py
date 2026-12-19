@@ -143,7 +143,8 @@ def models():
                      "Protocol.published_index_correct", "Protocol.staleRollback"},
         "Accounting": {"Accounting.cutExact", "Accounting.bounded", "Accounting.conserved",
                        "Accounting.refund", "Accounting.noWrap", "Accounting.saveExact",
-                       "Accounting.byCurrency", "Accounting.allocation", "Accounting.refunds"},
+                       "Accounting.byCurrency", "Accounting.allocation", "Accounting.refunds",
+                       "Accounting.activeRates"},
         "Reversal": {"Reversal.complete", "Reversal.cascade", "Reversal.other"},
         "Ingestion": {"Ingestion.positionOrder", "Ingestion.exactlyOnce", "Ingestion.resume"},
         "Decisions": {"Decisions.positions", "Decisions.range", "Decisions.candidate", "Decisions.landRead"},
@@ -152,7 +153,8 @@ def models():
         "SqlOperators": {"SQL.whereAndOr", "SQL.ownership", "SQL.grouped", "SQL.nullItemExcluded", "Walker.rates"},
         "Reader": {"Reader.noPending", "Reader.requiredAck", "Reader.safeRead"},
         "Routing": {"Routing.solo", "Routing.grouped", "Routing.clipped", "Routing.decode",
-                    "Routing.padded", "Routing.bounded", "Routing.mergeTopics", "Routing.compiled"},
+                    "Routing.padded", "Routing.bounded", "Routing.quantityForm",
+                    "Routing.mergeTopics", "Routing.compiled"},
         "Persistence": {"Persistence.refused", "Persistence.atomic", "Persistence.snapshot",
                         "Persistence.takeover", "Persistence.migration", "Persistence.write",
                         "Persistence.rewind", "Persistence.branch", "Persistence.stale", "Persistence.cap",
@@ -170,16 +172,17 @@ def models():
         require(result.returncode == 0 and roots <= set(claims), f"Missing Lean checks in {module}")
         audit_axioms(result.stdout, claims)
 
-    for module, path, count, inputs in [
-        ("ReadCases", "index_tests/reader_cases.txt", 162, 5),
-        ("PayoutCases", "sale_fold/payout_cases.txt", 224, 5),
+    for module, path, count, columns, separator in [
+        ("ReadCases", MARKET / "index_tests/reader_cases.txt", 162, 5, None),
+        ("PayoutCases", MARKET / "sale_fold/payout_cases.txt", 504, 5, None),
+        ("QuantityCases", CHAIN / "quantity_cases.txt", 21, 1, "\t"),
     ]:
         oracle = subprocess.check_output(
             ["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true", "--run", module + ".lean"],
             env=dict(os.environ, LEAN_PATH=str(WORK)), cwd=HERE, text=True)
         lines = oracle.splitlines()
-        require(len({tuple(line.split()[:inputs]) for line in lines}) == len(lines) == count
-                and (MARKET / path).read_text() == oracle,
+        keys = {tuple(line.split(separator)[:columns]) for line in lines}
+        require(len(keys) == len(lines) == count and path.read_text() == oracle,
                 f"Review and regenerate {path} from {module}.lean")
 
     subprocess.run([sys.executable, HERE / "history.py"], check=True)

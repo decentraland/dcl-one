@@ -132,6 +132,29 @@ theorem decode (cs : List Char) (ds : List Nat) (h : cs.mapM digit = some ds) (a
 
 theorem padded (cs : List Char) : parse 0 ('0' :: cs) = parse 0 cs := by rfl
 
+-- Every accepted input has exactly one prefix and a nonempty digit
+-- sequence. A sign or second prefix would introduce a non-hex digit.
+theorem quantityForm (s : String) (n : Nat) (h : quantity s = some n) :
+    ∃ c cs, s.toList = '0' :: 'x' :: c :: cs ∧ ∀ d ∈ c :: cs, (digit d).isSome := by
+  have digits (xs : List Char) (a v : Nat) (ok : parse a xs = some v) :
+      ∀ d ∈ xs, (digit d).isSome := by
+    induction xs generalizing a with
+    | nil => simp
+    | cons x xs ih =>
+      cases dx : digit x with
+      | none => simp [parse, dx] at ok
+      | some b =>
+        simp [parse, dx] at ok
+        exact List.forall_mem_cons.mpr ⟨by simp [dx], ih _ ok⟩
+  unfold quantity at h
+  split at h
+  · rename_i c cs form
+    refine ⟨c, cs, form, ?_⟩
+    cases parsed : parse 0 (c :: cs) with
+    | none => simp [parsed] at h
+    | some v => exact digits _ _ _ parsed
+  · contradiction
+
 theorem bounded (s : String) (n : Nat) (h : quantity s = some n) : n < 2^63 := by
   unfold quantity at h
   split at h
@@ -151,3 +174,4 @@ end Routing
 #print axioms Routing.bounded
 #print axioms Routing.mergeTopics
 #print axioms Routing.compiled
+#print axioms Routing.quantityForm

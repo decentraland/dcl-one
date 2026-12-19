@@ -954,7 +954,7 @@ mod tests {
             assert!(pool.is_some(), "test database required");
         }
         let cases = include_str!("payout_cases.txt");
-        assert_eq!(cases.lines().count(), 224);
+        assert_eq!(cases.lines().count(), 504);
         for line in cases.lines() {
             let mut fields = line.split_whitespace();
             let gross: U256 = fields.next().unwrap().parse().unwrap();

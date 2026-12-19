@@ -10,7 +10,7 @@ push to the previous main tip, including both sides of renames. Each main
 push gets its own concurrency group in both workflows so a later push cannot
 replace its pending run.
 
-Inputs include chain sources, the job fence and casts, LAND ingestion and
+Inputs include chain sources, the job fence, lease dispatcher and casts, LAND ingestion and
 publication, Shop market modules (except specified routes and payment
 integrations), oracle and replay fixtures, contract addresses, Cargo manifests
 and lockfile, proof sources, checker scripts and the reusable workflow.
@@ -279,8 +279,12 @@ payments. Per-payment conservation implies conservation per currency.
 
 The [settlement writer](../../services/catalyst/shop/src/market/sale_fold/settlements.rs)
 requires a complete allocation and checks each payout against the amount
-and currency being settled. The test compares 224 Lean cases with Rust across both collector settings,
-including the maximum unsigned 256-bit amount, and persists the accepted
+and currency being settled. Lean checks that each rate used in a successful
+allocation lies between zero and one million ppm inclusive. Rust and Lean
+skip the royalty rate when there are no recipients and skip the fee rate
+when recipients exist and the collector is disabled. The test compares
+504 cases across both collector settings, including negative and excessive
+rates and the maximum unsigned 256-bit amount. It persists the accepted
 cases in PostgreSQL. Each attempted unbalanced write must leave its
 payment unsettled. The model assumes the correct receipt, rates, parties
 and currency have been selected. The refund proofs cover a single return and a list of partial returns. Each debit must fit its corresponding balance. This ledger records retained
@@ -346,8 +350,25 @@ Rust mutations covering publication, scan arithmetic, order and recovery.
 response preserves each member's ordered results, including overlapping
 members, duplicate logs and first-topic wildcards. Folding topic sets by
 address accepts exactly the union of the member predicates. This assumes
-the provider returns the complete filtered response. The quantity proofs cover hexadecimal
-accumulation, zero padding and the accepted signed database bound.
+the provider returns the complete filtered response.
+
+The quantity proofs cover hexadecimal accumulation, zero padding and the
+signed database bound. [QuantityCases.lean](QuantityCases.lean) generates
+21 cases checked against Rust's `hex_to_i64`. Quantities require one lowercase
+`0x` prefix and at least one unsigned hexadecimal digit. The decoder accepts
+zero padding and either case for hexadecimal digits. Regenerate the cases
+after compiling Routing with `verify.py --models`.
+
+```sh
+(
+  cd tooling/index-proof
+  LEAN_PATH=../../.agent-work/index-proof lean +leanprover/lean4:v4.36.0 --run QuantityCases.lean
+) > services/catalyst/chain-index/src/quantity_cases.txt
+```
+
+Changes to `jobs/src/dispatch.rs` trigger index verification. CI runs the
+leased group takeover and failure isolation tests alongside the indexers.
+
 [history.py](history.py) runs the Lean oracle on 87 Ethereum and Polygon
 collection logs during every index verification. The chain-index test
 `historical_routing_matches_lean` checks positions, batches and individual

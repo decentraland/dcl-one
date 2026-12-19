@@ -27,7 +27,7 @@ class Review(unittest.TestCase):
 
 
 class Replay(unittest.TestCase):
-    def test_each_shop_suite_must_pass_a_test(self):
+    def test_each_filtered_suite_must_pass_a_test(self):
         workflow = (inputs.ROOT / inputs.WORKFLOW).read_text()
         step = workflow.split("      - name: Exercise production readers", 1)[1].split("      - name:", 1)[0]
         script = textwrap.dedent(step.split("        run: |", 1)[1])
@@ -39,7 +39,7 @@ if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
 echo "test result: ok. $count passed; 0 failed"
 """)
             cargo.chmod(0o755)
-            for suite in ["absent", "chain_walk::tests", "index_tests", "nft_index::tests",
+            for suite in ["absent", "dispatch::tests::leased_group_", "chain_walk::tests", "index_tests", "nft_index::tests",
                           "committee_index::tests", "sale_fold::settlements::tests"]:
                 with self.subTest(suite=suite):
                     env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
@@ -97,6 +97,15 @@ class Routing(unittest.TestCase):
             self.assertTrue(inputs.changed(unrelated, changed))
             self.assertTrue(inputs.changed(changed, unrelated))
             self.assertIn(path, inputs.reviewed())
+
+    def test_dispatcher_alone_runs_proofs_and_requires_review(self):
+        path = inputs.CATALYST + "jobs/src/dispatch.rs"
+        base = self.tree(path, "fn pass() { acquire(); }")
+        verify.drift(True)
+        head = self.tree(path, "fn pass() {}")
+        self.assertTrue(inputs.changed(base, head))
+        with self.assertRaisesRegex(SystemExit, "jobs/src/dispatch"):
+            verify.drift(False)
 
     def test_shared_schema_and_module(self):
         for path, code, unrelated in [

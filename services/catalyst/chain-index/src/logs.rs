@@ -328,11 +328,10 @@ pub(crate) async fn fetch_window(
                         ));
                     };
                     if logs.iter().any(|l| {
-                        let (block, index) = log_position(l);
-                        block < from_i
-                            || block > upper_i
-                            || index < 0
-                            || index > i64::from(i32::MAX)
+                        // The sort fallback i64::MAX is itself a valid height.
+                        !hex_to_i64(&l.block_number)
+                            .is_some_and(|b| (from_i..=upper_i).contains(&b))
+                            || !hex_to_i64(&l.log_index).is_some_and(|i| i <= i64::from(i32::MAX))
                     }) {
                         return Err(RpcError::Rpc(
                             "invalid log window bounds or position".into(),
@@ -448,7 +447,8 @@ pub(crate) async fn block_times(
     let mut times: HashMap<i64, i64> = HashMap::new();
     let mut missing: BTreeSet<i64> = BTreeSet::new();
     for log in logs {
-        let block = log_position(log).0;
+        let block = hex_to_i64(&log.block_number)
+            .ok_or_else(|| RpcError::Rpc(format!("invalid log block {}", log.block_number)))?;
         match log.block_timestamp.as_deref().and_then(hex_to_i64) {
             Some(t) => {
                 times.insert(block, t);
@@ -627,7 +627,7 @@ mod tests {
             transaction_hash: None,
         };
         let err = block_times(&rpc, &[log]).await.unwrap_err();
-        assert!(err.to_string().contains("negative log block -5"), "{err}");
+        assert!(err.to_string().contains("invalid log block 0x-5"), "{err}");
     }
 
     #[test]
