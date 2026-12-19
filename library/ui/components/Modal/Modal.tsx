@@ -197,6 +197,31 @@ function orderedPair(
 }
 const nativeDialogs = new Set<HTMLDialogElement>()
 
+// Nested dialogs can unmount in either order. Only the first lock owns the original page styles.
+const scrollLocks = new WeakMap<
+  HTMLElement,
+  { count: number; overflow: string; paddingRight: string }
+>()
+
+function lockScroll(root: HTMLElement) {
+  let lock = scrollLocks.get(root)
+  if (!lock) {
+    const { overflow, paddingRight } = root.style
+    lock = { count: 0, overflow, paddingRight }
+    scrollLocks.set(root, lock)
+    const scrollbar = window.innerWidth - root.clientWidth
+    root.style.overflow = 'hidden'
+    if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`
+  }
+  lock.count++
+  return () => {
+    if (--lock.count > 0) return
+    root.style.overflow = lock.overflow
+    root.style.paddingRight = lock.paddingRight
+    scrollLocks.delete(root)
+  }
+}
+
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
   const box = dialog.getBoundingClientRect()
   return x < box.left || x > box.right || y < box.top || y > box.bottom
@@ -334,30 +359,21 @@ export function Modal({
     const returnTo = returnFocusRef?.current ?? opener
     const title = titleRef.current
     const root = document.documentElement
-    const { overflow, paddingRight } = root.style
-    let modal = false
-    const unlock = () => {
-      root.style.overflow = overflow
-      root.style.paddingRight = paddingRight
-    }
+    let unlock: (() => void) | undefined
     const phone =
       inPage && typeof window.matchMedia === 'function' ? window.matchMedia(PAGE_ON_PHONE) : null
     // A page dialog arrives shown in the page (server-rendered `open`); above a phone it is reopened modal.
     const place = () => {
       if (phone?.matches) {
-        if (modal) hide(dialog)
-        modal = false
-        unlock()
+        if (unlock) hide(dialog)
+        unlock?.()
+        unlock = undefined
         showInPage(dialog)
         return
       }
-      if (modal) return
+      if (unlock) return
       if (serverOpen) hide(dialog)
-      modal = true
-      // The scrollbar's width becomes padding, so hiding it does not shift the page.
-      const scrollbar = window.innerWidth - root.clientWidth
-      root.style.overflow = 'hidden'
-      if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`
+      unlock = lockScroll(root)
       const initialFocus = initialFocusRef?.current
       const focusTitle =
         !initialFocus &&
@@ -394,7 +410,7 @@ export function Modal({
       phone?.removeEventListener('change', place)
       hide(dialog)
       title?.removeAttribute('tabindex')
-      unlock()
+      unlock?.()
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
       if (target?.isConnected) target.focus()
     }

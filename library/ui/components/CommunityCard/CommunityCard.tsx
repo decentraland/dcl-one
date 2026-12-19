@@ -2,6 +2,7 @@ import type { AnchorHTMLAttributes, ComponentType, MouseEvent, ReactNode } from 
 import { GeneralPrivate, GeneralPublic } from '../../foundations/icons/general'
 import { CardImage } from '../CardImage/CardImage'
 import { Skeleton } from '../Skeleton/Skeleton'
+import { Tag } from '../Tag/Tag'
 import styles from './CommunityCard.module.css'
 
 /** The router's link, passed in so the card opens its community under any router. */
@@ -165,10 +166,16 @@ export function CommunityCard({
             {privacy || membersLabel ? (
               <p className={styles.meta}>
                 {privacy ? (
-                  <span className={styles.privacy}>
-                    <PrivacyIcon size={14} aria-hidden="true" />
+                  <Tag
+                    className={styles.privacy}
+                    variant="label"
+                    container="none"
+                    emphasis="secondary"
+                    size="xs"
+                    icon={<PrivacyIcon aria-hidden="true" />}
+                  >
                     {privacy === 'private' ? labels.private : labels.public}
-                  </span>
+                  </Tag>
                 ) : null}
                 {membersLabel ? <span className={styles.members}>{membersLabel}</span> : null}
               </p>

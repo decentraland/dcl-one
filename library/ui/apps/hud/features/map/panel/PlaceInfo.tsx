@@ -24,6 +24,7 @@ import type { PlaceView } from '@explorer-core/features/map/navmap'
 import { eventSchedule, eventShareLinks, placeShareLinks } from '@explorer-core/features/map/shareLinks'
 import tipIcon from '../../../assets/donate/tip.png'
 import { useDonate } from '../../donate/useDonate'
+import { forgetPlaceVotes } from '../../places/PlaceActions'
 import { CAT_ICONS, PANEL_ART } from '../mapArt'
 import { ShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
@@ -52,7 +53,7 @@ function ActionButton({ label, on, icon, iconOn, disabled, size, flipped, onClic
   )
 }
 
-function EventRow({ event, placeUsers, referrer, onOpen, onJumpIn }: { event: EventData; placeUsers: number; referrer: string | undefined; onOpen: () => void; onJumpIn: () => void }): React.JSX.Element {
+function EventRow({ event, placeUsers, referrer, onOpen, onJumpIn }: { event: EventData; placeUsers: number | null; referrer: string | undefined; onOpen: () => void; onJumpIn: () => void }): React.JSX.Element {
   const [attending, setAttending] = useState(event.attending === true)
   const share = useMenuOpener()
   const reminds = useRef(0)
@@ -73,8 +74,12 @@ function EventRow({ event, placeUsers, referrer, onOpen, onJumpIn }: { event: Ev
           <span className={styles.liveBadge}>
             <MaskIcon src={PANEL_ART.live} size={14} />
             LIVE
-            <MaskIcon src={PANEL_ART.players} size={12} />
-            {placeUsers}
+            {placeUsers != null && (
+              <>
+                <MaskIcon src={PANEL_ART.players} size={12} />
+                {placeUsers}
+              </>
+            )}
           </span>
         )}
       </span>
@@ -140,7 +145,7 @@ function EventsTab({ place, referrer, onOpenEvent, onJumpInEvent }: { place: Dis
   return (
     <ul className={styles.eventList}>
       {events.map((e) => (
-        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? 0} referrer={referrer} onOpen={() => onOpenEvent(e)} onJumpIn={() => onJumpInEvent(e)} />
+        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? null} referrer={referrer} onOpen={() => onOpenEvent(e)} onJumpIn={() => onJumpInEvent(e)} />
       ))}
     </ul>
   )
@@ -251,6 +256,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
     onPlaceChange({ ...before, user_like: like === true, user_dislike: like === false })
     setPlaceLike(before.id, like)
       .then((r) => {
+        forgetPlaceVotes(before.id)
         heldVote.current = { user_like: r.user_like, user_dislike: r.user_dislike }
         if (run === votes.current) onPlaceChange({ ...current.current, ...r, like_rate: likeRateOf(r.likes, r.dislikes) })
       })
@@ -265,6 +271,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
     const run = ++favourites.current
     setPlaceFavorite(before.id, next)
       .then((r) => {
+        forgetPlaceVotes(before.id)
         heldFavourite.current = r.user_favorite
         if (run === favourites.current) onPlaceChange({ ...current.current, ...r })
       })
@@ -298,9 +305,13 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
           created by <b>{place.contact_name}</b>
         </p>
         <div className={styles.stats}>
-          <span className={styles.statsDot} />
-          <MaskIcon src={PANEL_ART.players} size={22} />
-          <span>{place.user_count ?? 0}</span>
+          {place.user_count != null && (
+            <>
+              <span className={styles.statsDot} />
+              <MaskIcon src={PANEL_ART.players} size={22} />
+              <span>{place.user_count}</span>
+            </>
+          )}
           <MaskIcon className={styles.statsLike} src={PANEL_ART.likeOutline} size={20} />
           <span>{((likeRate(place) ?? 0) * 100).toFixed(0)}%</span>
         </div>

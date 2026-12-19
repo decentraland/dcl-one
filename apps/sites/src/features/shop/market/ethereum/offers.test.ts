@@ -262,6 +262,29 @@ describe("an account's offers on Ethereum", () => {
     });
   });
 
+  describe("when the network fee can't be read", () => {
+    beforeEach(() => {
+      Object.defineProperty(chain, "baseFee", {
+        get: () => {
+          throw new Error("no answer");
+        },
+      });
+    });
+
+    it("should still have nothing to send for an offer the allowance covers", async () => {
+      allowance = 25n * M;
+      const s = store(offer(5n * M, 20n * M));
+      expect(await s.refresh()).toBe(true);
+      expect(s.snapshot()).toMatchObject({ done: { kind: "approved", steps: [] }, funds: { eth: { likelyFee: 0n, maxFee: 0n } } });
+    });
+
+    it("should say that it couldn't be read for one that takes an approval", async () => {
+      const s = store(offer(5n * M));
+      expect(await s.refresh()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ done: null, review: null, funds: { mana: { balance: 50n * M }, eth: null } });
+    });
+  });
+
   describe("when the form's amounts change", () => {
     it("should read again by itself, and confirm only what it shows then", async () => {
       const s = store(offer(5n * M));
@@ -404,7 +427,7 @@ describe("an account's offers on Ethereum", () => {
 
     it.each<[string, () => EthereumPurchase]>([
       ["was cancelled already", () => ((cancelled = true), cancel())],
-      ["ran out", () => cancel({ checks: { ...signed().checks, expiration: NOW } })],
+      ["ran out", () => cancel({ checks: { ...signed().checks, expiration: NOW - 1_000 } })],
       ["went with all the account's earlier signatures", () => cancel({ checks: { ...signed().checks, signerSignatureIndex: 1 } })],
       ["went with all the marketplace's earlier signatures", () => cancel({ checks: { ...signed().checks, contractSignatureIndex: 1 } })],
     ])("should have nothing to send when it %s", async (_, purchase) => {
@@ -412,6 +435,36 @@ describe("an account's offers on Ethereum", () => {
       expect(await s.refresh()).toBe(true);
       expect(s.snapshot()).toMatchObject({ done: { kind: "cancelled", steps: [] }, review: null });
       expect(chain.sent).toEqual([]);
+    });
+
+    it.each<[string, number]>([
+      ["runs ahead of its date", NOW + 2 * 3_600_000],
+      ["runs behind", NOW - 86_400_000],
+    ])("should cancel one the chain would still take, when this device's clock %s", async (_, deviceClock) => {
+      clock = deviceClock;
+      // To its very last second, as the marketplace counts it.
+      chain.time = BigInt((NOW + 3_600_000) / 1000);
+      const s = store(cancel());
+      expect(await s.refresh()).toBe(false);
+      expect(s.snapshot()).toMatchObject({ done: null, review: { steps: ["cancel"] } });
+      expect(await s.confirm()).toBe(true);
+      expect(mined).toEqual([`cancelSignature ${MARKET}`]);
+    });
+
+    it("should have nothing to send for one that ran out on the chain, whatever this device's clock says", async () => {
+      clock = NOW - 86_400_000;
+      chain.time = BigInt((NOW + 3_600_000) / 1000) + 1n;
+      const s = store(cancel());
+      expect(await s.refresh()).toBe(true);
+      expect(s.snapshot().done).toEqual({ kind: "cancelled", steps: [] });
+    });
+
+    it("should ask again for the time of a block the node doesn't have yet, and not guess it", async () => {
+      chain.headAnswers = [101n];
+      const s = store(cancel(), async () => void (chain.block = 101n));
+      await s.refresh();
+      expect(s.snapshot()).toMatchObject({ review: { steps: ["cancel"] } });
+      expect(chain.asked.filter((m) => m === "eth_getBlockByNumber")).toHaveLength(2);
     });
 
     it("should send nothing when it was cancelled after the review", async () => {

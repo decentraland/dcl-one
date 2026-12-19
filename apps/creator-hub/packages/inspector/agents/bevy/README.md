@@ -27,8 +27,13 @@ match the engine bundle — a mismatch crashes the engine's asset loader.
 - **Boot order is load-bearing:** it logs in (guest) first — without an identity
   the engine hangs at boot — then pins the inspected scene with `set_scene`, so
   its super-user raycast is routed there.
-- **Pick:** raycasts the inspected scene's colliders on pointer-down, posts the
-  hit entity → inspector `pick-bridge` → `events.emit('pick')`.
+- **Pick:** raycasts the inspected scene's colliders on pointer-down and posts the
+  hit entity when the button is released → inspector `pick-bridge` →
+  `events.emit('pick')`.
+- **Area select:** a press that grabs no gizmo handle posts `area-press`, and its
+  release posts `area-release` with the camera. The inspector draws the rectangle
+  and finds the entities it touches (`area-select-bridge.ts`); the agent does not
+  know whether the press became a drag.
 - **Gizmo:** the inspector sends the selected entity + its world position
   (`set-selection`), since the agent can't read another scene's Transform. A
   translate gizmo attaches there, rendered on-top via a `TextureCamera` composite
@@ -38,7 +43,7 @@ match the engine bundle — a mismatch crashes the engine's asset loader.
   rotation/scale) and does the authoritative write.
 
 Bus message shapes are the shared `@dcl/inspector-bevy-protocol` package that both
-this scene and the inspector (`pick-bridge.ts` / `selection-bridge.ts`) import —
+this scene and the inspector (`pick-bridge.ts` / `selection-bridge.ts` / `area-select-bridge.ts`) import —
 one source of truth, no drift.
 
 ## Build / run (for testing)

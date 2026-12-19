@@ -678,9 +678,16 @@ async fn canonical_mint_preserves_previously_valid_webhook_room_byte_budgets() {
         ("w".to_owned(), "K".repeat(504)),
     ] {
         assert_eq!(format!("scene-{world}-{}", scene.to_lowercase()).len(), 512);
-        let Some((state, jwt)) = mint_boundary_token(&world, &scene).await else {
+        let Some((mut state, jwt)) = mint_boundary_token(&world, &scene).await else {
             return;
         };
+        Arc::get_mut(&mut state).unwrap().policy = Arc::new(StubPolicy {
+            world_owner: Err(crate::AuthorityNotEstablished::store_unavailable(
+                "worlds.worlds",
+                &sqlx::Error::PoolClosed,
+            )),
+            ..Default::default()
+        });
         let room = super::super::livekit::decode_jwt_payload(&jwt)["video"]["room"]
             .as_str()
             .unwrap()
@@ -695,7 +702,7 @@ async fn canonical_mint_preserves_previously_valid_webhook_room_byte_budgets() {
         assert_eq!(
             post_webhook(&app, Some(&bearer), &raw).await,
             StatusCode::SERVICE_UNAVAILABLE,
-            "a valid512-byte scene room reaches unavailable metadata authority; it must not fail name/signature validation"
+            "a valid 512-byte scene room must pass name and signature validation and reach the unavailable owner lookup"
         );
     }
 }
@@ -1123,9 +1130,10 @@ async fn canonical_webhook_removed_deployment_leave_invalidates_without_inventin
     );
     let app = super::super::router(Arc::new(state));
     assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
-    assert_eq!(
-        presence.get_peer_world("0xAaAa").unwrap().as_deref(),
-        Some("mixed.dcl.eth"),
+    assert!(
+        presence
+            .room_occupants("mixed.dcl.eth", None)
+            .is_some_and(|(_, wallets)| wallets.contains("0xaaaa")),
         "a delayed leave cannot overwrite complete membership; recovery owns replacement"
     );
     assert!(
@@ -1675,7 +1683,14 @@ async fn refused_complete_rooms_never_project_webhook_identity_or_host_events() 
         assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
     }
     assert!(sink.0.lock().is_empty());
-    assert_eq!(presence.get_peer_world("0xAaAa").unwrap(), None);
+    for world in ["foo.dcl.eth", "mixed.dcl.eth", "deleted.dcl.eth"] {
+        assert!(
+            presence
+                .room_occupants(world, None)
+                .is_none_or(|(_, wallets)| !wallets.contains("0xaaaa")),
+            "{world}"
+        );
+    }
 }
 
 #[tokio::test]

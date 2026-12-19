@@ -50,6 +50,7 @@ use validation::{
 
 const REQUEST_TTL_SECONDS: i64 = 300;
 const MAX_PENDING_REQUESTS: usize = 10_000;
+const SWEEP_BATCH: i32 = 1_000;
 const MAX_REQUESTS_PER_SOURCE: usize = 100;
 const DEFAULT_BODY_SIZE_BYTES: usize = 16 * 1024;
 const IDENTITY_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -107,33 +108,46 @@ async fn record_request_telemetry(req: Request, next: Next) -> Response {
 /// Prunes expired requests and identities and aged tombstones on an
 /// interval under the fleet lease. Every eligible owner can clean all shared
 /// rows, including deletion attempts created by a Magic-enabled API replica.
-pub fn spawn_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
+pub fn register_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
     let state = std::sync::Arc::downgrade(state);
-    jobs.spawn_periodic_leased(
+    let relays = std::sync::Arc::new(tokio::sync::Mutex::new(auth_relays::RelayExpiry::default()));
+    jobs.register_expiry_with_delay(
         "auth-api-identity-sweep",
         crate::jobs::PeriodicCfg::every(IDENTITY_SWEEP_INTERVAL).after_first_interval(),
         move |_ctx| {
             let state = state.clone();
+            let relays = relays.clone();
             async move {
                 if let Some(state) = state.upgrade() {
                     // First, so no other sweep's failure skips it: a relayed call whose session
                     // stopped past its ceiling ends as unknown, with the node's indeterminate
                     // outcome for the app. A failure is left to the next sweep (or the request's
                     // next claim or outcome), not to the sweeps after it.
-                    if let Err(err) = auth_relays::expire_stale(&state.pool).await {
-                        tracing::warn!(
-                            error = %err,
-                            "auth sweep: could not end stale relay claims; the next sweep retries"
-                        );
-                    }
+                    let pace = crate::jobs::RetentionPace::start(&state.pool);
+                    let relay_full = match relays.lock().await.sweep(&state.pool).await {
+                        Ok(batch) => batch.more,
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "auth sweep: could not end stale relay claims; the next sweep retries"
+                            );
+                            false
+                        }
+                    };
                     let now = Utc::now();
                     let mut conn = state.pool.acquire().await?;
-                    sweep_expired_identities(&mut conn, now).await?;
-                    sweep_identity_tombstones(&mut conn, now).await?;
-                    sweep_expired_requests(&mut conn, now).await?;
-                    accounts::sweep_attempts(&mut conn).await?;
+                    let rows = [
+                        sweep_expired_identities(&mut conn, now).await?,
+                        sweep_identity_tombstones(&mut conn, now).await?,
+                        sweep_expired_requests(&mut conn, now).await?,
+                        accounts::sweep_attempts(&mut conn).await?,
+                    ];
+                    return Ok(pace.after(crate::jobs::RetentionBatch::new(
+                        relay_full || rows.iter().any(|n| i32::try_from(*n) == Ok(SWEEP_BATCH)),
+                        IDENTITY_SWEEP_INTERVAL,
+                    )));
                 }
-                Ok(())
+                Ok(IDENTITY_SWEEP_INTERVAL)
             }
         },
     );
@@ -403,6 +417,8 @@ pub struct LiveResponse {
 /// identities-list,identity-revoke}` calls (`ops::admin::explore`).
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/health/ready", get(health_ok))
+        .route("/health/startup", get(health_ok))
         .route("/health/live", get(health_live))
         .route("/health", get(health_live))
         .route("/accounts", delete(accounts::delete_account))
@@ -616,6 +632,12 @@ pub async fn admin_revoke_identity(state: &AppState, id: &str) -> (StatusCode, V
     )
 }
 
+/// Readiness and startup deliberately check HTTP responsiveness only.
+/// The node's root `/health` checks database readiness.
+async fn health_ok() -> &'static str {
+    "OK"
+}
+
 async fn health_live() -> impl IntoResponse {
     Json(LiveResponse {
         timestamp: Utc::now().timestamp_millis(),
@@ -639,7 +661,7 @@ pub async fn sweep_expired_requests(
 ) -> sqlx::Result<u64> {
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     read_committed(&mut tx).await?;
-    let removed = delete_expired_requests(&mut tx, now).await?;
+    let removed = delete_expired_requests(&mut tx, now, i64::from(SWEEP_BATCH)).await?;
     tx.commit().await?;
     Ok(removed)
 }
@@ -651,17 +673,22 @@ pub async fn sweep_expired_requests(
 /// being taken has committed by then, and a row another transaction holds is left to the next
 /// sweep. `conn` is in a READ COMMITTED transaction ([`read_committed`]), so the second statement
 /// reads the claims committed before the rows were locked.
-async fn delete_expired_requests(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<u64> {
+async fn delete_expired_requests(
+    conn: &mut PgConnection,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> sqlx::Result<u64> {
     const NOT_KEPT: &str = "NOT EXISTS (SELECT 1 FROM explore_api.auth_request_relays c \
          WHERE c.request_id = r.request_id AND greatest(r.expiration, c.in_flight_until) >= $2)";
     let retained = naive(now - auth_relays::CLAIM_RETENTION);
     let expired: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT r.request_id FROM explore_api.auth_requests r \
          WHERE r.expiration < $1 AND {NOT_KEPT} \
-         FOR UPDATE OF r SKIP LOCKED"
+         ORDER BY r.expiration LIMIT $3 FOR UPDATE OF r SKIP LOCKED"
     )))
     .bind(naive(now))
     .bind(retained)
+    .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
     if expired.is_empty() {
@@ -775,7 +802,9 @@ async fn request_capacity_refusal(
     let max = casts::len_i64(MAX_PENDING_REQUESTS);
     let mut counts = request_counts(conn, source, now).await?;
     if counts.0 >= max {
-        delete_expired_requests(conn, now).await?;
+        // Admission must reclaim capacity up to the global cap. Only the
+        // periodic sweep yields after a smaller batch.
+        delete_expired_requests(conn, now, max).await?;
         // Delivered records only answer 410; under pressure the oldest go,
         // just enough to admit one more. One whose call was relayed stays: a
         // later post of that call is answered from its claim (a delivered
@@ -2278,7 +2307,7 @@ mod tests {
         use std::time::Duration;
 
         let sweep_report = |jobs: &Jobs| {
-            jobs.report()
+            jobs.expiry_reports()
                 .into_iter()
                 .find(|job| job.name == "auth-api-identity-sweep")
                 .expect("registered Auth sweeper")
@@ -2298,7 +2327,8 @@ mod tests {
         let api_jobs = Jobs::with_leases(api.pool.clone(), LeaseSettings::default())
             .with_fleet_jobs(false)
             .with_first_pass_now(true);
-        spawn_identity_sweeper(&api, &api_jobs);
+        register_identity_sweeper(&api, &api_jobs);
+        api_jobs.start_expiry_dispatcher();
         tokio::time::timeout(Duration::from_secs(5), async {
             while sweep_report(&api_jobs).state != JobState::StoodDown {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2308,7 +2338,8 @@ mod tests {
         .unwrap();
         let owner_jobs = Jobs::with_leases(owner.pool.clone(), LeaseSettings::default())
             .with_first_pass_now(true);
-        spawn_identity_sweeper(&owner, &owner_jobs);
+        register_identity_sweeper(&owner, &owner_jobs);
+        owner_jobs.start_expiry_dispatcher();
         tokio::time::timeout(Duration::from_secs(10), async {
             while sweep_report(&owner_jobs).passes == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -2337,7 +2368,22 @@ mod tests {
             return;
         };
         let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        // Exercise several active polling intervals with no binding. Keep the
+        // database and cross-replica socket exchange on the real clock.
+        tokio::time::pause();
         socket_state.auth_sockets.spawn(&socket_state, &jobs);
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::resume();
+        let idle = jobs
+            .report()
+            .into_iter()
+            .find(|job| job.name == "auth-api-socket-push")
+            .unwrap();
+        assert_eq!(idle.passes, 1);
+        assert!(
+            idle.progress
+                .is_some_and(|line| line.ends_with("no socket bindings"))
+        );
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";
@@ -2952,6 +2998,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_expiry_reaches_the_tail_after_a_full_page_of_failures() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        seed_requests(
+            &state,
+            101,
+            ChallengeStatus::Pending,
+            now - Duration::minutes(1),
+            now,
+        )
+        .await;
+        sqlx::query("INSERT INTO explore_api.auth_request_relays (request_id,call_hash,reviewed_call,verified_as,token,state,claimed_at,in_flight_until)
+             SELECT request_id,'hash','review','wallet','token','in_flight',now()-interval '1 hour',now()-interval '1 minute' FROM explore_api.auth_requests")
+             .execute(&state.pool).await.unwrap();
+        // All 101 share a deadline. Only the last key in sort order can end.
+        sqlx::raw_sql("CREATE FUNCTION explore_api.reject_early() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+             IF NEW.request_id <> 'r99' THEN RAISE EXCEPTION 'test rejection'; END IF; RETURN NEW; END $$;
+             CREATE TRIGGER reject_early BEFORE UPDATE ON explore_api.auth_request_relays FOR EACH ROW EXECUTE FUNCTION explore_api.reject_early()")
+             .execute(&state.pool).await.unwrap();
+        let mut cursor = auth_relays::RelayExpiry::default();
+        let first = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(first.ended, 0);
+        assert!(first.more);
+        assert_eq!(
+            crate::jobs::RetentionBatch::new(first.more, IDENTITY_SWEEP_INTERVAL),
+            crate::jobs::RetentionBatch::More
+        );
+        let tail = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(tail.ended, 1);
+        assert!(!tail.more);
+        sqlx::query("DROP TRIGGER reject_early ON explore_api.auth_request_relays")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        // A fast continuation from an unrelated auth backlog must not spin.
+        let cooldown = cursor.sweep(&state.pool).await.unwrap();
+        assert_eq!(cooldown.ended, 0);
+        assert!(!cooldown.more);
+        db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn scheduled_auth_sweep_caps_requests_but_admission_can_reclaim_the_rest() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let now = now_micros();
+        seed_requests(
+            &state,
+            MAX_PENDING_REQUESTS + 1000,
+            ChallengeStatus::Pending,
+            now - Duration::seconds(1),
+            now,
+        )
+        .await;
+        let mut conn = state.pool.acquire().await.unwrap();
+        assert_eq!(sweep_expired_requests(&mut conn, now).await.unwrap(), 1000);
+        drop(conn);
+        assert_eq!(refusal(&state, Some("new"), now).await, None);
+        assert!(request_ids(&state).await.is_empty());
+        db.teardown().await;
+    }
+
+    #[tokio::test]
     async fn the_sweep_removes_expired_requests() {
         let Some((db, state)) = replica().await else {
             return;
@@ -3258,6 +3370,30 @@ mod tests {
             );
         }
         db.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn auth_health_probes_keep_their_distinct_response_formats() {
+        use tower::ServiceExt;
+        let app = crate::api::router(crate::api::tests_support::state_without_db().await);
+        for path in ["/auth-api/health/ready", "/auth-api/health/startup"] {
+            let response = app.clone().oneshot(get_req(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "text/plain; charset=utf-8",
+                "{path}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), b"OK", "{path}");
+        }
+        for path in ["/auth-api/health/live", "/auth-api/health"] {
+            let (status, body) = call(&app, get_req(path)).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(body["timestamp"].is_i64(), "{path}");
+        }
     }
 
     #[tokio::test]
@@ -3882,7 +4018,14 @@ mod tests {
             let id = relayed_request(&state, None).await;
             claim_relayed(&state, &id, Duration::minutes(-1)).await;
             if swept_first {
-                assert!(auth_relays::expire_stale(&state.pool).await.unwrap() >= 1);
+                assert!(
+                    auth_relays::RelayExpiry::default()
+                        .sweep(&state.pool)
+                        .await
+                        .unwrap()
+                        .ended
+                        >= 1
+                );
             }
             auth_relays::settle(&state.pool, &id, "session", auth_relays::Settled::Released)
                 .await
@@ -4267,7 +4410,14 @@ mod tests {
         // Undelivered: the late hash replaces the indeterminate outcome.
         let undelivered = relayed_request(&state, None).await;
         claim_relayed(&state, &undelivered, Duration::minutes(-1)).await;
-        assert!(auth_relays::expire_stale(&state.pool).await.unwrap() >= 1);
+        assert!(
+            auth_relays::RelayExpiry::default()
+                .sweep(&state.pool)
+                .await
+                .unwrap()
+                .ended
+                >= 1
+        );
         let (status, body) = call(&app, outcome_post(&undelivered, declined())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(

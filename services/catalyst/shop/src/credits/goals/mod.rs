@@ -66,9 +66,12 @@ impl Season {
         )
     }
 }
-async fn current(conn: &mut PgConnection, now: NaiveDateTime) -> Result<Option<Season>, ApiError> {
-    Ok(sqlx::query_as("SELECT id,name,start_date,end_date,max_mana_wei::text,grace_days FROM credits.seasons WHERE start_date <= $1 AND end_date >= $1 ORDER BY start_date DESC LIMIT 1")
-        .bind(now).fetch_optional(conn).await?)
+async fn current(
+    conn: &mut PgConnection,
+    now: NaiveDateTime,
+) -> Result<Option<Season>, sqlx::Error> {
+    sqlx::query_as("SELECT id,name,start_date,end_date,max_mana_wei::text,grace_days FROM credits.seasons WHERE start_date <= $1 AND end_date >= $1 ORDER BY start_date DESC LIMIT 1")
+        .bind(now).fetch_optional(conn).await
 }
 pub(super) async fn wallet_lock(conn: &mut PgConnection, address: &str) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('credits-goals:' || $1, 0))")
@@ -129,8 +132,7 @@ async fn gate(state: &SharedState, conn: &mut PgConnection) -> Result<Gate, ApiE
     // configured, for its buyers too, whatever the flags say and even when they can't be read. A
     // photo processed meanwhile gets a terminal receipt (`disabled`, or `no-season` outside a
     // season) and is never counted later, and claiming a grant is refused (`claim`). Goal credits
-    // claimed before the trial stay spendable until they expire, and the reminder job, which reads
-    // this gate, sends nothing about them.
+    // claimed before the trial stay spendable until they expire. Trials schedule no reminders.
     if state.settings.trial.is_some() {
         return Ok(Gate {
             disabled: true,
@@ -322,32 +324,35 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     let select = |after, horizon| {
         sqlx::query_scalar::<_,i64>("SELECT e.id FROM camera_reel.photo_events e WHERE e.id>$2 AND e.id<=$3 AND e.kind='photo-taken' AND NOT EXISTS(SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id=e.photo_id) ORDER BY e.id LIMIT $1").bind(limit).bind(after).bind(horizon).fetch_all(&state.credits.pool)
     };
-    if horizon == 0 && state.goal_scan_retry.swap(false, Ordering::Relaxed) {
-        // Retry the events a previous round failed, even while new photos
-        // keep arriving above the cursor.
-        after = 0;
-        horizon = current_horizon;
-    } else if horizon == 0 && current_horizon > after {
-        horizon = current_horizon;
-    } else if horizon == 0 {
+    let mut reconciliation = None;
+    if horizon == 0 {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let reconciled_at = state.goal_scan_reconcile_at_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(reconciled_at) < RECONCILE_INTERVAL_MS {
-            return Ok(0);
+        if state.goal_scan_retry.load(Ordering::Relaxed)
+            || now_ms.saturating_sub(reconciled_at) >= RECONCILE_INTERVAL_MS
+        {
+            // Retry failed events and reconcile older gaps even under steady uploads.
+            after = 0;
+            reconciliation = Some(now_ms);
+        } else {
+            // Sequence values can commit out of order. Revisit a bounded tail
+            // once per new round without rewinding a partially consumed page.
+            after = after.saturating_sub(100).max(0);
         }
-        // Sequence values may commit out of order. Revisit old unreceipted
-        // events periodically, without rescanning the full retention window
-        // on every five-second worker tick.
-        after = 0;
         horizon = current_horizon;
-        state
-            .goal_scan_reconcile_at_ms
-            .store(now_ms, Ordering::Relaxed);
     }
     if horizon == 0 {
         return Ok(0);
     }
     let ids = select(after, horizon).await?;
+    // Start the clock only after a successful full scan query. A tail pass
+    // must never postpone reconciliation of older, late-committing events.
+    if let Some(started) = reconciliation {
+        state.goal_scan_retry.store(false, Ordering::Relaxed);
+        state
+            .goal_scan_reconcile_at_ms
+            .store(started, Ordering::Relaxed);
+    }
     state.goal_scan_after.store(after, Ordering::Relaxed);
     state.goal_scan_horizon.store(horizon, Ordering::Relaxed);
     let round_complete = ids.len() < usize::try_from(limit).unwrap_or(usize::MAX)
@@ -371,15 +376,70 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     if round_complete {
         state.goal_scan_after.store(horizon, Ordering::Relaxed);
         state.goal_scan_horizon.store(0, Ordering::Relaxed);
-        state
-            .goal_scan_reconcile_at_ms
-            .store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
     }
     if let Some(error) = error {
         return Err(error);
     }
 
     Ok(processed)
+}
+
+/// Called only by trial writers on the publication transaction. A trial always
+/// refuses rewards, so there is no wallet mutation, policy I/O or signature.
+/// The outbox timestamp determines the season even when repairing an old upload.
+pub async fn record_trial_photo(
+    conn: &mut PgConnection,
+    photo: Uuid,
+    event: i64,
+    address: String,
+    occurred_at: NaiveDateTime,
+) -> Result<(), sqlx::Error> {
+    let season = current(conn, occurred_at).await?;
+    let outcome = if season.is_some() {
+        "disabled"
+    } else {
+        "no-season"
+    };
+    sqlx::query(
+        "INSERT INTO credits.photo_goal_receipts
+         (photo_id,event_id,address,processed_at,outcome,season_id,week_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(photo)
+    .bind(event)
+    .bind(address)
+    .bind(super::store::now())
+    .bind(outcome)
+    .bind(season.as_ref().map(|s| s.id))
+    .bind(season.as_ref().map(|s| s.week(occurred_at).0))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Only an operator who has drained every older publisher can opt out of the
+/// scan. The check catches a backlog left by older binaries during that rollout.
+pub async fn can_skip_photo_scan(state: &SharedState, requested: bool) -> bool {
+    if !requested || state.settings.trial.is_none() || !state.settings.writes_enabled {
+        return false;
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT EXISTS (SELECT 1 FROM camera_reel.photo_events e
+         WHERE e.kind='photo-taken' AND NOT EXISTS (
+           SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id=e.photo_id))",
+        )
+        .fetch_one(&state.credits.pool),
+    )
+    .await
+    {
+        Ok(Ok(true)) => true,
+        _ => {
+            tracing::warn!("trial photo backlog present or unknown, keeping the photo goal scan");
+            false
+        }
+    }
 }
 
 async fn process_event(state: &SharedState, id: i64, now: NaiveDateTime) -> Result<bool, ApiError> {
@@ -552,7 +612,7 @@ async fn grant(
         .bind(address).bind(season.id).bind(week).bind(goal).bind(format!("{salt:#x}")).bind(state.settings.usage.chain_id).bind(format!("{manager:#x}"))
         .bind(format!("{:#x}", credit.credit_hash())).bind(amount).bind(signature).bind(now).bind(expires).execute(&mut *conn).await?;
     let (key, notification) = goal_completed_notification(address, &completed, now)?;
-    crate::shared::notifications::insert_keyed_notification(conn, &key, &notification).await?;
+    crate::shared::notifications::insert_keyed_shop_notification(conn, &key, &notification).await?;
     Ok(())
 }
 
@@ -608,6 +668,14 @@ async fn process_pass(
     last_sample: &parking_lot::Mutex<Option<std::time::Instant>>,
 ) -> Result<(u64, Option<String>), ApiError> {
     let result = process_batch(state, 100).await;
+    let sample = sample_if_due(&state.credits.pool, last_sample).await;
+    result.map(|processed| (processed, sample))
+}
+
+async fn sample_if_due(
+    pool: &sqlx::PgPool,
+    last_sample: &parking_lot::Mutex<Option<std::time::Instant>>,
+) -> Option<String> {
     let should_sample = {
         let mut last = last_sample.lock();
         let now = std::time::Instant::now();
@@ -619,12 +687,11 @@ async fn process_pass(
             false
         }
     };
-    let sample = if should_sample {
-        sample_oldest(&state.credits.pool).await
+    if should_sample {
+        sample_oldest(pool).await
     } else {
         None
-    };
-    result.map(|processed| (processed, sample))
+    }
 }
 
 pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
@@ -632,12 +699,17 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
     if !state.settings.writes_enabled {
         return;
     }
-    reminders::spawn(state, jobs);
+    // Trial mode is fixed at startup. Photos still need terminal receipts during the trial.
+    if state.settings.trial.is_none() {
+        reminders::spawn(state, jobs);
+    }
     let state = Arc::clone(state);
     let last_sample = Arc::new(parking_lot::Mutex::new(None));
-    jobs.spawn_periodic_leased(
+    jobs.register_delivery(
         "credits-photo-goals",
-        PeriodicCfg::every(Duration::from_secs(5)),
+        PeriodicCfg::every(Duration::from_secs(5))
+            .with_wake(crate::shared::notifications::wake::PHOTO_GOALS)
+            .with_batched_wakes(),
         move |ctx| {
             let state = state.clone();
             let last_sample = last_sample.clone();

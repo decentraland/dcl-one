@@ -72,23 +72,27 @@ impl Checks {
         );
     }
 
-    async fn report(&self) -> Report {
-        let details: BTreeMap<_, _> =
-            join_all(self.0.iter().map(|(&name, (mode, check))| async move {
-                let passed = tokio::time::timeout(CHECK_TIMEOUT, check())
-                    .await
-                    .unwrap_or(false);
-                (
-                    name,
-                    CheckResult {
-                        required: *mode == Required,
-                        status: if passed { Status::Pass } else { Status::Fail },
-                    },
-                )
-            }))
-            .await
-            .into_iter()
-            .collect();
+    async fn report(&self, diagnostics: bool) -> Report {
+        let details: BTreeMap<_, _> = join_all(
+            self.0
+                .iter()
+                .filter(|(_, (mode, _))| diagnostics || *mode == Required)
+                .map(|(&name, (mode, check))| async move {
+                    let passed = tokio::time::timeout(CHECK_TIMEOUT, check())
+                        .await
+                        .unwrap_or(false);
+                    (
+                        name,
+                        CheckResult {
+                            required: *mode == Required,
+                            status: if passed { Status::Pass } else { Status::Fail },
+                        },
+                    )
+                }),
+        )
+        .await
+        .into_iter()
+        .collect();
         let status = if details
             .values()
             .all(|result| !result.required || result.status == Status::Pass)
@@ -104,19 +108,67 @@ impl Checks {
         }
     }
 
-    fn router(self) -> Router {
+    fn router<F: Future<Output = bool> + Send + 'static>(
+        self,
+        listener: impl Fn() -> bool + Clone + Send + Sync + 'static,
+        connector: impl Fn() -> F + Clone + Send + Sync + 'static,
+    ) -> Router {
         let checks = Arc::new(self);
         // All callers share the same bounded fetch, including during database outages.
         let snapshots = Arc::new(TtlMap::new(SNAPSHOT_TTL));
-        Router::new().route(
+        let mut app = Router::new().route(
+            "/health/live",
+            get(|| async { ([(header::CACHE_CONTROL, "no-store")], "alive") }),
+        );
+        // The required server check reads listener readiness. Recheck it
+        // after asynchronous work so withdrawal takes effect immediately.
+        for (path, needs_term) in [("/health/ready", false), ("/health/connector", true)] {
+            let checks = checks.clone();
+            let connector = connector.clone();
+            let listener = listener.clone();
+            app = app.route(
+                path,
+                get(move || {
+                    let checks = checks.clone();
+                    let connector = connector.clone();
+                    let listener = listener.clone();
+                    async move {
+                        let ok = checks.report(false).await.status == Status::Pass
+                            && (!needs_term || connector().await)
+                            && listener();
+                        let status = if ok {
+                            StatusCode::OK
+                        } else {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        };
+                        (status, [(header::CACHE_CONTROL, "no-store")])
+                    }
+                }),
+            );
+        }
+        app.route(
             "/health",
             get(move || {
                 let checks = checks.clone();
                 let snapshots = snapshots.clone();
+                let listener = listener.clone();
                 async move {
-                    let Ok(report) = snapshots
-                        .get_or_fetch((), || async { Ok::<_, Infallible>(checks.report().await) })
+                    let Ok(mut report) = snapshots
+                        .get_or_fetch((), || async {
+                            Ok::<_, Infallible>(checks.report(true).await)
+                        })
                         .await;
+                    // A cached pass must never outlive the listener.
+                    if !listener() {
+                        report.status = Status::Fail;
+                        report.details.insert(
+                            "server",
+                            CheckResult {
+                                required: true,
+                                status: Status::Fail,
+                            },
+                        );
+                    }
                     let code = match report.status {
                         Status::Pass => StatusCode::OK,
                         Status::Fail => StatusCode::SERVICE_UNAVAILABLE,
@@ -162,6 +214,11 @@ fn map_is_configured(land: &land_authz::Settings, market: &shop::market::Setting
         && (market.data_writes_enabled || market.trades_sync_upstream_url.is_some())
 }
 
+async fn content_ready(sync: Arc<crate::content::SyncStatus>) -> bool {
+    sync.refresh().await;
+    sync.is_ready()
+}
+
 pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     let mut checks = Checks::default();
     let pool = routes.content.pool.clone();
@@ -188,7 +245,7 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     if !config.node.serve_unsynced {
         // Sync state can describe another replica, including during a lease handoff.
         let sync = routes.content.sync.clone();
-        checks.register("content", Diagnostic, move || ready(sync.is_ready()));
+        checks.register("content", Diagnostic, move || content_ready(sync.clone()));
     }
     if let Some(about_comms) = routes.content.about_comms().cloned() {
         checks.register("comms", Diagnostic, move || {
@@ -199,7 +256,16 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
         let api = routes.explorer_api.clone();
         checks.register("map", Required, move || ready(api.map.is_ready()));
     }
-    checks.router()
+    let listener = routes.archipelago_state.clone();
+    let connector = listener.clone();
+    let candidate = config.node.connector_primary();
+    checks.router(
+        move || listener.listener_ready(),
+        move || {
+            let connector = connector.clone();
+            async move { candidate && connector.connector_ready().await }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -212,6 +278,22 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::atomic::AtomicUsize;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn the_content_diagnostic_reads_the_leader_on_a_cold_replica() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let leader = crate::content::SyncStatus::default();
+        leader.set_state(crate::content::SyncState::Syncing);
+        crate::content::sync::status_mirror::publish(&pool, &leader, "leader")
+            .await
+            .unwrap();
+        let replica = Arc::new(crate::content::SyncStatus::default());
+        replica.attach_fleet(pool);
+        assert!(!replica.is_ready());
+        assert!(content_ready(replica).await);
+    }
 
     #[test]
     fn node_readiness_requires_a_map_only_with_all_its_sources() {
@@ -231,6 +313,64 @@ mod tests {
         assert!(map_is_configured(&land, &market));
         land.network = land_authz::NETWORK_SEPOLIA.into();
         assert!(!map_is_configured(&land, &market));
+    }
+
+    async fn status(app: &Router, path: &str) -> StatusCode {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        response.status()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rollover_probes_bypass_stale_snapshots_and_shared_diagnostics() {
+        let started = Arc::new(AtomicBool::new(true));
+        let term = Arc::new(AtomicBool::new(false));
+        let mut checks = Checks::default();
+        checks.register("server", Required, || ready(true));
+        checks.register("nats", Diagnostic, std::future::pending);
+        let app = checks.router(
+            {
+                let started = started.clone();
+                move || started.load(Ordering::Acquire)
+            },
+            {
+                let term = term.clone();
+                move || ready(term.load(Ordering::Acquire))
+            },
+        );
+        let before = tokio::time::Instant::now();
+        assert_eq!(status(&app, "/health/ready").await, StatusCode::OK);
+        assert_eq!(
+            status(&app, "/health/connector").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        term.store(true, Ordering::Release);
+        assert_eq!(status(&app, "/health/connector").await, StatusCode::OK);
+        assert_eq!(before.elapsed(), Duration::ZERO);
+
+        assert_eq!(probe(&app).await.0, StatusCode::OK);
+        started.store(false, Ordering::Release);
+        let (code, body) = probe(&app).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["details"]["server"]["status"], "fail");
+        for path in ["/health/ready", "/health/connector"] {
+            assert_eq!(status(&app, path).await, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        assert_eq!(status(&app, "/health/live").await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn both_traffic_probes_require_initial_fanout() {
+        let mut checks = Checks::default();
+        checks.register("social-rpc", Required, || ready(false));
+        let app = checks.router(|| true, || ready(true));
+        for path in ["/health/ready", "/health/connector"] {
+            assert_eq!(status(&app, path).await, StatusCode::SERVICE_UNAVAILABLE);
+        }
     }
 
     async fn probe(app: &Router) -> (StatusCode, Value) {
@@ -263,7 +403,7 @@ mod tests {
                 }
             }
         });
-        let app = checks.router();
+        let app = checks.router(|| true, || ready(false));
         let (first, second) = tokio::join!(probe(&app), probe(&app));
         assert_eq!(first, second);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -357,7 +497,7 @@ mod tests {
         checks.register("second", Diagnostic, std::future::pending);
         checks.register("server", Required, || ready(true));
         let started = tokio::time::Instant::now();
-        let (status, body) = probe(&checks.router()).await;
+        let (status, body) = probe(&checks.router(|| true, || ready(false))).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["status"], "pass");
         assert_eq!(

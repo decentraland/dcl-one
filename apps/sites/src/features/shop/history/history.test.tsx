@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { createDemo, DemoShell, type DemoScenario } from "../checkout/demo";
 import { BOOK } from "@shop/payment/fixtures";
 import ActivityPage from "./ActivityPage";
@@ -50,6 +51,28 @@ describe("the activity page", () => {
     fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
     expect(await screen.findByTestId("activity-sale")).toBeInTheDocument();
     expect(screen.queryByTestId("activity-error")).toBeNull();
+  });
+
+  it("names who bought and who sold by their profile, and tells an unclaimed name by the end of the address", async () => {
+    const names: Record<string, object> = {
+      [BOOK.buyer.toLowerCase()]: { name: "Ada", hasClaimedName: true },
+      [BOOK.reseller.toLowerCase()]: { name: "Ada", hasClaimedName: false },
+    };
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (async (url: string, init?: RequestInit) => {
+      if (!String(url).includes("/profiles")) return real(url, init);
+      const { ids } = JSON.parse(String(init?.body)) as { ids: string[] };
+      return new Response(JSON.stringify(ids.filter((id) => names[id]).map((id) => ({ avatars: [{ ethAddress: id, userId: id, avatar: {}, ...names[id] }] }))));
+    }) as typeof fetch);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      invalidateShopQueries();
+    });
+    const bought = { ...SOLD, id: "s2", txHash: "0xs2" };
+    renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => ({ orders: [] }), sales: ({ query }) => ({ data: [query.get("seller") ? SOLD : bought], total: 1 }) } });
+    await waitFor(() => expect(screen.getByTestId("activity-sale")).toHaveTextContent(/Sold to Ada(?!#)/));
+    await waitFor(() => expect(screen.getByTestId("activity-mana-purchase")).toHaveTextContent(`Bought from Ada#${BOOK.reseller.slice(-4)}`));
   });
 
   it("a purchases read that fails leaves the others in place, says some are missing and reads only that one again", async () => {
@@ -101,6 +124,8 @@ describe("the activity page", () => {
     it("Try again asks for that page, not for all of them", async () => {
       const { offsets, partial, up } = await failedNextPage();
       expect(screen.getAllByTestId("purchase-order")).toHaveLength(1);
+      // One control for the same page: the notice's, until it loads.
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
       up();
       fireEvent.click(within(partial).getByRole("button", { name: "Try again" }));
       await waitFor(() => expect(screen.getAllByTestId("purchase-order")).toHaveLength(2));
@@ -116,6 +141,59 @@ describe("the activity page", () => {
       expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
       expect(screen.queryByTestId("activity-partial")).toBeNull();
     });
+  });
+
+  it("Credits purchases that can't be read are an error too, when there is nothing else to show", async () => {
+    renderAt(<ActivityPage />, { path: "/shop/activity", handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => DOWN, sales: () => ({ data: [], total: 0 }) } });
+    expect(await screen.findByTestId("activity-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-empty-all")).toBeNull();
+  });
+
+  it("an empty list that can't be read again is an error with a retry, which repeats only that read", async () => {
+    let orders: unknown = { orders: [] };
+    const reads: string[] = [];
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: {
+        userPurchases: () => (reads.push("purchases"), { purchases: [], total: 0 }),
+        userCreditOrders: () => (reads.push("orders"), orders),
+        sales: ({ query }) => (reads.push(query.get("seller") ? "sales" : "bought"), { data: [], total: 0 }),
+      },
+    });
+    await screen.findByTestId("activity-empty-all");
+    orders = DOWN;
+    fireEvent.click(screen.getByTestId("activity-filter-sales"));
+    await screen.findByTestId("activity-empty-sales");
+    fireEvent.click(screen.getByTestId("activity-filter-purchases"));
+    const error = await screen.findByTestId("activity-error");
+    expect(screen.queryByTestId("activity-empty-purchases")).toBeNull();
+    orders = { orders: [ORDER] };
+    await waitFor(() => expect(within(error).getByRole("button", { name: "Try again" })).not.toHaveAttribute("aria-disabled"));
+    reads.length = 0;
+    fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("credit-order")).toBeInTheDocument();
+    expect(reads).toEqual(["orders"]);
+  });
+
+  it("keeps quiet when rows it already has can't be read again: none is missing", async () => {
+    let down = false;
+    const reads: string[] = [];
+    renderAt(<ActivityPage />, {
+      path: "/shop/activity",
+      handlers: { userPurchases: () => ({ purchases: [], total: 0 }), userCreditOrders: () => (reads.push("orders"), down ? DOWN : { orders: [ORDER] }), sales: () => ({ data: [], total: 0 }) },
+    });
+    const order = await screen.findByTestId("credit-order");
+    expect(order).toHaveTextContent("Credit purchase");
+    expect(order).toHaveTextContent("100 Credits");
+    expect(order).not.toHaveTextContent("$");
+    down = true;
+    // Back on the tab, its reads go out again.
+    fireEvent.click(screen.getByTestId("activity-filter-sales"));
+    fireEvent.click(screen.getByTestId("activity-filter-purchases"));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => {});
+    expect(screen.getByTestId("credit-order")).toBeInTheDocument();
+    expect(screen.queryByTestId("activity-partial")).toBeNull();
   });
 
   it("orders show Credits, a failed one says the Credits came back; sales show the exact MANA received and no credit figure", async () => {
