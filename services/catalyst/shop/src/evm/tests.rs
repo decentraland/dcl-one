@@ -141,6 +141,7 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
 
 #[derive(Default)]
 struct BroadcastGate {
+    stall_simulation: bool,
     sent: tokio::sync::Notify,
     release: tokio::sync::Notify,
     lookup: Mutex<Value>,
@@ -178,7 +179,13 @@ async fn spawn_fake_chain_with_gate(
                 "0".repeat(24),
                 "ddb3781fff645325c8896aa1f067baa381607ecc"
             )))),
-            "eth_estimateGas" => Json(ok(json!("0x5208"))),
+            "eth_estimateGas" => {
+                if let Some(gate) = gate.filter(|g| g.stall_simulation) {
+                    gate.sent.notify_one();
+                    gate.release.notified().await;
+                }
+                Json(ok(json!("0x5208")))
+            }
             "eth_gasPrice" => Json(ok(json!("0x3b9aca00"))),
             "eth_maxPriorityFeePerGas" => Json(ok(json!("0x59682f00"))),
             "eth_getTransactionCount" => Json(ok(json!("0x5"))),

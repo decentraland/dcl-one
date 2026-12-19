@@ -41,16 +41,27 @@ fn checkout_retry(chain: u64, tx: &TransactionData) -> Option<i32> {
                 || credits_managers(chain).contains(&grant.spender)))
         .then_some(60);
     }
+    let buyer = tx.from.parse::<Address>().ok()?;
     let sale = if target == routes.collection_store {
         let buy = buyCall::abi_decode(&inner).ok()?;
         !buy.itemsToBuy.is_empty()
-    } else if routes.marketplaces.contains(&target) {
-        let sale = offchain::acceptCall::abi_decode(&inner).ok()?;
-        !sale._trades.is_empty()
-            && sale._trades.iter().all(|trade| {
-                matches!(trade.received.as_slice(), [asset]
-                if asset.contractAddress == routes.mana && asset.assetType == U256::ONE)
+            && buy.itemsToBuy.iter().all(|item| {
+                item.ids.len() == 1 && item.prices.len() == 1 && item.beneficiaries == [buyer]
             })
+    } else if routes.marketplaces.contains(&target) {
+        let trades = if let Ok(sale) = offchain::acceptCall::abi_decode(&inner) {
+            sale._trades
+        } else {
+            offchain::acceptWithCouponCall::abi_decode(&inner)
+                .ok()?
+                ._trades
+        };
+        !trades.is_empty() && trades.iter().all(|trade| {
+            matches!(trade.sent.as_slice(), [item]
+                if item.beneficiary == buyer && item.assetType == U256::from(crate::types::ASSET_TYPE_COLLECTION_ITEM))
+            && matches!(trade.received.as_slice(), [asset]
+                if asset.contractAddress == routes.mana && asset.assetType == U256::from(crate::types::ASSET_TYPE_ERC20))
+        })
     } else {
         false
     };

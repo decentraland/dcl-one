@@ -229,3 +229,175 @@ async fn an_interrupted_send_is_unknown_until_recovery_and_then_replays_the_hash
     assert_eq!(raws.lock().unwrap().len(), 1);
     assert_eq!(row_count(&pool, &user).await, 1);
 }
+
+#[tokio::test]
+async fn a_validation_lease_covers_simulation_and_fences_the_expired_owner() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let call = signed_split_calldata(&key, FS);
+    let gate = Arc::new(BroadcastGate {
+        stall_simulation: true,
+        ..Default::default()
+    });
+    let (chain, raws) = spawn_fake_chain_with_gate(Default::default(), Some(gate.clone())).await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain.clone()),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    let first = tokio::spawn({
+        let (user, call) = (user.clone(), call.clone());
+        async move { post_transaction(&app, &user, COLLECTION, &call).await }
+    });
+    tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
+        .await
+        .unwrap();
+    assert_eq!(row_count(&pool, &user).await, 0);
+    let denying = router(state(
+        pool.clone(),
+        Settings {
+            ops_writes_enabled: true,
+            ..trial_relay()
+        },
+    ));
+    let (status, response) = post_transaction(&denying, &user, COLLECTION, &call).await;
+    assert_eq!(status, 409, "{response}");
+    assert!(response.get("not_sent").is_none());
+
+    sqlx::query(
+        "UPDATE economy.relay_requests SET expires_at=timezone('UTC',now()) - interval '1 second'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (url, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    ).await;
+    let replacement = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(url),
+            polygon_rpc_url: Some(chain),
+            ..Settings::for_tests()
+        },
+    ));
+    let (status, response) = post_transaction(&replacement, &user, COLLECTION, &call).await;
+    assert_eq!(status, 200, "{response}");
+    gate.release.notify_one();
+    let (status, response) = tokio::time::timeout(Duration::from_secs(8), first)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, 409, "{response}");
+    assert!(response.get("not_sent").is_none());
+    assert_eq!(forwards.load(Ordering::SeqCst), 1);
+    assert!(raws.lock().unwrap().is_empty());
+    assert_eq!(row_count(&pool, &user).await, 1);
+}
+
+#[tokio::test]
+async fn checkout_retries_require_the_current_nonce_and_share_one_new_reservation() {
+    use super::super::abi::{ItemToBuy, approveCall, buyCall, offchain};
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let (url, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    ).await;
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let replica = |endpoint| {
+        router(state(
+            pool.clone(),
+            Settings {
+                transactions_upstream_url: Some(url.clone()),
+                polygon_rpc_url: endpoint,
+                ..Settings::for_tests()
+            },
+        ))
+    };
+    let (a, b, unverified) = (
+        replica(Some(chain.clone())),
+        replica(Some(chain)),
+        replica(None),
+    );
+    let routes = crate::policy_entry::manager_routes(crate::types::ChainId::POLYGON).unwrap();
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let mut trade = offchain_trade(
+        Address::repeat_byte(0x12),
+        4,
+        COLLECTION.parse().unwrap(),
+        7,
+    );
+    trade.sent[0].beneficiary = key.address();
+    trade.received[0].assetType = U256::ONE;
+    let grant = approveCall {
+        spender: MANAGER.parse().unwrap(),
+        amount: U256::from(10),
+    }
+    .abi_encode();
+    let sale = offchain::acceptCall {
+        _trades: vec![trade],
+    }
+    .abi_encode();
+    let buy = buyCall {
+        itemsToBuy: vec![ItemToBuy {
+            collection: COLLECTION.parse().unwrap(),
+            ids: vec![U256::ONE],
+            prices: vec![U256::from(5_000_000_000_000_000_000u128)],
+            beneficiaries: vec![key.address()],
+        }],
+    }
+    .abi_encode();
+    for (target, inner, seconds) in [
+        (routes.mana, grant, 60),
+        (routes.marketplaces[0], sale, 900),
+        (routes.collection_store, buy, 900),
+    ] {
+        let target = format!("{target:#x}");
+        let call = signed_split_calldata(&key, &inner);
+        let before = forwards.load(Ordering::SeqCst);
+        let (status, response) = post_transaction(&a, &user, &target, &call).await;
+        assert_eq!(status, 200, "{response}");
+        let (status, response) = post_transaction(&b, &user, &target, &call).await;
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["deduplicated"], true);
+        let hold: i32 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM (retry_after - expires_at + interval '1 day'))::int
+             FROM economy.relay_requests ORDER BY attempt DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hold, seconds);
+        sqlx::query("UPDATE economy.relay_requests SET retry_after=timezone('UTC',now()) - interval '1 second'
+            WHERE attempt=(SELECT max(attempt) FROM economy.relay_requests)").execute(&pool).await.unwrap();
+        let (_, response) = post_transaction(&unverified, &user, &target, &call).await;
+        assert_eq!(response["deduplicated"], true);
+        nonce.store(1, Ordering::SeqCst);
+        let (status, response) = post_transaction(&b, &user, &target, &call).await;
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["deduplicated"], true);
+        assert_eq!(forwards.load(Ordering::SeqCst), before + 1);
+        nonce.store(0, Ordering::SeqCst);
+        let (left, right) = tokio::join!(
+            post_transaction(&a, &user, &target, &call),
+            post_transaction(&b, &user, &target, &call)
+        );
+        for (status, response) in [left, right] {
+            assert!(matches!(status, 200 | 409), "{response}");
+            assert!(response.get("not_sent").is_none());
+        }
+        assert_eq!(forwards.load(Ordering::SeqCst), before + 2);
+    }
+    assert_eq!(row_count(&pool, &user).await, 6);
+}
