@@ -42,11 +42,15 @@ describe("the community Members column", () => {
     expect(short.fadeBelow).toBe(true);
   }, 30_000);
 
-  it("never grows the list past the window", async () => {
-    const { section } = await windowOf(1366, 700);
-    expect(section).toBeLessThanOrEqual(700 - 32);
-    // Never under the 400px floor.
+  it("keeps the column at its 400px floor in a short window", async () => {
     expect((await windowOf(1366, 700)).panel).toBeCloseTo(400, 0);
+  }, 30_000);
+
+  it("never grows the list past the window", async () => {
+    // At 400 tall the column keeps its 400px floor, so only the window's cap (its height less 32px) holds the list.
+    const { panel, section } = await windowOf(1366, 400);
+    expect(panel).toBeCloseTo(400, 0);
+    expect(section).toBeCloseTo(400 - 32, 0);
   }, 30_000);
 
   it("keeps the fixed 350px list below 991px", async () => {

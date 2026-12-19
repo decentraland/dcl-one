@@ -113,8 +113,8 @@ function useSlider(enabled: boolean): [RefObject<HTMLDivElement | null>, Slider 
     }
     observe()
     // A tab added after mount (one a flag reveals) is measured and observed like the first ones.
-    const mutations = new MutationObserver(() => {
-      observe()
+    const mutations = new MutationObserver((records) => {
+      if (records.some((record) => record.type === 'childList')) observe()
       measure()
     })
     mutations.observe(element, { attributes: true, attributeFilter: ['aria-selected'], childList: true, subtree: true })

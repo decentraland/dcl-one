@@ -23162,7 +23162,7 @@
     },
     {
       "path": "library/ui/components/TabsBar/TabsBar.tsx",
-      "sha256": "1bde4542a1803ed26d55ce42aca36f56cad13e70961e1b60cd593145e8ff80a2"
+      "sha256": "c9a7e6725ce5f114eb518bd4b49400c979fe5d1a673556ba7da7495445d1fd8d"
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",

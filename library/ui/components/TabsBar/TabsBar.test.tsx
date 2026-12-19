@@ -400,5 +400,35 @@ describe('TabsBar sliding indicator', () => {
       await vi.waitFor(() => expect(observed.has(four)).toBe(true))
       expect(observed.has(three)).toBe(false)
     })
+
+    it('keeps observing the same tabs when only the selection changes', async () => {
+      let resets = 0
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe() {}
+          disconnect() {
+            resets += 1
+          }
+          unobserve() {}
+        }
+      )
+      const strip = (selected: string) => (
+        <TabsBar label="Sections" indicator="slide">
+          {['One', 'Two'].map((label) => (
+            <Tabs key={label} label={label} selected={label === selected} />
+          ))}
+        </TabsBar>
+      )
+      const { rerender, container } = render(strip('One'))
+      // The bar's first appearance adds an element, which observes the tabs again once.
+      await vi.waitFor(() => expect(container.querySelector('[role="presentation"]')).not.toBeNull())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const before = resets
+      rerender(strip('Two'))
+      await vi.waitFor(() => expect(screen.getByRole('tab', { name: 'Two' })).toHaveAttribute('aria-selected', 'true'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(resets).toBe(before)
+    })
   })
 })
