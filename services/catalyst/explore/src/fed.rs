@@ -24,7 +24,7 @@ use super::SharedState;
 use crate::shared::errors::ApiError;
 use catalyst_fed::{Eip712Domain, Signed, TypedMessage};
 
-pub const NONCES: &str = "explore.seen_nonces";
+pub const NONCES: &str = catalyst_fed::NonceSweep::EXPLORE.table;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {

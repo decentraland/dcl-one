@@ -47,11 +47,11 @@ use sqlx::{PgPool, Row};
 
 use super::{MarketplaceState, SharedState};
 use crate::fed::{FedError, Signed, TypedMessage};
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::signed_fetch::{self, PayloadPolicy};
 
-pub const NONCES: &str = "shop.fed_seen_nonces";
+pub const NONCES: &str = catalyst_fed::NonceSweep::MARKET.table;
 const DOMAIN: &str = "DecentralandMarket";
 const LIST_LIMIT: i64 = 500;
 const DEFAULT_CHANGES: i64 = 500;
@@ -1004,19 +1004,7 @@ pub async fn changes(State(state): State<SharedState>, Query(q): Query<ChangesQu
 
 /// `market-fed-nonce-sweep`: drops the nonces whose replay window closed.
 pub fn spawn_job(state: &std::sync::Arc<MarketplaceState>, jobs: &Jobs) {
-    let pool = state.pool.clone();
-    let cfg = PeriodicCfg::every(Duration::from_secs(300))
-        .with_jitter(Duration::from_secs(30))
-        .with_error_backoff(Duration::from_secs(900));
-    jobs.register_expiry("market-fed-nonce-sweep", cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let deleted =
-                crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
-            ctx.progress(format!("{deleted} expired nonces deleted"));
-            Ok(())
-        }
-    });
+    crate::fed::NonceSweep::MARKET.register(jobs, &state.pool);
 }
 
 #[cfg(test)]

@@ -6,6 +6,8 @@ description = "Federation signing (EIP-712) for the catalyst node"
 publish = false
 
 [dependencies]
+catalyst-jobs = { path = "../jobs" }
+chrono.workspace = true
 dcl-auth.workspace = true
 sqlx.workspace = true
 serde.workspace = true
@@ -21,6 +23,7 @@ alloy = { workspace = true, optional = true }
 test-support = ["dep:alloy"]
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 alloy.workspace = true
 
 [lints]

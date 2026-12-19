@@ -190,6 +190,46 @@ pub async fn check_and_record(
     Ok(())
 }
 
+/// Keep the original table and lease together. The caller supplies its own
+/// pool and only registers the domains served by this process.
+pub struct NonceSweep {
+    pub table: &'static str,
+    lease: &'static str,
+}
+
+impl NonceSweep {
+    pub const COMMUNITY: Self = Self {
+        table: "social.community_seen_nonces",
+        lease: "community-nonce-sweep",
+    };
+    pub const EXPLORE: Self = Self {
+        table: "explore.seen_nonces",
+        lease: "explore-nonce-sweep",
+    };
+    pub const MARKET: Self = Self {
+        table: "shop.fed_seen_nonces",
+        lease: "market-fed-nonce-sweep",
+    };
+
+    pub fn register(self, jobs: &catalyst_jobs::Jobs, pool: &PgPool) {
+        use std::time::Duration;
+
+        let pool = pool.clone();
+        let cfg = catalyst_jobs::PeriodicCfg::every(Duration::from_secs(300))
+            .with_jitter(Duration::from_secs(30))
+            .with_error_backoff(Duration::from_secs(900));
+        jobs.register_expiry(self.lease, cfg, move |ctx| {
+            let pool = pool.clone();
+            async move {
+                let deleted =
+                    sweep_nonces(&pool, self.table, chrono::Utc::now().timestamp()).await?;
+                ctx.progress(format!("{deleted} expired nonces deleted"));
+                Ok(())
+            }
+        });
+    }
+}
+
 /// Delete up to 100,000 expired nonces per pass. Each statement commits
 /// separately. Keep a fixed, strict cutoff even if the pass spans seconds.
 pub async fn sweep_nonces(pool: &PgPool, table: &'static str, now: i64) -> sqlx::Result<u64> {
@@ -271,6 +311,25 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn enabled_domains_keep_their_own_expiry_leases() {
+        let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+        let jobs = catalyst_jobs::Jobs::new();
+        NonceSweep::MARKET.register(&jobs, &pool);
+        assert_eq!(jobs.expiry_names(), ["market-fed-nonce-sweep"]);
+        NonceSweep::EXPLORE.register(&jobs, &pool);
+        NonceSweep::COMMUNITY.register(&jobs, &pool);
+        assert_eq!(
+            jobs.expiry_names(),
+            [
+                "market-fed-nonce-sweep",
+                "explore-nonce-sweep",
+                "community-nonce-sweep"
+            ]
+        );
+        assert!(jobs.report().is_empty());
+    }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Ping {

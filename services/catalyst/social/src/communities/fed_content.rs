@@ -400,17 +400,5 @@ pub fn spawn_job(state: &SharedState, jobs: &Jobs) {
             Ok(())
         }
     });
-    let pool = state.pool.clone();
-    let cfg = PeriodicCfg::every(Duration::from_secs(300))
-        .with_jitter(Duration::from_secs(30))
-        .with_error_backoff(Duration::from_secs(900));
-    jobs.register_expiry("community-nonce-sweep", cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let deleted =
-                crate::fed::sweep_nonces(&pool, NONCES, chrono::Utc::now().timestamp()).await?;
-            ctx.progress(format!("{deleted} expired nonces deleted"));
-            Ok(())
-        }
-    });
+    crate::fed::NonceSweep::COMMUNITY.register(jobs, &state.pool);
 }

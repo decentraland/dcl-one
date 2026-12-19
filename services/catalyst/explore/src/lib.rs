@@ -65,7 +65,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::Jobs;
 use crate::shared::errors::ApiError;
 use crate::shared::openapi;
 use events::EventsComponent;
@@ -562,25 +562,7 @@ impl ExploreState {
                 jobs,
             );
         }
-        {
-            let pool = self.pool.clone();
-            let cfg = PeriodicCfg::every(Duration::from_secs(300))
-                .with_jitter(Duration::from_secs(30))
-                .with_error_backoff(Duration::from_secs(900));
-            jobs.register_expiry("explore-nonce-sweep", cfg, move |ctx| {
-                let pool = pool.clone();
-                async move {
-                    let deleted = catalyst_fed::sweep_nonces(
-                        &pool,
-                        fed::NONCES,
-                        chrono::Utc::now().timestamp(),
-                    )
-                    .await?;
-                    ctx.progress(format!("{deleted} expired nonces deleted"));
-                    Ok(())
-                }
-            });
-        }
+        catalyst_fed::NonceSweep::EXPLORE.register(jobs, &self.pool);
         events::recurrence::spawn(self.pool.clone(), jobs);
         if let Some(scope) = self.settings.places_derive {
             places::derive::spawn_job(
