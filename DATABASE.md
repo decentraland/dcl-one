@@ -14538,9 +14538,10 @@ room was deployed again or removed, or when its minter lost the place. The
 gatekeeper checks a key on each use and in its key job
 (`comms-streaming-key-recheck`: 20 keys each 600 s in place order, so every
 key in `ceil(keys / 20) * 10` minutes; its cursor moves with each key and
-lives in the process, and the expiry of keys is a job of its own). Root
-`serve_authority` subscribes on every configured serve and queues hints for the
-leased `comms-streaming-key-listener` worker. It also wakes the local scene host.
+lives in the process, and the expiry of keys is a job of its own). The shared
+`job-wakes` session subscribes on each serve. Where configured, `serve_authority`
+queues hints for the leased `comms-streaming-key-listener` worker and wakes the
+local scene host.
 The subscription performs no external effects. The two channels are:
 
 - `new_deployment`, payload `<entity type>:<entity id>`: each

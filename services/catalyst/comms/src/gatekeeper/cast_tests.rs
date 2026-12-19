@@ -4802,7 +4802,7 @@ async fn own_db() -> Option<PgPool> {
 
 /// A running listener: the payloads it has checked, in order.
 struct Listening {
-    checked: tokio::sync::mpsc::UnboundedReceiver<String>,
+    checked: tokio::sync::mpsc::UnboundedReceiver<sqlx::Result<String>>,
     jobs: crate::jobs::Jobs,
 }
 
@@ -4824,10 +4824,11 @@ impl Listening {
         observe_authority_changes(&jobs, move |wake| {
             let (state, tx) = (state.clone(), tx.clone());
             async move {
-                if let Some(state) = state {
-                    recheck_notified(&state, &wake).await.unwrap();
-                }
-                let _ = tx.send(wake);
+                let result = match state {
+                    Some(state) => recheck_notified(&state, &wake).await,
+                    None => Ok(()),
+                };
+                let _ = tx.send(result.map(|()| wake));
             }
         });
         let mut listening = Self { checked, jobs };
@@ -4838,7 +4839,10 @@ impl Listening {
     /// The next payload checked: a write is checked within this bound.
     async fn next(&mut self) -> String {
         let next = tokio::time::timeout(std::time::Duration::from_secs(3), self.checked.recv());
-        next.await.expect("no check within 3 s").unwrap()
+        next.await
+            .expect("no check within 3 s")
+            .expect("listener closed")
+            .expect("stream key recheck failed")
     }
 }
 

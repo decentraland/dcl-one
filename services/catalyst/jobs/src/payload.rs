@@ -28,14 +28,7 @@ struct Mailbox {
 
 impl Mailbox {
     fn enqueue(&self, key: &str) {
-        let mut pending = self.pending.lock();
-        if key.is_empty() || pending.len() >= 1024 {
-            pending.clear();
-            pending.insert(String::new());
-        } else if !pending.contains("") {
-            pending.insert(key.to_owned());
-        }
-        drop(pending);
+        Jobs::coalesce_hint(&mut self.pending.lock(), key);
         self.ready.notify_one();
     }
 }
@@ -62,6 +55,17 @@ impl Channels {
 }
 
 impl Jobs {
+    /// Coalesce channel hints in a listener or a downstream worker. An
+    /// empty key or an overflow requests one full read covering every key.
+    pub fn coalesce_hint(pending: &mut BTreeSet<String>, key: &str) {
+        if key.is_empty() || pending.len() >= 1024 {
+            pending.clear();
+            pending.insert(String::new());
+        } else if !pending.contains("") {
+            pending.insert(key.to_owned());
+        }
+    }
+
     /// Signal a local handler after queuing payloads. No database notification
     /// is sent and a retained callback cannot extend the registry's lifetime.
     pub fn local_waker(&self, topic: &'static str) -> impl Fn() + Send + Sync + use<> {

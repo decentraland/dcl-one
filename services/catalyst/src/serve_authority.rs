@@ -59,10 +59,15 @@ mod tests {
             .with_hint_channels(comms::gatekeeper::streaming::AUTHORITY_CHANNELS);
         observe(&jobs, &comms, None);
         assert!(
-            !jobs
-                .report()
-                .iter()
-                .any(|job| job.name == "world-authority-listener")
+            crate::shared::test_wait::until(async || {
+                jobs.report().iter().any(|job| {
+                    job.name == "job-wakes"
+                        && matches!(job.state, jobs::JobState::Running)
+                        && job.progress.as_deref() == Some("listening")
+                })
+            })
+            .await,
+            "the shared listener subscribed before the serving pool was checked"
         );
         let value: i32 = tokio::time::timeout(
             Duration::from_secs(1),

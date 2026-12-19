@@ -23,14 +23,7 @@ pub(crate) struct AuthorityHints {
 
 impl AuthorityHints {
     pub(crate) fn changed(&self, payload: &str) {
-        let mut waiting = self.waiting.lock();
-        if payload.is_empty() || waiting.len() >= 1024 {
-            waiting.clear();
-            waiting.insert(String::new());
-        } else if !waiting.contains("") {
-            waiting.insert(payload.to_owned());
-        }
-        drop(waiting);
+        Jobs::coalesce_hint(&mut self.waiting.lock(), payload);
         if let Some(wake) = self.ready.get() {
             wake();
         }
@@ -122,7 +115,12 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
     // above remains independent of this lease and handles silent transfers.
     const LISTENER: &str = "comms-streaming-key-listener";
     let wake = jobs.local_waker(LISTENER);
-    let _ = state.authority_hints.ready.set(Box::new(wake));
+    if state.authority_hints.ready.set(Box::new(wake)).is_err() {
+        tracing::warn!(
+            job = LISTENER,
+            "streaming jobs registered twice on the same CommsState, keeping the first registry's waker"
+        );
+    }
     let state = state.clone();
     let mut acquisition = None;
     jobs.register_media_with_handoff(

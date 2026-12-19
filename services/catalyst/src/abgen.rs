@@ -16,8 +16,8 @@
 //! a dedicated connection even when the serve pool has just one slot.
 //! Sending and counting run on a five-second tick. The
 //! every-minute reconcile also sweeps the `sent`, `converted` and `failed` rows
-//! of entities that are no longer active ([`sweep`]). One leased job (`abgen-conversion`, so one `serve` process)
-//! reconciles, listens and sends. It claims a due row, sends the function
+//! of entities that are no longer active ([`sweep`]). The `abgen-conversion`
+//! lease holder reconciles the queue and sends requests. It claims a due row, sends the function
 //! `{"entityId", "contentServerUrl"}` and records the answer: 202 `sent`;
 //! 408, 429, 5xx and a connection that could not be made describe the function or the
 //! network, and every other 4xx and a failure to obtain credentials describe the
@@ -428,7 +428,7 @@ struct Worker {
     names: Arc<NameDenyList>,
     /// The content denylist the node's routes consult, remote lists included.
     denylist: Arc<Denylist>,
-    /// Set by the listener: a deployment or a world change committed.
+    /// The shared `job-wakes` session signals a deployment, world change or catch-up.
     wake: Arc<Notify>,
     /// The least time between two sends.
     send_gap: Duration,
