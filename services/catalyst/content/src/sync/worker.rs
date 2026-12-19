@@ -854,6 +854,9 @@ async fn should_yield_recovery(jobs: &Jobs, ctx: &JobContext) -> bool {
         .unwrap_or_else(|error| {
             // An older sync leader may recover without our lease. Yield
             // conservatively and probe again after one standby interval.
+            ctx.error(
+                "cannot check sync ownership, yielding recovery until the next standby probe",
+            );
             tracing::warn!(%error, "cannot check sync ownership, yielding recovery");
             true
         })
