@@ -7600,6 +7600,13 @@ async fn an_upstream_forward_settles_the_claim_only_on_a_reported_hash() {
         )
         .await;
         assert_eq!(code, status, "{body}: {text}");
+        if let Some((_, hash)) = expected {
+            assert_eq!(
+                confirmed_hash(&pool, &user).await.as_deref(),
+                hash,
+                "{body}"
+            );
+        }
         let expected = expected.map(|(state, hash)| (state.to_string(), hash.map(str::to_string)));
         assert_eq!(
             relay_claim_row(&pool, &id).await,
