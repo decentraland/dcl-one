@@ -200,9 +200,9 @@ the data and its operations.
    `migrate` creates every missing object of the layout. A trigger on such a
    table takes SHARE ROW EXCLUSIVE, which waits for every write in flight on
    it and holds every new one until the run commits. So:
-   - its file sorts last (`schemas/99_content_deleter_queue.sql`), and the
-     trigger is created as one of the transaction's last statements. The lock
-     is held for the commit alone.
+   - its file sorts near the end (`schemas/99_content_deleter_queue.sql`).
+     The trigger is created among the transaction's final statements and
+     the lock is held until commit.
    - each attempt waits at most 5 s for the lock (`lock_timeout`, rolled back
      to a savepoint), 6 attempts 5 s apart. The log names the sessions
      holding the table. The statements after the trigger wait with the
@@ -13284,6 +13284,23 @@ the new relay. Keep the table across rollback. Older processes can keep
 using `economy.transactions`, but only upgraded workers reconcile new
 unnamed checkpoints. Keep a worker with access to each original provider.
 
+Creating a relay table with a foreign key to `economy.transactions`
+requires a `SHARE ROW EXCLUSIVE` lock on the reservation log.
+`catalyst schema migrate` takes that lock with `NOWAIT` only when the
+table is missing. A conflicting writer aborts the migration with SQLSTATE
+`55P03`. Keep the incumbent serving and retry the migration after the
+writer commits. Avoid a tight retry loop under sustained write load.
+Once acquired, the lock can briefly queue new purchases while the final
+relay tables and their initial indexes are created and the transaction commits.
+
+On existing tables, the migration checks `transactions_user_created_idx`,
+`transactions_free_created_idx`, `relay_recovery_due_idx`,
+`relay_requests_call_idx` and `relay_requests_expiry_idx` after that commit.
+Missing, invalid or stale indexes are rebuilt concurrently so repairs on
+a populated table do not extend the foreign key lock. A failed repair
+leaves the table changes committed. Rerun the migration before deploying
+the relay.
+
 `economy.relay_recovery` holds at most one lookup per quota reservation.
 Before a direct broadcast, commit the signed hash, chain, signer and nonce
 under the reservation's row lock. A failed checkpoint prevents the send.
@@ -13305,9 +13322,41 @@ Workers move expired and already settled records out of the due range by
 setting `next_attempt` to infinity. The retained evidence remains available
 for investigation. Review live due records, especially those with zero
 attempts, before removing a provider. A hosted or forwarded request lost before a lookup
-ID or response is recorded can remain unknown. A fresh client POST without
-an approval ID is a separate operation. Never automatically replay an
-ambiguous POST.
+ID or response is recorded can remain unknown. Never automatically replay
+an ambiguous POST.
+
+For unnamed POSTs, replicas take the wallet lock to admit one validator
+per chain and digest of the sender, contract and exact signed calldata.
+A one-minute lease in `economy.relay_requests` covers mutable policy,
+signature, quota and simulation checks. The lock and connection are
+released before those checks. Only an unexpired lease can be converted
+to a quota reservation in the same transaction that charges it. A
+validator that loses its lease can neither send nor promise `not_sent`.
+
+Each reservation retains its own record for 24 hours. An identical POST
+ordinarily returns the latest accepted hash, or 409 without `not_sent`
+while validating, unresolved or terminally failed. Throttling precedes
+parsing and returns 429 without `not_sent` because the call's history is
+unknown. A proven refusal refunds only its own reservation. Refusing a
+retry leaves the prior evidence intact.
+
+Two checkout flows may repeat the signed call on explicit client POSTs.
+Positive MANA approvals for registered checkout spenders become eligible
+after 60 seconds. Buyer-bound MANA collection store buys and marketplace
+purchases become eligible after 15 minutes. Both attempts require local
+signature verification against the current nonce. A stale nonce or another
+failed check returns the original result. A retry that passes all checks
+consumes a new quota slot. A direct signer must checkpoint before its hold
+elapses and starts the hold again at that checkpoint. An earlier broadcast
+could still land. The signed contract nonce permits one execution, though
+multiple submissions can cost gas.
+
+Only upgraded replicas enforce this protection. Drain older senders before
+relying on it. No key can be backfilled from prior reservation metadata.
+Another signature, a different chain, or a POST after expiry goes through
+fresh validation. The worker removes expired rows through
+`relay_requests_expiry_idx` in batches of 256. Expiry is effective even
+before the next sweep.
 
 ```sql
 SELECT count(*) FILTER (WHERE live AND due) AS live_due,

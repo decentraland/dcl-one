@@ -63,6 +63,9 @@ impl<'a> Checkpoint<'a> {
         .bind(session)
         .fetch_one(&mut *tx)
         .await?;
+        if direct.is_some() {
+            super::replay::before_direct_send(&mut tx, id).await?;
+        }
         let saved = sqlx::query(
             "INSERT INTO economy.relay_recovery AS old
             (transaction_id,next_attempt,accepted_hash,signed_hash,signer,chain_id,nonce,oz_provider,oz_id)
@@ -154,7 +157,7 @@ async fn reconcile(state: &SharedState, item: &Pending) -> sqlx::Result<bool> {
     .execute(&mut *tx)
     .await?;
     if deleted.rows_affected() == 1 {
-        super::transaction::confirm_reservation_with(&mut *tx, &item.token, &hash).await?;
+        super::transaction::confirm_reservation_with(&mut *tx, &item.token, &hash, true).await?;
     }
     tx.commit().await?;
     Ok(true)

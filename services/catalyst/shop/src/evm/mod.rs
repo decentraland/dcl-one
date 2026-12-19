@@ -65,6 +65,7 @@ pub mod metrics;
 pub mod oracle;
 mod recovery;
 pub mod relayer;
+mod replay;
 mod request_limit;
 pub mod rpc;
 pub mod signer;

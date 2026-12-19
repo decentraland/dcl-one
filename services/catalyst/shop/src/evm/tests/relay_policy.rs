@@ -55,7 +55,7 @@ async fn relay_policy_throttles_before_parsing_across_aliases_and_ignores_spoofe
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(body["not_sent"], true);
+    assert!(body.get("not_sent").is_none(), "{body}");
     assert_eq!(body["code"], "rate_limited");
     assert!(body.get("quota").is_none());
     assert_eq!(
@@ -256,6 +256,8 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
         200
     );
+    // A retry would return the accepted hash before looking up the flag.
+    let calldata = signed_split_calldata(&key, &[0xaa, 0xbb, 0xcc, 0xee]);
     flags.set_variant_for_tests("max-gas-price-allowed", json!("100000000"));
     assert_eq!(
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
@@ -325,7 +327,8 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
         return;
     };
     seed_collection(&pool, COLLECTION).await;
-    let (chain, raws) = spawn_fake_chain().await;
+    let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (chain, raws) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let relayer_key = PrivateKeySigner::random();
     let app = |fee_cap| {
         let relay_state = state(
@@ -397,9 +400,12 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
     assert_eq!(status, 200, "store-minter setup passes the ceiling: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
-    let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
+    nonce.store(1, std::sync::atomic::Ordering::SeqCst);
+    let fresh = signed_split_calldata_at(&creator, &set_minters(vec![store]), U256::ONE);
+    let (status, body) = post_transaction(&app, &from, COLLECTION, &fresh).await;
     assert_eq!(status, 429, "the wallet quota still applies: {body}");
 
+    nonce.store(0, std::sync::atomic::Ordering::SeqCst);
     let outsider = user();
     let (status, body) = post_transaction(
         &app,
@@ -411,6 +417,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     assert_eq!(status, 400, "the allowlist still applies: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
     for path in ["/v1/transactions", "/transactions-api/v1/transactions"] {
+        nonce.store(0, std::sync::atomic::Ordering::SeqCst);
         let revoker = user();
         let from = format!("{:#x}", revoker.address());
         let revoke = setMintersCall {
@@ -434,6 +441,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
             status, 200,
             "revocation passes congestion on {path}: {text}"
         );
+        nonce.store(1, std::sync::atomic::Ordering::SeqCst);
         let (status, text) = send(
             &app,
             "POST",
@@ -441,7 +449,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
             Some(tx_body(
                 &from,
                 COLLECTION,
-                &signed_split_calldata(&revoker, &revoke),
+                &signed_split_calldata_at(&revoker, &revoke, U256::ONE),
             )),
             &[],
         )
@@ -560,6 +568,12 @@ async fn relay_policy_refuses_exhausted_wallets_before_gas_work() {
     seen.lock().unwrap().clear();
     let (status, body) =
         post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["deduplicated"], true);
+    assert!(seen.lock().unwrap().is_empty());
+    // A distinct signed execution is still subject to the wallet quota.
+    let (status, body) =
+        post_transaction(&app, &user, COLLECTION, &signed_combined_calldata(&key, FS)).await;
     assert_eq!(status, 429, "{body}");
     assert_eq!(body["code"], "quota_reached");
     assert_eq!(body["quota"], 1);
