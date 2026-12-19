@@ -10841,14 +10841,20 @@ which the journal-depth metric below shows.
 
 After an idle pass with both depths zero, the same lease holder checks both
 networks in one read-only statement on the next tick. It matches the stored
-predicate version and served chain, requires `drained_at` within the last
-minute and no later than the database clock, and looks up the first journal
-entry in `trade_listing_dirty_network` order (`network`, `kind`). For each
-network that meets these conditions and has no entry, it records an idle
-pass with zero depth and the check's duration. The check consumes nothing.
-A later commit stays journaled for readers and the next tick. Each tick
-takes a fresh snapshot. An error falls back to both drains. A new lease,
-a busy pass, a network in backoff or an explicit drain bypasses this check.
+predicate version and served chain, requires `drained_at` within the minute
+ending at the start of the statement, and looks up the first journal entry
+in `trade_listing_dirty_network` order (`network`, `kind`). For each network
+that meets these conditions and has no entry, it skips the drain and reports
+zero depth. The check consumes nothing. A later commit stays journaled for
+readers and the next tick. Each tick takes a fresh snapshot. A new lease,
+a busy pass, a pending retry (even when due) or an explicit drain bypasses
+this check.
+
+The check and each depth read have separate five-second deadlines including
+pool checkout. On timeout the worker closes the connection so the pool can
+replace it. A failed or timed-out check falls back to both locked drains.
+A failed depth read leaves the last gauge value in place and prevents the
+next tick from skipping drains.
 
 The worker drains each remaining due network independently.
 
@@ -10884,12 +10890,19 @@ The worker drains each remaining due network independently.
    committed rebuild is followed by `ANALYZE shop.trade_listing_legs`; a
    failed `ANALYZE` is logged and leaves the rebuild counted.
 
-Metrics: `catalyst_trade_listing_owed_entries` (gauge, per network, up to
-10,001), `catalyst_trade_listing_drain_seconds` (histogram),
-`catalyst_trade_listing_rebuilds_total`,
-`catalyst_trade_listing_rebuilds_deferred_total` and
-`catalyst_trade_listing_drain_failures_total` (counters, per network),
-declared in the index process's registry.
+The index process reports `catalyst_trade_listing_idle_check_seconds` once
+per check across both networks, including failures. It counts checks that
+fall back to both drains in `catalyst_trade_listing_idle_check_failures_total`.
+It reports the following metrics per network.
+
+- `catalyst_trade_listing_owed_entries` gauges journal depth up to 10,001.
+- `catalyst_trade_listing_drains_skipped_total` counts drains the check skipped.
+- `catalyst_trade_listing_drain_seconds` times locked drains that found
+  nothing owed, recomputed trades or rebuilt the network.
+- `catalyst_trade_listing_rebuilds_total`,
+  `catalyst_trade_listing_rebuilds_deferred_total` and
+  `catalyst_trade_listing_drain_failures_total` count committed rebuilds,
+  deferrals and drain failures respectively.
 
 A read is one statement with three disjoint parts:
 - **(A)** the legs of each network whose legs serve: built by this version
