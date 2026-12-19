@@ -110,3 +110,71 @@ async fn release_and_expiry_allow_revalidation_but_a_failed_hash_is_never_succes
         .unwrap();
     assert_eq!(remaining, 0);
 }
+
+/// A response lost after the provider saw the call must not invite the
+/// wallet to sign again, even if a replacement would reject a new call.
+#[tokio::test]
+async fn an_interrupted_send_is_unknown_until_recovery_and_then_replays_the_hash() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let call = signed_split_calldata(&key, FS);
+    let gate = Arc::new(BroadcastGate::default());
+    let (chain, raws) = spawn_fake_chain_with_gate(Default::default(), Some(gate.clone())).await;
+    let signer = PrivateKeySigner::random();
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain.clone()),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(signer.to_bytes())),
+            ..Settings::for_tests()
+        },
+    ));
+    let first = tokio::spawn({
+        let (user, call) = (user.clone(), call.clone());
+        async move { post_transaction(&app, &user, COLLECTION, &call).await }
+    });
+    tokio::time::timeout(Duration::from_secs(8), gate.sent.notified())
+        .await
+        .unwrap();
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    gate.release.notify_one();
+    let replacement = state(
+        pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(chain),
+            data_writes_enabled: false,
+            ops_writes_enabled: true,
+            ..trial_relay()
+        },
+    );
+    let app = router(replacement.clone());
+    let (status, pending) = post_transaction(&app, &user, COLLECTION, &call).await;
+    assert_eq!(status, 409, "{pending}");
+    assert_eq!(pending["code"], "relay_unknown");
+    assert!(pending.get("not_sent").is_none());
+    assert!(pending.get("txHash").is_none());
+
+    let hash = format!(
+        "{:#x}",
+        alloy_primitives::keccak256(&raws.lock().unwrap()[0])
+    );
+    *gate.lookup.lock().unwrap() =
+        json!({"hash":hash,"from":format!("{:#x}",signer.address()),"nonce":"0x5"});
+    sqlx::query("UPDATE economy.relay_recovery SET next_attempt=timezone('UTC',now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    super::approval_recovery::recover(&replacement).await;
+    let (status, replay) = post_transaction(&app, &user, COLLECTION, &call).await;
+    assert_eq!(status, 200, "{replay}");
+    assert_eq!(replay["deduplicated"], true);
+    assert_eq!(replay["txHash"], hash);
+    assert_eq!(raws.lock().unwrap().len(), 1);
+    assert_eq!(row_count(&pool, &user).await, 1);
+}

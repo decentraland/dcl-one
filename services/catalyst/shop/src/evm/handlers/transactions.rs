@@ -107,7 +107,7 @@ async fn relay(
         Err(err) if named.is_some() => return reconciled(state, named.as_deref(), &tx, err).await,
         Err(err) => return Err(NotSent(err)),
     };
-    // Checkout posts the same signed execution again after a lost response.
+    // Checkout or an intermediary can retry a signed execution.
     // Recover it before mutable checks, including the chain nonce and quota.
     let replay = if named.is_none() {
         let call = SignedCall::new(state.settings.collections_chain_id, &tx)

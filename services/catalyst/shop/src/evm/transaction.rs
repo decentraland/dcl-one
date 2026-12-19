@@ -260,15 +260,9 @@ pub enum ReservationDisposition {
 /// `signer::send_failure` reads it), `HighCongestion`, `RelayerUnavailable`, and validation.
 /// Indeterminate sends and terminal failures with a hash keep the slot and omit `not_sent`.
 ///
-/// The evidence is about this request, not about the signed meta-transaction. If the same signed
-/// body reached the relay twice and the first copy landed, the second fails before any send (the
-/// meta-transaction nonce is spent, so validation or gas estimation reverts) and is answered as not
-/// sent. The client then reads the purchase as refused while the first copy bought it. A credit is
-/// consumed once, so nothing can spend the same credit again, a web3 wallet's fallback included.
-/// But a retry that takes a new credit (the group failed, then tried again) can buy a second
-/// time, and so can a relayed MANA purchase that falls back to a web3 wallet. The shop client
-/// never resends a POST whose answer it lost (it reads that as in flight), so this takes something
-/// between the buyer and the relay resending it. That risk is accepted here, not handled.
+/// A refusal describes this attempt. Before reporting one to an unnamed
+/// caller the handler also checks for the same signed execution on another
+/// replica. A durable reservation prevents a second send for one day.
 pub fn reservation_disposition(err: &ApiError) -> ReservationDisposition {
     if is_pre_broadcast(err) {
         ReservationDisposition::Release
