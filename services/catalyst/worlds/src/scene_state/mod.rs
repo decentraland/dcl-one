@@ -120,6 +120,9 @@ pub const DEFAULT_REALM_NAME: &str = "dcl-one";
 /// stops whenever a client is present does not reload on every reconnect.
 pub(crate) const STOPPED_RELOAD_COOLDOWN: Duration = Duration::from_secs(10);
 
+/// Maximum time between authority checks on a host with no clients.
+const AUTHORITY_IDLE_WAIT: Duration = Duration::from_secs(30);
+
 /// Which scene a `/ws/{scene}` (or admin) path names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SceneKey {
@@ -1219,7 +1222,7 @@ impl SceneHostState {
             membership.wake_authority_on_join
         };
         if idle {
-            interval.reset_after(Duration::from_secs(30));
+            interval.reset_after(AUTHORITY_IDLE_WAIT);
         }
         async move {
             tokio::select! {

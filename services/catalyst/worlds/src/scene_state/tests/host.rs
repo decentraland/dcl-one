@@ -23,7 +23,8 @@ use crate::scene_state::protocol::{MessageType, encode_message};
 use crate::scene_state::runtime::RelayRuntime;
 use crate::scene_state::scene::{Scene, SceneIdentity};
 use crate::scene_state::{
-    LOCAL_SCENE_NAME, RawSettings, SceneHostState, SceneKey, Settings, SweepSummary, loader, router,
+    AUTHORITY_IDLE_WAIT, LOCAL_SCENE_NAME, RawSettings, SceneHostState, SceneKey, Settings,
+    SweepSummary, loader, router,
 };
 use crate::shared::identity::Address;
 use crate::shared::signed_fetch::build_payload_v6;
@@ -153,10 +154,10 @@ async fn authority_idles_only_without_clients_and_keeps_hints_and_shutdown_promp
     let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
     h.state.spawn_jobs(&jobs);
     let passes = || jobs.report()[0].passes;
-    sleep(Duration::from_secs(29)).await;
+    sleep(AUTHORITY_IDLE_WAIT - Duration::from_secs(1)).await;
     assert_eq!(passes(), 1, "only the startup pass on a quiet host");
     sleep(Duration::from_millis(1100)).await;
-    assert_eq!(passes(), 2, "idle fallback after 30 seconds");
+    assert_eq!(passes(), 2, "idle fallback at {AUTHORITY_IDLE_WAIT:?}");
 
     h.state.authority_changed("world:missing.dcl.eth");
     sleep(Duration::from_millis(100)).await;
