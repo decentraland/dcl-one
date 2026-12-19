@@ -79,14 +79,27 @@ evidence with the reservation for investigation.
 ## Identical retries without an approval ID
 
 Checkout can submit the same signed execution after a lost response.
-Key that retry by chain and the case-normalized signed call digest for
-one day. Claim it in the same transaction as quota. Only a successful
-broadcast confirmation marks it accepted. A terminal failed provider
-transaction may have a hash for accounting and still lacks an accepted
-result. A known refusal removes the key on refund.
+Use the chain and case-normalized signed call digest to coordinate replicas.
+Admit one validator under the wallet lock before mutable policy checks,
+then release the lock for RPC. A one-minute lease fences a stalled or
+interrupted validator. Bind that attempt to quota atomically. Keep the
+result for one day, matching quota and recovery. A terminal provider
+failure can have a hash for accounting and still lack an accepted result.
 
-The limit matches the quota and recovery window. Within that window a
-repeat receives the accepted hash or an uncertain result without sending.
-After expiry the next request runs all checks again, including nonce
-validation on locally verified routes. A fresh signature is a separate
-call. Keep client-side reconciliation before signing again.
+Return the accepted hash or an uncertain result on repeat submissions.
+Two existing checkout flows need explicit retries while a signed nonce
+remains usable. Match the 60-second grant hold in
+`library/shop/checkout/pendingGrant.ts` and the 15-minute sale retry in
+`apps/bevy-explorer/src/play/shell/shop/manaFlow.ts`. Limit these windows
+to positive MANA approvals for registered checkout spenders, store buys
+for the buyer and marketplace purchases paying in MANA for the buyer's
+collection items. Keep each attempt separately so refunding a retry
+preserves the previous result.
+
+Only a new POST on a locally verifying route can initiate a retry. It
+must pass all checks again, including signature verification at the
+current contract nonce, and consume quota. If the nonce moved, return
+the prior result. A queued direct signer must still hold its attempt
+when it checkpoints. The same signed call can execute only once on
+chain but additional submissions can spend gas. After 24 hours normal
+admission resumes even if the old outcome remains unknown.
