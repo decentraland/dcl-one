@@ -9806,3 +9806,32 @@ async fn owner_reconcile_shares_only_matching_lookups_and_recovers_after_cancell
         assert!(f.state.owner_lookups.lock().is_empty());
     }
 }
+
+#[tokio::test]
+async fn owner_reconcile_pages_preserve_quota_and_local_scene_filters() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds (name, mirror_source)
+        SELECT 'w'||i::text||'.dcl.eth', CASE WHEN i=258 THEN 'remote' END FROM generate_series(1,259) i")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size,mirror_source)
+        SELECT name,name,'[]','{}','deployer',ARRAY['0,0'],1,CASE WHEN name='w259.dcl.eth' THEN 'remote' END FROM worlds.worlds")
+        .execute(&pool).await.unwrap();
+    for quota in [false, true] {
+        let mut after = String::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = 0;
+        while let Some(rows) = super::owners::page(&pool, &mut after, quota).await.unwrap() {
+            pages += 1;
+            assert!(pages <= 2);
+            for (world, _) in rows {
+                assert!(seen.insert(world.key().to_owned()));
+            }
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(seen.len(), if quota { 257 } else { 258 });
+        assert_eq!(seen.contains("w258.dcl.eth"), !quota);
+        assert!(!seen.contains("w259.dcl.eth"));
+    }
+}
