@@ -16,6 +16,8 @@ use super::{SyncError, SyncStatus, Timestamp};
 pub struct LiveDeploymentRepository {
     pool: PgPool,
     status: Arc<SyncStatus>,
+    // Standalone orchestrators constructed with new() in tests have no
+    // publisher. They still beat during bootstrap, frontier saves and polling.
     pub(super) status_publisher: bool,
 }
 

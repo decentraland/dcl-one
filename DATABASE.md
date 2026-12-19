@@ -480,15 +480,20 @@ Operating the leases:
   together on startup and every 5 seconds in `content.system_properties`.
   Each commit checks the parent lease generation. A long bootstrap still
   publishes liveness. Only `sync_frontier` measures progress. The process
-  updates its local heartbeat and gauge after the commit. Standbys still
-  read through the 5-second status cache.
+  updates its local heartbeat and gauge after the commit. Followers read
+  through the 5-second status cache. On sync failure the publisher stays
+  attached to the lease while active retries drain. Process shutdown stops
+  the publisher and requests a drain before voluntary lease release.
 - The existing `failed-deployments` lease covers both retry and prune, on
   sync and read-through workers alike. The sync owner waits for that lease
-  alongside peer bootstrap, retaining its bootstrap gate and peer set. A
-  read-through owner checks for a remote `sync` lock at startup and each
+  alongside peer bootstrap. While it owns recovery, even undecided rows
+  from read-through wait for bootstrap and retry against the current sync
+  peers. A read-through owner checks for a remote `sync` lock at startup and each
   standby interval. It drains active retries, flushes and yields on seeing
-  that lock, then contends again. A short remote deleter pass can also delay
-  a takeover. Only the recovery lease grants permission to run. A lost
+  that lock or when a lock check fails, then contends again after a standby
+  interval. A short remote deleter pass can also delay takeover. A stale
+  heartbeat cannot distinguish that pass from a leader starting up.
+  Only the recovery lease grants permission to run. A lost
   session can still leave a download or flush in flight.
 - Use the same retry policy, validation and backing store on all eligible
   workers. Disabling retry on the sync owner makes the fleet prune-only

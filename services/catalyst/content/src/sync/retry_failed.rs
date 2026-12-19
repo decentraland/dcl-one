@@ -254,13 +254,10 @@ impl RetryFailedDeployments {
     /// page. Every due record is reached within the cycle: the due order is by deadline then id,
     /// and the pages run until the set the cycle started with is drained.
     pub async fn execute_retry_cycle(&self) -> Result<RetryStats, SyncError> {
-        self.retry_until_cancelled(&CancellationToken::new()).await
+        self.retry_cycle(&CancellationToken::new()).await
     }
 
-    async fn retry_until_cancelled(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<RetryStats, SyncError> {
+    async fn retry_cycle(&self, cancel: &CancellationToken) -> Result<RetryStats, SyncError> {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         let now_ms = chrono::Utc::now().timestamp_millis();
@@ -475,7 +472,7 @@ impl RetryFailedDeployments {
                     return;
                 }
                 _ = tokio::time::sleep(delay) => {
-                    match self.retry_until_cancelled(&cancel).await {
+                    match self.retry_cycle(&cancel).await {
                         Ok(stats) => on_cycle(Ok(&stats)),
                         Err(e) => {
                             error!(error = %e, "Error during retry cycle");

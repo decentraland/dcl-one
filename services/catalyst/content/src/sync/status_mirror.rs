@@ -1,7 +1,7 @@
 //! The sync leader's status, shared through the database with every other
-//! process of the fleet. The orchestrator already persists the frontier in
-//! `content.system_properties` (`sync_frontier`, [`super::repository`]) and
-//! leaves heartbeat publication to the leader's publisher. It adds `sync_state` (the
+//! process of the fleet. The orchestrator persists `sync_frontier` in
+//! `content.system_properties` ([`super::repository`]).
+//! The leader's publisher writes `sync_state` (the
 //! [`SyncState`] wire form, [`SyncState::to_property`]) and `sync_holder`
 //! (which process wrote it), and refreshes `sync_heartbeat` on every pass,
 //! so the heartbeat means "the process holding the `sync` lease is alive"
