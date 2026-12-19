@@ -239,6 +239,21 @@ pub(super) async fn classify(connection: &mut PgConnection, n: &str) -> anyhow::
     Ok(classified)
 }
 
+/// Lease each network separately, including during upgrades from the
+/// dedicated timers. The two transactions resume from committed scan state.
+pub(super) fn register(jobs: &crate::jobs::Jobs, pool: PgPool, net: ChainNet) {
+    use std::time::Duration;
+    jobs.register_expiry(
+        format!("sale-categories-{}", net.db_name()),
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(2))
+            .with_error_backoff(Duration::from_secs(30)),
+        move |_| {
+            let pool = pool.clone();
+            async move { refresh(&pool, net).await }
+        },
+    );
+}
+
 pub(super) async fn refresh(pool: &PgPool, net: ChainNet) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while batch(pool, net).await? && std::time::Instant::now() < deadline {}
@@ -274,6 +289,44 @@ mod tests {
         .fetch_one(pool)
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn blocked_network_does_not_delay_another_network_or_the_fold() {
+        use std::time::Duration;
+        let Some(pool) = crate::db::scratch::isolated_pool(7).await else {
+            return;
+        };
+        refresh(&pool, ChainNet::Matic).await.unwrap();
+        sqlx::query("INSERT INTO shop.sale_category_dirty(network,block_number,log_index) VALUES ('matic',100,1)")
+            .execute(&pool).await.unwrap();
+        let mut blocker = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM shop.sale_category_scan WHERE network='matic' AND contract_address='' FOR UPDATE")
+            .fetch_one(&mut *blocker).await.unwrap();
+        sqlx::query("INSERT INTO shop.trades_count_deltas(mirrored,local) VALUES (2,1),(1,3)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        for network in ChainNet::ALL {
+            register(&jobs, pool.clone(), network);
+        }
+        crate::market::trades_count::spawn(&jobs, pool.clone());
+        jobs.start_expiry_dispatcher();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
+                    .bind(pid).fetch_one(&pool).await.unwrap();
+                let folded: bool = sqlx::query_scalar("SELECT count(*)=1 FROM shop.trades_count_deltas").fetch_one(&pool).await.unwrap();
+                if waiting && folded && settled(&pool, "ethereum").await { break; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert!(!settled(&pool, "matic").await);
+        assert!(jobs.shutdown(Duration::from_secs(3)).await.is_empty());
+        blocker.rollback().await.unwrap();
+        refresh(&pool, ChainNet::Matic).await.unwrap();
+        assert!(settled(&pool, "matic").await);
     }
 
     /// A pass with nothing to do opens no transaction on the cursor row: it
