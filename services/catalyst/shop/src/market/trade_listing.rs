@@ -1250,10 +1250,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn busy_listing_refreshes_reuse_the_probe_checkout() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(db) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild')")
+            .execute(&db)
+            .await
+            .unwrap();
+        count.store(0, Ordering::Relaxed);
+        crate::market::land_listing::refresh(&pool).await.unwrap();
+        assert_eq!(count.swap(0, Ordering::Relaxed), 1);
+        crate::market::item_offer::refresh(&pool).await.unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn listing_group_runs_siblings_while_land_waits_for_its_lock() {
         let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
             return;
         };
+        // With LAND unpublished, an empty journal would skip the transaction.
+        sqlx::query("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+            .execute(&pool)
+            .await
+            .unwrap();
         let mut held = pool.begin().await.unwrap();
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended('shop.land_listing:ethereum', 0))",
@@ -1261,19 +1300,27 @@ mod tests {
         .execute(&mut *held)
         .await
         .unwrap();
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
         let jobs = crate::jobs::Jobs::new();
-        spawn(&jobs, pool);
+        spawn(&jobs, pool.clone());
         assert_eq!(jobs.report().len(), 1);
         assert_eq!(jobs.report()[0].name, "market-listings");
         let reports = jobs.group_reports();
         assert_eq!(reports.len(), 3);
         assert!(reports.iter().all(|r| r.fleet_wide));
         tokio::time::timeout(Duration::from_secs(20), async {
-            while jobs
-                .group_reports()
-                .iter()
-                .any(|r| r.name != "land-listing-refresh" && r.passes == 0)
-            {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))"
+                ).bind(blocker).fetch_one(&pool).await.unwrap();
+                if waiting && jobs.group_reports().iter().all(|r| {
+                    r.name == "land-listing-refresh" || (r.passes > 0 && r.last_error.is_none())
+                }) {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })

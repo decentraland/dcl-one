@@ -2164,3 +2164,41 @@ async fn item_idle_probe_preserves_new_work_and_checks_the_published_decision() 
     }
     fx.drop().await;
 }
+
+#[tokio::test]
+async fn item_backlog_chooses_a_rebuild_only_on_distinct_keys() {
+    let Some(fx) = Fx::new("itemofferbacklog").await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(&format!(
+        "INSERT INTO shop.item_offer_dirty (kind,network,contract_address,item_id)
+         SELECT 'item','matic','{POLY}',i FROM generate_series(1,1200) i"
+    ))
+    .await;
+    assert!(matches!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Built { reason: "keys", .. }
+    ));
+    assert!(fx.journal().await.is_empty());
+    fx.sql(
+        "INSERT INTO shop.item_offer_dirty (kind,trade_id)
+            SELECT 'trade',gen_random_uuid() FROM generate_series(1,10001)",
+    )
+    .await;
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    fx.sql(&format!(
+        "INSERT INTO shop.item_offer_dirty (kind,network,contract_address,item_id)
+         SELECT 'item','matic','{POLY}',1 FROM generate_series(1,10001)"
+    ))
+    .await;
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Keyed { keys: 1 }
+    );
+    assert!(fx.journal().await.is_empty());
+    fx.drop().await;
+}

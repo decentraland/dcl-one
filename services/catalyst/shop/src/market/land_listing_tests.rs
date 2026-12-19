@@ -3198,3 +3198,60 @@ async fn land_idle_probe_rechecks_journal_and_fold_even_without_a_new_order() {
     assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
     fx.drop().await;
 }
+
+#[tokio::test]
+async fn land_probe_waits_for_publication_and_clears_withdrawn_state() {
+    let Some(fx) = Fixture::new("landlistingmissing", 4).await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(&format!(
+        "INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account)
+         VALUES (1001,0,1600001001,'{LAND}','transfer',3,'{A}')"
+    )).await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET last_block=1001,folded_block=1001")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=NULL")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Cleared
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=1001")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("DELETE FROM land_authz.index_cursor").await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn irrelevant_land_backlog_drains_without_a_rebuild() {
+    let Some(fx) = Fixture::new("landlistingbacklog", 4).await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(
+        "INSERT INTO shop.land_listing_dirty (kind,trade_id)
+            SELECT 'trade',gen_random_uuid() FROM generate_series(1,10001)",
+    )
+    .await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
