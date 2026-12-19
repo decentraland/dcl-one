@@ -409,6 +409,9 @@ static EVICTION_DEFERRED: std::sync::LazyLock<
     parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 > = std::sync::LazyLock::new(Default::default);
 
+const EVICTION_FAILED: &str =
+    "could not remove the corrupt local copy; a later retry will attempt it again";
+
 /// Re-reads, re-verifies and unlinks a corrupt entity file under the exclusive store lock, so
 /// evictions in every process run one at a time, and a writer under the shared side (the sync
 /// flush, which stores a removed entity file again) runs before or after this one, never during.
@@ -426,6 +429,12 @@ async fn evict_corrupt_entity_file(
             return Ok(KEPT);
         }
     }
+    let Ok(batch) = crate::storage::gc::Pins::new(storage, &[])
+        .admit_unlink()
+        .await
+    else {
+        return Ok(EVICTION_FAILED);
+    };
     let mut lock =
         match crate::storage::gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT).await {
             Ok(lock) => lock,
@@ -441,7 +450,7 @@ async fn evict_corrupt_entity_file(
                 return Ok(KEPT);
             }
         };
-    let outcome = evict_corrupt_entity_file_locked(&mut lock, storage, entity_id).await;
+    let outcome = evict_corrupt_entity_file_locked(&mut lock, batch, entity_id).await;
     if let Err(e) = lock.rollback().await {
         warn!(entity_id, error = %e, "releasing the store lock after a corrupt-file eviction");
     }
@@ -454,12 +463,12 @@ async fn evict_corrupt_entity_file(
 /// link, and a name the staging sweep removes if this process dies holding it.
 async fn evict_corrupt_entity_file_locked(
     conn: &mut sqlx::PgConnection,
-    storage: &Storage,
+    batch: crate::storage::gc::UnlinkBatch<'_>,
     entity_id: &str,
 ) -> Result<&'static str, crate::storage::StorageError> {
     const GONE: &str = "the corrupt local copy was already removed; \
                         a later retry will re-download it";
-    match storage.file_path_on(conn, entity_id).await {
+    match batch.storage().file_path_on(conn, entity_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return Ok(GONE),
         Err(error @ crate::storage::StorageError::Authority(_)) => return Err(error),
@@ -468,10 +477,10 @@ async fn evict_corrupt_entity_file_locked(
                     it was kept and a later retry will re-check it");
         }
     }
-    Ok(match storage.set_aside(entity_id).await {
+    Ok(match batch.set_aside(entity_id).await {
         Ok(Some(aside)) => settle_moved_entity_file(aside, entity_id).await,
         Ok(None) => GONE,
-        Err(_) => "could not remove the corrupt local copy; a later retry will attempt it again",
+        Err(_) => EVICTION_FAILED,
     })
 }
 
@@ -2324,6 +2333,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn evict_checks_storage_before_waiting_for_the_lock() {
+        let (storage, tmp) = temp_storage("evict-guard").await;
+        let _tmp = RemoveOnDrop(tmp);
+        let entity_id = hash_bytes_v1(b"eviction guard");
+        storage
+            .store(&entity_id, bytes::Bytes::from_static(CORRUPT_BYTES))
+            .await
+            .unwrap();
+        let guarded = Storage::open_layout(storage.layout().clone(), true)
+            .await
+            .unwrap();
+        std::fs::remove_dir(&guarded.layout().item_files().dir).unwrap();
+        // Trying the lock first would report a busy store instead.
+        let pool = sqlx::PgPool::connect_lazy("postgres:///unused").unwrap();
+        pool.close().await;
+        assert_eq!(
+            evict_corrupt_entity_file(&pool, &guarded, &entity_id)
+                .await
+                .unwrap(),
+            EVICTION_FAILED
+        );
+        assert!(storage.exist(&entity_id).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn evict_removes_a_proven_corrupt_copy() {
         crate::tests::support::require_test_db!(Some(db) = eviction_database().await);
         let pool = db.pool.clone();
@@ -2383,13 +2417,17 @@ mod tests {
             .store(&entity_id, bytes::Bytes::from_static(CORRUPT_BYTES))
             .await
             .unwrap();
+        let batch = crate::storage::gc::Pins::new(&storage, &[])
+            .admit_unlink()
+            .await
+            .unwrap();
         let mut failed = db.pool.begin().await.unwrap();
         sqlx::query("SELECT 1 / 0")
             .execute(&mut *failed)
             .await
             .unwrap_err();
         assert!(matches!(
-            evict_corrupt_entity_file_locked(&mut failed, &storage, &entity_id).await,
+            evict_corrupt_entity_file_locked(&mut failed, batch, &entity_id).await,
             Err(crate::storage::StorageError::Authority(_))
         ));
         assert!(storage.exist(&entity_id).await.unwrap());

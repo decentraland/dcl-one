@@ -1250,10 +1250,21 @@ pub fn hold_spent(started: Instant, settled: usize) -> bool {
 pub struct UnlinkBatch<'a>(Pins<'a>);
 
 impl UnlinkBatch<'_> {
+    /// Use this same tree for the authority and metadata checks under the lock.
+    pub fn storage(&self) -> &Storage {
+        self.0.storage
+    }
+
     /// Delete a key checked for references under this hold, without probing
     /// the store again. A missing file counts as success.
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
-        self.0.storage.delete_after_probe(key).await
+        self.storage().delete_after_probe(key).await
+    }
+
+    /// A single-file eviction may need to re-verify the contents before
+    /// discarding them. Like [`Storage::set_aside`], under this hold.
+    pub async fn set_aside(self, key: &str) -> Result<Option<super::SetAside>, StorageError> {
+        self.storage().set_aside_after_probe(key).await
     }
 }
 

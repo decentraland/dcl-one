@@ -1040,6 +1040,13 @@ impl Storage {
     /// (`gc::lock_store_exclusive`) around a discard.
     pub async fn set_aside(&self, id: &str) -> Result<Option<SetAside>, StorageError> {
         self.require_available().await?;
+        self.set_aside_after_probe(id).await
+    }
+
+    pub(crate) async fn set_aside_after_probe(
+        &self,
+        id: &str,
+    ) -> Result<Option<SetAside>, StorageError> {
         let path = resolve_file_path(&self.root, id)?;
         let staging = self.staging_path(&path, self.kind);
         // Claimed and moved in one blocking task that owns the result: a caller cancelled here
