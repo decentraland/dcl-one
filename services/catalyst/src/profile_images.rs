@@ -5,10 +5,10 @@
 //! avatar, so it runs beside `serve` on the same database and blob store.
 //!
 //! The listener (`PROFILE_IMAGES_METRICS_BIND`) answers `/metrics` and the
-//! process's health check, `/health`: 200 once the worker's loop has reached
-//! the database, 503 with the reason before that, while the database is
-//! unreachable and after a renderer that could not start, until one starts
-//! again. `/health/ready` answers the same, and `/health/live` answers
+//! process's health check, `/health`. It answers 503 during startup,
+//! while the database or guarded storage is unavailable, and after a
+//! renderer that could not start until one starts again. Otherwise it answers
+//! 200. `/health/ready` answers the same, and `/health/live` answers
 //! `alive` while the process is up, for deployments that probe those paths.
 
 use std::net::SocketAddr;
@@ -225,7 +225,7 @@ pub async fn backfill(
 /// The worker's families: it runs no leased job and serves no HTTP but its
 /// own listener's.
 fn registry() -> anyhow::Result<dcl_metrics::Registry> {
-    dcl_metrics::Registry::new(&[worker::FAMILIES])
+    dcl_metrics::Registry::new(&[worker::FAMILIES, storage::FAMILIES])
 }
 
 /// The routes beside `/metrics`: `/health` while the worker can draw, with
@@ -318,6 +318,17 @@ mod tests {
             (StatusCode::SERVICE_UNAVAILABLE, "starting".into())
         );
         health.database(true);
+        assert_eq!(ready(&app).await.0, StatusCode::SERVICE_UNAVAILABLE);
+        health.storage(false);
+        assert_eq!(
+            ready(&app).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "blob storage unavailable".into()
+            )
+        );
+        assert_eq!(ask(&app, "/health/live").await.0, StatusCode::OK);
+        health.storage(true);
         assert_eq!(ready(&app).await, (StatusCode::OK, "ready".into()));
         health.renderer(false);
         assert_eq!(

@@ -119,8 +119,9 @@ are external. Explorer images: pipeline.
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
   `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health check, `/health`:
-  200 once the worker has reached the database and 503 with the reason before that, while the database
-  is unreachable and after a renderer that could not start. Probe `/health` for readiness. It is not a
+  200 when ready and 503 during startup, while the database or guarded storage is unavailable,
+  and after a renderer that could not start. A failed storage probe pauses claims until the store
+  recovers. Probe `/health` for readiness. It is not a
   restart signal: a worker that cannot reach the database answers 503, and restarting it does not mend
   the database. `/health/ready` gives the same answer and `/health/live` answers 200 while the process
   is up, for probes already set on those paths. A probe or a scraper outside the pod cannot reach a loopback address:
