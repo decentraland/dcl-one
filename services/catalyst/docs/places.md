@@ -289,7 +289,11 @@ On a node that keeps the copy, `GET /mirrors` reports the comparison as `worldMa
 }
 ```
 
-`onlyNative` counts the parcels only the computed document lists and `onlyCopy` those only the copy lists, per list; the two agree when all six are 0. The job logs the counts when they change (`computed world manifest compared with the copy`). `state` is `waiting`, with the reason in `detail`, while the node's scenes are not all here: no comparison is made then. The copy is fetched daily and the computation follows deployments, so a difference of a few parcels right after a deployment is expected.
+`onlyNative` counts the parcels only the computed document lists and `onlyCopy` those only the copy lists, per list; the two agree when all six are 0. The job logs the counts when they change (`computed world manifest compared with the copy`). `state` is `waiting`, with the reason in `detail`, while the node's scenes are not all here: no comparison is made then. A difference of a few parcels is expected between an upstream copy and local scene changes.
+
+The copy mirror checks the upstream daily by default. When it commits a new copy, `explorer-manifest-reload` wakes the comparer. The comparer also checks for local scene changes and missed hints every five minutes, or at the configured copy interval if shorter. With mirroring disabled, the standalone watcher checks every 15 seconds.
+
+If the comparer cannot read the copy, the `world-manifest-native` entry in `mirrors` reports the failure in `lastError`. The `worldManifestNative` field keeps the last successful report.
 
 On a computing node `mode` is `serve` and `state` says what the last pass did: `published`, `current`, `heldBack` (the one-minute floor), `shrinkHeld`, `withdrawn`, `empty`, `waiting`, or `overtaken` (another process wrote the row first).
 
