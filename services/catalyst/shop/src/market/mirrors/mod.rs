@@ -47,7 +47,7 @@ use sqlx::{PgPool, Row};
 
 use crate::chain_index::rpc::{Rpc, RpcError};
 use crate::http::jsonrpc::RpcError as HttpRpcError;
-use crate::jobs::{Fence, FenceError, JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{Fence, FenceError, JobContext, PeriodicCfg, PeriodicGroup};
 use crate::shared::as_of;
 
 use super::graph::Network;
@@ -827,7 +827,7 @@ fn periodic_config(state: &MarketplaceState, mirror: Mirror) -> PeriodicCfg {
         .with_error_backoff(backoff)
 }
 
-pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+pub(super) fn register(state: &Arc<MarketplaceState>, group: &mut PeriodicGroup<'_>) {
     if !state.settings.market.mirrors_enabled {
         tracing::info!(
             "MARKETPLACE_MIRRORS_ENABLED=false: the collections and items mirrors are off; the catalog routes serve the last complete pass the tables hold, the unavailable envelope without one"
@@ -842,8 +842,11 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     }
     for mirror in [Mirror::Collections, Mirror::Items] {
         let st = state.clone();
-        jobs.spawn_periodic_leased(
-            format!("{}-mirror", mirror.name()),
+        group.register(
+            match mirror {
+                Mirror::Collections => "collections-mirror",
+                Mirror::Items => "items-mirror",
+            },
             periodic_config(state, mirror),
             move |ctx| {
                 let st = st.clone();
