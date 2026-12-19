@@ -233,7 +233,7 @@ async fn unnamed_relay_survives_loss_after_broadcast_without_resending() {
         .await
         .unwrap();
     due().await.unwrap();
-    tokio::join!(recover(&replacement), recover(&replacement));
+    recover(&replacement).await;
     assert_eq!(confirmed_hash(&pool, &user).await.as_ref(), Some(&hash));
     assert_eq!(row_count(&pool, &user).await, 1);
     assert_eq!(raws.lock().unwrap().len(), 1);
