@@ -50,6 +50,10 @@ pub(crate) async fn splittable<T>(child: bool, request: impl Future<Output = T>)
     } else {
         progress.idle / 2
     };
+    // Skip sub-second attempts without polling the transport.
+    if child && budget < Duration::from_secs(1) {
+        return None;
+    }
     tokio::time::timeout(budget, request).await.ok()
 }
 
@@ -129,6 +133,22 @@ mod tests {
     use tokio::time::sleep;
 
     const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_child_with_less_than_one_second_never_sends() {
+        solo(IDLE, async {
+            sleep(Duration::from_secs(58)).await;
+            assert!(
+                splittable(true, async { panic!("unexpected send") })
+                    .await
+                    .is_none()
+            );
+            assert_eq!(last_step(), "start");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn two_slow_batches_can_fit_before_progress_and_a_timeout_never_renews_idle() {

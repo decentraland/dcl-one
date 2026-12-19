@@ -130,7 +130,8 @@ after backoff. A solo gate gets 60 seconds without progress and at most
 five minutes total, including a solo retry after a shared read fails.
 A gate that never reports progress still times out after 60 seconds.
 
-Only Collections reports progress. It marks completed prerequisites,
+Polygon Sales marks each decoded venue royalty response as progress.
+Collections marks completed prerequisites,
 validated headers, checked factory sizes and committed hints and seeds through
 `chain_jobs::gate::completed` inside the solo gate future. A send,
 a refused batch or a retry cannot extend the deadline. The timestamp
@@ -147,8 +148,16 @@ of the time left before idle expiry when it starts. For example, after
 a 100-call batch times out at 30 seconds, the first 50-call batch gets
 10 seconds, leaving about 20 seconds to try smaller groups. Committing
 validated hints renews the idle interval. Sending, timing out or splitting
-a request never renews it. The five-minute cap still applies.
-Only headers at requested heights count toward revalidation.
+a request never renews it. A child with less than a second of budget
+skips its batch send. The five-minute cap still applies.
+
+During header revalidation the gate bounds the batch separately from
+missing-header reads. Only valid hashes at requested heights count.
+Each validated single response renews the solo idle deadline. After
+90 seconds, revalidation stops starting new single reads and saves
+the contiguous checked prefix in the usual generation- and epoch-checked
+transaction. The next gate resumes the rotation after `checked_through`.
+Unchecked heights cannot cause hints to be demoted.
 
 Collections normally commits up to 200 factory hints together. After each
 response, the reader saves any pending answers if another request with
@@ -166,7 +175,8 @@ Creation reads use the same 30-second flush target. A seed needs all
 five answers from the same walked block. The writer keeps partial answers
 in memory across batches and checks the walk generation and rewind epoch
 on every commit. Retries skip verified seeds. A changed generation or epoch stops the
-remaining requests. The 45-second RPC timeout applies to one page. Five
+remaining requests, even when an entire page fails to decode. The gate
+and fold bound their respective reads across page and split boundaries. Five
 serial replies taking 9.2 seconds each can span pages and still commit
 within the 60-second idle window. Partial answers never renew that window.
 
