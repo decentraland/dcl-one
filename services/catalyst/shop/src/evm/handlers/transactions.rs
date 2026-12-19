@@ -901,52 +901,21 @@ async fn forward_upstream(
         }
     };
 
-    // An approval request's call the upstream reports relayed, with a valid hash: its quota
-    // confirmation, the claim and the app's outcome commit together, retried as a local send's
-    // are ([`settle_named_sent`]).
-    if let (Some(claim), Some(hash)) = (
-        claim,
-        forwarded
-            .relayed_hash()
-            .as_deref()
-            .and_then(auth_relays::tx_hash),
-    ) {
-        settle_named_sent(&state.pool, session_id, claim, &hash).await;
-        return Ok(forwarded.into_response());
-    }
-
-    if claim.is_none()
-        && let Some(hash) = forwarded.relayed_hash()
+    // A 2xx response alone does not prove a broadcast. Use the same validated
+    // result for the checkpoint, the quota reservation and any named claim.
+    if let Some(hash) = forwarded
+        .relayed_hash()
+        .as_deref()
+        .and_then(auth_relays::tx_hash)
     {
-        super::super::recovery::record_response(&state.pool, session_id, &hash).await;
-    }
-    if forwarded.is_success() {
-        match forwarded.tx_hash() {
-            Some(hash) => {
-                if let Err(e) = state
-                    .transaction
-                    .confirm_reservation(session_id, &hash)
-                    .await
-                {
-                    tracing::error!(
-                        session_id = %session_id,
-                        user_address = %sender.as_str(),
-                        error = %e,
-                        "failed to confirm reservation after an upstream broadcast"
-                    );
-                }
-            }
-            None => {
-                tracing::warn!(
-                    session_id = %session_id,
-                    user_address = %sender.as_str(),
-                    "upstream 2xx response carries no txHash; the quota slot stays consumed"
-                );
-            }
-        }
-        // Sent only on an answer that says so with a hash: a 2xx `ok: false`, or a malformed
-        // or missing hash, leaves the claim unknown.
-        settle_sent(state, claim, forwarded.relayed_hash().as_deref()).await;
+        record_relay_hash(state, session_id, claim, &hash).await;
+    } else if forwarded.is_success() {
+        tracing::warn!(
+            session_id = %session_id,
+            user_address = %sender.as_str(),
+            "upstream 2xx response lacks a confirmed transaction hash, keeping the quota slot"
+        );
+        settle_claim(state, claim, Settled::Unknown).await;
     } else if refunds_quota_slot(forwarded.status()) {
         release_quota_slot(state, session_id, sender).await;
         settle_claim(state, claim, Settled::Released).await;
