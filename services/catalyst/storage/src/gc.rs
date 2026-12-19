@@ -1245,9 +1245,17 @@ pub fn hold_spent(started: Instant, settled: usize) -> bool {
     settled > 0 && (settled >= UNLINK_BATCH || started.elapsed() >= UNLINK_HOLD)
 }
 
-/// One batch admitted before waiting for the exclusive store lock. Consumed
-/// by the batch so the next hold must probe again outside the lock.
+/// One batch admitted before waiting for the exclusive store lock. Obtain a
+/// fresh batch for each hold so a slow probe never blocks waiting writers.
 pub struct UnlinkBatch<'a>(Pins<'a>);
+
+impl UnlinkBatch<'_> {
+    /// Delete a key checked for references under this hold, without probing
+    /// the store again. A missing file counts as success.
+    pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
+        self.0.storage.delete_after_probe(key).await
+    }
+}
 
 impl<'a> Pins<'a> {
     pub async fn admit_unlink(self) -> Result<UnlinkBatch<'a>, GcError> {
@@ -1276,11 +1284,12 @@ pub struct Unlinked {
 /// stops once [`hold_spent`] (counted from this call), leaving the rest unsettled.
 pub async fn unlink_orphans_on(
     lock: &mut sqlx::PgConnection,
-    UnlinkBatch(pins): UnlinkBatch<'_>,
+    batch: UnlinkBatch<'_>,
     keys: &[String],
     scan: &SceneScan,
 ) -> Result<Unlinked, GcError> {
     let started = Instant::now();
+    let pins = batch.0;
     let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
@@ -1299,7 +1308,7 @@ pub async fn unlink_orphans_on(
         if referenced.contains(key) {
             continue;
         }
-        if let Err(error) = pins.storage.delete_after_probe(key).await {
+        if let Err(error) = batch.delete(key).await {
             tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
             unlinked.failed.insert(key.clone());
         }
@@ -1433,7 +1442,7 @@ async fn unlink_held(
     report: &mut GcReport,
 ) -> Result<usize, GcError> {
     let storage = pins.storage;
-    storage.require_available().await?;
+    let batch = pins.admit_unlink().await?;
     let mut lock = lock_store_exclusive(pool).await?;
     let started = std::time::Instant::now();
     let referenced_now = referenced_since(&mut lock, pins, survivors, fence).await?;
@@ -1468,7 +1477,7 @@ async fn unlink_held(
             continue;
         }
         let size = meta.len();
-        match storage.delete_after_probe(id).await {
+        match batch.delete(id).await {
             Ok(()) => {
                 report.removed += 1;
                 report.removed_bytes += size;

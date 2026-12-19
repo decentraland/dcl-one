@@ -1730,6 +1730,7 @@ async fn reclaim(
             candidates.push((entity_id, key));
         }
     }
+    let batch = pins(state).admit_unlink().await.map_err(|e| failed(&e))?;
     let mut lock = match catalyst_storage::gc::lock_store_exclusive(&state.pool).await {
         Ok(lock) => lock,
         Err(catalyst_storage::gc::GcError::LockTimeout) => return Err(ReclaimError::Deferred),
@@ -1783,7 +1784,7 @@ async fn reclaim(
                 let ok = match aged(state, key, floor, Some(&mut *lock)).await {
                     Err(error @ ReclaimError::Authority(_)) => return Err(error),
                     Ok(false) => true,
-                    Ok(true) => match state.storage.delete_strict(key).await {
+                    Ok(true) => match batch.delete(key).await {
                         Ok(()) => true,
                         Err(error) => {
                             tracing::warn!(%error, key, "expired upload cleanup: could not unlink a file");

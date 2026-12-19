@@ -38,9 +38,12 @@ blob mutations and collection. The check lists each root and creates,
 writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
 Results are reused for 250 ms from completion. Collection probes before
 taking each exclusive lock and never probes inside the unlink batch.
-`dcl_storage_probe_duration_seconds` records one observation per probe
-with outcome `ok`, `error` or `timeout`. A blocked probe
-keeps its slot until the filesystem call returns. A failure or timeout
+`storage_probe_duration_seconds` records one observation per probe
+with outcome `ok`, `error` or `timeout`. Alert on `storage_available == 0`
+per replica for ongoing outages. The gauge appears after the first guarded
+probe and stays at zero after an error or timeout until a fresh probe passes.
+A blocked probe keeps its slot until the filesystem call returns, so it
+records only one timeout even during a long outage. A failure or timeout
 makes `/health/ready` return 503 and refuses new mutations and collection.
 `/health` includes the required storage check in its one-second snapshot.
 Liveness stays independent. After storage recovers the next successful

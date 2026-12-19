@@ -44,6 +44,7 @@ const SPOOL_CLEANUP_FAILURES: dcl_metrics::CounterFamily<1> = dcl_metrics::Count
     &["route"],
 );
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    availability::AVAILABLE.descriptor,
     availability::DURATION.descriptor,
     COPY_FALLBACKS.descriptor,
     SPOOL_CLEANUP_FAILURES.descriptor,
