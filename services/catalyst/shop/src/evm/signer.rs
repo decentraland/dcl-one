@@ -23,9 +23,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::chain::{ChainComponent, ChainError};
 use super::errors::ApiError;
+use super::recovery::Checkpoint;
 use super::rpc::{RpcError, decode_hex, parse_quantity_u64, parse_quantity_u128};
 use super::transaction::TransactionData;
-use crate::shared::auth_relays::recovery::{ClaimRef, Evidence};
+use crate::shared::auth_relays::recovery::Evidence;
 
 fn within_gas_cap(estimate: u64, cap: u64) -> bool {
     cap == 0 || estimate <= cap
@@ -366,7 +367,7 @@ impl DirectSigner {
     pub(super) async fn send_with_claim(
         &self,
         tx: &TransactionData,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let to = Address::from_str(tx.params[0].trim())
             .map_err(|e| ApiError::InvalidTransaction(format!("invalid `to` address: {e}")))?;
@@ -396,7 +397,7 @@ impl DirectSigner {
         to: Address,
         data: Bytes,
         log_msg: &'static str,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         // Bound admission only. After signing, the detached send must retain
         // the nonce lock even when the client disconnects.
@@ -411,11 +412,11 @@ impl DirectSigner {
         let reserved = if let Some(claim) = claim {
             let busy =
                 || ApiError::RelayerUnavailable("approval checkpoint capacity unavailable".into());
-            if self.nonce_lock.is_some() && claim.pool.options().get_max_connections() < 2 {
+            if self.nonce_lock.is_some() && claim.pool().options().get_max_connections() < 2 {
                 return Err(busy());
             }
             Some(
-                tokio::time::timeout_at(deadline, claim.pool.acquire())
+                tokio::time::timeout_at(deadline, claim.pool().acquire())
                     .await
                     .map_err(|_| busy())?
                     .map_err(|_| busy())?,
@@ -513,7 +514,7 @@ impl DirectSigner {
         .await?;
         if claim.is_some() && !sent.eq_ignore_ascii_case(&tx_hash) {
             return Err(ApiError::RelayerTimeout(
-                "mismatched approval transaction hash".into(),
+                "mismatched relay transaction hash".into(),
             ));
         }
         Ok(sent)

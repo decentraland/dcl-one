@@ -13277,6 +13277,42 @@ The bootstrap defines the tables. An existing database gains them from
 the object pass, so no step exists. A restart of
 every replica keeps the relay's state.
 
+## Recovery of relays without an approval ID
+
+Apply the additive schema with `catalyst schema migrate` before deploying
+the new relay. Keep the table across rollback. Older processes can keep
+using `economy.transactions`, but only upgraded workers reconcile new
+unnamed checkpoints. Keep a worker with access to each original provider.
+
+`economy.relay_recovery` holds at most one lookup per quota reservation.
+Before a direct broadcast, commit the signed hash, chain, signer and nonce
+under the reservation's row lock. A failed checkpoint prevents the send.
+A hosted submission can record a provider digest and ID after the provider
+returns it. A validated response can record an accepted hash. Do not
+persist signed bytes, keys or provider credentials. Releasing a reservation
+deletes its lookup by cascade.
+
+The existing approval recovery job claims up to eight additional rows
+through `relay_recovery_due_idx`. It waits one minute before the first
+lookup and between attempts. It reads the original provider without holding
+the row lock and only settles matching evidence against the original
+reservation. Confirmation and checkpoint removal commit together. The job
+never resends or cancels a transaction. A confirmed broadcast hash does
+not establish successful execution on chain.
+
+Automatic lookups run for the first 24 hours, matching the quota window.
+Review unresolved records, especially those with zero attempts, before
+removing a provider. A hosted or forwarded request lost before a lookup
+ID or response is recorded can remain unknown. A fresh client POST without
+an approval ID is a separate operation. Never automatically replay an
+ambiguous POST.
+
+```sql
+SELECT count(*), min(t.created_at), count(*) FILTER (WHERE r.attempts = 0)
+FROM economy.relay_recovery r JOIN economy.transactions t ON t.id = r.transaction_id
+WHERE r.next_attempt <= timezone('UTC', now()) AND t.session_id IS NOT NULL;
+```
+
 ## Authenticated Social socket membership
 
 Voice-enabled Social replicas lazily create a random generation in

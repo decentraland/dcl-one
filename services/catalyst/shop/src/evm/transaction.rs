@@ -24,12 +24,13 @@ use super::meta_tx::{
     MetaTxStruct, audited_domain_for, build_domain_separator, meta_tx_digest,
     recover_meta_tx_signer,
 };
+use super::recovery::Checkpoint;
 use super::relayer::Relayer;
 use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
 use super::{QUOTA_WINDOW_SECS, Settings};
-use crate::shared::auth_relays::recovery::{ClaimRef, Pending, Providers};
+use crate::shared::auth_relays::recovery::{Pending, Providers};
 use crate::types::is_hex_address;
 
 #[derive(Debug, Clone)]
@@ -653,7 +654,16 @@ impl TransactionComponent {
         session_id: &str,
         tx_hash: &str,
     ) -> Result<(), ApiError> {
-        confirm_reservation_with(&self.pool, session_id, tx_hash).await?;
+        sqlx::query(
+            "WITH settled AS (
+                UPDATE economy.transactions SET tx_hash=$1, session_id=NULL
+                WHERE session_id=$2 RETURNING id
+            ) DELETE FROM economy.relay_recovery WHERE transaction_id IN (SELECT id FROM settled)",
+        )
+        .bind(tx_hash)
+        .bind(session_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1063,7 +1073,7 @@ impl AuthorizedRelay<'_> {
     pub(crate) async fn send(
         self,
         tx: &TransactionData,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let provider = match self.provider {
             Provider::Oz(_) => "oz",

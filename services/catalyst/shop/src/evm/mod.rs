@@ -63,6 +63,7 @@ pub mod handlers;
 pub mod meta_tx;
 pub mod metrics;
 pub mod oracle;
+mod recovery;
 pub mod relayer;
 mod request_limit;
 pub mod rpc;
