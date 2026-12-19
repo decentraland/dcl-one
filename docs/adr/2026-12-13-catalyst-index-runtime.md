@@ -210,7 +210,9 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Registration | [`Registration::expected` and `bind`](../../services/catalyst/shop/src/market/chain_jobs/registration.rs) | Monitoring can retain a missing source. Execution needs a bound source, lease name and factory. |
 | Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
-| Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The chain walker validates headers, timestamps and coverage before offering a window to a writer. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
+| Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The source supplies headers, logs and block times. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
+| Window verification | [`runtime::walker`](../../services/catalyst/chain-index/src/runtime/walker.rs) | `read_window` checks the covered range and header witnesses, fills block times and reports predecessor divergence. The caller must recover from divergence before committing. |
+| Shared log routing | [`runtime::routing`](../../services/catalyst/chain-index/src/runtime/routing.rs) | `filter_of` identifies filters that need a solo walk. `union` combines compatible filters and `route` delivers each log once to each matching member. |
 | Projection | [`ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | The writer defines filters, capture, extra coverage, rewind, fold, publication and repair. `walks_alone` controls sharing. `holds_fold` can defer folding while an existing publication is within `READY_WINDOW`. |
 | Commit | [`commit_window` and `CommitReceipt`](../../services/catalyst/shop/src/market/chain_walk.rs) | A receipt reports committed height, input logs and written rows only after commit. The durable cursor and hash remain the source of truth after restart. |
 
@@ -414,8 +416,10 @@ Request counts alone cannot establish which reads were interchangeable.
 
 Shop shares a reader for solo and grouped passes. Historical bid repair,
 NFT estate repair and third-party registry repair each check their own
-block anchors around historical reads. Before another
-domain adopts it, replay the same history through its current reader and
+block anchors around historical reads. The [source comparison tool](../../services/catalyst/shop/src/market/compare_sources.rs)
+also uses its own `rpc_read` to check the opening and closing headers
+and the previous window’s end hash. It shares `window_times` with the walker.
+Before another domain adopts the shared reader, replay the same history through its current reader and
 through the shared reader. Compare checkpoints, persisted rows and consumer
 answers. Shop supplies the supervisor, pass lifecycle, `ChainIndex`
 and event adapters. LAND shares range and budget rules and runs its own

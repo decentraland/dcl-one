@@ -13,6 +13,7 @@ use crate::rpc::{BlockHeader, RpcLog, hex_to_i64};
 /// The end hash is accepted only after the closing witness. A stable window
 /// with a changed predecessor sets `diverged`. The caller must recover
 /// before committing any returned logs.
+#[non_exhaustive]
 pub struct VerifiedWindow {
     pub window: Window,
     pub times: HashMap<i64, i64>,
@@ -141,7 +142,7 @@ mod tests {
     #[derive(Default)]
     struct Source {
         reached: u64,
-        headers: Mutex<VecDeque<BlockHeader>>,
+        headers: Mutex<VecDeque<(u64, BlockHeader)>>,
     }
 
     #[async_trait::async_trait]
@@ -156,13 +157,13 @@ mod tests {
             panic!("unexpected finalized read")
         }
         async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
-            let value = self
+            let (requested, value) = self
                 .headers
                 .lock()
                 .unwrap()
                 .pop_front()
                 .expect("extra header read");
-            assert_eq!(number, value.number);
+            assert_eq!(number, requested);
             Ok(Read { value, requests: 1 })
         }
         async fn window(
@@ -180,11 +181,107 @@ mod tests {
             })
         }
         async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
-            assert!(logs.is_empty());
-            Ok(Read {
-                value: HashMap::new(),
-                requests: 0,
-            })
+            let mut value = HashMap::new();
+            let mut requests = 0;
+            for log in logs {
+                let timestamp = log
+                    .block_timestamp
+                    .as_deref()
+                    .map(|s| hex_to_i64(s).unwrap())
+                    .unwrap_or_else(|| {
+                        requests += 1;
+                        123
+                    });
+                value.insert(hex_to_i64(&log.block_number).unwrap(), timestamp);
+            }
+            Ok(Read { value, requests })
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_time_only_fills_missing_times_for_the_same_block() {
+        let source = Source::default();
+        let opening = header(9, "0xab");
+        let mut log = RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: "0x9".into(),
+            log_index: "0x1".into(),
+            block_timestamp: None,
+            block_hash: Some("0xAB".into()),
+            transaction_hash: None,
+        };
+        let read = window_times(&source, std::slice::from_ref(&log), &opening)
+            .await
+            .unwrap();
+        assert_eq!((read.requests, read.value[&9]), (0, 42));
+
+        let mut supplied = log.clone();
+        supplied.log_index = "0x0".into();
+        supplied.block_timestamp = Some("0x63".into());
+        let read = window_times(&source, &[supplied, log.clone()], &opening)
+            .await
+            .unwrap();
+        assert_eq!((read.requests, read.value[&9]), (0, 99));
+
+        for (height, hash) in [(9, Some("0xac")), (8, Some("0xab")), (9, None)] {
+            log.block_number = format!("0x{height:x}");
+            log.block_hash = hash.map(str::to_owned);
+            let read = window_times(&source, std::slice::from_ref(&log), &opening)
+                .await
+                .unwrap();
+            assert_eq!(read.requests, 1);
+            assert_eq!(read.value, HashMap::from([(height, 123)]));
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_wrong_opening_and_shortened_end_heights() {
+        for (headers, expected) in [
+            (
+                vec![(9, header(8, "tip"))],
+                "window opening header mismatch",
+            ),
+            (
+                vec![
+                    (9, header(9, "tip")),
+                    (6, header(7, "prefix")),
+                    (9, header(9, "tip")),
+                ],
+                "window end header mismatch",
+            ),
+        ] {
+            let source = Source {
+                reached: 6,
+                headers: Mutex::new(headers.into()),
+            };
+            let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, None).await;
+            assert_eq!(result.err().unwrap().to_string(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_prefix_outside_either_bound_before_reading_more_headers() {
+        for reached in [1, 10] {
+            let source = Source {
+                reached,
+                ..Default::default()
+            };
+            let result = read_window(
+                &source,
+                2,
+                9,
+                &[],
+                &mut 1,
+                &mut Some(header(9, "tip")),
+                None,
+            )
+            .await;
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                format!("source ended at {reached} outside requested range [2..=9]")
+            );
         }
     }
 
@@ -198,7 +295,7 @@ mod tests {
     async fn matching_finalized_header_opens_once_but_still_requires_a_closing_read() {
         let source = Source {
             reached: 9,
-            headers: Mutex::new([header(9, "tip")].into()),
+            headers: Mutex::new([(9, header(9, "tip"))].into()),
         };
         let mut finalized = Some(header(9, "tip"));
         let read = read_window(&source, 2, 9, &[], &mut 1, &mut finalized, None)
@@ -227,7 +324,7 @@ mod tests {
         // schema both enforce lowercase hashes for production checkpoints.
         let source = Source {
             reached: 9,
-            headers: Mutex::new([header(1, "0xAb"), header(9, "tip")].into()),
+            headers: Mutex::new([(1, header(1, "0xAb")), (9, header(9, "tip"))].into()),
         };
         let read = read_window(
             &source,
@@ -249,10 +346,10 @@ mod tests {
             reached: 6,
             headers: Mutex::new(
                 [
-                    header(9, "tip"),
-                    header(6, "prefix"),
-                    header(1, "replacement"),
-                    header(9, "tip"),
+                    (9, header(9, "tip")),
+                    (6, header(6, "prefix")),
+                    (1, header(1, "replacement")),
+                    (9, header(9, "tip")),
                 ]
                 .into(),
             ),
@@ -279,7 +376,7 @@ mod tests {
     async fn changed_closing_header_rejects_the_entire_window() {
         let source = Source {
             reached: 9,
-            headers: Mutex::new([header(9, "old"), header(9, "new")].into()),
+            headers: Mutex::new([(9, header(9, "old")), (9, header(9, "new"))].into()),
         };
         let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, None).await;
         assert_eq!(
