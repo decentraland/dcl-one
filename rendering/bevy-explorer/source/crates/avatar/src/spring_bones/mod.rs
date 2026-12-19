@@ -323,11 +323,7 @@ fn simulate_spring_bones(
         ),
         With<AvatarProcessed>,
     >,
-    owners: Query<(
-        &GlobalTransform,
-        Has<PrimaryUser>,
-        Option<&crate::remote_ik::RemoteDistance>,
-    )>,
+    owners: Query<(&GlobalTransform, Has<PrimaryUser>)>,
     snapshot: Option<Res<crate::remote_ik::AvatarCamera>>,
     camera: Query<&GlobalTransform, With<PrimaryCamera>>,
     ranking_camera: Query<&GlobalTransform, (With<SpringBonesCamera>, Without<PrimaryCamera>)>,
@@ -354,7 +350,7 @@ fn simulate_spring_bones(
             if chains.0.is_empty() || !visibility.get() {
                 continue;
             }
-            let Ok((position, is_player, distance)) = owners.get(owner.parent()) else {
+            let Ok((position, is_player)) = owners.get(owner.parent()) else {
                 continue;
             };
             if is_player {
@@ -362,9 +358,7 @@ fn simulate_spring_bones(
             } else if let Some(camera) = camera {
                 let offset = position.translation() - camera.translation();
                 if camera.forward().dot(offset) >= 0.0 {
-                    let squared = distance
-                        .and_then(|d| d.0)
-                        .unwrap_or_else(|| offset.length_squared());
+                    let squared = offset.length_squared();
                     if squared.is_finite() {
                         ranked.push((squared, entity));
                     }
@@ -948,7 +942,7 @@ mod tests {
             let npc = spawn_avatar(&mut app, Vec3::NEG_Z * 3.);
             app.world_mut()
                 .entity_mut(remote.root)
-                .insert(crate::remote_ik::RemoteDistance(Some(4.)));
+                .insert(common::structs::ForeignAvatar);
             // Both are in front of the old camera at the origin, behind the new one.
             app.insert_resource(crate::remote_ik::AvatarCamera(Some(
                 GlobalTransform::from_xyz(0., 0., -4.),

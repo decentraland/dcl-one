@@ -41,7 +41,8 @@ impl Plugin for MaxAvatarsPlugin {
     }
 }
 
-/// First excluded key, or None if every player fits. Reorders the keys in place.
+/// The first excluded key is at zero-based index `cap`. Returns `None` if all keys fit.
+/// Reorders the keys in place.
 pub(super) fn cutoff<T: PartialOrd + Copy>(distances: &mut [T], cap: usize) -> Option<T> {
     if distances.len() > cap {
         Some(
@@ -76,9 +77,7 @@ fn cap_avatars(
     };
     let distance = |at: &GlobalTransform| (at.translation() - origin).length_squared();
 
-    // the local player's slot, then each other player who is not hidden for another reason, then
-    // the preview's demo avatars, which stand in for players
-    // The local player takes the first slot at distance zero.
+    // Reserve distance zero for the local player, then add eligible remotes and preview avatars.
     let mut slots = vec![0.0];
     slots.extend(
         players
