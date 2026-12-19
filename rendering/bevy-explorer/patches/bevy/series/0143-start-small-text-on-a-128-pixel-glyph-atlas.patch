@@ -4,14 +4,14 @@ Date: 2026-12-18T17:10:56+00:00
 
 ---
 diff --git a/crates/bevy_text/src/font_atlas_set.rs b/crates/bevy_text/src/font_atlas_set.rs
-index 0d2ac801263c3e9e6ff02cef92ff27ae0fa45b23..495c11664841ccb6bea3d18d77ec84ff8b9f22e8 100644
+index 0d2ac801263c3e9e6ff02cef92ff27ae0fa45b23..7a5e17ba95e85d67efeb931a4315c6407e2d964a 100644
 --- a/crates/bevy_text/src/font_atlas_set.rs
 +++ b/crates/bevy_text/src/font_atlas_set.rs
 @@ -11,6 +11,8 @@ use bevy_render::{
  
  use crate::{error::TextError, Font, FontAtlas, FontSmoothing, GlyphAtlasInfo};
  
-+const SMALL_TEXT_MAX_PHYSICAL_SIZE: f32 = 20.0;
++const SMALL_TEXT_MAX_PHYSICAL_SIZE: f32 = 14.0;
 +
  /// A map of font faces to their corresponding [`FontAtlasSet`]s.
  #[derive(Debug, Default, Resource)]
@@ -37,7 +37,7 @@ index 0d2ac801263c3e9e6ff02cef92ff27ae0fa45b23..495c11664841ccb6bea3d18d77ec84ff
              font_atlases.push(FontAtlas::new(
                  textures,
 diff --git a/crates/bevy_text/src/text2d.rs b/crates/bevy_text/src/text2d.rs
-index fac01d1322f9416d4bffbb690abd7d25991f6e54..cb35aa3ca4b037f46b7114be7b7106c94fafc55d 100644
+index fac01d1322f9416d4bffbb690abd7d25991f6e54..74464682f9849e4d56a4cf0fbd0e6b9b305993ba 100644
 --- a/crates/bevy_text/src/text2d.rs
 +++ b/crates/bevy_text/src/text2d.rs
 @@ -411,7 +411,7 @@ mod tests {
@@ -58,19 +58,22 @@ index fac01d1322f9416d4bffbb690abd7d25991f6e54..cb35aa3ca4b037f46b7114be7b7106c9
                      &TextLayout::new_with_no_wrap(),
                      TextBounds::default(),
                      &mut sets,
-@@ -450,13 +450,24 @@ mod tests {
+@@ -450,13 +450,27 @@ mod tests {
                  .sum::<usize>()
          };
  
 -        assert_eq!(render("A", 80.0), 256 * 256 * 4);
-+        assert_eq!(render("A", 20.0, 1.0), 128 * 128 * 4);
++        assert_eq!(render("A", 14.0, 1.0), 128 * 128 * 4);
          let alphabet: String = ('!'..='~').collect();
 -        let dense = render(&alphabet, 80.0);
 -        assert!(dense > 256 * 256 * 4);
 -        assert_eq!(render(&alphabet, 80.0), dense);
-+        let small = render(&alphabet, 20.0, 1.0);
++        assert_eq!(render(&alphabet, 14.0, 1.0), 128 * 128 * 4);
++        // Repeating the alphabet shifts glyphs into different subpixel bins.
++        let extended = alphabet.repeat(3);
++        let small = render(&extended, 14.0, 1.0);
 +        assert_eq!(small, (128 * 128 + 256 * 256) * 4);
-+        assert_eq!(render(&alphabet, 20.0, 1.0), small);
++        assert_eq!(render(&extended, 14.0, 1.0), small);
 +        assert_eq!(render("A", 80.0, 1.0), small + 256 * 256 * 4);
 +        let dense = render(&alphabet, 80.0, 1.0);
 +        assert!(dense > small + 256 * 256 * 4);
@@ -79,12 +82,12 @@ index fac01d1322f9416d4bffbb690abd7d25991f6e54..cb35aa3ca4b037f46b7114be7b7106c9
 -        assert_eq!(render("W", 480.0), dense + 512 * 512 * 4);
 +        let oversized = render("W", 480.0, 1.0);
 +        assert_eq!(oversized, dense + 512 * 512 * 4);
-+        let above = render("A", 20.5, 1.0);
++        let above = render("A", 14.5, 1.0);
 +        assert_eq!(above, oversized + 256 * 256 * 4);
 +        // Use fresh physical sizes on both sides of the cutoff.
-+        let downscaled = render("A", 36.0, 0.5);
++        let downscaled = render("A", 24.0, 0.5);
 +        assert_eq!(downscaled, above + 128 * 128 * 4);
-+        assert_eq!(render("A", 11.0, 2.0), downscaled + 256 * 256 * 4);
++        assert_eq!(render("A", 8.0, 2.0), downscaled + 256 * 256 * 4);
      }
  
      const FIRST_TEXT: &str = "Sample text.";

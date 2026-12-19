@@ -356,14 +356,13 @@ across workers:
 
 ## UI
 
-- Each font face, physical size and smoothing combination starts with a 128 × 128
-  glyph atlas up to 20 physical pixels and adds a 256 × 256 page on overflow.
-  Pages are never resized, so glyph coordinates stay valid.
-  Larger text starts at 256 × 256. Further pages are at least 512 × 512.
-  Each page fits at least its first glyph plus padding. A single small page
-  saves 192 KiB each in CPU pixels and nominal texture storage compared with
-  256 × 256. Dense small text can use an extra 64 KiB page. Switching
-  between page textures within a text block can split UI batches.
+- Each font face, physical size and smoothing combination starts with a
+  128 × 128 glyph atlas up to 14 physical pixels and a 256 × 256 atlas
+  above that size, instead of upstream Bevy’s 512 × 512. When the 128 × 128
+  page fills, adding a 256 × 256 page brings the total to 320 KiB of RGBA
+  pixels. Further pages are at least 512 × 512. Each page fits its first
+  glyph plus padding and never resizes, so glyph coordinates stay valid.
+  Switching textures within a text block can split UI batches.
 - `BorderColor { left, top, right, bottom }` with `BorderColor::all` (upstream #18682).
 - `CameraCursorPosition` on a camera gives UI picking a per-camera cursor, for render-to-texture
   UI; cursor positions are in physical coordinates.
