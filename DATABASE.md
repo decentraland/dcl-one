@@ -702,7 +702,9 @@ as a unit. This document contains diagnostics only, never independently mutable
 control authority. Each serve updates its scalar heartbeat every five seconds even
 with fleet jobs disabled. It replaces the JSON details at startup, on the first tick after 60 seconds,
 or when job membership, incarnation, state, errors, fleet-wide status or lease ownership change.
-A missed publication retries on the next tick. Each job's `detailSampledAt` records
+The upsert publishes both timestamps in one row update. If a detail write
+fails, the publisher attempts a heartbeat within its remaining time budget
+and retries the detail on the next tick. Each job's `detailSampledAt` records
 the database time of that full sample. Older rows use the heartbeat time, since
 their publishers wrote both together. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
 the sample-time index supports deletion of at most 128 rows older than 24 hours
@@ -13014,10 +13016,13 @@ writes through the explore pool, as the upstream auth server keeps it in Redis.
 
 Socket.IO sessions hold the requests they create on the replica that owns
 the connection. The gateway consistently routes Engine.IO polling and
-upgrades by client address. While the replica has bound requests, it checks
-their live validation and outcome state through one primary-key batch query
-per 500 ms pass. With no bindings, the worker checks the local registry
-once a minute without querying PostgreSQL. An insertion wakes it early.
+upgrades by client address. The shared wake listener runs the local
+socket observer. After a committed validation, outcome or relay settlement,
+the writer queues a static hint without waiting for delivery. A replica with
+bindings reads current outcomes in pages of 256 keys. The observer waits
+500 ms after a pass, or 250 ms on a hint. Hints coalesce and carry no
+request data. With no bindings the observer ignores remote hints and checks
+the local registry once a minute without SQL. An insertion wakes it early.
 Idle time falls outside the measured pass, so the job reports completed
 checks without recording an idle minute as work.
 The socket and HTTP poll share a row-locked outcome claim.

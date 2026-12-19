@@ -375,6 +375,43 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc::unbounded_channel;
 
+    #[tokio::test(start_paused = true)]
+    async fn local_activity_ignores_remote_hints_until_bound_then_coalesces_and_recovers() {
+        let jobs = Jobs::new();
+        let local = Arc::new(Notify::new());
+        let (tx, mut rx) = unbounded_channel();
+        let mut bound = false;
+        let gap = Duration::from_millis(500);
+        jobs.watch_local_activity(
+            "socket",
+            local.clone(),
+            gap,
+            Duration::from_secs(60),
+            move || {
+                tx.send(tokio::time::Instant::now()).unwrap();
+                let was_bound = bound;
+                bound = true;
+                std::future::ready(Ok(was_bound))
+            },
+        );
+        let first = rx.recv().await.unwrap();
+        jobs.wakes.subscribers.signal("socket");
+        tokio::time::advance(gap * 2).await;
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err());
+        local.notify_one();
+        let second = rx.recv().await.unwrap();
+        assert!(second - first >= gap * 2);
+        for _ in 0..10 {
+            jobs.wakes.subscribers.signal("socket");
+        }
+        let third = rx.recv().await.unwrap();
+        assert_eq!(third - second, gap / 2);
+        assert_eq!(rx.recv().await.unwrap() - third, gap);
+        assert_eq!(jobs.report()[0].name, "job-wakes");
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
     #[tokio::test]
     async fn repeated_lazy_watch_reuses_the_same_subscription() {
         let pool = PgPoolOptions::new().connect_lazy_with(Default::default());

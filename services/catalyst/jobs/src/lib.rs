@@ -746,28 +746,45 @@ impl Jobs {
         self.spawn_periodic_boxed(name.into(), cfg, task, None)
     }
 
-    /// Run a local pass with an adaptive delay. A permit posted during the
-    /// pass or the idle wait ends that wait once `interval` has elapsed since
-    /// the pass finished. Both waits stay outside the measured pass and
-    /// failures retain the active retry interval.
-    pub fn spawn_periodic_with_local_wake<F, Fut>(
+    /// Check for local bindings before reading durable outcomes. A local
+    /// bind wakes an idle observer. Remote hints only wake active readers.
+    /// Recovery deadlines cover lost hints, including older writers.
+    pub fn watch_local_activity<F, Fut>(
         &self,
-        name: impl Into<String>,
-        interval: Duration,
-        wake: Arc<tokio::sync::Notify>,
-        task: F,
-    ) -> CancellationToken
-    where
-        F: FnMut(JobContext) -> Fut + Send + 'static,
-        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+        topic: &'static str,
+        local: Arc<tokio::sync::Notify>,
+        active: Duration,
+        idle: Duration,
+        mut read: F,
+    ) where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<bool>> + Send + 'static,
     {
-        let name = name.into();
-        let mut cfg = PeriodicCfg::every(interval);
-        cfg.wake_min_gap = interval;
-        let task = Arc::new(tokio::sync::Mutex::new(boxed_body(task)));
-        self.spawn(name.clone(), move |ctx| {
-            run_periodic(ctx, name, cfg, task, None, Some(wake))
-        })
+        let signal = self.cache_signal(topic);
+        let cancel = self.root_token();
+        let report = self.reader_report(topic);
+        self.observe(topic, async move {
+            while !cancel.is_cancelled() {
+                // Observe permits up to the start of this pass. Hints
+                // during a read stay pending for the next pass.
+                let _ = signal.notified().now_or_never();
+                let _ = local.notified().now_or_never();
+                let mut bound = true;
+                report
+                    .run(async {
+                        bound = read().await?;
+                        Ok((!bound).then(|| "no local bindings".to_owned()))
+                    })
+                    .await;
+                if bound {
+                    if !wake::wait(&cancel, active, Some(&signal), active / 2).await {
+                        break;
+                    }
+                } else if !wake::wait(&cancel, idle, Some(&local), active).await {
+                    break;
+                }
+            }
+        });
     }
 
     /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
@@ -2472,18 +2489,18 @@ mod tests {
         let idle = Duration::from_secs(60);
         let active = Duration::from_millis(500);
         let (tx, mut rx) = unbounded_channel();
-        jobs.spawn_periodic_with_local_wake("socket", active, wake.clone(), move |_| {
+        jobs.watch_local_activity("socket", wake.clone(), active, idle, move || {
             tx.send(tokio::time::Instant::now()).unwrap();
-            std::future::ready(Ok(idle))
+            std::future::ready(Ok(false))
         });
         let first = rx.recv().await.unwrap();
-        assert_eq!(jobs.report()[0].passes, 1);
+        assert_eq!(jobs.cache_reports()[0].passes, 1);
         let second = rx.recv().await.unwrap();
         assert_eq!(second - first, idle);
         wake.notify_one();
         let third = rx.recv().await.unwrap();
         assert_eq!(third - second, active);
-        assert_eq!(jobs.report()[0].passes, 3);
+        assert_eq!(jobs.cache_reports()[0].passes, 3);
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 

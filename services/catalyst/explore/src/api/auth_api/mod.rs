@@ -1207,6 +1207,10 @@ async fn submit_outcome(
     };
     match auth_relays::store_outcome(&state.pool, &id, &outcome).await {
         Ok(auth_relays::OutcomeStore::Stored) => {
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
             if let Some(budget) = budget {
                 budget.refund();
             }
@@ -1315,7 +1319,13 @@ async fn post_request_validation(
     .execute(&state.pool)
     .await;
     match marked {
-        Ok(done) if done.rows_affected() > 0 => StatusCode::NO_CONTENT.into_response(),
+        Ok(done) if done.rows_affected() > 0 => {
+            crate::jobs::hint(
+                &state.pool,
+                crate::shared::notifications::wake::AUTH_OUTCOMES,
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(_) => match found_request(&state, &id, now_micros()).await {
             Ok(_) => gone_already_fulfilled(&id),
             Err(answer) => *answer,
@@ -2375,14 +2385,14 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         tokio::time::resume();
         let idle = jobs
-            .report()
+            .cache_reports()
             .into_iter()
             .find(|job| job.name == "auth-api-socket-push")
             .unwrap();
         assert_eq!(idle.passes, 1);
         assert!(
             idle.progress
-                .is_some_and(|line| line.ends_with("no socket bindings"))
+                .is_some_and(|line| line.ends_with("no local bindings"))
         );
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);

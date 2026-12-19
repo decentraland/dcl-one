@@ -57,21 +57,21 @@ struct Binding {
 impl SocketBindings {
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
         let state = std::sync::Arc::downgrade(state);
-        jobs.spawn_periodic_with_local_wake(
-            "auth-api-socket-push",
-            PUSH_INTERVAL,
+        jobs.watch_local_activity(
+            crate::shared::notifications::wake::AUTH_OUTCOMES,
             self.bound.clone(),
-            move |ctx| {
+            PUSH_INTERVAL,
+            IDLE_CHECK,
+            move || {
                 let state = state.clone();
                 async move {
                     if let Some(app) = state.upgrade()
                         && !app.auth_sockets.bindings.is_empty()
                     {
                         app.auth_sockets.push(&app).await?;
-                        return Ok(PUSH_INTERVAL);
+                        return Ok(true);
                     }
-                    ctx.progress("no socket bindings");
-                    Ok(IDLE_CHECK)
+                    Ok(false)
                 }
             },
         );

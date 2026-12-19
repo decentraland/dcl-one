@@ -5904,7 +5904,6 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
         names,
         [
             "file-maintenance",
-            "auth-api-socket-push",
             "feature-flags-publish",
             "explorer-denylist-mirror",
             "job-wakes",
