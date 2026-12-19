@@ -2436,6 +2436,12 @@ fn report_prerequisite(plan: &[Planned]) -> Result<&Planned, MigrateError> {
     Ok(report)
 }
 
+/// The FK on each of these tables needs a writer-conflicting lock on the
+/// reservation log. Their definitions sort last to keep the hold short.
+fn references_reservations(name: &str) -> bool {
+    matches!(name, "economy.relay_recovery" | "economy.relay_requests")
+}
+
 async fn create_missing(
     conn: &mut sqlx::PgConnection,
     object: &Object,
@@ -2455,6 +2461,16 @@ async fn create_missing(
                 drop it (DROP INDEX CONCURRENTLY) once no build of it runs, and the next run creates it");
             done.invalid_kept.push(object.clone());
             return Ok(());
+        }
+        if let Object::Relation(name) = object
+            && references_reservations(name)
+        {
+            // Acquire the FK's lock without joining the queue. Waiting here
+            // would also block every later purchase behind this migration.
+            // A busy writer aborts the migration with SQLSTATE 55P03.
+            sqlx::query("LOCK TABLE ONLY economy.transactions IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+                .execute(&mut *conn)
+                .await?;
         }
         match object {
             Object::Trigger { name, table } if !made.contains(&Object::Relation(table.clone())) => {
@@ -4209,6 +4225,29 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn reservation_foreign_keys_and_their_indexes_finish_the_object_pass() {
+        let mut locked = false;
+        for p in plan(crate::SCHEMA_SQL).unwrap() {
+            match &p.step {
+                Step::Create {
+                    object: Object::Relation(name),
+                    ..
+                } if references_reservations(name) => {
+                    locked = true;
+                }
+                Step::Create {
+                    object: Object::Index(_),
+                    ..
+                } if index_table(&p.sql)
+                    .as_deref()
+                    .is_some_and(references_reservations) => {}
+                other => assert!(!locked, "{other:?} would extend the purchase write lock"),
+            }
+        }
+        assert!(locked, "missing reservation foreign keys");
     }
 
     #[test]
