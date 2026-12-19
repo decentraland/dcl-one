@@ -279,7 +279,9 @@ pub struct MarketplaceConfig {
     pub marketplace_index_interval_secs: u64,
 
     /// Allow eligible projections to poll less often while both heads stall.
-    /// Currently only Committee participates, with a 15 second ceiling.
+    /// Only independent Committee passes can back off, up to 15 seconds.
+    /// This has no effect when MARKETPLACE_INDEX_INTERVAL_SECS is 15 or more,
+    /// including the mirror default of 30 seconds.
     #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_index_idle_backoff: bool,
 

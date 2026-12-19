@@ -285,12 +285,11 @@ enum Attempt {
 enum Done {
     /// A lease request.
     Requested(sqlx::Result<Option<LeaseGuard>>),
-    /// A projection's attempt alone or hint after a pause, where
-    /// its cursor stood after it, and whether it still walks alone (a
-    /// backfill owed).
+    /// A solo attempt, its checkpoint and whether another solo walk is owed.
     Attempted(Attempt, Option<Checkpoint>, bool),
-    /// A group close keeps the normal cadence even when idle.
-    Closed(Attempt, Option<Checkpoint>, bool),
+    /// Both a close and a pause hint finish a shared member at the base
+    /// interval, even if its outcome otherwise qualifies for idle backoff.
+    SharedMember(Attempt, Option<Checkpoint>, bool),
     /// A shared walk, member by member.
     Grouped(Vec<(usize, MemberEnd)>),
     /// A shared walk cut short by a lost lease or the stop.
@@ -726,7 +725,7 @@ fn dispatch_close(
             Attempt::Ran(Ok(_)) => hint(&sup, index.as_ref(), &lost, &stop).await,
             _ => false,
         };
-        Done::Closed(attempt, checkpoint, alone)
+        Done::SharedMember(attempt, checkpoint, alone)
     });
     running.insert(handle.id(), Running::one(i));
     slot.phase = Phase::Running;
@@ -775,7 +774,7 @@ fn dispatch_hint(
     );
     let handle = tasks.spawn(async move {
         let alone = hint(&sup, index.as_ref(), &lost, &stop).await;
-        Done::Attempted(Attempt::Ran(Ok(out)), checkpoint, alone)
+        Done::SharedMember(Attempt::Ran(Ok(out)), checkpoint, alone)
     });
     running.insert(handle.id(), Running::one(i));
     slot.phase = Phase::Running;
@@ -1055,7 +1054,7 @@ async fn settle_one(
         slot.stood_by = true;
         return;
     }
-    let grouped = matches!(done, Done::Closed(..));
+    let grouped = matches!(done, Done::SharedMember(..));
     let (outcome, checkpoint, alone) = match done {
         Done::Requested(Ok(Some(guard))) => {
             if stopping {
@@ -1083,9 +1082,8 @@ async fn settle_one(
             slot.stood_by = true;
             return;
         }
-        Done::Attempted(outcome, checkpoint, alone) | Done::Closed(outcome, checkpoint, alone) => {
-            (outcome, checkpoint, alone)
-        }
+        Done::Attempted(outcome, checkpoint, alone)
+        | Done::SharedMember(outcome, checkpoint, alone) => (outcome, checkpoint, alone),
         Done::Crashed(msg) => (Attempt::Panicked(msg), None, false),
         Done::Grouped(_) | Done::GroupInterrupted => return,
     };
@@ -2217,7 +2215,7 @@ mod tests {
                     delay.as_secs()
                 };
                 let finish = if grouped {
-                    Done::Closed
+                    Done::SharedMember
                 } else {
                     Done::Attempted
                 };
@@ -2235,7 +2233,7 @@ mod tests {
                             false,
                         ),
                         Done::Attempted(Attempt::Waiting("gate".into()), None, false),
-                        Done::Closed(idle(), Some(checkpoint(99)), false),
+                        Done::SharedMember(idle(), Some(checkpoint(99)), false),
                     ] {
                         assert_eq!(poll(interruption).await, 5);
                         for expected in [5, 5, 10, 15] {
@@ -2443,10 +2441,10 @@ mod tests {
                 &mut running,
             );
             assert!(s.phase == Phase::Running && running.len() == 1);
-            let Done::Attempted(Attempt::Ran(Ok(o)), at, alone) =
+            let Done::SharedMember(Attempt::Ran(Ok(o)), at, alone) =
                 tasks.join_next().await.unwrap().unwrap()
             else {
-                panic!("the hint ends as the paused walk's attempt");
+                panic!("a paused member's hint must retain shared scheduling");
             };
             assert_eq!((o, at, alone), (out, Some(checkpoint(70)), answer));
             s.after_alone(alone);
