@@ -23,6 +23,12 @@ const CACHE_FALLBACKS: CounterFamily<0> = CounterFamily::new(
     None,
     &[],
 );
+pub(super) const FORWARDED_WAKES: CounterFamily<2> = CounterFamily::new(
+    "dcl_job_wake_batches_total",
+    "Coalesced wake batches sent or skipped by this producer.",
+    None,
+    &["topic", "outcome"],
+);
 const RUNS: CounterFamily<2> = CounterFamily::new(
     "dcl_job_runs_total",
     "Periodic job passes by outcome.",
@@ -60,6 +66,7 @@ pub const FAMILIES: &[Descriptor] = &[
     LEASES.descriptor,
     SESSION_FAULTS.descriptor,
     CACHE_FALLBACKS.descriptor,
+    FORWARDED_WAKES.descriptor,
     RUNS.descriptor,
     DURATION.descriptor,
     ACTIVE.descriptor,
