@@ -4,7 +4,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: index-verification-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  # Keep every main push, including those queued behind an earlier run.
+  group: index-verification-${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

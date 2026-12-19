@@ -56,7 +56,8 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: development-${{ github.ref }}
+  # Keep every main push, including those queued behind an earlier run.
+  group: development-${{ github.event_name == 'push' && github.run_id || github.ref }}
   # Main runs finish: they are the macOS check for source that PRs test on Linux only.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:

@@ -72,6 +72,17 @@ class Routing(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "new.sql"):
             verify.drift(False)
 
+    def test_migration_checked_on_both_sides(self):
+        path = inputs.MIGRATIONS + "0055_cursor.sql"
+        unrelated = self.tree(path, "ALTER TABLE comms.other ADD COLUMN n int;")
+        self.assertFalse(inputs.changed(unrelated, self.tree(path, "SELECT 1;")))
+        self.assertNotIn(path, inputs.reviewed())
+        for table in ["shop.chain_cursor", "ops.job_lease_fence", "land_authz.events"]:
+            changed = self.tree(path, f"ALTER TABLE {table} ADD COLUMN n int;")
+            self.assertTrue(inputs.changed(unrelated, changed))
+            self.assertTrue(inputs.changed(changed, unrelated))
+            self.assertIn(path, inputs.reviewed())
+
     def test_shared_schema_and_module(self):
         for path, code, unrelated in [
             (inputs.SHOP_SCHEMA, "CREATE TABLE shop.chain_cursor (height int);",
@@ -85,12 +96,17 @@ class Routing(unittest.TestCase):
 
     def test_scope(self):
         for path in [inputs.CHAIN + "runtime/scan.rs", inputs.LAND + "indexer.rs", inputs.LAND_SCHEMA,
+                     inputs.CATALYST + "jobs/src/lib.rs", inputs.CATALYST + "shared/src/casts.rs",
+                     "schemas/60_ops.sql", "schemas/35_shop_account_listing.sql",
+                     inputs.FIXTURES + "estate-execution-7824033.json",
                      inputs.WORKFLOW, inputs.PROOF + "verify.py", inputs.PROOF + "shop/request.json",
                      inputs.CATALYST + "Cargo.lock", inputs.CATALYST + "shop/src/evm/addresses.json",
                      *(inputs.MARKET + name for name in ("sale_terms.rs", "sale_reads/seller_evidence.sql",
                        "index_tests/model_replay.rs", "index_tests/reader_cases.txt", "sale_fold/payout_cases.txt"))]:
             self.assertTrue(inputs.selected(path), path)
         for path in ["README.md", "schemas/10_explore.sql", inputs.MARKET + "orders.rs",
+                     inputs.FIXTURES + "credits-server@abc/wire/test.json",
+                     inputs.FIXTURES + "rentals-graph@abc/source/config/mainnet.json",
                      inputs.LAND + "routes.rs", inputs.MARKET + "search/query.rs", inputs.PROOF + "README.md"]:
             self.assertFalse(inputs.selected(path), path)
 

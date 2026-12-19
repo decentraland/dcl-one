@@ -110,16 +110,6 @@ pub enum ChainNet {
     Matic,
 }
 
-// The scan bounds use whole blocks per second and whole seconds per block.
-const _: () = {
-    let mut networks: &[ChainNet] = &[ChainNet::Ethereum, ChainNet::Matic];
-    while let [net, rest @ ..] = networks {
-        assert!(net.min_block_ms() > 0 && 1000_u64.is_multiple_of(net.min_block_ms()));
-        assert!(net.max_block_ms() > 0 && net.max_block_ms().is_multiple_of(1000));
-        networks = rest;
-    }
-};
-
 impl From<super::graph::Network> for ChainNet {
     fn from(net: super::graph::Network) -> Self {
         match net {
@@ -199,24 +189,31 @@ impl ChainNet {
         }
     }
 
+    // The bounds require whole blocks per second and whole seconds per block.
+    const fn block_intervals(self) -> (u64, u64) {
+        const fn checked(min: u64, max: u64) -> (u64, u64) {
+            assert!(min > 0 && 1000_u64.is_multiple_of(min));
+            assert!(max >= min && max.is_multiple_of(1000));
+            (min, max)
+        }
+        match self {
+            Self::Ethereum => const { checked(1_000, 30_000) },
+            Self::Matic => const { checked(500, 6_000) },
+        }
+    }
+
     /// The fewest milliseconds two blocks are apart on average over a span:
     /// `block_at_or_before` never lands after a timestamp when it divides
     /// by this.
     pub const fn min_block_ms(self) -> u64 {
-        match self {
-            ChainNet::Ethereum => 1_000,
-            ChainNet::Matic => 500,
-        }
+        self.block_intervals().0
     }
 
     /// The most milliseconds two blocks are apart on average over a span:
     /// `time_at_most` never lands before the real block time with it (a
     /// longer halt is caught by the late-contract check with exact times).
     pub const fn max_block_ms(self) -> u64 {
-        match self {
-            ChainNet::Ethereum => 30_000,
-            ChainNet::Matic => 6_000,
-        }
+        self.block_intervals().1
     }
 }
 

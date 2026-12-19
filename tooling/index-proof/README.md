@@ -6,11 +6,19 @@ for walk, fold, publication and reader responsibilities.
 The [workflow](../../.github/workflows/index-verification.yml) runs on
 pull requests and pushes to main that change indexer or verification inputs.
 [inputs.py](inputs.py) compares the PR merge tree to its first parent or the
-push to the previous main tip, including both sides of renames. It selects
-chain sources, LAND ingestion and publication, Shop market modules (except
-specified routes and payment integrations), oracle and replay fixtures, both complete schemas, contract
-addresses, Cargo manifests and lockfile, proof sources, checker scripts and
-the reusable workflow. Documentation and unrelated routes skip verification.
+push to the previous main tip, including both sides of renames. Each main
+push gets its own concurrency group in both workflows so a later push cannot
+replace its pending run.
+
+Inputs include chain sources, the job fence and casts, LAND ingestion and
+publication, Shop market modules (except specified routes and payment
+integrations), oracle and replay fixtures, contract addresses, Cargo manifests
+and lockfile, proof sources, checker scripts and the reusable workflow.
+The selector covers the Shop, LAND, account listing and operations schemas.
+It checks both versions of each changed migration for Shop, LAND, fence or
+key table names. This text check can include comments and miss dynamically
+constructed names. Replay uses the schema snapshot and does not execute
+migration upgrades. Documentation and unrelated routes skip verification.
 
 The required CI gate checks the selected job result. Both proof jobs require
 the reviewed input manifest to match first. Each selected run includes the

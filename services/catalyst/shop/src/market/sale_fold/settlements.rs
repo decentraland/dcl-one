@@ -869,25 +869,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn save_refuses_a_missing_payment_before_writing_payouts() {
+    async fn save_refuses_missing_or_changed_payments_before_writing_payouts() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            assert!(
+                std::env::var_os("INDEX_PROOF_REQUIRED").is_none(),
+                "test database required"
+            );
             return;
         };
-        let mut conn = pool.acquire().await.unwrap();
-        let split = Split {
-            payer: Some("payer".into()),
-            payee: Some("payee".into()),
-            legs: vec![leg("seller", "payee", U256::from(503))],
-        };
-        let error = save(&mut conn, ChainNet::Matic, &payment("order"), split)
-            .await
-            .unwrap_err();
-        assert_eq!(error.to_string(), "settlement input changed");
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.sale_payout")
-            .fetch_one(&mut *conn)
+        for stored in [None, Some(("other", 503)), Some(("mana", 504))] {
+            let mut tx = pool.begin().await.unwrap();
+            if let Some((currency, gross)) = stored {
+                sqlx::query("INSERT INTO shop.sale_execution(network,block_number,log_index,tx_hash,venue,kind,block_time)
+                    VALUES('matic',1,12,'0x'||repeat('a',64),'venue','trade',1)")
+                    .execute(&mut *tx).await.unwrap();
+                sqlx::query("INSERT INTO shop.sale_payment(network,block_number,log_index,ordinal,currency,gross)
+                    VALUES('matic',1,12,0,$1,$2::integer)")
+                    .bind(currency).bind(gross).execute(&mut *tx).await.unwrap();
+            }
+            let split = Split {
+                payer: Some("payer".into()),
+                payee: Some("payee".into()),
+                legs: vec![leg("seller", "payee", U256::from(503))],
+            };
+            let error = save(&mut tx, ChainNet::Matic, &payment("trade"), split)
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "settlement input changed");
+            let untouched: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS (SELECT FROM shop.sale_payment WHERE settled)
+                    AND NOT EXISTS (SELECT FROM shop.sale_payout)",
+            )
+            .fetch_one(&mut *tx)
             .await
             .unwrap();
-        assert_eq!(count, 0);
+            assert!(untouched, "{stored:?}");
+            tx.rollback().await.unwrap();
+        }
     }
 
     fn tx(payer: &str, to: &str, amount: u64) -> Transfer {

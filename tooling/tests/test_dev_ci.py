@@ -117,7 +117,10 @@ class DevCiTest(unittest.TestCase):
     def test_main_runs_are_not_cancelled_by_the_next_push(self):
         # PRs test source on Linux only; finished main runs are its macOS check.
         workflow = (dev.ROOT / '.github/workflows/development.yml').read_text()
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", workflow)
+        proofs = (dev.ROOT / '.github/workflows/index-verification.yml').read_text()
+        for source in (workflow, proofs):
+            self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", source)
+            self.assertIn("github.event_name == 'push' && github.run_id || github.ref", source.split('jobs:')[0])
 
     def test_unclassified_or_unfiltered_triggers_run_macos(self):
         with patch.object(self.dev, 'workflow_paths', return_value=['apps/sites/**', 'services/new/**']):
@@ -195,7 +198,7 @@ class DevCiTest(unittest.TestCase):
         gate = workflow.split('\n  gate:\n', 1)[1]
         self.assertIn('name: CI gate', gate)
         self.assertIn('needs: [changes, rust, clippy, smoke, tooling, web, index-verification]', gate)
-        # synchronize events also supply before, which points to the previous PR head.
+        # Only pushes use before. PRs compare the merge ref against its first parent.
         self.assertIn("BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}", workflow)
         self.assertIn('INDEX_RESULT: ${{ needs.index-verification.result }}', gate)
         self.assertIn('INDEX_REQUIRED: ${{ needs.changes.outputs.index }}', gate)

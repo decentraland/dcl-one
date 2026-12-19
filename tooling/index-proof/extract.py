@@ -19,6 +19,7 @@ out.write_text("\n".join([
     "#[derive(Clone,Copy)]",
     item("pub enum ChainNet {"),
     "impl ChainNet {",
+    item("const fn block_intervals(", "    "),
     item("pub const fn min_block_ms(", "    "),
     item("pub const fn max_block_ms(", "    "),
     "}",
