@@ -263,9 +263,10 @@ continue during this gap. See the [connector lease decision](../../docs/adr/2026
    exactly one connector is ready and the other refuses upgrades with 503.
 4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
    for HTTP selection and `/health/connector` for connector selection. Inspect
-   `/health` for dependency diagnostics. Shared database, storage and NATS failures
-   can leave HTTP readiness green. Exercise a representative read and write on the
-   new replica before retiring the old one.
+   `/health` for dependency diagnostics. A failed required storage check withdraws
+   both HTTP and connector readiness. Shared database and NATS failures can leave
+   HTTP readiness green. Exercise a representative read and write on the new
+   replica before retiring the old one.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
    convergence. During that delay the listener still serves requests. Allow additional
@@ -296,6 +297,15 @@ and restore uploads. Killing an occupied presenter ends those presentations.
 Set `FLEET_API_PROCESSES` on every `serve` process, the primary included, to the number
 of `serve` processes the gateway spreads API requests over. It defaults to 1. Change it
 in the same rollout that changes the replica count.
+
+Before increasing the count or enabling a jobs standby, provision the content,
+item files and any configured evidence roots on all replicas. Declare the
+same API count for `profile-images` and storage maintenance commands.
+A count above one or `FLEET_JOBS_STANDBY=true` makes writable storage
+required by default. When replacing a single process with a temporary
+overlap, set `STORAGE_REQUIRE_AVAILABLE=true` on both. See
+[storage availability checks](../../services/catalyst/docs/storage.md#runtime-availability-checks)
+for rollout and rollback settings.
 
 A limit on one identity that is kept in process memory is divided by it, rounded up and
 never below 1, so the node's total is about the configured value and never below it:

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use clap::Args;
 
+use crate::node::FleetTopology;
+
 /// `STORAGE_ROOT_FOLDER` and the directories that override its layout one by one.
 ///
 /// Unset, every directory sits where it always has: `<root>/contents`, `<root>/item-files` and
@@ -21,8 +23,9 @@ pub struct StorageConfig {
     pub storage_root_folder: String,
 
     /// Require provisioned, writable blob trees for readiness, writes and collection.
-    #[arg(long, env = "STORAGE_REQUIRE_AVAILABLE", default_value_t = false, action = clap::ArgAction::Set)]
-    pub storage_require_available: bool,
+    /// Defaults to true for multiple API processes and fleet job standbys.
+    #[arg(long, env = "STORAGE_REQUIRE_AVAILABLE", action = clap::ArgAction::Set)]
+    pub storage_require_available: Option<bool>,
 
     /// The content tree (`<shard>/<cid>`) in place of `<STORAGE_ROOT_FOLDER>/contents`;
     /// absolute. A gateway serving `/contents` must alias the same directory.
@@ -49,6 +52,12 @@ pub struct StorageConfig {
 }
 
 impl StorageConfig {
+    /// The same default for serving, workers and offline maintenance.
+    pub fn requires_availability(&self, fleet: FleetTopology) -> bool {
+        self.storage_require_available
+            .unwrap_or_else(|| fleet.is_multi_instance())
+    }
+
     /// The settings that chose the store's directories, for an error that names them.
     pub fn describe(&self) -> String {
         let mut out = format!("STORAGE_ROOT_FOLDER={}", self.storage_root_folder);

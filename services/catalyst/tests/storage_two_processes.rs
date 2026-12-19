@@ -111,7 +111,7 @@ async fn fixture(tag: &str) -> Option<(OwnedDatabase, PathBuf, PathBuf, Storage)
     };
     let root = std::env::temp_dir().join(format!("{tag}-{}", uuid::Uuid::new_v4().simple()));
     let content = root.join("shared");
-    std::fs::create_dir_all(&content).unwrap();
+    serve::provision_store(&content);
     let storage = Storage::from_config(&content).await.unwrap();
     Some((db, root, content, storage))
 }

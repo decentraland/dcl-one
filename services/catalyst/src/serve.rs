@@ -384,7 +384,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage = Arc::new(crate::settings::open_node_storage(&config.node.storage, &pool).await?);
+    let storage = Arc::new(
+        crate::settings::open_node_storage(&config.node.storage, config.node.fleet, &pool).await?,
+    );
     if let Some(badges) = crate::config::Config::non_empty(&config.social.badges_assets_dir) {
         crate::settings::refuse_tree_overlap(
             storage.layout(),
@@ -427,10 +429,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 
     // Before any limiter that reads the process-wide count is built. The
     // content and worlds settings read the count from `config` instead.
-    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
-    if config.node.fleet_api_processes > 1 {
+    crate::shared::fleet_share::set_api_processes(config.node.fleet.api_processes);
+    if config.node.fleet.api_processes > 1 {
         tracing::info!(
-            processes = config.node.fleet_api_processes,
+            processes = config.node.fleet.api_processes,
             "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
         );
     }
@@ -440,7 +442,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if !config.node.job_leases_enabled {
         tracing::info!("JOB_LEASES_ENABLED=false: fleet jobs run unconditionally in this process");
     }
-    if config.node.fleet_jobs_standby {
+    if config.node.fleet.jobs_standby {
         tracing::info!(
             comms_cleanup_standby = config.node.comms_cleanup_standby,
             "FLEET_JOBS_STANDBY=true: this API replica contends for every fleet job lease and runs the jobs it holds"

@@ -2,7 +2,7 @@
 //! dependency state without withdrawing every replica from service: the
 //! database, the blob store's volume and the NATS link are shared by the
 //! node's processes, so losing one would fail every replica at once.
-//! STORAGE_REQUIRE_AVAILABLE opts into withdrawing replicas on blob store failures.
+//! Blob failures withdraw replicas by default in a declared fleet.
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
@@ -227,7 +227,7 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
         let pool = pool.clone();
         async move { database_ready(&pool).await }
     });
-    if config.node.storage.storage_require_available {
+    if config.node.storage.requires_availability(config.node.fleet) {
         let storage = routes.content.storage.clone();
         checks.register("storage", Required, move || {
             let storage = storage.clone();

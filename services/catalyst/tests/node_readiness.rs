@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
 pub(crate) fn serve_command(db: &OwnedDatabase, root: &Path) -> Command {
+    crate::serve::provision_store(&root.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
@@ -99,7 +100,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
                 "server": {"required": true, "status": "pass"},
                 "postgres": {"required": false, "status": "pass"},
                 "social-rpc": {"required": true, "status": "pass"},
-                "storage": {"required": false, "status": "pass"}
+                "storage": {"required": true, "status": "pass"}
             }
         });
         if !standalone {

@@ -19,13 +19,21 @@ the scratch root: `content-uploads`, `worlds-uploads` and `item-videos`.
 
 ### Runtime availability checks
 
-Set `STORAGE_REQUIRE_AVAILABLE=true` consistently on serving replicas and
-maintenance commands to require writable blob trees. Provision content,
-item files and any configured report evidence directory before startup.
+Storage checks are required by default when `FLEET_API_PROCESSES` exceeds one
+or `FLEET_JOBS_STANDBY=true`. Declare the total API process count on every
+replica, profile image worker and maintenance command. A single process
+without a standby role keeps the diagnostic check and automatic directory
+creation. The process count must be configured explicitly.
+
+`STORAGE_REQUIRE_AVAILABLE=true` forces checks for a single process.
+An explicit `false` disables protection even in a fleet. Reserve this
+override for a managed rollback. Use the same policy everywhere.
+Before upgrading a fleet, provision content and item files directories
+and any configured report evidence directory.
 Opening these trees has a five-second deadline. A missing directory stops
 startup. Writers can create shards but cannot recreate the tree root.
 
-With this setting each process shares a one-second check across readiness,
+With protection enabled each process shares a one-second check across readiness,
 blob mutations and collection. The check lists each root and creates,
 writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
 Results are reused for 250 ms from completion. Collection probes before
@@ -44,8 +52,7 @@ Writes still stop immediately on a failed probe.
 A shared outage can withdraw every guarded replica. The probe cannot
 verify volume identity, prevent a failure after admission or cancel an
 in-flight filesystem call. Scratch spools have separate capacity and
-cleanup policies. The default setting keeps the diagnostic directory
-check and automatic creation of missing ordinary directories.
+cleanup policies.
 
 The report-evidence tree exists only when `STORAGE_REPORT_EVIDENCE_DIR` names
 it. New player-report attachments then go there, and only the moderator
@@ -104,12 +111,14 @@ file's size is an error, never a short answer.
 
 ## Commands that open the store
 
-`serve`, `storage gc`, `storage migrate-report-evidence`, `camera-reel import`
-and `content repair-profile-snapshots` read the same five settings, as
+`serve`, `profile-images`, `storage gc`, `storage migrate-report-evidence`,
+`camera-reel import` and `content repair-profile-snapshots` read the same
+directory settings, as
 variables or as `--storage-root-folder`, `--storage-content-dir`,
 `--storage-item-files-dir`, `--storage-report-evidence-dir` and
-`--storage-scratch-dir`. Run maintenance with the environment `serve` uses, so
-it opens the same trees.
+`--storage-scratch-dir`. The same commands accept `--fleet-api-processes`,
+`--fleet-jobs-standby` and `--storage-require-available`. Run maintenance
+with the environment `serve` uses, so it opens the same trees.
 
 ## Moving existing report attachments
 

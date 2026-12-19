@@ -155,7 +155,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
 /// content tree `serve` reads and its collector keeps by their rows.
 async fn open_store(config: &Config) -> anyhow::Result<Arc<storage::Storage>> {
     Ok(Arc::new(
-        crate::settings::open_storage(&config.node.storage).await?,
+        crate::settings::open_storage(&config.node.storage, config.node.fleet).await?,
     ))
 }
 
@@ -364,9 +364,10 @@ mod tests {
             .connect_lazy("postgres:///catalyst")
             .unwrap();
         let worker = super::open_store(&config).await.unwrap();
-        let serve = crate::settings::open_node_storage(&config.node.storage, &pool)
-            .await
-            .unwrap();
+        let serve =
+            crate::settings::open_node_storage(&config.node.storage, config.node.fleet, &pool)
+                .await
+                .unwrap();
         assert_eq!(worker.root(), content);
         assert_eq!(worker.root(), serve.root());
         assert!(!root.join("contents").exists());
