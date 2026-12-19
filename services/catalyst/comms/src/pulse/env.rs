@@ -156,7 +156,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_AOI_MAX_RADIUS",
-        "player AoI cutoff in world units: peers between tier-1 and this get the tier-1 fields at the tier-2 interval, beyond it they are invisible; at most 800 (default 200)",
+        "player AoI cutoff in world units: peers between tier-1 and this get position-only updates, beyond it they are invisible; at most 800 (default 200)",
     ),
     (
         "PULSE_WT_ENABLED",
