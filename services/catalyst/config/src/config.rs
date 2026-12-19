@@ -8,7 +8,7 @@ pub use crate::{
     create::CreateConfig,
     explore::{AbCdnConfig, ExploreConfig, ImpostersConfig},
     land_authz::LandAuthzConfig,
-    node::{FleetRequirement, NodeConfig, WritesConfig},
+    node::{FleetRequirement, FleetTopology, NodeConfig, WritesConfig},
     ops::{AdminConfig, OpsConfig, RpcConfig},
     presence::PresenceConfig,
     price::PriceConfig,
@@ -937,7 +937,7 @@ impl Config {
                 "CONNECTOR_ROLE_LEASED requires NATS_URL"
             );
         }
-        if self.node.fleet_jobs_standby {
+        if self.node.fleet.jobs_standby {
             anyhow::ensure!(
                 !self.node.fleet_jobs_enabled,
                 "FLEET_JOBS_STANDBY is for an API replica: set FLEET_JOBS_ENABLED=false, or unset it on the primary"
@@ -959,7 +959,7 @@ impl Config {
                 "COMMS_CLEANUP_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(
-                !self.node.fleet_jobs_standby,
+                !self.node.fleet.jobs_standby,
                 "FLEET_JOBS_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(

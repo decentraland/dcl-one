@@ -1000,13 +1000,26 @@ async fn the_watcher_baselines_first_and_notifies_the_next_on_sale_transition() 
     let on_sale: Option<bool> = sqlx::query_scalar("SELECT on_sale FROM shop.item_availability_watch WHERE contract_address = $1 AND item_id = '5'").bind(&c).fetch_one(&r.pool).await.unwrap();
     assert_eq!(on_sale, Some(true));
 
+    // An unchanged batch must leave both the value and the row version alone.
+    let version = async || {
+        sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM shop.item_availability_watch WHERE contract_address=$1 AND item_id='5'"
+    ).bind(&c).fetch_one(&r.pool).await.unwrap()
+    };
+    let original = version().await;
+    let stable = watch_pass(&r.pool).await.unwrap();
+    assert!(stable.observed >= 1);
+    assert_eq!(version().await, original);
+
     // Sold out, then restocked: the transition enqueues the waitlist once.
     seed_item(&r.pool, &c, "5", 0, true).await;
     watch_pass(&r.pool).await.unwrap();
     assert_eq!(outbox_rows(&r.pool, &c).await, vec![]);
     seed_item(&r.pool, &c, "5", 2, true).await;
-    let s = watch_pass(&r.pool).await.unwrap();
-    assert!(s.transitions >= 1 && s.enqueued >= 1, "{s:?}");
+    let (first, second) = tokio::join!(watch_pass(&r.pool), watch_pass(&r.pool));
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(first.transitions + second.transitions, 1);
+    assert_eq!(first.enqueued + second.enqueued, 1);
     assert_eq!(
         outbox_rows(&r.pool, &c).await,
         vec![("pending".to_string(), 0)]

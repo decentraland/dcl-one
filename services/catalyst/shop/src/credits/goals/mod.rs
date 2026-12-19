@@ -317,10 +317,6 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
     let mut after = state.goal_scan_after.load(Ordering::Relaxed);
     let mut horizon = state.goal_scan_horizon.load(Ordering::Relaxed);
     const RECONCILE_INTERVAL_MS: i64 = 5 * 60 * 1000;
-    let current_horizon =
-        sqlx::query_scalar::<_, i64>("SELECT COALESCE(max(id),0) FROM camera_reel.photo_events")
-            .fetch_one(&state.credits.pool)
-            .await?;
     let select = |after, horizon| {
         sqlx::query_scalar::<_,i64>("SELECT e.id FROM camera_reel.photo_events e WHERE e.id>$2 AND e.id<=$3 AND e.kind='photo-taken' AND NOT EXISTS(SELECT 1 FROM credits.photo_goal_receipts r WHERE r.photo_id=e.photo_id) ORDER BY e.id LIMIT $1").bind(limit).bind(after).bind(horizon).fetch_all(&state.credits.pool)
     };
@@ -339,7 +335,11 @@ pub async fn process_batch(state: &SharedState, limit: i64) -> Result<u64, ApiEr
             // once per new round without rewinding a partially consumed page.
             after = after.saturating_sub(100).max(0);
         }
-        horizon = current_horizon;
+        horizon = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(max(id),0) FROM camera_reel.photo_events",
+        )
+        .fetch_one(&state.credits.pool)
+        .await?;
     }
     if horizon == 0 {
         return Ok(0);

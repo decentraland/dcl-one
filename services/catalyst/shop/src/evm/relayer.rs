@@ -12,9 +12,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::errors::ApiError;
+use super::recovery::Checkpoint;
 use super::transaction::TransactionData;
 use crate::http::{Outbound, SendError, read_body_capped};
-use crate::shared::auth_relays::recovery::{ClaimRef, Evidence};
+use crate::shared::auth_relays::recovery::Evidence;
 
 const CANCEL_REQUEST_TIMEOUT: Duration = Duration::from_millis(5000);
 const OZ_BODY_CAP: usize = 256 * 1024;
@@ -433,10 +434,21 @@ impl Relayer {
         self.send_with_claim(tx, None).await
     }
 
+    // A reservation can only be confirmed with the same evidence recovery
+    // accepts. An invalid hash is ambiguous, so preserve the provider lookup.
+    fn broadcast_result(hash: String, claim: Option<Checkpoint<'_>>) -> Result<String, ApiError> {
+        if claim.is_some() && crate::shared::auth_relays::tx_hash(&hash).is_none() {
+            return Err(ApiError::RelayerTimeout(
+                "relayer reported a broadcast without a valid transaction hash".into(),
+            ));
+        }
+        Ok(hash)
+    }
+
     pub(super) async fn send_with_claim(
         &self,
         tx: &TransactionData,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let resp = self
             .http
@@ -496,12 +508,17 @@ impl Relayer {
         {
             return Err(err);
         }
-        let signed = tx_data.hash.flatten();
-        if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
-            && let Some(hash) = signed
+        let mut signed = tx_data.hash.flatten();
+        let malformed = if BROADCAST_STATUSES.contains(&tx_data.status.as_str())
+            && let Some(hash) = signed.take()
         {
-            return Ok(hash);
-        }
+            match Self::broadcast_result(hash, claim) {
+                Ok(hash) => return Ok(hash),
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
         // Pending OZ submissions can only be looked up after the service
         // returns an ID. Never store a bearer token, URL or unchecked path.
         if let Some(claim) = claim
@@ -517,10 +534,13 @@ impl Relayer {
                 Ok(Ok(()))
             ) {
                 tracing::warn!(
-                    request_id = claim.request_id,
+                    named = claim.is_named(),
                     "could not checkpoint hosted approval lookup"
                 );
             }
+        }
+        if let Some(error) = malformed {
+            return Err(error);
         }
         self.wait_for_broadcast(&tx_data.id, signed, claim).await
     }
@@ -551,7 +571,7 @@ impl Relayer {
         &self,
         tx_id: &str,
         mut signed: Option<String>,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let url = self.transaction_url(tx_id);
         // The checks run until the configured budget, `sleep × checks`: the
@@ -629,7 +649,7 @@ impl Relayer {
             }
             if let Some(Some(hash)) = data.hash {
                 if BROADCAST_STATUSES.contains(&data.status.as_str()) {
-                    return Ok(hash);
+                    return Self::broadcast_result(hash, claim);
                 }
                 signed = Some(hash);
             }
@@ -652,7 +672,7 @@ impl Relayer {
         })
     }
 
-    async fn retire_lookup(claim: Option<ClaimRef<'_>>, id: &str) -> bool {
+    async fn retire_lookup(claim: Option<Checkpoint<'_>>, id: &str) -> bool {
         let Some(claim) = claim else {
             return true;
         };
@@ -663,7 +683,7 @@ impl Relayer {
             return true;
         }
         tracing::warn!(
-            request_id = claim.request_id,
+            named = claim.is_named(),
             "could not retire hosted approval lookup, leaving provider transaction untouched"
         );
         false
