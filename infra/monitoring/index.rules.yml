@@ -87,16 +87,18 @@ groups:
         expr: |
           (catalyst_index_folded_block{job="catalyst-index"} >= 0)
           and (catalyst_index_fold_age_seconds{job="catalyst-index"} >= 0)
-      # Remember that this target published during the current period of
-      # eligibility. Read only the previous evaluation of this record.
-      # A lag spike must never turn a withdrawal back into a first load.
+      # Carry publication history over short scrape gaps. An explicit stop
+      # or quarantine resets it immediately. Forget a vanished target after
+      # five minutes. Only a current observation can trigger a warning.
       - record: catalyst_index:publication_seen
         expr: |
-          catalyst_index:expects_publication
+          ((last_over_time(catalyst_index_publication_expected{job="catalyst-index"}[5m]) == 1)
+           unless (last_over_time(catalyst_index_quarantined{job="catalyst-index"}[5m]) == 1))
           and (catalyst_index:published_block or catalyst_index:publication_seen offset 1m)
       - alert: CatalystIndexPublicationLost
         expr: |
-          catalyst_index:publication_seen unless catalyst_index:published_block
+          (catalyst_index:expects_publication and catalyst_index:publication_seen)
+          unless catalyst_index:published_block
         for: 2m
         labels: {team: operators, severity: warning}
         annotations:

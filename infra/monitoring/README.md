@@ -76,9 +76,11 @@ source and network. Check which consumers are enabled before inferring impact.
   observed publication. Both its block and age must be present. Check for
   a rewind, an expired backfill hold or missing metrics.
   Each one-minute evaluation remembers whether the target has published
-  since it became eligible. This record survives changes in lag and loss
-  of the head comparison. It clears when publication is no longer expected
-  or the target is quarantined. A new target or a gap in evaluation history
+  since it became eligible. This record survives changes in lag, loss of
+  the head comparison and missed scrapes for less than five minutes. An
+  explicit stop or quarantine clears it immediately. After a missed scrape
+  the two-minute timer starts again when the target returns. A new target
+  or a gap in evaluation history
   can leave the prior publication unknown. In that case the first-load
   rule, `CatalystIndexUnpublished`, warns after 30 minutes near the chain
   head without a publication. Check lag and source alerts during catch-up.

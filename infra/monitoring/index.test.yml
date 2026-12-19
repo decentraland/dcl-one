@@ -721,3 +721,46 @@ tests:
       - expr: 'catalyst_index:publication_seen or ALERTS{alertname="CatalystIndexPublicationLost"}'
         eval_time: 9m
         exp_samples: []
+
+  - name: a missed scrape during a withdrawal does not restart first load
+    interval: 1m
+    input_series:
+      - series: 'up{job="catalyst-index",instance="index"}'
+        values: '1x30 0 1x30'
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '1x30 stale 1x30'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '100 NaN+0x29 stale NaN+0x30'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '0 NaN+0x29 stale NaN+0x30'
+      - series: 'catalyst_index_lag_limit_blocks{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '35x30 stale 35x30'
+      - series: 'catalyst_index_lag_blocks{job="catalyst-index",instance="index",source="nft",network="ethereum"}'
+        values: '2x28 36 2 stale 2x30'
+    promql_expr_test:
+      - expr: 'sum(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"})'
+        eval_time: 30m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'ALERTS{alertname="CatalystIndexPublicationLost"}'
+        eval_time: 31m
+        exp_samples: []
+      - expr: 'sum(count_over_time(ALERTS{alertname="CatalystIndexPublicationLost",alertstate="firing"}[29m]))'
+        eval_time: 62m
+        exp_samples: [{labels: '{}', value: 29}]
+      - expr: 'ALERTS{alertname="CatalystIndexUnpublished"}'
+        eval_time: 62m
+        exp_samples: []
+
+  - name: forget a removed target without sending a publication warning
+    interval: 1m
+    input_series:
+      - series: 'catalyst_index_publication_expected{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '1 stale'
+      - series: 'catalyst_index_folded_block{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '100 stale'
+      - series: 'catalyst_index_fold_age_seconds{job="catalyst-index",source="sales",network="ethereum"}'
+        values: '0 stale'
+    promql_expr_test:
+      - expr: 'count_over_time(ALERTS{alertname="CatalystIndexPublicationLost"}[6m]) or catalyst_index:publication_seen'
+        eval_time: 6m
+        exp_samples: []
