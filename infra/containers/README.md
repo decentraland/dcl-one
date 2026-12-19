@@ -249,6 +249,16 @@ continue during this gap. See the [connector lease decision](../../docs/adr/2026
 1. Check schema overlap with both builds and compatibility of
    the application and worker protocols. Budget database connections and storage
    for all overlapping processes. Verify the shared volumes and NATS before routing.
+
+   **Relay schema upgrade.** Run the candidate's `catalyst schema migrate` while
+   the incumbent serves traffic. Adding a relay foreign key tries the lock on
+   `economy.transactions` once with `NOWAIT`. An active purchase, autovacuum
+   or autoanalyze can cause `55P03` (could not obtain lock on that table).
+   Keep the incumbent serving and retry the migration job after the conflicting
+   transaction finishes. Space out retries and defer the rollout to a quieter
+   window if contention persists. Before switching traffic, run
+   `catalyst schema status` with both builds and verify that both pass.
+
 2. **Deploy [gateway PR #5110](https://github.com/decentraland/dcl-one/pull/5110)
    before splitting the routes.** Earlier gateways send connector sockets to the
    presenter, which returns 404. Point `GATEWAY_PRIMARY_UPSTREAMS` at the presenter. Set
