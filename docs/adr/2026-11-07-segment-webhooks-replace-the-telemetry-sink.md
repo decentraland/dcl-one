@@ -54,10 +54,8 @@ consumers the notifier fed over SNS read it next.
   published. A leased job purges rows older than
   `CLIENT_EVENTS_RETENTION_DAYS`. The badges and presence consumers read this
   table next; a trigger announces every stored row on the
-  `social.client_events` channel, and wallet flags notified on the
-  `credits.wallet_flags` channel are applied when a leased writer is enabled.
-  With `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving replica the
-  shared listener only reports stray messages.
+  `social.client_events` channel. The admin API accepts wallet decisions.
+  The shared listener only reports stray messages.
 - Login events are ordinary client events with no checkpoint side effects.
   Checkpoint onboarding routes, reminder queries and OTP checkpoint events
   are not served. Existing checkpoint storage is removed only by its explicit
@@ -93,14 +91,10 @@ consumers the notifier fed over SNS read it next.
   unsigned client input (`context.ip`, the anonymous id). The node keeps
   two neutral mechanisms and the flag's effect. A trigger announces every
   stored `social.client_events` row on the `social.client_events` channel
-  (the identity columns, never the metadata). The leased
-  `credits-wallet-flags` listener (`shop/src/credits/wallet_flags.rs`,
-  where `OPS_WRITES_ENABLED` is on and `CREDITS_WALLET_FLAGS_API_ONLY` is
-  off) applies `{action: "flag", addresses, source, ip}` (the credits server's `/flag` body) or `{action: "unflag",
-  address}` notified on `credits.wallet_flags` to `credits.wallet_flags`
-  (`DATABASE.md`, "Credits wallet flags workload") through the admin store,
-  audited under `pg:credits.wallet_flags`. A flag blocks the credits claim
-  only (the spend and the reservation read the operator's block alone); the
+  (the identity columns, never the metadata). The node records wallet
+  decisions through its audited admin API. This lets producers retry a
+  lost acknowledgement across replica changes. A flag blocks claiming and
+  studio grants. Spending and reservations use the operator block. The
   operator's `GET`, `POST` and `DELETE /credits/admin/flags` behind
   `CATALYRST_CREDITS_ADMIN_TOKEN` list, raise and release flags. For automated
   decisions an authorized admin service can persist one `Idempotency-Key`
@@ -108,17 +102,10 @@ consumers the notifier fed over SNS read it next.
   the wallet changes. An operator unblock (`user.unblock`) deletes the flag
   and retains the receipt so a delayed HTTP retry cannot restore the flag.
   [Switch every producer to HTTP](../../infra/containers/README.md#switching-wallet-flags-to-the-admin-api)
-  before retiring the listener. A notification reaches the
-  listeners connected when it commits and nobody else: Postgres grants no
-  privilege on `NOTIFY` or `LISTEN`, so every role that can connect to the
-  database can raise or release a flag on `credits.wallet_flags` while a
-  writer is subscribed. Each role can also receive the identity columns
-  announced on `social.client_events`. Both channels trust the database's
-  roles, the node's own and the flagging
-  service's, and a flag raised while no listener is connected is not
-  applied. A queue table under `GRANT INSERT` to one role, or a `SECURITY
-  DEFINER` writer, would name the flag's writer and keep the flags raised
-  while no listener is up: the next step if the database gains other roles.
+  before deploying this version. The shared listener observes
+  `credits.wallet_flags` without applying messages. The separate
+  `social.client_events` stream still requires trusted database roles
+  because connected listeners can receive the identity columns.
   No event is refused for its anonymous id, and `/forward-web` answers
   `validationPassed: 1` for every stored identify.
 

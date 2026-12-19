@@ -158,7 +158,6 @@ by one fleet leader when it holds local users, queues or sockets.
 | `storage/src/gc/handoff.rs#streaming_pin` | process | The first active stream starts one renewal loop for local pins. | Preserve renewals during long downloads and test that the loop exits after the last body closes. |
 | `worlds/src/scene_state/delegation.rs#renewal_loop` | scene | Renew scoped credentials for a running scene. | Preserve per-scene expiry, cancellation and refresh isolation. |
 | `jobs/src/wake.rs#listen` | framework | A shared PostgreSQL listener reconnects and signals local consumers. | Keep one listener per process with catch-up after reconnect. |
-| `shop/src/credits/wallet_flags.rs#run_fenced` | registered | The leased listener retries eligible failures in order. Notifications are commands, so collapsing them could drop decisions. | Keep fencing until all producers can replay durable commands. |
 | `shop/src/mana/feed_rate.rs#spawn_refresher` | registered | Each serving replica keeps a local exchange rate with adaptive delay. | Share published observations only with a bounded stale-price policy. |
 | `shop/src/market/chain_jobs.rs#run` | registered | A supervisor issues lease requests and runs independent chain attempts. | Count the supervisor separately from its in-flight lease operations. Preserve per-projection failure isolation. |
 | `land-authz/src/indexer.rs#run_job_pass` | operation | A pass records an observed chain head alongside publication within a deadline. | Keep cancellation and the pass budget. This has no independent schedule. |

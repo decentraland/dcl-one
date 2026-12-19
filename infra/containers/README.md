@@ -414,6 +414,13 @@ A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Switching wallet flags to the admin API
 
+**Deployment gate.** Complete the following migration on a release that
+still supports both transports. Keep this release out of rotation until
+every producer is verified. Older writers with the switch off can still
+apply notifications during a rolling upgrade. On this version neither
+value reactivates the listener. Set the switch to true to continue requiring
+an admin bearer on writers.
+
 Before switching, inspect the multi-accounting detector as well as manual
 scripts. Its PostgreSQL transport sends both flags and unflags in the
 detector transaction. For the API transport, persist each outgoing decision
@@ -421,7 +428,7 @@ and its key atomically with that transaction, then send after commit. Give
 each batch of up to 100 addresses a separate key. Retain pending decisions
 across restarts until acknowledged and preserve order for overlapping wallets.
 
-Monitor `credits_wallet_flags_received_total` on all writers before cutover.
+Monitor `credits_wallet_flags_received_total` on all older writers before cutover.
 An increase on any replica means the channel was still in use. The leased
 listener counts each received message before validation, once across internal
 retries. This measures traffic, including malformed messages. Use the audit
@@ -466,14 +473,20 @@ that producers have switched, particularly during listener downtime.
    uses HTTP, set `CREDITS_WALLET_FLAGS_API_ONLY=true` on every serving
    replica. Writers require the admin bearer. Verify that no replica can
    acquire the `credits-wallet-flags` job.
+6. Exercise a keyed flag and unflag through the API, including retries on
+   different replicas. Verify one audit effect per wallet per decision.
+   Reconcile any remaining producer backlog and observe a full operating
+   cycle with connected listeners and no stray messages. Block rollout
+   on missing acknowledgements or any unverified producer.
 
 For rollback, pause producers and reconcile unconfirmed decisions first.
-Keep the receipt table. Restore the leased writer and verify its subscription
+Keep the receipt table. Restore a compatible older binary first. Enable the
+leased writer there and verify its subscription
 before resuming notifications. Messages sent without a subscribed writer
 cannot be replayed. Disable automated HTTP retries before restoring an
 older binary.
 
-In API-only mode the shared `job-wakes` listener warns once per process and
+On this version the shared `job-wakes` listener warns once per process and
 increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
 the same notifications. A quiet counter during a disconnect is inconclusive.

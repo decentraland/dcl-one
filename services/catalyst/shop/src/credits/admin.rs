@@ -532,9 +532,7 @@ mod tests {
 /// The most wallets one flag names: a linked set, not a dump.
 pub const MAX_FLAGGED_ADDRESSES: usize = 100;
 
-/// A flag as the events-notifier posted it to the credits server's `/flag`
-/// (`{addressesLinked, ip, source}`): the admin's `POST /admin/flags` body
-/// and the `credits.wallet_flags` notification.
+/// Linked wallets submitted through the audited admin API.
 #[derive(Debug, Deserialize)]
 pub struct FlagBody {
     pub addresses: Vec<String>,

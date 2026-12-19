@@ -10,7 +10,6 @@ use sqlx::Row;
 use super::errors::ApiError;
 use super::store::{AuditEntry, Credits};
 use super::wallet::{GrantOutcome, LEDGER_SPLIT_INSERT_WITH_AUDIT};
-use crate::jobs::Fence;
 
 #[derive(Debug, Clone)]
 pub struct GrantReplayRow {
@@ -559,7 +558,6 @@ impl Credits {
         decision: WalletDecision<'_>,
         actor: &str,
         key: Option<&str>,
-        fence: Option<&Fence>,
     ) -> Result<WalletDecisionResult, ApiError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -651,7 +649,6 @@ impl Credits {
             )
             .await?;
         }
-        check_fence(fence, &mut tx).await?;
         tx.commit().await?;
         Ok(WalletDecisionResult {
             deleted,
@@ -911,15 +908,4 @@ fn map_pack_admin(r: sqlx::postgres::PgRow) -> PackAdminRow {
         active: r.get("active"),
         sort_order: r.get("sort_order"),
     }
-}
-
-/// The fence check of a leased job's write, as the last statement before its
-/// commit; a pass whose lease another process took gets a conflict.
-async fn check_fence(fence: Option<&Fence>, tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
-    crate::jobs::check_fence(fence, tx)
-        .await
-        .map_err(|refused| match refused {
-            crate::jobs::FenceError::Database(e) => ApiError::from(e),
-            fenced => ApiError::conflict(fenced.to_string()),
-        })
 }
