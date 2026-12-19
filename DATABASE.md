@@ -443,14 +443,22 @@ a read. The `catalyst-jobs` crate is its only writer.
 - Startup can explicitly adopt historical events. It takes the legacy
   `events-mirror` lease when leasing is configured. The adoption transaction
   records ownership on the mirror row and serializes with older writers
-  that lock that row before importing a page. The Explorer denylist
-  still checks its generation while replacing `explore_api.denylist_users`.
+  that lock that row before importing a page.
+- `explorer-mirrors` schedules the configured mirrors. Each operation
+  retains its own lease, cadence, failure backoff and markers. Check
+  the operation generation before committing any marker, banned names,
+  denylist replacement, satellite region change (including restamps and
+  pruning) or copied world manifest. Blob storage and HTTP calls run
+  outside the transaction. The denylist keeps the first spelling of
+  each normalized wallet and skips unchanged rows. Adding or removing a
+  wallet or changing its stored spelling wakes readers after commit.
+- `worlds-maintenance` schedules quota checks and, when an owner reader
+  is present, owner reconciliation. The two operations retain separate
+  eligibility, deadlines, transactions and leases.
 - `explorer-map-grid`, `explorer-world-manifest` and `content-snapshots`
   write in transactions of the pool that make the check, not on the lease
   session: the grid's stored body and its `checked_at`, the computed world
-  manifest's row (its upsert and its removal; the pass marker and the
-  `checked_at` restamp make no check: the lease holder replaces a superseded
-  process's record within a minute), the snapshot request's acknowledgment
+  manifest's row (upsert, removal, pass marker and `checked_at` restamp), the snapshot request's acknowledgment
   (`content.snapshot_control.completed_generation`) and the prune of
   `content.snapshots`. The prune also deletes only rows whose window ends at
   or before the pass's own horizon, so a window a later pass wrote stays.
@@ -664,7 +672,7 @@ Normal intervals apply after draining.
 | `sale-categories-*` | Every two seconds on each enabled sales network on the index role | 512 positions per batch, two-second work budget checked between stages |
 | `account-listings-missing` | Every minute on the index role, missing entries with no references | 256 collections |
 | `account-listings-prune` | Every ten minutes on the index role while capture is active | 512 keys in 256 collections |
-| `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
+| `community-nonce-sweep`, `explore-nonce-sweep`, `market-fed-nonce-sweep` | One replay record per accepted signer and nonce in each respective table. Each enabled domain registers its own named handler with the expiry dispatcher. Every five minutes use the expiry index, oldest first. Keep the entire replay window including the exact expiry second. | 100 batches of 1,000 per table |
 | `camera-photo-events-retention` | Hourly, photo events older than 30 days | 100 batches of 1,000 |
 | `explore-event-recurrence` | Hourly, renew truncated local series ending within seven days. Skip locked rows until a later pass. | 500 rows or 60 seconds, retry after one hour on timeout |
 | `opensea-cache-expiry` | On acquisition and hourly thereafter, documents resolved over 60 days ago | 50 batches of 1,000 |
@@ -14125,9 +14133,16 @@ document and two stamps
   `roads` and `occupied`, and an occupied parcel outside the city is listed.
   Each list is ascending by `x`, then `y`, so equal sets give equal bytes
   and one blob id.
-- **Job:** a pass every 15 s. Nothing notifies it, so an unpublish or a
+- **Job:** native publication checks every 15 s, so an unpublish or a
   pointer repair is seen like a deployment. A failed pass doubles the wait
-  up to 5 minutes.
+  up to 5 minutes. When the copy mirror runs, comparison keeps its
+  independent lease in `explorer-mirrors`. The copy mirror sends
+  `explorer-manifest-reload` after committing a new copy. The comparer
+  reloads that copy before checking its inputs and records a failed read
+  on the native marker. To pick up missed hints and local scene changes,
+  it also runs at the shorter of the copy interval and 5 minutes. This
+  leaves the copy schedule unchanged. Without active mirroring the
+  standalone watcher continues to run every 15 s.
   - Each pass first reads its input digest in the same snapshot: the count
     and an md5 of the sorted scene pointers (the predicate above) and of the
     road positions, computed in the database, with the row's `blob_cid` and
