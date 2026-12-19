@@ -429,10 +429,15 @@ async fn storage_gc_refuses_while_another_run_holds_the_run_lock() {
 
 /// The storage settings of the command `argv` parses to, for each command that opens the blob
 /// store; `None` for any other.
-fn storage_settings_of(argv: &[&str]) -> Option<catalyst::config::StorageConfig> {
+fn storage_settings_of(argv: &[&str]) -> Option<crate::OperatorStorage> {
     let cli = <crate::Cli as clap::Parser>::try_parse_from(argv).unwrap();
     match cli.command {
-        crate::Command::Serve(config) => Some(config.node.storage),
+        crate::Command::Serve(config) | crate::Command::ProfileImages(config) => {
+            Some(crate::OperatorStorage {
+                storage: config.node.storage,
+                fleet: config.node.fleet,
+            })
+        }
         crate::Command::Storage {
             command:
                 crate::StorageCommand::Gc { storage, .. }
@@ -453,6 +458,7 @@ fn storage_commands(extra: &[&'static str]) -> Vec<Vec<&'static str>> {
     let db = ["--database-url", "postgres:///catalyst"];
     [
         vec!["catalyst", "serve"],
+        vec!["catalyst", "profile-images"],
         vec!["catalyst", "storage", "gc"],
         vec!["catalyst", "storage", "migrate-report-evidence"],
         vec![
@@ -520,7 +526,7 @@ fn every_command_opening_the_store_binds_the_same_directories() {
         ] {
             for argv in storage_commands(extra) {
                 let settings = storage_settings_of(&argv).expect("a command opening the store");
-                let layout = catalyst::settings::storage_layout(&settings).unwrap();
+                let layout = catalyst::settings::storage_layout(&settings.storage).unwrap();
                 assert_eq!(layout, want, "{argv:?}");
             }
         }
@@ -536,6 +542,8 @@ fn every_command_opening_the_store_reads_the_same_variables() {
         let wanted = [
             "STORAGE_ROOT_FOLDER",
             "STORAGE_REQUIRE_AVAILABLE",
+            "FLEET_API_PROCESSES",
+            "FLEET_JOBS_STANDBY",
             "STORAGE_CONTENT_DIR",
             "STORAGE_ITEM_FILES_DIR",
             "STORAGE_REPORT_EVIDENCE_DIR",
@@ -543,6 +551,7 @@ fn every_command_opening_the_store_reads_the_same_variables() {
         ];
         for path in [
             &["serve"][..],
+            &["profile-images"][..],
             &["storage", "gc"],
             &["storage", "migrate-report-evidence"],
             &["camera-reel", "import"],
@@ -558,6 +567,36 @@ fn every_command_opening_the_store_reads_the_same_variables() {
                 .collect();
             for env in wanted {
                 assert!(envs.contains(&env), "catalyst {path:?} does not read {env}");
+            }
+        }
+    });
+}
+
+#[test]
+fn every_store_command_defaults_to_guarded_storage_for_fleets_and_honors_overrides() {
+    on_a_wide_stack(|| {
+        for (extra, expected) in [
+            (&[][..], false),
+            (&["--fleet-api-processes", "2"][..], true),
+            (&["--fleet-jobs-standby", "true"][..], true),
+            (&["--storage-require-available", "true"][..], true),
+            (
+                &[
+                    "--fleet-api-processes",
+                    "2",
+                    "--storage-require-available",
+                    "false",
+                ][..],
+                false,
+            ),
+        ] {
+            for argv in storage_commands(extra) {
+                let settings = storage_settings_of(&argv).unwrap();
+                assert_eq!(
+                    settings.storage.requires_availability(settings.fleet),
+                    expected,
+                    "{argv:?}"
+                );
             }
         }
     });
