@@ -1364,8 +1364,12 @@ async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
 
     fx.sql("UPDATE shop.item_offer_state SET refreshed_at = refreshed_at - interval '10 seconds'")
         .await;
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
     let before = state().await;
-    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
     assert_eq!(state().await, before, "a fresh heartbeat is not rewritten");
 
     fx.sql(&format!(
@@ -1373,7 +1377,11 @@ async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
         heartbeat + 5.0
     ))
     .await;
-    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        item_offer::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
     let quiet: f64 = sqlx::query_scalar(
         "SELECT extract(epoch FROM timezone('UTC', clock_timestamp()) - refreshed_at)::float8 \
          FROM shop.item_offer_state",
@@ -1390,6 +1398,7 @@ async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
         heartbeat * 1.5
     ))
     .await;
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
     assert_eq!(fx.refresh().await, Refreshed::StoodDown, "a newer refresh");
     fx.sql(&format!(
         "UPDATE shop.item_offer_state SET version = {}; \
@@ -2124,3 +2133,34 @@ fn the_decision_is_pinned_to_its_version() {
 
 #[path = "item_offer_reader_tests.rs"]
 mod reader;
+
+#[tokio::test]
+async fn item_idle_probe_preserves_new_work_and_checks_the_published_decision() {
+    let Some(fx) = Fx::new("itemofferprobe").await else {
+        return;
+    };
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    fx.settle().await;
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    let mut tx = fx.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO shop.item_offer_dirty (kind) VALUES ('rebuild')")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(!item_offer::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(fx.journal().await.len(), 1);
+    fx.refresh().await;
+    for change in [
+        "UPDATE shop.item_offer_state SET decision_sha256='different'",
+        "UPDATE shop.item_offer_state SET matic_chain_id=42",
+        "UPDATE shop.item_offer_state SET ethereum_chain_id=42",
+    ] {
+        assert!(item_offer::can_skip(&fx.pool).await.unwrap());
+        fx.sql(change).await;
+        assert!(!item_offer::can_skip(&fx.pool).await.unwrap(), "{change}");
+        fx.refresh().await;
+    }
+    fx.drop().await;
+}

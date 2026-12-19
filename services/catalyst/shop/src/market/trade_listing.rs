@@ -677,7 +677,7 @@ async fn job_pass(
     }
 }
 
-/// Spawns the drain as the fleet-wide job `trade-listing-legs`, every
+/// Starts the listing scheduler. Its fleet-wide drain runs as `trade-listing-legs`, every
 /// [`DRAIN_EVERY`]. A network whose drain fails waits [`NETWORK_BACKOFF`]
 /// on its own ([`drain_due`]) while the other drains on time; while every
 /// network waits, the next pass waits for the first ([`job_pass`]).
@@ -690,18 +690,22 @@ pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) {
             "trade listing legs: this process installed no served chains; the legs are built for mainnet (1, 137)"
         );
     }
-    spawn_with(jobs, pool, DRAIN_EVERY, NETWORK_BACKOFF);
+    jobs.spawn_leased_group("market-listings", |group| {
+        register_drain(group, pool.clone(), DRAIN_EVERY, NETWORK_BACKOFF);
+        super::land_listing::register(group, pool.clone());
+        super::item_offer::register(group, pool);
+    });
 }
 
 /// [`spawn`] at `every`, with `network_backoff` after a network's failure.
-fn spawn_with(
-    jobs: &crate::jobs::Jobs,
+fn register_drain(
+    group: &mut crate::jobs::PeriodicGroup<'_>,
     pool: PgPool,
     every: Duration,
     network_backoff: Duration,
-) -> tokio_util::sync::CancellationToken {
+) {
     let backoff = std::sync::Arc::new(tokio::sync::Mutex::new(Backoff::new(network_backoff)));
-    jobs.spawn_periodic_leased(
+    group.register(
         "trade-listing-legs",
         crate::jobs::PeriodicCfg::every(every).with_error_backoff(network_backoff),
         move |ctx| {
@@ -1245,9 +1249,65 @@ mod tests {
         assert_eq!(journal("matic").await, 0);
     }
 
-    /// The job named `trade-listing-legs` in `jobs`' report.
+    #[tokio::test]
+    async fn listing_group_runs_siblings_while_land_waits_for_its_lock() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('shop.land_listing:ethereum', 0))",
+        )
+        .execute(&mut *held)
+        .await
+        .unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        spawn(&jobs, pool);
+        assert_eq!(jobs.report().len(), 1);
+        assert_eq!(jobs.report()[0].name, "market-listings");
+        let reports = jobs.group_reports();
+        assert_eq!(reports.len(), 3);
+        assert!(reports.iter().all(|r| r.fleet_wide));
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while jobs
+                .group_reports()
+                .iter()
+                .any(|r| r.name != "land-listing-refresh" && r.passes == 0)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        held.rollback().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while jobs
+                .group_reports()
+                .iter()
+                .any(|r| r.passes == 0 || r.last_error.is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    fn spawn_with(
+        jobs: &crate::jobs::Jobs,
+        pool: PgPool,
+        every: Duration,
+        network_backoff: Duration,
+    ) {
+        jobs.spawn_leased_group("market-listings", |group| {
+            register_drain(group, pool, every, network_backoff);
+        });
+    }
+
+    /// The drain has its own progress and error history under the group.
     fn drain_job(jobs: &crate::jobs::Jobs) -> crate::jobs::JobReport {
-        jobs.report()
+        jobs.group_reports()
             .into_iter()
             .find(|r| r.name == "trade-listing-legs")
             .expect("the job runs")
@@ -1344,7 +1404,7 @@ mod tests {
             drain_job(&jobs)
                 .progress
                 .as_deref()
-                .is_some_and(|p| p.starts_with("pass 2 ok")),
+                .is_some_and(|p| p == "success"),
             "{:?}",
             drain_job(&jobs).progress
         );
@@ -1380,7 +1440,7 @@ mod tests {
             .await
             .unwrap();
         let jobs = crate::jobs::Jobs::new();
-        let cancel = spawn_with(
+        spawn_with(
             &jobs,
             pool.clone(),
             Duration::from_millis(100),
@@ -1390,13 +1450,11 @@ mod tests {
         // Pass 2 is waiting for the first network's deadline.
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(drain_job(&jobs).passes, 1);
-        cancel.cancel();
+        jobs.root_token().cancel();
         passes_reach(&jobs, 2, Duration::from_secs(2)).await;
         let job = drain_job(&jobs);
         assert!(
-            job.progress
-                .as_deref()
-                .is_some_and(|p| p.starts_with("pass 2 failed")),
+            job.progress.as_deref().is_some_and(|p| p == "error"),
             "{:?}",
             job.progress
         );

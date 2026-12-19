@@ -557,6 +557,9 @@ pub enum Refreshed {
 /// Refreshes the offers ([`refresh_at`]) with the cutoff
 /// [`CUTOFF_MARGIN_MS`] before this host's clock.
 pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
+    if can_skip(pool).await? {
+        return Ok(Refreshed::Idle);
+    }
     let now = chrono::Utc::now().timestamp_millis() - CUTOFF_MARGIN_MS;
     let cutoff = chrono::DateTime::from_timestamp_millis(now)
         .unwrap_or_default()
@@ -575,13 +578,13 @@ const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 /// meanwhile; the legs drain keeps its own cadence.
 const REFRESH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Spawns the refresh as the fleet-wide job `land-listing-refresh`, every
+/// Registers the independently leased refresh `land-listing-refresh`, every
 /// [`REFRESH_EVERY`], apart from the legs drain (`trade_listing::spawn`): a
 /// held refresh lock or a slow staging delays only the offers. The drain's
 /// copy stays in its own transaction, so nothing it consumed is lost while
 /// the refresh waits.
-pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::CancellationToken {
-    jobs.spawn_periodic_leased(
+pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
+    group.register(
         "land-listing-refresh",
         crate::jobs::PeriodicCfg::every(REFRESH_EVERY).with_error_backoff(REFRESH_BACKOFF),
         move |_| {
@@ -591,8 +594,36 @@ pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::Cancel
     )
 }
 
-/// One pass of the job: [`refresh`], its failure counted and returned, so
-/// the job runner reports it and waits its backoff.
+/// A clean snapshot may skip a tick. Only the locked refresh consumes work.
+/// A later commit stays journaled for the next pass. Any newer predicate
+/// delegates to the normal stand-down and takeover checks.
+pub(super) async fn can_skip(pool: &PgPool) -> sqlx::Result<bool> {
+    let land = land_network();
+    let (eth, _) = super::catalog::served_chains();
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM shop.land_listing_dirty)
+            AND EXISTS (SELECT FROM shop.land_listing_state s
+                        JOIN land_authz.index_cursor c ON c.network=$1
+                          AND c.land_registry=$2 AND c.estate_registry=$3
+                        WHERE s.network='ethereum' AND s.version=$4 AND s.served_chain_id=$5
+                          AND s.land_registry=$2 AND s.estate_registry=$3
+                          AND s.land_rewrites=c.rewrites AND s.land_stamp <= c.folded_block
+                          AND s.land_stamp >= coalesce((SELECT max(block_number) FROM land_authz.authz_event), -1)
+                          AND s.refreshed_at > timezone('UTC',statement_timestamp()) - make_interval(secs => $6))
+            AND NOT EXISTS (SELECT FROM shop.trade_listing_state WHERE network='ethereum'
+                            AND predicate_version > $7)",
+    )
+    .bind(land.network)
+    .bind(land.land_registry)
+    .bind(land.estate_registry)
+    .bind(VERSION)
+    .bind(eth)
+    .bind(super::trade_listing::HEARTBEAT_EVERY.as_secs_f64())
+    .bind(super::trade_listing::PREDICATE_VERSION)
+    .fetch_one(pool)
+    .await
+}
+
 async fn refresh_pass(pool: &PgPool) -> anyhow::Result<()> {
     match refresh(pool).await {
         Ok(_) => Ok(()),
