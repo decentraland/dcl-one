@@ -68,7 +68,7 @@ impl Availability {
                 });
                 Flight {
                     started,
-                    recorded: Arc::default(),
+                    recorded: Arc::new(Once::new()),
                     result: async move { task.await.unwrap_or_else(|_| (Instant::now(), false)) }
                         .boxed()
                         .shared(),
