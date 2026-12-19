@@ -19,8 +19,9 @@ const CLEANUP_BATCH: usize = 1024;
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 const DB_TIMEOUT: Duration = Duration::from_secs(5);
 const PRESENCE_LOCK_MS: i32 = 500;
-// A release can hold our shared generation lock while it waits for a
-// busy call row. Leave time for that wait to expire and roll back.
+// Allow one blocked 500 ms wait (e.g. on the call row) and rollback
+// while a release holds our generation lock. Multiple waits across
+// generations can still time out and trigger a heartbeat retry.
 const RENEWAL_LOCK_MS: i32 = 1_000;
 
 #[derive(Default)]
@@ -1050,7 +1051,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn renewal_outlasts_a_blocked_release_and_cleanup_restores_the_normal_budget() {
+    async fn renewal_caps_the_lock_budget_and_cleanup_restores_the_normal_budget() {
         let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
             return;
         };
