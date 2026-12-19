@@ -8,7 +8,7 @@ async fn due(pool: &PgPool) {
         .execute(pool).await.unwrap();
 }
 
-async fn recover(state: &SharedState) {
+pub(super) async fn recover(state: &SharedState) {
     let jobs = Jobs::new();
     super::super::spawn_jobs(state, &jobs);
     jobs.start_notification_dispatcher();

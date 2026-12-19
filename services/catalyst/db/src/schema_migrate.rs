@@ -2953,6 +2953,12 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "credits.alerts_activity_created_idx",
     "credits.alerts_activity_sent_idx",
     "credits.shop_activity_reversal_source_idx",
+    // A repair on a populated relay table must never extend the purchase
+    // lock held during the creation of a different relay table.
+    "economy.transactions_user_created_idx",
+    "economy.transactions_free_created_idx",
+    "economy.relay_recovery_due_idx",
+    "economy.relay_requests_expiry_idx",
     "shop.broker_activity_released_idx",
     "shop.broker_activity_buy_idx",
     "shop.nft_owner_items_idx",
@@ -5935,6 +5941,17 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
     #[test]
     fn concurrent_indexes_are_indexes_of_the_layout() {
         let planned = plan(crate::SCHEMA_SQL).unwrap();
+        for name in [
+            "economy.transactions_user_created_idx",
+            "economy.transactions_free_created_idx",
+            "economy.relay_recovery_due_idx",
+            "economy.relay_requests_expiry_idx",
+        ] {
+            assert!(
+                CONCURRENT_INDEXES.contains(&name),
+                "{name} needs concurrent repair"
+            );
+        }
         for name in CONCURRENT_INDEXES {
             let created = planned
                 .iter()

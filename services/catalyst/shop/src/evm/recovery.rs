@@ -154,7 +154,7 @@ async fn reconcile(state: &SharedState, item: &Pending) -> sqlx::Result<bool> {
     .execute(&mut *tx)
     .await?;
     if deleted.rows_affected() == 1 {
-        super::transaction::confirm_reservation_with(&mut *tx, &item.token, &hash).await?;
+        super::transaction::confirm_reservation_with(&mut *tx, &item.token, &hash, true).await?;
     }
     tx.commit().await?;
     Ok(true)

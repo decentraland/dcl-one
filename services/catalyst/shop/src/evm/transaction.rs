@@ -26,6 +26,7 @@ use super::meta_tx::{
 };
 use super::recovery::Checkpoint;
 use super::relayer::Relayer;
+use super::replay::SignedCall;
 use super::signer::DirectSigner;
 use super::transfer_shortfall;
 use super::upstream::UpstreamForwarder;
@@ -259,15 +260,9 @@ pub enum ReservationDisposition {
 /// `signer::send_failure` reads it), `HighCongestion`, `RelayerUnavailable`, and validation.
 /// Indeterminate sends and terminal failures with a hash keep the slot and omit `not_sent`.
 ///
-/// The evidence is about this request, not about the signed meta-transaction. If the same signed
-/// body reached the relay twice and the first copy landed, the second fails before any send (the
-/// meta-transaction nonce is spent, so validation or gas estimation reverts) and is answered as not
-/// sent. The client then reads the purchase as refused while the first copy bought it. A credit is
-/// consumed once, so nothing can spend the same credit again, a web3 wallet's fallback included.
-/// But a retry that takes a new credit (the group failed, then tried again) can buy a second
-/// time, and so can a relayed MANA purchase that falls back to a web3 wallet. The shop client
-/// never resends a POST whose answer it lost (it reads that as in flight), so this takes something
-/// between the buyer and the relay resending it. That risk is accepted here, not handled.
+/// A refusal describes this attempt. Before reporting one to an unnamed
+/// caller the handler also checks for the same signed execution on another
+/// replica. A durable reservation prevents a second send for one day.
 pub fn reservation_disposition(err: &ApiError) -> ReservationDisposition {
     if is_pre_broadcast(err) {
         ReservationDisposition::Release
@@ -482,6 +477,7 @@ impl TransactionComponent {
     /// `now()`) and the reservation insert when under the cap; the lock
     /// stays its own statement so the count runs on a snapshot taken after
     /// it is held.
+    #[cfg(test)]
     pub async fn reserve_quota(
         &self,
         max_transactions_per_day: i64,
@@ -499,6 +495,7 @@ impl TransactionComponent {
             chain_id,
             contract_address,
             now,
+            None,
         )
         .await
     }
@@ -533,6 +530,7 @@ impl TransactionComponent {
         clippy::too_many_arguments,
         reason = "one argument per budget and call field"
     )]
+    #[cfg(test)]
     pub async fn reserve_free_call(
         &self,
         max_transactions_per_day: i64,
@@ -551,6 +549,7 @@ impl TransactionComponent {
             chain_id,
             contract_address,
             now,
+            None,
         )
         .await
     }
@@ -559,7 +558,7 @@ impl TransactionComponent {
         clippy::too_many_arguments,
         reason = "one argument per budget and call field"
     )]
-    async fn reserve(
+    pub(super) async fn reserve(
         &self,
         max_transactions_per_day: i64,
         free_budget: Option<i64>,
@@ -568,6 +567,7 @@ impl TransactionComponent {
         chain_id: u64,
         contract_address: &str,
         now: NaiveDateTime,
+        replay: Option<&SignedCall>,
     ) -> Result<(), ApiError> {
         let user_address = sender.as_str();
         if !is_hex_address(user_address) || !is_session_id(session_id) {
@@ -617,7 +617,7 @@ impl TransactionComponent {
                WHERE used.n < $7 \
                RETURNING id\
              ) \
-             SELECT used.n AS n, EXISTS (SELECT 1 FROM ins) AS reserved FROM used",
+             SELECT used.n AS n, (SELECT id FROM ins) AS reservation_id FROM used",
         )
         .bind(user_address)
         .bind(session_id)
@@ -629,10 +629,9 @@ impl TransactionComponent {
         .bind(free_budget.is_some())
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
         let count: i64 = row.try_get("n")?;
-        let reserved: bool = row.try_get("reserved")?;
-        if !reserved {
+        let Some(id): Option<i64> = row.try_get("reservation_id")? else {
+            tx.rollback().await?;
             let retry_at = retry_at(
                 &self.pool,
                 Some(user_address),
@@ -645,7 +644,16 @@ impl TransactionComponent {
                 quota: max_transactions_per_day,
                 retry_at,
             });
+        };
+        if let Some(call) = replay
+            && !call.reserve(&mut tx, id).await?
+        {
+            tx.rollback().await?;
+            return Err(ApiError::RelayUnknown(
+                "A matching signed call was already reserved.".into(),
+            ));
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -653,8 +661,9 @@ impl TransactionComponent {
         &self,
         session_id: &str,
         tx_hash: &str,
+        accepted: bool,
     ) -> Result<(), ApiError> {
-        confirm_reservation_with(&self.pool, session_id, tx_hash).await?;
+        confirm_reservation_with(&self.pool, session_id, tx_hash, accepted).await?;
         Ok(())
     }
 
@@ -680,18 +689,23 @@ impl TransactionComponent {
         Ok(rows)
     }
 
-    /// Checks a relay request; its sender, and what its signature was verified against (`None`
-    /// on a node that forwards to an upstream without a chain, which leaves the check to it).
-    pub async fn check_data(
+    /// Reject invalid envelopes before looking up an earlier signed call.
+    pub(super) fn check_envelope(&self, tx: &TransactionData) -> Result<MetaTxSender, ApiError> {
+        self.check_function_selector(tx)
+            .inspect_err(|_| super::metrics::validation("selector"))?;
+        check_nested_meta_tx(tx).inspect_err(|_| super::metrics::validation("nested"))?;
+        MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])
+    }
+
+    /// Verifies the call against current state after the replay check. A
+    /// forwarding relay without a chain delegates signature verification.
+    pub(super) async fn check_data(
         &self,
         settings: &Settings,
         contracts: &ContractsComponent,
         tx: &TransactionData,
-    ) -> Result<(MetaTxSender, Option<VerifiedSignature>), ApiError> {
-        self.check_function_selector(tx)
-            .inspect_err(|_| super::metrics::validation("selector"))?;
-        check_nested_meta_tx(tx).inspect_err(|_| super::metrics::validation("nested"))?;
-        let sender = MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])?;
+        sender: &MetaTxSender,
+    ) -> Result<Option<VerifiedSignature>, ApiError> {
         // A trial's relayer pays gas for the trial's buyers only (unless it relays for every
         // wallet, CREDITS_TRIAL_RELAY_ALL_WALLETS), judged on the userAddress the meta-transaction
         // is signed for (its signature is checked below): any other wallet is refused before the
@@ -705,18 +719,18 @@ impl TransactionComponent {
         }
         check_refused_method(settings, tx)
             .inspect_err(|_| super::metrics::validation("refused_method"))?;
-        self.check_self_relay(&sender)
+        self.check_self_relay(sender)
             .await
             .inspect_err(|_| super::metrics::validation("self_relay"))?;
         self.check_contract_address(contracts, tx).await?;
         check_sale_price(settings, tx)?;
         let verified = self.check_meta_tx_signature(tx).await?;
-        self.check_user_quota(settings.max_transactions_per_day, &sender)
+        self.check_user_quota(settings.max_transactions_per_day, sender)
             .await?;
         if self.chain.is_some() && !is_creator_setup(settings, contracts, tx).await {
             self.check_gas_price(settings).await?;
         }
-        Ok((sender, verified))
+        Ok(verified)
     }
 
     /// Refuses a meta-transaction whose `userAddress` is one of this node's relayer accounts,
@@ -1210,6 +1224,7 @@ pub(crate) async fn confirm_reservation_with<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     session_id: &str,
     tx_hash: &str,
+    accepted: bool,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "WITH settled AS (
@@ -1217,10 +1232,14 @@ pub(crate) async fn confirm_reservation_with<'e>(
             WHERE session_id=$2 RETURNING id
         ), cleared AS (
             DELETE FROM economy.relay_recovery WHERE transaction_id IN (SELECT id FROM settled)
+        ), acknowledged AS (
+            UPDATE economy.relay_requests SET accepted=$3
+            WHERE transaction_id IN (SELECT id FROM settled)
         ) SELECT EXISTS (SELECT FROM settled)",
     )
     .bind(tx_hash)
     .bind(session_id)
+    .bind(accepted)
     .fetch_one(executor)
     .await
 }

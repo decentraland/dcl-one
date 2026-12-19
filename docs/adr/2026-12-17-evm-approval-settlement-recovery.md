@@ -74,6 +74,19 @@ accounting. A concurrent cancellation, refund or live settlement takes
 precedence over an earlier provider read.
 
 Stop automatic lookup after the one-day quota window. Keep unresolved
-evidence with the reservation for investigation. Without a client operation
-ID a second POST can create another reservation. Clients must avoid replay
-after losing the response.
+evidence with the reservation for investigation.
+
+## Identical retries without an approval ID
+
+Checkout can submit the same signed execution after a lost response.
+Key that retry by chain and the case-normalized signed call digest for
+one day. Claim it in the same transaction as quota. Only a successful
+broadcast confirmation marks it accepted. A terminal failed provider
+transaction may have a hash for accounting and still lacks an accepted
+result. A known refusal removes the key on refund.
+
+The limit matches the quota and recovery window. Within that window a
+repeat receives the accepted hash or an uncertain result without sending.
+After expiry the next request runs all checks again, including nonce
+validation on locally verified routes. A fresh signature is a separate
+call. Keep client-side reconciliation before signing again.
