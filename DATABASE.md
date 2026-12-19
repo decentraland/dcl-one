@@ -2830,6 +2830,14 @@ is empty:
   the `sync` lease each tick for at most 10 s of work. While a sync leader
   holds the lease, it skips.
 
+The drain samples queue depth and oldest age before processing so a
+blocked first chunk is visible. When that sample and the first chunk both
+see an empty queue within one tick, it skips the second sample. Errors,
+successful work and longer passes still trigger another sample. These
+observations never decide whether to run the repair or retire the drain.
+Keep both drain paths available until the database has completed the
+guarded retirement procedure below.
+
 A chunk is the oldest queue entries, up to 500 entries and 1,000 pointers.
 A row with more pointers than that is a chunk alone. For each chunk:
 1. One read without a lock finds the active rows to supersede:
