@@ -13308,22 +13308,38 @@ attempts, before removing a provider. A hosted or forwarded request lost before 
 ID or response is recorded can remain unknown. Never automatically replay
 an ambiguous POST.
 
-For unnamed POSTs the reservation also creates an `economy.relay_requests`
-row in the same transaction. Its unique key covers the chain and digest
-of the sender, contract and exact signed calldata. Replicas return the
-original accepted hash on an identical retry for 24 hours. An unresolved
-or terminal failed operation returns 409 without `not_sent`. Throttling
-before parsing returns 429 without `not_sent` because the call's history
-is unknown. A proven refusal releases the key with the reservation.
+For unnamed POSTs, replicas take the wallet lock to admit one validator
+per chain and digest of the sender, contract and exact signed calldata.
+A one-minute lease in `economy.relay_requests` covers mutable policy,
+signature, quota and simulation checks. The lock and connection are
+released before those checks. Only an unexpired lease can be converted
+to a quota reservation in the same transaction that charges it. A
+validator that loses its lease can neither send nor promise `not_sent`.
+
+Each reservation retains its own record for 24 hours. An identical POST
+ordinarily returns the latest accepted hash, or 409 without `not_sent`
+while validating, unresolved or terminally failed. Throttling precedes
+parsing and returns 429 without `not_sent` because the call's history is
+unknown. A proven refusal refunds only its own reservation. Refusing a
+retry leaves the prior evidence intact.
+
+Two checkout flows may repeat the signed call on explicit client POSTs.
+Positive MANA approvals for registered checkout spenders become eligible
+after 60 seconds. Buyer-bound MANA collection store buys and marketplace
+purchases become eligible after 15 minutes. Both attempts require local
+signature verification against the current nonce. A stale nonce or another
+failed check returns the original result. A retry that passes all checks
+consumes a new quota slot. A direct signer must checkpoint before its hold
+elapses and starts the hold again at that checkpoint. An earlier broadcast
+could still land. The signed contract nonce permits one execution, though
+multiple submissions can cost gas.
 
 Only upgraded replicas enforce this protection. Drain older senders before
 relying on it. No key can be backfilled from prior reservation metadata.
 Another signature, a different chain, or a POST after expiry goes through
-fresh validation. This includes an intentional retry of a reverted grant
-whose signed nonce is still usable. A recorded broadcast hash alone cannot
-authorize early resubmission. The worker removes expired keys through
-`relay_requests_expiry_idx` in batches of 256. New reservations can replace
-expired keys independently of cleanup.
+fresh validation. The worker removes expired rows through
+`relay_requests_expiry_idx` in batches of 256. Expiry is effective even
+before the next sweep.
 
 ```sql
 SELECT count(*) FILTER (WHERE live AND due) AS live_due,

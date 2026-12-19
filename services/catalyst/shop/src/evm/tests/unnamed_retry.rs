@@ -309,9 +309,20 @@ async fn checkout_retries_require_the_current_nonce_and_share_one_new_reservatio
     let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
         return;
     };
-    let (url, forwards) = spawn_counting_upstream(
-        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
-    ).await;
+    let forwards = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = forwards.clone();
+    let upstream = axum::Router::new().route(
+        "/v1/transactions",
+        post(move || {
+            let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            async move { Json(json!({"ok":true, "txHash":format!("0x{n:064x}")})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
     let nonce = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
     let replica = |endpoint| {
@@ -387,6 +398,7 @@ async fn checkout_retries_require_the_current_nonce_and_share_one_new_reservatio
         let (status, response) = post_transaction(&b, &user, &target, &call).await;
         assert_eq!(status, 200, "{response}");
         assert_eq!(response["deduplicated"], true);
+        assert_eq!(response["txHash"], format!("0x{:064x}", before + 1));
         assert_eq!(forwards.load(Ordering::SeqCst), before + 1);
         nonce.store(0, Ordering::SeqCst);
         let (left, right) = tokio::join!(
@@ -398,6 +410,76 @@ async fn checkout_retries_require_the_current_nonce_and_share_one_new_reservatio
             assert!(response.get("not_sent").is_none());
         }
         assert_eq!(forwards.load(Ordering::SeqCst), before + 2);
+        let (_, response) = post_transaction(&a, &user, &target, &call).await;
+        assert_eq!(response["deduplicated"], true);
+        assert_eq!(response["txHash"], format!("0x{:064x}", before + 2));
     }
     assert_eq!(row_count(&pool, &user).await, 6);
+    let settled: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT t.tx_hash) FROM economy.transactions t
+         JOIN economy.relay_requests r ON r.transaction_id=t.id
+         WHERE t.user_address=$1 AND t.session_id IS NULL AND r.accepted",
+    )
+    .bind(&user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(settled, 6);
+}
+
+#[tokio::test]
+async fn an_expired_direct_send_cannot_overtake_a_replacement_or_erase_uncertainty() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let tc = component(pool.clone());
+    let key = PrivateKeySigner::random();
+    let sender = sender(&format!("{:#x}", key.address()));
+    let grant = super::super::abi::approveCall {
+        spender: MANAGER.parse().unwrap(),
+        amount: U256::ONE,
+    }
+    .abi_encode();
+    let tx = TransactionData {
+        from: sender.as_str().to_string(),
+        params: vec![MANA.to_string(), signed_split_calldata(&key, &grant)],
+    };
+    let begin = || SignedCall::begin(&pool, 137, &tx, true);
+    let Admission::Validate(first) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(10, None, &sender, "queued", 137, MANA, now(), Some(&first))
+        .await
+        .unwrap();
+    let old: i64 = sqlx::query_scalar(
+        "UPDATE economy.relay_requests SET retry_after=timezone('UTC',now()) - interval '1 second'
+         RETURNING transaction_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let Admission::Validate(retry) = begin().await.unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        retry.refused(&pool).await.unwrap(),
+        Some(Previous::Unknown)
+    ));
+    let Admission::Validate(retry) = begin().await.unwrap() else {
+        panic!()
+    };
+    tc.reserve(10, None, &sender, "retry", 137, MANA, now(), Some(&retry))
+        .await
+        .unwrap();
+    let result =
+        super::super::replay::before_direct_send(&mut pool.acquire().await.unwrap(), old).await;
+    assert!(matches!(result, Err(sqlx::Error::RowNotFound)));
+    assert!(!tc.release_reservation("retry").await.unwrap());
+    assert!(matches!(
+        SignedCall::begin(&pool, 137, &tx, false).await.unwrap(),
+        Admission::Replay(Previous::Unknown)
+    ));
+    assert!(!tc.release_reservation("queued").await.unwrap());
+    assert_eq!(row_count(&pool, sender.as_str()).await, 0);
 }
