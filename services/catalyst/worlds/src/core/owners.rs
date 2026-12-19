@@ -47,6 +47,14 @@ pub(super) async fn resolve(
     state: &CoreState,
     worlds: &[Candidate],
 ) -> std::collections::HashMap<String, Holder> {
+    // Only DCL NAME lookups overlap with the quota pass. Finish ENS
+    // first so a slow RPC cannot hold a quota lookup behind its batch.
+    let ens: Vec<_> = worlds
+        .iter()
+        .filter(|(w, _)| w.is_ens_world())
+        .map(|(w, _)| w.clone())
+        .collect();
+    let ens_answers = state.policy.reconcile_owners(&ens).await;
     let mut batch = Batch {
         active: &state.owner_lookups,
         keys: Vec::new(),
@@ -56,7 +64,7 @@ pub(super) async fn resolve(
     {
         use std::collections::hash_map::Entry;
         let mut active = batch.active.lock();
-        for (world, owner) in worlds {
+        for (world, owner) in worlds.iter().filter(|(w, _)| !w.is_ens_world()) {
             let key = (world.key().to_owned(), owner.clone());
             match active.entry(key.clone()) {
                 Entry::Vacant(slot) => {
@@ -73,6 +81,7 @@ pub(super) async fn resolve(
         }
     }
     let mut answers = state.policy.reconcile_owners(&fresh).await;
+    answers.extend(ens_answers);
     {
         let mut active = batch.active.lock();
         for key in batch.keys.drain(..) {
@@ -104,10 +113,12 @@ pub(super) async fn page(
     after: &mut String,
     quota: bool,
 ) -> Result<Option<Vec<Candidate>>, sqlx::Error> {
-    let rows: Vec<(String,Option<String>)> = sqlx::query_as(
+    // A merge semi join needs the lower bound on both indexes. Without
+    // it, every page can walk all earlier scene keys again.
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT w.name,w.owner FROM worlds.worlds w
          WHERE w.name > $1 AND (NOT $2 OR w.mirror_source IS NULL)
-         AND EXISTS (SELECT FROM worlds.world_scenes s WHERE s.world_name=w.name AND s.mirror_source IS NULL)
+         AND EXISTS (SELECT FROM worlds.world_scenes s WHERE s.world_name=w.name AND s.world_name > $1 AND s.mirror_source IS NULL)
          ORDER BY w.name LIMIT 256"
     ).bind(after.as_str()).bind(quota).fetch_all(pool).await?;
     let Some(last) = rows.last() else {

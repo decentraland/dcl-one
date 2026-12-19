@@ -2233,7 +2233,13 @@ See the [quota plan measurements](METRICS.md#wallet-presence-and-world-quota-loo
 The leased `worlds-quota` pass runs at startup and every twelve hours. With
 unlimited storage allowances it first checks whether `worlds.quota_blocks`
 contains any rows. An empty table ends the pass before the catalogue scan.
-Existing blocks require the usual owner checks and restoration notices.
+Both quota and owner reconciliation read local scenes in pages of 256 world
+names. Both indexes seek beyond the last world name on each page. The jobs
+can share simultaneous DCL NAME requests on a replica. Quota never waits
+for the ENS portion of owner reconciliation. A transfer between pages can
+move a wallet behind the cursor, so existing blocks are always included
+in the wallet checks. Only an explicit result within allowance can restore
+a block, and any concurrent refresh since the pass began protects it.
 With a configured allowance source the pass scans the catalogue even when
 the source is unavailable. Owners the pass cannot evaluate keep their blocks.
 

@@ -500,21 +500,21 @@ impl CoreState {
         }
     }
 
-    /// Lifts the blocks no pass since `run_started_at` refreshed, except
-    /// `keep`'s (wallets the pass could not evaluate), notifying each.
-    pub async fn collect_stale_quota_blocks(
+    /// Lift only blocks explicitly checked under allowance and never
+    /// remove a block refreshed since this pass started.
+    async fn restore_quota_blocks(
         &self,
         run_started_at: NaiveDateTime,
-        keep: &[Address],
+        restore: &[Address],
         now: NaiveDateTime,
     ) -> Result<u64, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let rows: Vec<(String, NaiveDateTime)> = sqlx::query_as(
-            "DELETE FROM worlds.quota_blocks WHERE updated_at < $1 AND wallet <> ALL($2::text[]) \
+            "DELETE FROM worlds.quota_blocks WHERE updated_at < $1 AND wallet = ANY($2::text[]) \
              RETURNING wallet, created_at",
         )
         .bind(run_started_at)
-        .bind(keep)
+        .bind(restore)
         .fetch_all(&mut *tx)
         .await?;
         let notices: Vec<_> = rows
@@ -542,24 +542,31 @@ impl CoreState {
     /// It lifts stale blocks except for owners it could not evaluate.
     pub async fn quota_pass(&self) -> anyhow::Result<()> {
         let started = chrono::Utc::now().naive_utc();
-        if !self.allowance.is_limited()
-            && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM worlds.quota_blocks)")
-                .fetch_one(&self.pool)
+        // Successive pages see different snapshots. A wallet transferring
+        // from a later NAME to an earlier one can be absent from every page.
+        // Check all existing blocks even if neither inventory sees the wallet.
+        let mut owners: std::collections::BTreeMap<Address, bool> =
+            sqlx::query_scalar::<_, Address>("SELECT wallet FROM worlds.quota_blocks")
+                .fetch_all(&self.pool)
                 .await?
-        {
+                .into_iter()
+                .map(|owner| (owner, true))
+                .collect();
+        if !self.allowance.is_limited() && owners.is_empty() {
             tracing::debug!("skipping quota scan with unlimited allowances and no blocks");
             return Ok(());
         }
         let mut after = String::new();
-        let mut owners = std::collections::BTreeSet::new();
         while let Some(mut worlds) = super::owners::page(&self.pool, &mut after, true).await? {
             worlds.retain(|(world, _)| counts_against_allowance(world));
-            owners.extend(worlds.iter().filter_map(|(_, owner)| owner.clone()));
+            for owner in worlds.iter().filter_map(|(_, owner)| owner.clone()) {
+                owners.entry(owner).or_insert(false);
+            }
             // Include live holders even before reconciliation commits a transfer.
             for (world, holder) in super::owners::resolve(self, &worlds).await {
                 match holder {
                     Ok(Some(holder)) => {
-                        owners.insert(holder);
+                        owners.entry(holder).or_insert(false);
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -568,34 +575,42 @@ impl CoreState {
                 }
             }
         }
-        let mut failed = Vec::new();
+        let mut restore = Vec::new();
+        let mut failed = 0_usize;
         let mut consecutive = 0;
-        for owner in owners {
+        for (owner, blocked) in owners {
             // A source that keeps failing is not asked about every owner.
             if consecutive >= QUOTA_PASS_MAX_CONSECUTIVE_FAILURES {
-                failed.push(owner);
+                failed += 1;
                 continue;
             }
             match self
                 .block_if_over_quota(&owner, chrono::Utc::now().naive_utc())
                 .await
             {
-                Ok(_) => consecutive = 0,
+                Ok(over) => {
+                    consecutive = 0;
+                    if !over && blocked {
+                        restore.push(owner);
+                    }
+                }
                 Err(error) => {
                     tracing::error!(wallet = %owner.as_str(), %error, "quota pass: wallet not evaluated; its block is kept");
                     consecutive += 1;
-                    failed.push(owner);
+                    failed += 1;
                 }
             }
         }
         if consecutive >= QUOTA_PASS_MAX_CONSECUTIVE_FAILURES {
             tracing::error!(
-                skipped = failed.len(),
+                skipped = failed,
                 "quota pass stopped early on repeated failures; blocks kept"
             );
         }
-        self.collect_stale_quota_blocks(started, &failed, chrono::Utc::now().naive_utc())
-            .await?;
+        if !restore.is_empty() {
+            self.restore_quota_blocks(started, &restore, chrono::Utc::now().naive_utc())
+                .await?;
+        }
         Ok(())
     }
 }
