@@ -11,6 +11,8 @@ what the node emits:
 - [Transaction relay](relay.md): validation, request limits, address reads and dispatch outcomes.
 - [Asset-bundle conversion](abgen.md): the hand-off of locally published entities to the
   abgen function, which has no legacy series.
+- [Pulse](pulse.md): connection counts and disconnects by reason, and how the C# Pulse series map
+  to them.
 
 ## Endpoint and scraping
 

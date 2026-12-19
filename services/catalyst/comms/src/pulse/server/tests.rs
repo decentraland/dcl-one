@@ -13,9 +13,12 @@ fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
     let mut srv = PulseServer::new();
     srv.ip_limiter_options.enabled = true;
     srv.ip_limiter_options.max_concurrency = 1;
-    assert_eq!(srv.connect_pending(1, "192.0.2.1".into(), 0), Ok(()));
+    assert_eq!(
+        srv.connect_pending(1, "192.0.2.1".into(), 0, Transport::Enet),
+        Ok(())
+    );
     assert!(
-        matches!(srv.connect_pending(4096, "::ffff:192.0.2.1".into(), 0), Err(reason) if reason.code() == 17)
+        matches!(srv.connect_pending(4096, "::ffff:192.0.2.1".into(), 0, Transport::Enet), Err(reason) if reason.code() == 17)
     );
     assert!(!srv.peers.contains_key(&4096));
     srv.ip_limiter_options.whitelist =
@@ -23,13 +26,16 @@ fn connection_limiter_precedes_admission_and_rolls_back_refused_pre_auth() {
     srv.pre_auth = PreAuthAdmission::new(1, 1);
     srv.pre_auth.try_admit(1, "192.0.2.1");
     assert_eq!(
-        srv.connect_pending(2, "192.0.2.1".into(), 0),
+        srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet),
         Err(DisconnectReason::PreAuthIpLimitExhausted)
     );
     srv.ip_limiter_options.whitelist = crate::pulse::hardening::IpWhitelist::new();
     srv.ip_limiter.release(1);
     srv.pre_auth.release_on_disconnect(1);
-    assert_eq!(srv.connect_pending(3, "192.0.2.1".into(), 0), Ok(()));
+    assert_eq!(
+        srv.connect_pending(3, "192.0.2.1".into(), 0, Transport::Enet),
+        Ok(())
+    );
 }
 
 #[test]
@@ -37,11 +43,20 @@ fn duplicate_connect_and_early_state_cleanup_cannot_replace_or_release_live_rese
     let mut srv = PulseServer::new();
     srv.ip_limiter_options.enabled = true;
     srv.ip_limiter_options.max_concurrency = 1;
-    assert_eq!(srv.connect_pending(1, "192.0.2.1".into(), 0), Ok(()));
-    assert!(srv.connect_pending(1, "192.0.2.2".into(), 0).is_err());
+    assert_eq!(
+        srv.connect_pending(1, "192.0.2.1".into(), 0, Transport::Enet),
+        Ok(())
+    );
+    assert!(
+        srv.connect_pending(1, "192.0.2.2".into(), 0, Transport::Enet)
+            .is_err()
+    );
     assert_eq!(srv.peers[&1].ip.as_deref(), Some("192.0.2.1"));
     srv.remove_peer_state(1);
-    assert!(srv.connect_pending(2, "192.0.2.1".into(), 0).is_err());
+    assert!(
+        srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet)
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -49,9 +64,13 @@ async fn actual_transport_disconnect_releases_after_early_cleanup_and_duplicate_
     let mut srv = PulseServer::new();
     srv.ip_limiter_options.enabled = true;
     srv.ip_limiter_options.max_concurrency = 1;
-    srv.connect_pending(1, "192.0.2.1".into(), 0).unwrap();
+    srv.connect_pending(1, "192.0.2.1".into(), 0, Transport::Enet)
+        .unwrap();
     srv.remove_peer_state(1);
-    assert!(srv.connect_pending(2, "192.0.2.1".into(), 0).is_err());
+    assert!(
+        srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet)
+            .is_err()
+    );
     let host = Host::bind(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         max_peers: 4,
@@ -62,8 +81,12 @@ async fn actual_transport_disconnect_releases_after_early_cleanup_and_duplicate_
     let mut transports = Transports::enet_only(host, 4);
     srv.on_disconnect(&mut transports, 1).await.unwrap();
     srv.on_disconnect(&mut transports, 1).await.unwrap();
-    srv.connect_pending(2, "192.0.2.1".into(), 0).unwrap();
-    assert!(srv.connect_pending(3, "192.0.2.1".into(), 0).is_err());
+    srv.connect_pending(2, "192.0.2.1".into(), 0, Transport::Enet)
+        .unwrap();
+    assert!(
+        srv.connect_pending(3, "192.0.2.1".into(), 0, Transport::Enet)
+            .is_err()
+    );
 }
 
 #[test]
@@ -1498,7 +1521,7 @@ async fn a_held_handshake_is_answered_on_release_before_the_packets_behind_it() 
         assert!(std::time::Instant::now() < deadline);
         if let Some(Event::Connect { peer: id, .. }) = transports.service().await.unwrap() {
             server
-                .connect_pending(id as u32, "127.0.0.1".into(), 0)
+                .connect_pending(id as u32, "127.0.0.1".into(), 0, Transport::Enet)
                 .unwrap();
             peer = Some(id as u32);
         }
@@ -2104,19 +2127,26 @@ fn pending_auth_budget_is_shared_by_enet_and_webtransport() {
 
     for i in 0..half {
         let ip = format!("192.0.2.{}", i % 256);
-        server.connect_pending(i, ip.clone(), 0).unwrap();
-        server.connect_pending(wt_base + i, ip, 0).unwrap();
+        server
+            .connect_pending(i, ip.clone(), 0, Transport::Enet)
+            .unwrap();
+        server
+            .connect_pending(wt_base + i, ip, 0, Transport::WebTransport)
+            .unwrap();
     }
 
-    for peer in [half, wt_base + half] {
+    for (peer, transport) in [
+        (half, Transport::Enet),
+        (wt_base + half, Transport::WebTransport),
+    ] {
         assert_eq!(
-            server.connect_pending(peer, "198.51.100.1".into(), 0),
+            server.connect_pending(peer, "198.51.100.1".into(), 0, transport),
             Err(DisconnectReason::PreAuthBudgetExhausted)
         );
     }
     server.remove_peer_state(wt_base);
     server
-        .connect_pending(half, "198.51.100.1".into(), 0)
+        .connect_pending(half, "198.51.100.1".into(), 0, Transport::Enet)
         .unwrap();
 }
 
@@ -2127,19 +2157,36 @@ fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
     let half = DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP as u32 / 2;
 
     for i in 0..half {
-        server.connect_pending(i, "192.0.2.1".into(), 0).unwrap();
         server
-            .connect_pending(wt_base + i, "::ffff:192.0.2.1".into(), 0)
+            .connect_pending(i, "192.0.2.1".into(), 0, Transport::Enet)
+            .unwrap();
+        server
+            .connect_pending(
+                wt_base + i,
+                "::ffff:192.0.2.1".into(),
+                0,
+                Transport::WebTransport,
+            )
             .unwrap();
     }
 
     assert_eq!(
-        server.connect_pending(wt_base + half, "192.0.2.1".into(), 0),
+        server.connect_pending(
+            wt_base + half,
+            "192.0.2.1".into(),
+            0,
+            Transport::WebTransport
+        ),
         Err(DisconnectReason::PreAuthIpLimitExhausted)
     );
     server.remove_peer_state(0);
     server
-        .connect_pending(wt_base + half, "::ffff:192.0.2.1".into(), 0)
+        .connect_pending(
+            wt_base + half,
+            "::ffff:192.0.2.1".into(),
+            0,
+            Transport::WebTransport,
+        )
         .unwrap();
 }
 
@@ -2147,15 +2194,24 @@ fn pending_auth_source_budget_is_shared_with_mapped_ipv4_addresses() {
 async fn shared_connection_capacity_is_held_until_transport_disconnect() {
     let mut server = PulseServer::new();
     let wt_base = ENET_CAPACITY_U32;
+    let transport = |peer: u32| {
+        if peer < wt_base {
+            Transport::Enet
+        } else {
+            Transport::WebTransport
+        }
+    };
     for peer in (0..wt_base - 1).chain([wt_base]) {
         // Embedded transports can report no IP. The connection still holds a slot.
-        server.connect_pending(peer, String::new(), 0).unwrap();
+        server
+            .connect_pending(peer, String::new(), 0, transport(peer))
+            .unwrap();
         server.remove_peer_state(peer);
     }
 
     let extra = wt_base + 1;
     assert_eq!(
-        server.connect_pending(extra, String::new(), 0),
+        server.connect_pending(extra, String::new(), 0, transport(extra)),
         Err(DisconnectReason::ServerFull)
     );
 
@@ -2169,9 +2225,11 @@ async fn shared_connection_capacity_is_held_until_transport_disconnect() {
     let mut transports = Transports::enet_only(host, wt_base);
     server.on_disconnect(&mut transports, 0).await.unwrap();
     server.on_disconnect(&mut transports, 0).await.unwrap();
-    server.connect_pending(extra, String::new(), 0).unwrap();
+    server
+        .connect_pending(extra, String::new(), 0, transport(extra))
+        .unwrap();
     assert_eq!(
-        server.connect_pending(wt_base - 1, String::new(), 0),
+        server.connect_pending(wt_base - 1, String::new(), 0, Transport::Enet),
         Err(DisconnectReason::ServerFull)
     );
 }
@@ -2248,16 +2306,17 @@ async fn shared_capacity_refusal_names_the_webtransport_connection_that_was_refu
     let transports = Transports::with_webtransport(enet, wt_base, wt, events);
     let mut server = PulseServer::new();
     server.max_admitted_connections = 1;
-    server.connect_pending(0, "127.0.0.1".into(), 0).unwrap();
+    server
+        .connect_pending(0, "127.0.0.1".into(), 0, Transport::Enet)
+        .unwrap();
     let reason = server
-        .connect_pending(u32::from(reused), "127.0.0.1".into(), 0)
+        .connect_pending(u32::from(reused), "127.0.0.1".into(), 0, Transport::Enet)
         .unwrap_err();
     assert_eq!(reason, DisconnectReason::ServerFull);
 
     // A different reason on the stale refusal makes misrouting visible on the wire.
-    transports
-        .refuse_webtransport_connection(first_id, DisconnectReason::PreAuthIpLimitExhausted.code());
-    transports.refuse_webtransport_connection(replacement_id, reason.code());
+    transports.refuse_webtransport_connection(first_id, DisconnectReason::PreAuthIpLimitExhausted);
+    transports.refuse_webtransport_connection(replacement_id, reason);
     let closed = tokio::time::timeout(HANG_GUARD, replacement.closed())
         .await
         .unwrap();
@@ -2302,6 +2361,7 @@ async fn run_uses_the_configured_simulation_base_tick() {
 }
 
 mod listener_grant;
+mod metrics_lifecycle;
 mod population;
 mod scene_animation;
 mod scene_listener;
@@ -3054,7 +3114,7 @@ async fn pending_enet_rig() -> (
         assert!(std::time::Instant::now() < deadline);
         if let Some(Event::Connect { peer: id, .. }) = transports.service().await.unwrap() {
             server
-                .connect_pending(id as u32, "127.0.0.1".into(), 0)
+                .connect_pending(id as u32, "127.0.0.1".into(), 0, Transport::Enet)
                 .unwrap();
             peer = Some(id as u32);
         }
@@ -3218,7 +3278,9 @@ async fn enet_gross_oversize_immediately_tears_down() {
 async fn enet_receive_limit_cleans_preauth_and_aggregate_preserves_admission() {
     let (mut server, mut transports, _client, peer) = envelope_rig().await;
     server.on_disconnect(&mut transports, peer).await.unwrap();
-    server.connect_pending(peer, "127.0.0.1".into(), 0).unwrap();
+    server
+        .connect_pending(peer, "127.0.0.1".into(), 0, Transport::Enet)
+        .unwrap();
     server
         .receive_limit(
             &mut transports,
@@ -3462,7 +3524,9 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
         );
         if let Some(Event::Connect { peer, .. }) = transports.service().await.unwrap() {
             assert_eq!(peer, 0);
-            server.connect_pending(0, "127.0.0.1".into(), 0).unwrap();
+            server
+                .connect_pending(0, "127.0.0.1".into(), 0, Transport::Enet)
+                .unwrap();
             admitted = true;
         }
         if let Some(rusty_enet::Event::Connect { .. }) = client.service().unwrap() {
@@ -3549,7 +3613,9 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
         );
         if let Some(Event::Connect { peer, .. }) = transports.service().await.unwrap() {
             assert_eq!(peer, 0);
-            server.connect_pending(0, "127.0.0.1".into(), 1).unwrap();
+            server
+                .connect_pending(0, "127.0.0.1".into(), 1, Transport::Enet)
+                .unwrap();
             break;
         }
         let _ = client.service().unwrap();

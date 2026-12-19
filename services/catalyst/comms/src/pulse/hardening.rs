@@ -72,6 +72,32 @@ impl DisconnectReason {
     pub fn code(self) -> u32 {
         self as u32
     }
+
+    /// The `reason` label of the disconnect series: the variant name in snake case.
+    pub fn label(self) -> &'static str {
+        match self {
+            DisconnectReason::Graceful => "graceful",
+            DisconnectReason::AuthTimeout => "auth_timeout",
+            DisconnectReason::AuthFailed => "auth_failed",
+            DisconnectReason::DuplicateSession => "duplicate_session",
+            DisconnectReason::Banned => "banned",
+            DisconnectReason::ServerFull => "server_full",
+            DisconnectReason::PreAuthIpLimitExhausted => "pre_auth_ip_limit_exhausted",
+            DisconnectReason::PreAuthBudgetExhausted => "pre_auth_budget_exhausted",
+            DisconnectReason::InputRateExceeded => "input_rate_exceeded",
+            DisconnectReason::DiscreteEventRateExceeded => "discrete_event_rate_exceeded",
+            DisconnectReason::InvalidInputField => "invalid_input_field",
+            DisconnectReason::InvalidEmoteField => "invalid_emote_field",
+            DisconnectReason::InvalidTeleportField => "invalid_teleport_field",
+            DisconnectReason::HandshakeReplayRejected => "handshake_replay_rejected",
+            DisconnectReason::InvalidHandshakeField => "invalid_handshake_field",
+            DisconnectReason::PacketCorrupted => "packet_corrupted",
+            DisconnectReason::IpConnectionLimitExceeded => "ip_connection_limit_exceeded",
+            DisconnectReason::SceneListenerIpLimitExceeded => "scene_listener_ip_limit_exceeded",
+            DisconnectReason::InvalidSceneListenerField => "invalid_scene_listener_field",
+            DisconnectReason::SceneListenerGrantRejected => "scene_listener_grant_rejected",
+        }
+    }
 }
 
 #[derive(Default)]
