@@ -144,6 +144,7 @@ def models():
         "Accounting": {"Accounting.cutExact", "Accounting.bounded", "Accounting.conserved",
                        "Accounting.refund", "Accounting.noWrap", "Accounting.saveExact",
                        "Accounting.byCurrency", "Accounting.allocation", "Accounting.refunds"},
+        "Reversal": {"Reversal.complete", "Reversal.cascade", "Reversal.other"},
         "Ingestion": {"Ingestion.positionOrder", "Ingestion.exactlyOnce", "Ingestion.resume"},
         "Decisions": {"Decisions.positions", "Decisions.range", "Decisions.candidate", "Decisions.landRead"},
         "Authenticated": {"authenticatedCoverage", "Anchored.unique", "Anchored.exactRange"},

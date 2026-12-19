@@ -378,6 +378,26 @@ proof covers adding the nullable divergence timestamp and preserving its
 existing value on reapplication. Set `CATALYST_TEST_DATABASE_URL` to a test
 cluster with database creation privileges and install the PostgreSQL client.
 
+[cursor_bridge.py](cursor_bridge.py) checks Rust parameter ordering, expands
+the owner and publication macros, parses the SQL and checks the cursor
+assignments against expected PostgreSQL syntax trees. Lean checks the
+translated conditions for advance, rewind, touch, divergence, fold recording,
+publication, reuse, checkpoint pruning and sale deletion. Reuse requires
+a publication age in [0, 60) seconds, no pending writes and the NFT order
+marker for NFT cursors. Marker existence and the standing row are Boolean
+inputs. The bridge assumes faithful string extraction, representable
+arithmetic and the SQL semantics of each recognized atom.
+
+[cursor_transactions.py](cursor_transactions.py) creates six tables from
+`schemas/30_shop.sql` in a temporary database. It checks foreign key
+columns and cascade actions, stale writes, checkpoint retention, rollback,
+repeatable reads and replacing a sale at the same position. This isolates
+the table definitions and constraints. The production trigger tests run
+separately. [Reversal.lean](Reversal.lean) proves that deleting balanced
+settled payments removes exactly the corresponding payouts per network
+and currency. A sale removed by a fork disappears with its payouts.
+The indexer has no event for a card refund or dispute.
+
 ## Reviewing changes
 
 The Lean models are separate from the SQL and transaction code. Tests
@@ -401,9 +421,10 @@ Python packages in an isolated environment from the repository root.
 
 ```sh
 uv venv .agent-work/rpc-env --python 3.12
-uv pip install --python .agent-work/rpc-env/bin/python 'eth-hash[pycryptodome]' trie rlp pglast
+uv pip install --python .agent-work/rpc-env/bin/python --require-hashes --only-binary :all: -r tooling/index-proof/requirements.txt -r tooling/index-proof/rpc-requirements.txt
 py=.agent-work/rpc-env/bin/python
 dir=tooling/index-proof
+"$py" "$dir/rpc_replay.py"
 anchor=0xd24fd73f794058a3807db926d8898c6481e902b7edb91ce0d479d6760f276183
 "$py" "$dir/rpc_audit.py" 20000000 "$anchor" .agent-work/eth.json --rpc https://eth.drpc.org
 "$py" "$dir/rpc_audit.py" 20000000 "$anchor" .agent-work/range.json --first 19999999 --rpc https://eth.drpc.org
@@ -412,20 +433,48 @@ anchor=0xd24fd73f794058a3807db926d8898c6481e902b7edb91ce0d479d6760f276183
 "$py" "$dir/sql_bridge.py"
 "$py" "$dir/write_bridge.py"
 "$py" "$dir/transactions.py"
+"$py" "$dir/cursor_bridge.py"
+"$py" "$dir/cursor_transactions.py"
 ```
 
+CI runs [rpc_replay.py](rpc_replay.py) offline. The compressed JSON files
+contain lists of block, receipt and log triples from eth.drpc.org (Ethereum
+26,665,835) and polygon.drpc.org (Polygon 97,012,159–97,012,160). The last
+hash of each capture was cross-checked against ethereum-rpc.publicnode.com
+and polygon.gateway.tenderly.co respectively. The Polygon replay also checks
+the routing fixture entries at the final block. To replace a capture,
+review a new pin independently, fetch each block with the single-block
+command above and gzip the ordered JSON list of triples. Review the
+decompressed changes and corresponding pin before updating the manifest.
+
 Supply an independently authenticated finalized hash for the last block.
+Alternatively, use a trusted node that exposes canonical finalized history.
+For example, with two independently operated Polygon endpoints, run
+
+```sh
+"$py" "$dir/rpc_audit.py" 97012160 finalized .agent-work/bor.json --chain-id 137 --first 97012159 --reference "$TRUSTED_NODE" --rpc "$PROVIDER"
+```
+
+The checker requests the reference node's chain ID, finalized height and
+canonical header at the requested height. A supplied pin must agree with
+the reference when both are configured. Different hostnames alone cannot
+guarantee independence. Use chain ID 1 for Ethereum.
+
 Range mode walks parent hashes backwards, checks the requested block count
 and compares one ordered log response across all blocks. To exercise the
 range controls, append a separate single-block capture of the preceding
 height to the controls command.
 The example uses a historical Ethereum block cross-checked between two
 public RPC endpoints. Agreement alone cannot establish consensus finality.
-The verifier reconstructs a Cancun header, transaction and receipt tries,
-and compares the entire ordered block log response including transaction
-and block identities. Omit `--rpc` to replay a capture. The checker covers
-Ethereum Cancun transaction types 0 through 3. Other forks and Polygon need
-their own encoders. The check runs offline from the production indexer.
+The verifier reconstructs the header, transaction trie and receipt trie
+and compares every ordered log with the receipts. It handles legacy and
+typed transactions through [type 4](https://eips.ethereum.org/EIPS/eip-7702),
+the [requests hash](https://eips.ethereum.org/EIPS/eip-7685) and the
+[Polygon Bor header layout](https://github.com/0xPolygon/bor/blob/develop/core/types/block.go).
+This checks post-Byzantium status receipts. A response containing synthetic
+Bor transactions or logs outside the committed tries fails the audit.
+The tool runs separately from the production indexer. Omit `--rpc` to
+replay a capture.
 The Lean theorem derives the coverage premise of Ingestion.resume for
 a checked range given a trusted anchor, binding commitment and faithful
 decoding. Encoding, trie implementation, hashing and consensus remain trusted.

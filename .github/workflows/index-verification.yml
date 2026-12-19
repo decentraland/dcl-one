@@ -92,7 +92,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-venv postgresql-client elan protobuf-compiler libclang-dev libasound2-dev libudev-dev
           python3 -m venv "$RUNNER_TEMP/index-env"
-          "$RUNNER_TEMP/index-env/bin/pip" install --require-hashes --only-binary=:all: -r tooling/index-proof/requirements.txt
+          "$RUNNER_TEMP/index-env/bin/pip" install --require-hashes --only-binary=:all: -r tooling/index-proof/requirements.txt -r tooling/index-proof/rpc-requirements.txt
           archive="$RUNNER_TEMP/lean.tar.zst"
           curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst -o "$archive"
           echo "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  $archive" | sha256sum -c -
@@ -102,9 +102,12 @@ jobs:
       - name: Verify replay, publication and recovery
         run: |
           python3 tooling/index-proof/verify.py --models
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/rpc_replay.py
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/sql_bridge.py
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/write_bridge.py
           "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/transactions.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/cursor_bridge.py
+          "$RUNNER_TEMP/index-env/bin/python" tooling/index-proof/cursor_transactions.py
           python3 tooling/index-proof/verify.py --tlc "$RUNNER_TEMP/tla2tools.jar" --large
           python3 tooling/index-proof/mutations.py
       - name: Exercise production readers, writers and PostgreSQL triggers
