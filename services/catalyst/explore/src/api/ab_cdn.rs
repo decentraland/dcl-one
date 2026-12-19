@@ -82,7 +82,7 @@
 //! the node's own facts. Any key of an entity on the content denylist
 //! (manifest, `LOD/…`, `v<n>/<entityId>/…`) answers 404, with or without
 //! `ASSET_BUNDLES_DIR`, and its stored copy is retired (a file's at most once
-//! per key and pod a minute). The leased hourly job [`HOLDING_SWEEP_JOB`]
+//! per key and pod a minute). The leased hourly operation [`HOLDING_SWEEP_JOB`]
 //! ([`Cache::sweep_not_held`]) retires the stored manifests and entity keys
 //! of entities the node definitely no longer holds; a holding it cannot read
 //! retires nothing, and such a key is then streamed from the sources like
@@ -183,7 +183,7 @@ const GONE_KEY_BYTES: usize = 128;
 const FLIGHT_WAIT: Duration = Duration::from_secs(30);
 /// The requests one turn keeps waiting beside the one that started it.
 const FLIGHT_WAITERS: usize = 256;
-/// The leased job that retires what the node no longer holds.
+/// The leased operation that retires what the node no longer holds.
 pub const HOLDING_SWEEP_JOB: &str = "ab-cdn-holding-sweep";
 /// How often [`HOLDING_SWEEP_JOB`] runs.
 pub const HOLDING_SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
@@ -2306,18 +2306,22 @@ impl Cache {
     }
 }
 
-/// The holding sweep changes published content and requires the fleet lease.
+fn holding_sweep_schedule() -> crate::jobs::PeriodicCfg {
+    crate::jobs::PeriodicCfg::every(HOLDING_SWEEP_INTERVAL)
+        .with_jitter(Duration::from_secs(300))
+        .after_first_interval()
+}
+
+/// Register the holding sweep before file maintenance starts. It changes
+/// published content and requires the fleet lease.
 pub fn spawn_jobs(state: &Shared, jobs: &crate::jobs::Jobs) {
-    use crate::jobs::PeriodicCfg;
     if state.ab_cdn.published.is_none() {
         return;
     }
     let state = state.clone();
-    jobs.spawn_periodic_leased(
+    jobs.register_file_sweep(
         HOLDING_SWEEP_JOB,
-        PeriodicCfg::every(HOLDING_SWEEP_INTERVAL)
-            .with_jitter(Duration::from_secs(300))
-            .after_first_interval(),
+        holding_sweep_schedule(),
         move |ctx| {
             let state = state.clone();
             async move {
@@ -2611,6 +2615,14 @@ mod tests {
     use crate::publication::manifests::MemoryManifests;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[test]
+    fn holding_sweep_waits_for_the_first_hourly_interval() {
+        let schedule = holding_sweep_schedule();
+        assert_eq!(schedule.interval, Duration::from_secs(3600));
+        assert_eq!(schedule.jitter, Duration::from_secs(300));
+        assert!(!schedule.run_on_start);
+    }
 
     #[test]
     fn object_keys_are_the_upstream_paths_of_the_three_families_and_refuse_the_rest() {

@@ -32,7 +32,7 @@ draining replica and its replacement. Paths below start at `services/catalyst`.
    quiescent full scan after concurrent opens and drops. Active voice
    membership still needs renewal even on a server without scrapes.
    `social/src/rpc/socket_presence.rs#maintain_voice_presence` renews
-   active tokens in batches. Monitor `social_voice_presence_renewal_failures_total`
+   one generation per active replica. Monitor `social_voice_presence_renewal_failures_total`
    and `social_voice_presence_closes_total`.
 5. **Make remaining process tasks drainable before combining them.** Count
    starts, completions, cancellations, panics and running tasks by fixed
@@ -119,7 +119,7 @@ by one fleet leader when it holds local users, queues or sockets.
 | `worlds/src/scene_state/mod.rs#spawn_jobs` | registered | The scene authority job combines wakes with a one-second recheck. | Retain recovery on lost signals and stop with the local scene host. |
 | `multiplayer/src/main.rs#main` | process | The controller reconciles rooms periodically alongside a reconnecting event consumer. Shutdown aborts the consumer and drains lifecycle work. | Keep reconciliation for missed events and idempotent overlap. |
 | `src/abgen.rs#work` | registered | The conversion worker ticks while listening for work. | Keep recovery for pending conversions. Do not count its ticker as a second worker. |
-| `content/src/sync/orchestrator.rs#heartbeat_while_busy` | operation | A ten-second sync heartbeat runs during long work. Dropping its guard aborts it. | Keep long operations visible to readiness checks. |
+| `content/src/sync/status_mirror.rs#spawn_publisher` | sync lease | The leader publishes state, holder and heartbeat together every five seconds, including during bootstrap. | Report liveness independently of frontier progress. |
 | `content/src/sync/worker.rs#wait_to_start` | operation | Print reminders until bootstrap, delay expiry or cancellation. | Charge this wait to the blocked job. |
 | `db/src/schema_migrate.rs#build_concurrently` | operation | Report progress while an index builds. | Keep scoped to the migration command. |
 | `jobs/src/lib.rs#spawn_periodic_at` | framework | Create a timer for a registered periodic body. | Count the registration once, regardless of the framework call. |

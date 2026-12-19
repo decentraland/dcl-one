@@ -1,0 +1,106 @@
+/* Figma gallery-full-card: the tooltip's dark fill, radius/md, 24px padding, the picture beside the text, an arrow on
+   the left 36px from the top, and the tooltip's shadow. */
+.card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-24);
+  box-sizing: border-box;
+  max-inline-size: calc(100vw - 2 * var(--dcl-space-16));
+  padding: var(--dcl-space-24);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-neutrals-shadow);
+  box-shadow: var(--shadow-popup);
+}
+/* The arrow: a 26px square turned 45 degrees, 36px down the left edge. */
+.card::before {
+  position: absolute;
+  top: 36px;
+  left: -8px;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 5px;
+  background: inherit;
+  transform: translateY(-50%) rotate(45deg);
+  content: '';
+}
+.art {
+  position: relative;
+  flex: 0 1 228px;
+  min-inline-size: 0;
+  block-size: auto;
+  object-fit: contain;
+}
+.content {
+  position: relative;
+  display: flex;
+  flex: 0 1 326px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dcl-space-16);
+  min-inline-size: 0;
+}
+.cardTitle,
+.cardText,
+.messageTitle,
+.messageText {
+  margin: 0;
+}
+.cardTitle {
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-heading-4);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.cardText,
+.messageText {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 20px;
+}
+.brand {
+  color: var(--dcl-action-primary);
+  font-weight: 600;
+}
+.strong {
+  font-weight: 600;
+}
+
+/* Figma gallery-full-message: two centred lines, the title in body/md-strong, the text in body/sm with GET A NAME the
+   underlined link. */
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 680px;
+  text-align: center;
+}
+.messageTitle {
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.light {
+  color: var(--dcl-text-primary);
+  font-weight: 600;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dcl-action-primary);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--dcl-action-primary-hover);
+}
+.link:focus-visible {
+  border-radius: var(--dcl-radius-xs);
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}

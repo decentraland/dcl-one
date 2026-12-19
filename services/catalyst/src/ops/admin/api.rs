@@ -225,7 +225,7 @@ pub async fn flush_cache(session: AdminSession, State(state): State<SharedState>
         Ok(epoch) => {
             state.content.cache_epoch.observe(epoch);
             state.content.deployments_cache.clear();
-            crate::jobs::shared_cache::hint(&state.content.pool, "content-cache-epoch");
+            crate::jobs::hint(&state.content.pool, "content-cache-epoch");
             AdminEnvelope::success(json!({ "cleared": true, "entries": entries,
                 "entriesScope": "local", "epoch": epoch, "scope": "fleet-background-refresh", "propagationTargetSecs": 11 }))
         }

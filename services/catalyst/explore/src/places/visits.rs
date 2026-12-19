@@ -1,152 +1,16 @@
-//! `user_visits` from this node's presence archive: the distinct wallets the
-//! presence collector saw in each Genesis place over the last 30 days,
-//! stored in `explore.place_visits` and read by `rows::USER_VISITS_SQL`.
-//!
-//! The archive (`presence.scene_occupancy`) holds, per collector pass, the
-//! wallets the population view places on the parcels of each hot scene, keyed
-//! by the scene's base parcel. A pass of the leased `place-visits` job (hourly) maps each
-//! pointer seen in the window to one enabled non-world place, the one whose
-//! base position it is, else one whose positions hold it (the newest
-//! deployment first, then the id), and counts the distinct wallets of every
-//! pointer mapped to a place. The whole table is replaced in one statement,
-//! so readers never see it half written, and a place no longer seen, deleted
-//! or disabled drops out on the next pass. Worlds keep the mirrored figure
-//! (0 upstream): the archive records worlds by name, not by scene place.
-//!
-//! The count covers the population this node observes (the members of its own
-//! Pulse standing in the Genesis realm, the top 100 hot scenes of each
-//! collector pass, every `PRESENCE_SNAPSHOT_INTERVAL_SECS`, 60 s by default),
-//! not the whole network. The served value therefore
-//! prefers a row's mirrored, network-wide figure and uses this count only for
-//! a row without one (a place derived from this node's content). A node whose
-//! collector never ran has no rows, and such a place answers 0.
+//! Local visit counts derive from the current place mapping and archived
+//! presence observations. Exercise the SQL projection and the HTTP sort here.
 
-use std::time::Duration;
-
-use anyhow::{Context, Result};
-use chrono::NaiveDateTime;
-use sqlx::PgPool;
-
-use crate::jobs::{Jobs, PeriodicCfg};
-
-pub const JOB_NAME: &str = "place-visits";
-pub const INTERVAL: Duration = Duration::from_secs(3600);
-/// The window `user_visits` counts, as the old scene statistics' `last_30d`.
-pub const WINDOW_DAYS: i64 = 30;
-
-/// This job's own bounds, scoped to its transaction.
-const STATEMENT_SETTINGS_SQL: &str = "SELECT set_config('statement_timeout', '300s', true), \
-     set_config('work_mem', '64MB', true)";
-
-/// `$1` the window's start (exclusive), `$2` its end and the stamp. The
-/// window's first and last snapshot ids, found through `snapshots_pkey` and
-/// `snapshots_taken_at_idx`, bound a range scan of the occupancy primary
-/// key's `snapshot_id` prefix, so the cost follows the window, not the
-/// archive's age; `taken_at` still decides membership. `occ` is read twice
-/// (pointers, then pairs) and materialized once.
-const REFRESH_SQL: &str = r#"
-WITH occ AS MATERIALIZED (
-    SELECT so.pointer, so.addresses
-    FROM presence.scene_occupancy so
-    WHERE so.snapshot_id >= (SELECT min(id) FROM presence.snapshots WHERE taken_at > $1 AND taken_at <= $2)
-      AND so.snapshot_id <= (SELECT max(id) FROM presence.snapshots WHERE taken_at > $1 AND taken_at <= $2)
-      AND so.taken_at > $1 AND so.taken_at <= $2
-      AND so.pointer <> ''
-), pointers AS (
-    SELECT DISTINCT pointer FROM occ
-), cand AS (
-    SELECT p.pointer, pl.id, true AS base, pl.deployed_at
-    FROM pointers p
-    JOIN explore.place pl ON pl.base_position = p.pointer
-    WHERE pl.world IS FALSE AND pl.disabled IS FALSE
-    UNION ALL
-    SELECT p.pointer, pl.id, false AS base, pl.deployed_at
-    FROM pointers p
-    JOIN explore.place pl ON pl.raw->'positions' @> jsonb_build_array(p.pointer)
-    WHERE pl.world IS FALSE AND pl.disabled IS FALSE
-), mapped AS (
-    SELECT DISTINCT ON (pointer) pointer, id AS place_id
-    FROM cand
-    ORDER BY pointer, base DESC, deployed_at DESC NULLS LAST, id
-), pairs AS (
-    SELECT DISTINCT m.place_id, a.wallet
-    FROM occ
-    JOIN mapped m USING (pointer)
-    CROSS JOIN LATERAL jsonb_array_elements_text(occ.addresses) AS a(wallet)
-    WHERE a.wallet <> ''
-), fresh AS (
-    SELECT place_id, count(*)::int AS visits_30d FROM pairs GROUP BY place_id
-), upserted AS (
-    INSERT INTO explore.place_visits (place_id, visits_30d, computed_at)
-    SELECT place_id, visits_30d, $2 FROM fresh
-    ON CONFLICT (place_id) DO UPDATE
-        SET visits_30d = EXCLUDED.visits_30d, computed_at = EXCLUDED.computed_at
-    RETURNING place_id
-), removed AS (
-    DELETE FROM explore.place_visits pv
-    WHERE NOT EXISTS (SELECT 1 FROM upserted u WHERE u.place_id = pv.place_id)
-    RETURNING 1
-)
-SELECT (SELECT count(*) FROM upserted), (SELECT count(*) FROM removed)
-"#;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Refreshed {
-    /// Places with at least one visitor in the window.
-    pub places: i64,
-    /// Rows of places no longer seen, removed.
-    pub removed: i64,
-}
-
-/// Recomputes `explore.place_visits` for the window ending at `now`.
-pub async fn refresh(pool: &PgPool, now: NaiveDateTime) -> Result<Refreshed> {
-    let start = now - chrono::Duration::days(WINDOW_DAYS);
-    let mut tx = pool.begin().await.context("place visits begin")?;
-    // A job, not a request: the serve pool's 60 s statement_timeout is for
-    // the routes. The statement deduplicates every (place, wallet) pair of
-    // the window, which `DATABASE.md` "Place visits workload" measures; the
-    // bound stays finite so a runaway pass fails into the job's backoff and
-    // `last_error`, and the work memory keeps that deduplication in memory.
-    sqlx::query(STATEMENT_SETTINGS_SQL)
-        .execute(&mut *tx)
-        .await
-        .context("place visits settings")?;
-    let (places, removed): (i64, i64) = sqlx::query_as(REFRESH_SQL)
-        .bind(start)
-        .bind(now)
-        .fetch_one(&mut *tx)
-        .await
-        .context("place visits refresh")?;
-    tx.commit().await.context("place visits commit")?;
-    Ok(Refreshed { places, removed })
-}
-
-/// Registers the leased hourly pass, the first one right away (jittered).
-pub fn spawn(jobs: &Jobs, pool: PgPool) {
-    let cfg = PeriodicCfg::every(INTERVAL)
-        .with_jitter(Duration::from_secs(60))
-        .with_error_backoff(INTERVAL);
-    jobs.spawn_periodic_leased(JOB_NAME, cfg, move |ctx| {
-        let pool = pool.clone();
-        async move {
-            let out = refresh(&pool, chrono::Utc::now().naive_utc()).await?;
-            ctx.progress(format!("places {} removed {}", out.places, out.removed));
-            Ok(())
-        }
-    });
-}
-
-#[cfg(test)]
 mod tests {
-    use super::*;
-    use chrono::NaiveDate;
+    use chrono::{NaiveDateTime, Utc};
     use serde_json::json;
+    use sqlx::PgPool;
+
+    const WINDOW_DAYS: i64 = 30;
 
     fn at(day: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 11, day)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap()
+        Utc::now().date_naive().and_hms_opt(0, 0, 0).unwrap()
+            - chrono::Duration::days(i64::from(30 - day))
     }
 
     async fn place(pool: &PgPool, id: &str, base: &str, positions: &[&str], world: bool) {
@@ -208,8 +72,8 @@ mod tests {
         id
     }
 
-    async fn visits(pool: &PgPool) -> Vec<(String, i32)> {
-        sqlx::query_as("SELECT place_id, visits_30d FROM explore.place_visits ORDER BY place_id")
+    async fn visits(pool: &PgPool, now: NaiveDateTime) -> Vec<(String, i32)> {
+        sqlx::query_as("WITH counts AS MATERIALIZED (SELECT id, explore.local_visits(id,$1) AS n FROM explore.place) SELECT id,n FROM counts WHERE n>0 ORDER BY id").bind(now)
             .fetch_all(pool)
             .await
             .unwrap()
@@ -217,8 +81,9 @@ mod tests {
 
     async fn served(pool: &PgPool, id: &str) -> i32 {
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT {} FROM explore.place_indexed WHERE id = $1",
-            super::super::rows::USER_VISITS_SQL
+            "SELECT {} FROM explore.place_indexed {} WHERE id = $1",
+            super::super::rows::USER_VISITS_SQL,
+            super::super::rows::VISITS_JOIN
         )))
         .bind(id)
         .fetch_one(pool)
@@ -253,11 +118,11 @@ mod tests {
             .await
             .unwrap();
 
-        let now = at(30);
+        let now = Utc::now().naive_utc() + chrono::Duration::minutes(2);
         // Older than the window: never counted.
         pass(
             &pool,
-            at(30) - chrono::Duration::days(31),
+            now - chrono::Duration::days(31),
             &[("5,5", &["0xold"])],
         )
         .await;
@@ -280,32 +145,17 @@ mod tests {
         .await;
         pass(&pool, at(29), &[("7,7", &["0xd"]), ("8,8", &["0xe"])]).await;
 
-        let out = refresh(&pool, now).await.unwrap();
         assert_eq!(
-            out,
-            Refreshed {
-                places: 2,
-                removed: 0
-            }
-        );
-        assert_eq!(
-            visits(&pool).await,
+            visits(&pool, at(30)).await,
             vec![("plaza".to_string(), 3), ("tower".to_string(), 1)]
         );
         assert_eq!(served(&pool, "world-at-origin").await, 0);
 
         // Ten days later the 10th's pass leaves the window: the tower drops out.
-        let out = refresh(&pool, at(30) + chrono::Duration::days(11))
-            .await
-            .unwrap();
         assert_eq!(
-            out,
-            Refreshed {
-                places: 1,
-                removed: 1
-            }
+            visits(&pool, at(30) + chrono::Duration::days(11)).await,
+            vec![("plaza".to_string(), 2)]
         );
-        assert_eq!(visits(&pool).await, vec![("plaza".to_string(), 2)]);
         db.drop().await;
     }
 
@@ -332,7 +182,7 @@ mod tests {
         place(&pool, "at-start", "3,3", &["3,3"], false).await;
         place(&pool, "at-now", "4,4", &["4,4"], false).await;
 
-        let now = at(30);
+        let now = Utc::now().naive_utc() + chrono::Duration::minutes(2);
         let start = now - chrono::Duration::days(WINDOW_DAYS);
         // The ids follow the order written: the two passes outside the
         // window sit between the window's first and last ids.
@@ -357,21 +207,68 @@ mod tests {
         let last = pass(&pool, now, &[("0,0", &["0xnow"]), ("4,4", &["0xnow"])]).await;
         assert!(first < old && old < at_start && at_start < last);
 
-        let out = refresh(&pool, now).await.unwrap();
         assert_eq!(
-            out,
-            Refreshed {
-                places: 3,
-                removed: 0
-            }
-        );
-        assert_eq!(
-            visits(&pool).await,
+            visits(&pool, now).await,
             vec![
                 ("after-start".to_string(), 1),
                 ("at-now".to_string(), 1),
                 ("plaza".to_string(), 2),
             ]
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn late_samples_and_clock_skew_preserve_a_valid_visit() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "place_visits_skew",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        place(pool, "plaza", "0,0", &["0,0"], false).await;
+        let now = Utc::now().naive_utc();
+        pass(
+            pool,
+            now - chrono::Duration::hours(1),
+            &[("0,0", &["a", "b"])],
+        )
+        .await;
+        pass(
+            pool,
+            now + chrono::Duration::days(365),
+            &[("0,0", &["a", "corrupt"])],
+        )
+        .await;
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM presence.scene_visitor WHERE taken_at > timezone('UTC',now())"
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            0
+        );
+        pass(pool, now - chrono::Duration::days(10), &[("0,0", &["a"])]).await;
+        assert_eq!(
+            visits(pool, now + chrono::Duration::days(29)).await,
+            vec![("plaza".to_string(), 2)]
+        );
+        pass(
+            pool,
+            now + chrono::Duration::minutes(2),
+            &[("0,0", &["a", "c"])],
+        )
+        .await;
+        assert_eq!(served(pool, "plaza").await, 2);
+        assert_eq!(visits(pool, now).await, vec![("plaza".to_string(), 2)]);
+        assert_eq!(
+            visits(pool, now + chrono::Duration::hours(2)).await,
+            vec![("plaza".to_string(), 3)]
         );
         db.drop().await;
     }
@@ -411,14 +308,13 @@ mod tests {
             .await
             .unwrap();
         }
-        let now = at(30);
+
         pass(
             &pool,
             at(29),
             &[("1,1", &["0xa", "0xb", "0xc"]), ("4,4", &["0xa", "0xd"])],
         )
         .await;
-        refresh(&pool, now).await.unwrap();
 
         assert_eq!(served(&pool, "seen").await, 500);
         assert_eq!(served(&pool, "mirrored").await, 40);
@@ -496,9 +392,9 @@ mod tests {
             ],
         )
         .await;
-        refresh(&pool, at(30)).await.unwrap();
+
         assert_eq!(
-            visits(&pool).await,
+            visits(&pool, at(30)).await,
             vec![
                 ("based".to_string(), 1),
                 ("shared-new".to_string(), 2),
@@ -508,8 +404,131 @@ mod tests {
         db.drop().await;
     }
 
-    /// A place disabled after a pass counted it loses its row on the next
-    /// pass and answers 0 again; the other places keep theirs.
+    #[tokio::test]
+    async fn concurrent_parcels_share_a_total_and_a_remap_moves_only_its_wallets() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "place_visits_concurrent",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        place(pool, "plaza", "0,0", &["0,0", "0,1"], false).await;
+        let now = at(29);
+        tokio::join!(
+            pass(pool, now, &[("0,0", &["a", "b"])]),
+            pass(pool, now, &[("0,1", &["b", "c"])]),
+        );
+        assert_eq!(served(pool, "plaza").await, 3);
+        place(pool, "tower", "0,1", &["0,1"], false).await;
+        assert_eq!(served(pool, "plaza").await, 2);
+        assert_eq!(served(pool, "tower").await, 2);
+        // Both the single-pointer shortcut and the estate path must match
+        // an exact read at the timestamp used by the trigger.
+        let totals: Vec<(i32, i32)> = sqlx::query_as(
+            "SELECT visitors, explore.local_visits(place_id, valid_from)
+             FROM explore.place_visit_totals ORDER BY place_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(totals, vec![(2, 2), (2, 2)]);
+        sqlx::query("DELETE FROM explore.place WHERE id = 'tower'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(served(pool, "plaza").await, 3);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn expiry_changes_ranking_before_pagination_even_without_a_new_sample() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "place_visits_deadline",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        place(pool, "plaza", "0,0", &["0,0"], false).await;
+        place(pool, "tower", "0,1", &["0,1"], false).await;
+        pass(pool, at(29), &[("0,0", &["a", "b"]), ("0,1", &["c"])]).await;
+        assert_eq!(served(pool, "plaza").await, 2);
+        // Advance the projection and its deadline together without waiting 30 days.
+        sqlx::raw_sql(
+            "UPDATE presence.scene_visitor SET taken_at = taken_at - interval '30 days' WHERE pointer = '0,0';
+             UPDATE explore.place_visit_totals SET valid_until = valid_until - interval '30 days' WHERE place_id = 'plaza';",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(served(pool, "plaza").await, 0);
+        let places = super::super::PlacesComponent::new(pool.clone(), "/content", None);
+        let (rows, _) = places
+            .list_page(&super::super::rows::PlaceListFilters {
+                limit: 1,
+                order_by: super::super::rows::PlaceOrderBy::UserVisits,
+                order_desc: true,
+                ids: vec!["plaza".into(), "tower".into()],
+                places_table: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows[0].id, "tower");
+        pass(pool, at(30), &[]).await;
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM explore.place_visit_totals WHERE place_id = 'plaza'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_cleanup_is_bounded_and_retries_locked_wallets() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "visits_prune",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let id = pass(pool, at(30), &[]).await;
+        sqlx::query("INSERT INTO presence.scene_visitor(pointer, wallet, taken_at, snapshot_id)
+            SELECT '0,0', n::text, timezone('UTC',now()) - interval '31 days' + n * interval '1 second', $1
+            FROM generate_series(1,4098) n").bind(id).execute(pool).await.unwrap();
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM presence.scene_visitor WHERE wallet='1' FOR UPDATE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        pass(pool, at(30), &[]).await;
+        let left = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT wallet FROM presence.scene_visitor ORDER BY wallet",
+            )
+            .fetch_all(pool)
+        };
+        assert_eq!(left().await.unwrap(), ["1", "4098"]);
+        holder.rollback().await.unwrap();
+        pass(pool, at(30), &[]).await;
+        assert!(left().await.unwrap().is_empty());
+        db.drop().await;
+    }
+
+    /// Disabling a place takes effect immediately even with no new sample.
     #[tokio::test]
     async fn a_place_disabled_after_counting_loses_its_row() {
         let Some(db) = crate::db::scratch::OwnedDatabase::new(
@@ -525,9 +544,9 @@ mod tests {
         place(&pool, "plaza", "0,0", &["0,0"], false).await;
         place(&pool, "tower", "5,5", &["5,5"], false).await;
         pass(&pool, at(20), &[("0,0", &["0xa"]), ("5,5", &["0xb"])]).await;
-        refresh(&pool, at(30)).await.unwrap();
+
         assert_eq!(
-            visits(&pool).await,
+            visits(&pool, at(30)).await,
             vec![("plaza".to_string(), 1), ("tower".to_string(), 1)]
         );
         assert_eq!(served(&pool, "plaza").await, 1);
@@ -536,16 +555,15 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let out = refresh(&pool, at(30)).await.unwrap();
-        assert_eq!(
-            out,
-            Refreshed {
-                places: 1,
-                removed: 1
-            }
-        );
-        assert_eq!(visits(&pool).await, vec![("tower".to_string(), 1)]);
+        assert_eq!(visits(&pool, at(30)).await, vec![("tower".to_string(), 1)]);
         assert_eq!(served(&pool, "plaza").await, 0);
+        place(&pool, "replacement", "0,0", &["0,0"], false).await;
+        assert_eq!(served(&pool, "replacement").await, 1);
+        sqlx::query("DELETE FROM presence.snapshots")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(served(&pool, "replacement").await, 0);
         db.drop().await;
     }
 }

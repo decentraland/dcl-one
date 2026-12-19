@@ -18,7 +18,7 @@
 //! Staging state lives in `worlds.pending_scenes` / `pending_scene_files`
 //! (no world row until publication); the blob collector keeps every file a
 //! pending upload names, and [`delete_expired_uploads`] (the leased
-//! `worlds-partial-upload-cleanup` job and `/gc`) reclaims expired ones.
+//! `worlds-partial-upload-cleanup` operation and `/gc`) reclaims expired ones.
 
 use crate::shared::casts::{ApproxF64, len_i64, saturating_i64};
 use std::collections::{HashMap, HashSet};
@@ -316,13 +316,26 @@ pub struct PartialDeployPending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
 pub struct ExpiredUploadsCleanup {
-    /// `success`, `deferred` (publishes kept the store lock busy) or `error` (an upload failed).
+    /// `success`, `deferred` (unavailable storage or a busy lock) or `error` (an upload failed).
     #[cfg_attr(feature = "ts", ts(type = "\"success\" | \"deferred\" | \"error\""))]
     pub outcome: &'static str,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub removed: u64,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub failed: u64,
+}
+
+impl ExpiredUploadsCleanup {
+    /// A busy store defers work until the next interval without a cleanup failure.
+    pub(super) fn check_outcome(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.outcome != "error",
+            "worlds partial upload cleanup failed (removed={}, failed={})",
+            self.removed,
+            self.failed
+        );
+        Ok(())
+    }
 }
 
 /// Whether the request's query string carries `partial=true`.
@@ -1488,8 +1501,8 @@ const RECLAIM_BATCH: usize = 20;
 
 #[derive(Debug, thiserror::Error)]
 enum ReclaimError {
-    #[error("publishes kept the store lock busy")]
-    Deferred,
+    #[error("{0}")]
+    Deferred(catalyst_storage::gc::GcError),
     #[error("{0}")]
     Failed(String),
     #[error("{0}")]
@@ -1541,7 +1554,7 @@ async fn finish_cleanup_attempt(pool: &PgPool, attempt: i64, outcome: &str) -> a
 /// Reclaims every upload expired (database clock) when the run starts: the files it stored
 /// that nothing else names are unlinked under the exclusive store lock, then its row and
 /// charges go. Overlapping runs are safe (each upload is reclaimed once, under that lock); a
-/// busy store lock defers the rest to the next run.
+/// busy store lock or a failed storage check defers the rest to the next run.
 pub async fn delete_expired_uploads(state: &CoreState) -> ExpiredUploadsCleanup {
     let started = Instant::now();
     let limits = state.settings.partial_uploads;
@@ -1626,10 +1639,10 @@ async fn run_cleanup(
                     report.removed += removed;
                     report.failed += failed;
                 }
-                Err(ReclaimError::Deferred) => {
+                Err(ReclaimError::Deferred(error)) => {
                     tracing::warn!(
                         uploads = ids.len(),
-                        "deferred expired upload cleanup: the store lock is busy"
+                        %error, "deferred expired upload cleanup"
                     );
                     report.outcome = if report.failed > 0 {
                         "error"
@@ -1717,9 +1730,23 @@ async fn reclaim(
             candidates.push((entity_id, key));
         }
     }
+    // A batch with no old files only releases SQL reservations. Keep the
+    // exclusive lock and the expiry recheck for overlapping cleanup and publish.
+    let batch = if candidates.is_empty() {
+        None
+    } else {
+        Some(
+            pins(state)
+                .admit_unlink()
+                .await
+                .map_err(ReclaimError::Deferred)?,
+        )
+    };
     let mut lock = match catalyst_storage::gc::lock_store_exclusive(&state.pool).await {
         Ok(lock) => lock,
-        Err(catalyst_storage::gc::GcError::LockTimeout) => return Err(ReclaimError::Deferred),
+        Err(error @ catalyst_storage::gc::GcError::LockTimeout) => {
+            return Err(ReclaimError::Deferred(error));
+        }
         Err(e) => return Err(failed(&e)),
     };
     let started = Instant::now();
@@ -1741,6 +1768,10 @@ async fn reclaim(
         .fetch_all(&mut *lock)
         .await
         .map_err(|e| failed(&e))?;
+    let Some(batch) = batch else {
+        lock.commit().await.map_err(|e| failed(&e))?;
+        return Ok((gone.len() as u64, 0));
+    };
     let gone: HashSet<String> = gone.into_iter().collect();
     candidates.retain(|(entity_id, _)| gone.contains(entity_id));
     let mut keys: Vec<String> = candidates.iter().map(|(_, k)| k.clone()).collect();
@@ -1770,7 +1801,7 @@ async fn reclaim(
                 let ok = match aged(state, key, floor, Some(&mut *lock)).await {
                     Err(error @ ReclaimError::Authority(_)) => return Err(error),
                     Ok(false) => true,
-                    Ok(true) => match state.storage.delete_strict(key).await {
+                    Ok(true) => match batch.delete(key).await {
                         Ok(()) => true,
                         Err(error) => {
                             tracing::warn!(%error, key, "expired upload cleanup: could not unlink a file");

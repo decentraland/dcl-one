@@ -11,6 +11,12 @@ on:
       - 'services/catalyst/comms/src/cast_presenter/**'
       - 'services/catalyst/cast-bot/**'
       - 'infra/packages/cast-bot.nix'
+      - 'services/catalyst/cast-relay/**'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay_lease.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_cast.rs'
+      - 'library/dcl-livekit-token/**'
+      - 'infra/packages/cast-relay.nix'
       - 'infra/packages/patched-source.nix'
       - 'rendering/bevy-explorer/patches/client-sdk-rust/**'
       - 'flake.*'
@@ -21,6 +27,12 @@ on:
       - 'services/catalyst/comms/src/cast_presenter/**'
       - 'services/catalyst/cast-bot/**'
       - 'infra/packages/cast-bot.nix'
+      - 'services/catalyst/cast-relay/**'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_relay_lease.rs'
+      - 'services/catalyst/comms/src/gatekeeper/streaming_cast.rs'
+      - 'library/dcl-livekit-token/**'
+      - 'infra/packages/cast-relay.nix'
       - 'infra/packages/patched-source.nix'
       - 'rendering/bevy-explorer/patches/client-sdk-rust/**'
       - 'flake.*'
@@ -80,6 +92,15 @@ jobs:
           echo "CAST_FFPROBE_BIN=$PWD/.cache/ffmpeg-bin/bin/ffprobe" >> "$GITHUB_ENV"
           echo "CAST_BOT_BIN=$PWD/.cache/cast-bot/bin/cast-bot" >> "$GITHUB_ENV"
           echo "LIVEKIT_SERVER_BIN=$PWD/.cache/livekit/bin/livekit-server" >> "$GITHUB_ENV"
+      - name: Run the isolated Cast audience against livekit-server
+        run: |
+          nix build .#cast-relay -o .cache/cast-relay -L
+          nix build .#cast-relay.tests -o .cache/cast-relay-tests -L
+          "$LIVEKIT_SERVER_BIN" --dev --bind 127.0.0.1 --node-ip 127.0.0.1 --port 17880 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:17880/
+          TEST_RELAY_BIN="$PWD/.cache/cast-relay/bin/cast-relay" .cache/cast-relay-tests/bin/test-cast-relay -test.v
       - name: Run cast-bot's tests against livekit-server
         # CI=true: a test without LIVEKIT_SERVER_BIN fails instead of skipping.
         run: |

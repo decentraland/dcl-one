@@ -56,7 +56,9 @@ use crate::checkout::claims::{
 
 use crate::http::Outbound;
 
+mod approval_recovery;
 mod multi_instance;
+mod unnamed_retry;
 
 /// The old crate's whole `api_router`: the relay plus the Shop's checkout
 /// and treasury routes over the same state, as `main.rs` mounts them.
@@ -134,12 +136,31 @@ async fn spawn_fake_chain() -> (String, RawTxs) {
 /// [`spawn_fake_chain`], whose `getNonce` answers `nonce` as it stands: a test advances it as
 /// the chain would once a meta-transaction is mined.
 async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -> (String, RawTxs) {
+    spawn_fake_chain_with_gate(nonce, None).await
+}
+
+#[derive(Default)]
+struct BroadcastGate {
+    pause_lookup: std::sync::atomic::AtomicBool,
+    lookup_read: tokio::sync::Notify,
+    release_lookup: tokio::sync::Notify,
+    stall_simulation: bool,
+    sent: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    lookup: Mutex<Value>,
+}
+
+async fn spawn_fake_chain_with_gate(
+    nonce: Arc<std::sync::atomic::AtomicU64>,
+    gate: Option<Arc<BroadcastGate>>,
+) -> (String, RawTxs) {
     let raws: RawTxs = Arc::new(Mutex::new(Vec::new()));
     let seen = raws.clone();
     async fn handle(
-        axum::extract::State((seen, nonce)): axum::extract::State<(
+        axum::extract::State((seen, nonce, gate)): axum::extract::State<(
             RawTxs,
             Arc<std::sync::atomic::AtomicU64>,
+            Option<Arc<BroadcastGate>>,
         )>,
         Json(req): Json<Value>,
     ) -> Json<Value> {
@@ -161,7 +182,13 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
                 "0".repeat(24),
                 "ddb3781fff645325c8896aa1f067baa381607ecc"
             )))),
-            "eth_estimateGas" => Json(ok(json!("0x5208"))),
+            "eth_estimateGas" => {
+                if let Some(gate) = gate.filter(|g| g.stall_simulation) {
+                    gate.sent.notify_one();
+                    gate.release.notified().await;
+                }
+                Json(ok(json!("0x5208")))
+            }
             "eth_gasPrice" => Json(ok(json!("0x3b9aca00"))),
             "eth_maxPriorityFeePerGas" => Json(ok(json!("0x59682f00"))),
             "eth_getTransactionCount" => Json(ok(json!("0x5"))),
@@ -174,7 +201,23 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
                 let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_default();
                 let hash = alloy_primitives::keccak256(&bytes);
                 seen.lock().unwrap().push(bytes);
+                if let Some(gate) = gate {
+                    gate.sent.notify_one();
+                    gate.release.notified().await;
+                }
                 Json(ok(json!(format!("{hash:#x}"))))
+            }
+            "eth_getTransactionByHash" if gate.is_some() => {
+                let gate = gate.unwrap();
+                let reply = gate.lookup.lock().unwrap().clone();
+                if gate
+                    .pause_lookup
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    gate.lookup_read.notify_one();
+                    gate.release_lookup.notified().await;
+                }
+                Json(ok(reply))
             }
             "eth_getTransactionReceipt" => {
                 let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
@@ -300,7 +343,7 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
     }
     let app = axum::Router::new()
         .route("/", post(handle))
-        .with_state((seen, nonce));
+        .with_state((seen, nonce, gate));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake chain");
@@ -625,12 +668,15 @@ fn unique_address() -> String {
 }
 
 /// `createOrder` on the legacy order books is answered 400 before any check
-/// that reaches the chain, the quota or the database; `executeOrder` on the
+/// that reaches the chain or the quota; `executeOrder` on the
 /// same targets and `createOrder`'s selector on other targets are not, in
 /// both calldata formats.
 #[tokio::test]
 async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() {
-    let app = router(state(lazy_pool(), Settings::for_tests()));
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let app = router(state(pool, Settings::for_tests()));
     let key = PrivateKeySigner::random();
     let user = format!("{:#x}", key.address());
     let mut call = super::abi::createOrderCall::SELECTOR.to_vec();
@@ -657,7 +703,7 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
     }
     let mut execute_order = super::abi::executeOrderCall::SELECTOR.to_vec();
     execute_order.extend_from_slice(&[0u8; 32 * 3]);
-    // Each reaches a later check: the zero price, or the unreachable database.
+    // Each reaches a later check: the zero price, or the incomplete collection mirror.
     for (contract, inner, later) in [
         (
             "0x02080031b45a3c67d338dd4a2cc309d28756a160",
@@ -689,8 +735,11 @@ async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() 
 /// A trial relay answers a wallet outside the trial 403 before refusing its `createOrder`.
 #[tokio::test]
 async fn a_trial_relay_refuses_a_non_buyer_create_order_as_forbidden() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = router(state(
-        lazy_pool(),
+        pool,
         Settings {
             data_writes_enabled: false,
             ops_writes_enabled: true,
@@ -948,7 +997,7 @@ async fn reserve_then_confirm_promotes_and_is_user_visible() {
         "pending reservation must not appear in getByUserAddress"
     );
 
-    tc.confirm_reservation(&session, "0xdeadbeef")
+    tc.confirm_reservation(&session, "0xdeadbeef", true)
         .await
         .expect("confirm");
     let rows = tc.get_by_user_address(&addr).await.unwrap();
@@ -1608,11 +1657,14 @@ async fn spawn_oz_listing(account: String) -> (String, Arc<std::sync::atomic::At
 /// quota or broadcast steps.
 #[tokio::test]
 async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let relayer_key = PrivateKeySigner::random();
     let relayer_account = relayer_key.address().to_checksum(None);
     let (relayer_url, submissions) = spawn_oz_listing(relayer_account.clone()).await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(relayer_url),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1703,12 +1755,15 @@ async fn an_unlisted_user_reaches_the_oz_relayer() {
 /// account the OZ relayer lists are refused as the user.
 #[tokio::test]
 async fn relayer_accounts_are_refused_with_both_the_signer_and_the_oz_relayer() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let signer_key = PrivateKeySigner::random();
     let listed_key = PrivateKeySigner::random();
     let (relayer_url, submissions) = spawn_oz_listing(listed_key.address().to_checksum(None)).await;
     let (chain_url, raws) = spawn_fake_chain().await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(relayer_url),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1736,6 +1791,9 @@ async fn relayer_accounts_are_refused_with_both_the_signer_and_the_oz_relayer() 
 /// 400 at once, and any other user 503 (not sent) once the wait for the first read runs out.
 #[tokio::test]
 async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = axum::Router::new().route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
@@ -1753,7 +1811,7 @@ async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
     let signer_key = PrivateKeySigner::random();
     let (chain_url, raws) = spawn_fake_chain().await;
     let state = state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(format!("http://{addr}")),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -1791,6 +1849,9 @@ async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
 /// read yet.
 #[tokio::test]
 async fn a_refused_method_does_not_wait_for_the_relayer_list() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let app = axum::Router::new().route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
@@ -1806,7 +1867,7 @@ async fn a_refused_method_does_not_wait_for_the_relayer_list() {
         let _ = axum::serve(listener, app).await;
     });
     let app = router(state(
-        lazy_pool(),
+        pool,
         Settings {
             oz_relayer_url: Some(format!("http://{addr}")),
             oz_relayer_id: Some("relayer-under-test".into()),
@@ -3531,10 +3592,12 @@ async fn the_relay_refuses_use_credits_on_a_resale_a_crafted_batch_a_hybrid_resa
     assert_eq!(row_count(&pool, &user).await, 2);
 
     clear_items_pass(&pool).await;
+    let mut fresh = buy;
+    fresh.itemsToBuy[0].prices[0] += U256::from(1);
     let (status, body) = relay(use_credits(
         routes.collection_store,
         buyCall::SELECTOR,
-        call_args(&buy),
+        call_args(&fresh),
         U256::ZERO,
     ))
     .await;
@@ -6518,7 +6581,7 @@ async fn relayer_authorization_captures_one_provider_across_operator_edit() {
     let user = unique_address();
     let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
     let tx = super::transaction::parse_send_transaction_request(request.as_bytes()).unwrap();
-    let hash = authorized.send(&tx).await.unwrap();
+    let hash = authorized.send(&tx, None).await.unwrap();
     assert_eq!(hash.len(), 66);
     replica_pool.close().await;
     db.drop().await;
@@ -7577,6 +7640,13 @@ async fn an_upstream_forward_settles_the_claim_only_on_a_reported_hash() {
         )
         .await;
         assert_eq!(code, status, "{body}: {text}");
+        if let Some((_, hash)) = expected {
+            assert_eq!(
+                confirmed_hash(&pool, &user).await.as_deref(),
+                hash,
+                "{body}"
+            );
+        }
         let expected = expected.map(|(state, hash)| (state.to_string(), hash.map(str::to_string)));
         assert_eq!(
             relay_claim_row(&pool, &id).await,
@@ -7754,7 +7824,7 @@ async fn a_malformed_relayer_hash_leaves_the_claim_unknown() {
         chrono::TimeDelta::minutes(5),
     )
     .await;
-    let (_, body) = post_for_request(
+    let (code, body) = post_for_request(
         &app,
         &user,
         COLLECTION,
@@ -7762,12 +7832,56 @@ async fn a_malformed_relayer_hash_leaves_the_claim_unknown() {
         &id,
     )
     .await;
+    assert_eq!(code, 504, "{body}");
+    assert_eq!(body["ok"], false);
+    assert!(body.get("txHash").is_none());
+    assert_eq!(confirmed_hash(&pool, &user).await, None);
     assert_eq!(
         relay_claim_row(&pool, &id).await,
         Some(("unknown".into(), None)),
         "{body}"
     );
+    let lookup: String =
+        sqlx::query_scalar("SELECT oz_id FROM explore_api.auth_relay_recovery WHERE request_id=$1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(lookup, "oz-tx");
     cleanup_user(&pool, &user).await;
+}
+
+#[tokio::test]
+async fn an_invalid_hosted_broadcast_hash_keeps_the_unnamed_lookup() {
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let pending = json!({"success":true,"data":{"id":"oz-tx","hash":null,"status":"pending"}});
+    let malformed =
+        json!({"success":true,"data":{"id":"oz-tx","hash":"0xfeed","status":"submitted"}});
+    for submission in [pending, malformed.clone()] {
+        let url = spawn_oz_answering(submission, malformed.clone()).await;
+        let app = oz_app_over(&pool, url).await;
+        let key = PrivateKeySigner::random();
+        let user = format!("{:#x}", key.address());
+        let (code, body) =
+            post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+        assert_eq!(code, 504, "{body}");
+        assert_eq!(body["ok"], false);
+        assert!(body.get("txHash").is_none());
+        assert!(body.get("not_sent").is_none());
+        let pending: bool = sqlx::query_scalar(
+            "SELECT t.tx_hash IS NULL AND t.session_id IS NOT NULL AND r.oz_id='oz-tx'
+             FROM economy.transactions t JOIN economy.relay_recovery r ON r.transaction_id=t.id
+             WHERE t.user_address=$1",
+        )
+        .bind(&user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(pending);
+    }
 }
 
 /// A relayer that gave up on a call it broadcast (a terminal `failed`, `canceled` or `expired`

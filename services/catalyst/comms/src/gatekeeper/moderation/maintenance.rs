@@ -1,19 +1,19 @@
 //! Periodic removal cleanup and room metadata reconciliation.
 use crate::gatekeeper::removed_places::{PlaceContext, RemovedPlace, RemovedPlaces};
-use crate::gatekeeper::streaming::notifications::{
-    Scope, notification, owner, place_info as info, recipients,
-};
+use crate::gatekeeper::streaming::notifications::{Scope, notification, owner, recipients};
 use crate::gatekeeper::{CommsState, SharedState, admission::scene, errors::ApiError, streaming};
 use crate::interfaces::StreamingNotificationKind;
+use crate::{Address, access::SceneBanKey, rooms::ActiveDeployment, world_identity::RealmId};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 use crate::interfaces::StreamingNotification;
 #[cfg(test)]
-use crate::world_identity::WorldName;
+use crate::world_identity::Parcel;
 #[cfg(test)]
-use crate::{Address, world_identity::Parcel};
+use crate::world_identity::WorldName;
 #[cfg(test)]
 use chrono::NaiveDateTime;
 
@@ -255,12 +255,12 @@ pub(crate) fn metadata_room_applicable(room: &str) -> bool {
     }
 }
 
-/// The scene behind `room`, with the key its explicit admins are granted on
-/// and the key its bans live under.
+/// The current deployment supplies both the permission footprint and the
+/// explicit admin key. Keep its realm and the room's ban key with it.
 async fn metadata_scene_context(
     state: &CommsState,
     room: &str,
-) -> Result<Option<(PlaceContext, String, crate::access::SceneBanKey)>, ApiError> {
+) -> Result<Option<(RealmId, ActiveDeployment, SceneBanKey)>, ApiError> {
     use crate::rooms::{ParsedRoom, parse_room, resolve_room_name};
     if !metadata_room_applicable(room) {
         return Ok(None);
@@ -335,47 +335,75 @@ async fn metadata_scene_context(
     let Some(resolved) = resolved else {
         return Ok(None);
     };
-    let (Some(scene), Some(deployment)) =
-        (resolved.scene_id.as_ref(), resolved.deployment.as_ref())
-    else {
-        return Ok(None);
-    };
-    if &deployment.scene_id != scene {
-        return Ok(None);
-    }
-    let context = PlaceContext {
-        place_id: scene.as_str().to_owned(),
-        // Current policy is authoritative for the owner. A Places snapshot
-        // cannot replace scene-keyed rows, owner or active parcel authority.
-        owner_address: None,
-        world: resolved.realm.is_world(),
-        world_name: resolved.realm.world().map(|world| world.key().to_owned()),
-        base_position: deployment.base.canonical(),
-        positions: json!(deployment.parcels.canonical()),
-    };
     let Some(ban_key) = resolved.ban_key() else {
         return Ok(None);
     };
-    Ok(Some((context, deployment.place_key(), ban_key)))
+    let Some(deployment) = resolved.deployment else {
+        return Ok(None);
+    };
+    if resolved.scene_id.as_ref() != Some(&deployment.scene_id) {
+        return Ok(None);
+    }
+    Ok(Some((resolved.realm, deployment, ban_key)))
+}
+
+/// Project only current authority. A successful lookup can have no owner.
+/// A failed lookup must leave the previous projection intact for retry.
+async fn metadata_admins(
+    state: &CommsState,
+    realm: &RealmId,
+    deployment: &ActiveDeployment,
+) -> Result<BTreeSet<String>, ApiError> {
+    let mut admins = BTreeSet::new();
+    if let Some(world) = realm.world() {
+        // Ban protection may include a stored owner during an outage.
+        let owner = state
+            .policy
+            .world_owner(world)
+            .await
+            .map_err(|_| ApiError::http(503, "place owner unavailable"))?;
+        let grantees = state
+            .policy
+            .world_grantees(world, &deployment.parcels)
+            .await
+            .map_err(|_| ApiError::http(503, "world grantees unavailable"))?;
+        admins.extend(grantees.into_iter().chain(owner).map(Address::into_string));
+    } else {
+        // Read owner and operators from the same snapshot. Only a configured
+        // reader can establish that a parcel has no LAND document.
+        let document = state
+            .policy
+            .land_document(deployment.base)
+            .await
+            .map_err(|_| ApiError::http(503, "place owner unavailable"))?
+            .ok_or_else(|| ApiError::http(503, "place owner unavailable"))?;
+        if let Some(operators) = document.as_ref() {
+            admins.extend(
+                operators
+                    .addresses()
+                    .filter_map(|a| Address::parse(&a).ok())
+                    .map(Address::into_string),
+            );
+        }
+        admins.extend(
+            scene::try_get_lease_holders_for_parcels(state, &deployment.parcels.canonical())
+                .await?,
+        );
+    }
+    Ok(admins)
 }
 
 async fn room_metadata_fields(
     state: &CommsState,
     room: &str,
 ) -> Result<Option<serde_json::Map<String, Value>>, ApiError> {
-    let Some((context, admin_key, ban_key)) = metadata_scene_context(state, room).await? else {
+    let Some((realm, deployment, ban_key)) = metadata_scene_context(state, room).await? else {
         return Ok(None);
     };
-    let mut admins = scene::try_get_extra_addresses(state, &info(&context)).await?;
-    admins.insert(owner(state, &context).await?.as_str().to_string());
-    if !context.world {
-        admins.extend(
-            scene::try_get_lease_holders_for_parcels(state, &info(&context).positions).await?,
-        );
-    }
+    let mut admins = metadata_admins(state, &realm, &deployment).await?;
     for admin in state
         .moderation
-        .list_active_admins(&admin_key, None)
+        .list_active_admins(&deployment.place_key(), None)
         .await?
     {
         admins.insert(admin.admin);
@@ -383,7 +411,7 @@ async fn room_metadata_fields(
     let bans: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT banned_address FROM social.scene_bans WHERE place_id = ANY($1::text[]) ORDER BY banned_address",
     )
-    .bind([ban_key.as_str().to_owned(), context.place_id.clone()].as_slice())
+    .bind([ban_key.as_str().to_owned(), deployment.scene_id.as_str().to_owned()].as_slice())
     .fetch_all(&state.pool)
     .await?;
     Ok(Some(serde_json::Map::from_iter([
@@ -486,22 +514,33 @@ pub(crate) async fn refresh(state: &CommsState) -> Result<(), ApiError> {
     if !state.livekit.configured {
         return Ok(());
     }
+    let listing = state.background_room().await;
     let rooms = state
         .room_service()
         .list_rooms()
         .await
         .map_err(|_| ApiError::http(503, "LiveKit room listing failed"))?;
+    drop(listing);
     let after = state.metadata_cursor.lock().clone();
     let (rooms, next) = metadata_batch(rooms, after.as_deref());
     // Advance even across an unavailable room, so one room cannot starve later
     // rooms. A new process starts a fresh bounded pass over this derived state.
     *state.metadata_cursor.lock() = next;
     use futures::StreamExt;
-    futures::stream::iter(rooms).for_each_concurrent(4, |room| async move {
-        if let Err(error) = refresh_room(state, &room).await {
-            tracing::warn!(room, error = %error.message, "room metadata refresh retained for the next pass");
-        }
-    }).await;
+    futures::stream::iter(rooms)
+        .for_each_concurrent(
+            crate::gatekeeper::INVENTORY_CONCURRENCY,
+            |room| async move {
+                let _permit = state.background_room().await;
+                if let Err(error) = refresh_room(state, &room).await {
+                    tracing::warn!(
+                        room, error = %error.message,
+                        "room metadata refresh retained for the next pass"
+                    );
+                }
+            },
+        )
+        .await;
     Ok(())
 }
 
@@ -639,6 +678,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metadata_genesis_skips_a_missing_owner_and_keeps_valid_operators() {
+        let realm = crate::world_identity::RealmId::Shared("main".into());
+        let base = Parcel::parse("5,6").unwrap();
+        let deployment = crate::rooms::ActiveDeployment {
+            title: None,
+            scene_id: crate::world_identity::SceneId::parse("SceneHash").unwrap(),
+            parcels: [base].into_iter().collect(),
+            base,
+            namespace: crate::world_identity::SceneNamespace::new(&realm, base, None),
+            local: true,
+        };
+        let state = owner_state(StubPolicy {
+            land: Ok(Some(Arc::new(None))),
+            ..Default::default()
+        });
+        assert!(
+            metadata_admins(&state, &realm, &deployment)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let operator = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let state = owner_state(StubPolicy {
+            land: Ok(Some(Arc::new(Some(crate::access::LandOperators {
+                owner: "invalid".into(),
+                operator: Some(operator.into()),
+                ..Default::default()
+            })))),
+            ..Default::default()
+        });
+        assert_eq!(
+            metadata_admins(&state, &realm, &deployment).await.unwrap(),
+            BTreeSet::from([operator.to_owned()])
+        );
+        let state = owner_state(StubPolicy {
+            land: Err(crate::AuthorityNotEstablished::store_unavailable(
+                "land_authz",
+                &sqlx::Error::PoolClosed,
+            )),
+            ..Default::default()
+        });
+        assert_eq!(
+            metadata_admins(&state, &realm, &deployment)
+                .await
+                .unwrap_err()
+                .code,
+            503
+        );
+    }
+
+    #[tokio::test]
     async fn captured_owner_precedes_unavailable_world_fallback() {
         let captured = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let state = owner_state(StubPolicy {
@@ -660,7 +750,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn world_owner_fallback_uses_stored_answer_and_unavailable_answers_retry() {
+    async fn streaming_notice_requires_captured_or_resolved_world_owner() {
         let stored = Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
         let state = owner_state(StubPolicy {
             world_owner: Ok(Some(stored.clone())),
@@ -981,24 +1071,21 @@ mod tests {
                 }),
                 ..Default::default()
             });
-            let (context, _, _) = metadata_scene_context(&state, &room)
+            let (resolved_realm, deployment, _) = metadata_scene_context(&state, &room)
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                context.place_id,
-                scene.as_str(),
-                "Genesis bans use original scene ID, never a Places UUID/world key"
-            );
-            assert_eq!(
-                context.owner_address, None,
-                "owner must come from current policy"
-            );
-            assert_eq!(context.base_position, "5,6");
-            assert_eq!(context.positions, json!(["5,6"]));
-            assert_eq!(context.world, realm.is_world());
+            assert_eq!(deployment.scene_id, scene);
+            assert_eq!(deployment.base, base);
+            assert_eq!(deployment.parcels.canonical(), ["5,6"]);
+            assert_eq!(resolved_realm, realm);
             if realm.is_world() {
-                assert_eq!(owner(&state, &context).await.unwrap(), current_owner);
+                assert!(
+                    metadata_admins(&state, &realm, &deployment)
+                        .await
+                        .unwrap()
+                        .contains(current_owner.as_str())
+                );
             }
         }
         assert!(
