@@ -624,6 +624,8 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ("shop.fed_actions.signature_hash", "an envelope digest"),
     ("shop.fed_actions.target_hash", "an envelope digest"),
     ("shop.fed_actions.tx_hash", "a transaction hash"),
+    ("economy.relay_recovery.signed_hash", "a transaction hash"),
+    ("economy.relay_recovery.accepted_hash", "a transaction hash"),
     ("economy.transactions.tx_hash", "a transaction hash"),
     ("shop.broker_purchases.tx_hash", "a transaction hash"),
     (

@@ -12,9 +12,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::errors::ApiError;
+use super::recovery::Checkpoint;
 use super::transaction::TransactionData;
 use crate::http::{Outbound, SendError, read_body_capped};
-use crate::shared::auth_relays::recovery::{ClaimRef, Evidence};
+use crate::shared::auth_relays::recovery::Evidence;
 
 const CANCEL_REQUEST_TIMEOUT: Duration = Duration::from_millis(5000);
 const OZ_BODY_CAP: usize = 256 * 1024;
@@ -436,7 +437,7 @@ impl Relayer {
     pub(super) async fn send_with_claim(
         &self,
         tx: &TransactionData,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let resp = self
             .http
@@ -517,7 +518,7 @@ impl Relayer {
                 Ok(Ok(()))
             ) {
                 tracing::warn!(
-                    request_id = claim.request_id,
+                    named = claim.is_named(),
                     "could not checkpoint hosted approval lookup"
                 );
             }
@@ -551,7 +552,7 @@ impl Relayer {
         &self,
         tx_id: &str,
         mut signed: Option<String>,
-        claim: Option<ClaimRef<'_>>,
+        claim: Option<Checkpoint<'_>>,
     ) -> Result<String, ApiError> {
         let url = self.transaction_url(tx_id);
         // The checks run until the configured budget, `sleep × checks`: the
@@ -652,7 +653,7 @@ impl Relayer {
         })
     }
 
-    async fn retire_lookup(claim: Option<ClaimRef<'_>>, id: &str) -> bool {
+    async fn retire_lookup(claim: Option<Checkpoint<'_>>, id: &str) -> bool {
         let Some(claim) = claim else {
             return true;
         };
@@ -663,7 +664,7 @@ impl Relayer {
             return true;
         }
         tracing::warn!(
-            request_id = claim.request_id,
+            named = claim.is_named(),
             "could not retire hosted approval lookup, leaving provider transaction untouched"
         );
         false

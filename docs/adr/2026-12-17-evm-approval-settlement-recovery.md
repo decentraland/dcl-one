@@ -51,3 +51,17 @@ for the nonce lock and the checkpoint. Retire a hosted lookup before
 cancelling at the provider, on terminal failure or when the reservation
 has already been consumed. If retirement fails, skip cancellation so
 recovery can still verify the original transaction.
+
+## Relays without an approval ID
+
+Use the quota reservation as the recovery key for these sends. Store one
+lookup in `economy.relay_recovery` per transaction. The same dispatcher
+checks a separate batch using the provider rules above. Lock the original
+reservation and recheck the evidence and attempt number before completing
+accounting. A concurrent cancellation, refund or live settlement takes
+precedence over an earlier provider read.
+
+Stop automatic lookup after the one-day quota window. Keep unresolved
+evidence with the reservation for investigation. Without a client operation
+ID a second POST can create another reservation. Clients must avoid replay
+after losing the response.

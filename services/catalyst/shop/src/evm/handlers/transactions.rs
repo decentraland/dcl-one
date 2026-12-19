@@ -191,12 +191,16 @@ async fn relay(
             .await;
     }
 
-    let checkpoint = claim.map(|claim| ClaimRef {
-        pool: &state.pool,
-        request_id: &claim.request_id,
-        token: &claim.token,
-    });
-    let tx_hash = match authorized.send(&tx, checkpoint).await {
+    use super::super::recovery::Checkpoint;
+    let checkpoint = match claim {
+        None => Checkpoint::Reservation(&state.pool, &session_id),
+        Some(claim) => Checkpoint::Approval(ClaimRef {
+            pool: &state.pool,
+            request_id: &claim.request_id,
+            token: &claim.token,
+        }),
+    };
+    let tx_hash = match authorized.send(&tx, Some(checkpoint)).await {
         Ok(hash) => hash,
         Err(err) => return Err(failed_send(state, &session_id, &sender, claim, err).await),
     };
@@ -501,6 +505,9 @@ async fn record_relay_hash(
         settle_named_sent(&state.pool, session_id, claim, &hash).await;
         return;
     }
+    if claim.is_none() {
+        super::super::recovery::record_response(&state.pool, session_id, tx_hash).await;
+    }
     confirm_reservation_hash(state, session_id, tx_hash).await;
     settle_sent(state, claim, Some(tx_hash)).await;
 }
@@ -728,15 +735,18 @@ pub(crate) async fn recover_approvals(
             }
         }
     }
+    let extra = super::super::recovery::recover(state, ctx).await?;
     ctx.progress(format!(
-        "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s",
+        "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed checked {extra}",
         pending.len()
     ));
-    Ok(Duration::from_secs(if pending.len() == recovery::LIMIT {
-        1
-    } else {
-        15
-    }))
+    Ok(Duration::from_secs(
+        if pending.len() == recovery::LIMIT || extra == recovery::LIMIT {
+            1
+        } else {
+            15
+        },
+    ))
 }
 
 /// Transient settlement failures a test injects, per approval request.
@@ -905,6 +915,11 @@ async fn forward_upstream(
         return Ok(forwarded.into_response());
     }
 
+    if claim.is_none()
+        && let Some(hash) = forwarded.relayed_hash()
+    {
+        super::super::recovery::record_response(&state.pool, session_id, &hash).await;
+    }
     if forwarded.is_success() {
         match forwarded.tx_hash() {
             Some(hash) => {
