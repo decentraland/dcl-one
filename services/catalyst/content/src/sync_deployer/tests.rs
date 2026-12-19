@@ -335,7 +335,7 @@ async fn stalled_flush_backlog_retains_order_with_bounded_batches() {
             .unwrap();
     }
     assert_eq!(deployer.backlog.available_permits(), 0);
-    assert_eq!(deployer.batch.lock().await.len(), 96);
+    assert_eq!(deployer.batch.rows.lock().await.len(), 96);
     let queued_us = began.elapsed().as_micros();
     let id = format!("{prefix}-overflow");
     let chain = signed_chain(&id).await;
@@ -560,7 +560,7 @@ async fn a_buffered_entity_carries_the_retry_state_of_the_attempt_that_queued_it
         .await
         .unwrap();
 
-    let buffered = deployer.batch.lock().await;
+    let buffered = deployer.batch.rows.lock().await;
     assert_eq!(buffered[0].retry_count, 0);
     assert_eq!(buffered[0].backoff_ms, 0);
     assert_eq!(buffered[1].retry_count, 4);
@@ -645,7 +645,7 @@ async fn an_entity_whose_auth_chain_does_not_verify_is_rejected_before_it_is_buf
     assert!(matches!(err, SyncError::DeploymentRejected(_)), "{err}");
 
     assert!(
-        deployer.batch.lock().await.is_empty(),
+        deployer.batch.rows.lock().await.is_empty(),
         "nothing rejected is buffered"
     );
 }
@@ -711,7 +711,7 @@ async fn a_contract_wallet_chain_is_trusted_from_the_peer_and_its_ecdsa_links_st
         .expect_err("the entity signature must come from the ephemeral key the contract named");
     assert!(matches!(err, SyncError::DeploymentRejected(_)), "{err}");
 
-    let buffered = deployer.batch.lock().await;
+    let buffered = deployer.batch.rows.lock().await;
     let ids: Vec<&str> = buffered.iter().map(|e| e.entity_id.as_str()).collect();
     assert_eq!(ids, ["bafycontract", "bafydirect"]);
 }
@@ -776,7 +776,7 @@ async fn a_synced_expiration_the_peer_accepted_is_not_a_rejection() {
         .expect("the peer accepted this payload when it deployed the entity");
     assert_eq!(deployer.trusted_expiration_count(), 1);
 
-    let buffered = deployer.batch.lock().await;
+    let buffered = deployer.batch.rows.lock().await;
     let ids: Vec<&str> = buffered.iter().map(|e| e.entity_id.as_str()).collect();
     assert_eq!(ids, ["bafyjsdate", "bafyunknown"]);
 }
@@ -795,9 +795,84 @@ async fn cleanup(pool: &PgPool, prefix: &str) {
     }
 }
 
-/// Two batches: the older entity lands first, then a newer one over a shared pointer
-/// supersedes it (deleter_deployment, active pointer moved, orphaned pointer cleared), and a
-/// re-sighting of the older one is a no-op.
+#[tokio::test(start_paused = true)]
+async fn a_partial_batch_keeps_its_first_deadline_and_cannot_steal_the_next_batch() {
+    use std::time::Duration;
+    let batch = FlushBatch::new();
+    let advance = |ms| tokio::time::advance(Duration::from_millis(ms));
+    let waiter = batch.flush_due(|rows| assert_eq!(rows, [3]));
+    tokio::pin!(waiter);
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(10_050).await;
+    batch.push(1, |_| panic!()).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(149).await;
+    batch.push(2, |_| panic!()).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    let mut rows = batch.rows.lock().await;
+    advance(1).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    batch.take(&mut rows, |rows| assert_eq!(rows, [1, 2]));
+    drop(rows);
+    batch.push(3, |_| panic!()).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(199).await;
+    assert!(waiter.as_mut().now_or_never().is_none());
+    advance(1).await;
+    assert!(waiter.as_mut().now_or_never().is_some());
+    assert!(batch.rows.lock().await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_batches_disarm_the_timeout_and_a_late_waiter_still_finds_pending_rows() {
+    let batch = FlushBatch::new();
+    let mut count = 0;
+    for id in 0..BATCH_SIZE {
+        batch.push(id, |rows| count = rows.len()).await;
+    }
+    assert_eq!(count, BATCH_SIZE);
+    assert!(batch.deadline.borrow().is_none());
+    batch.push(42, |_| panic!()).await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    batch.flush_due(|rows| assert_eq!(rows, [42])).await;
+    assert!(batch.deadline.borrow().is_none());
+}
+
+#[tokio::test]
+async fn a_retry_only_waiter_flushes_an_existing_partial_batch_without_another_arrival() {
+    let Some(pool) = test_pool(2).await else {
+        return;
+    };
+    let jobs = Arc::new(crate::jobs::Jobs::new());
+    let deployer = LiveSyncDeployer::without_store(pool.clone(), 1, SyncValidation::AuthChainOnly);
+    let id = unique();
+    buffer_scene(&deployer, &id, 1000, &id).await;
+    let owner = jobs.spawn("failed-deployments", {
+        let jobs = jobs.clone();
+        let deployer = deployer.clone();
+        move |ctx| async move {
+            deployer.spawn_flush_ticker(&jobs, &ctx);
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    assert!(
+        crate::shared::test_wait::until(async || {
+            is_entity_deployed(&pool, &id, 1000).await.unwrap()
+        })
+        .await
+    );
+    owner.cancel();
+    deployer.flush().await.unwrap();
+    assert_eq!(deployer.flush_backlog(), 0);
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+    cleanup(&pool, &id).await;
+}
+
 /// The batch ticker is a named job of the shared lifecycle, not a
 /// detached loop (review finding plan-docs-5): it is reported, it is
 /// scoped to the sync job that owns the deployer (it ends when that job
@@ -844,6 +919,9 @@ async fn the_batch_ticker_is_a_job_of_the_shared_lifecycle() {
     );
 }
 
+/// Two batches: the older entity lands first, then a newer one over a shared pointer
+/// supersedes it (deleter_deployment, active pointer moved, orphaned pointer cleared), and a
+/// re-sighting of the older one is a no-op.
 #[tokio::test]
 async fn flushed_batches_write_rows_and_resolve_pointer_succession() {
     let Some(pool) = test_pool(3).await else {

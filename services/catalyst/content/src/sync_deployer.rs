@@ -379,13 +379,78 @@ impl Default for SyncMemoryLimits {
     }
 }
 
+/// Only an empty-to-partial transition arms a timer. The watch value is
+/// retained even if the owning job has not started yet. Update it under the
+/// row lock so a timer and an explicit flush cannot take the same rows.
+struct FlushBatch<T> {
+    rows: Mutex<Vec<T>>,
+    epoch: tokio::time::Instant,
+    deadline: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+}
+
+impl<T> FlushBatch<T> {
+    fn new() -> Self {
+        Self {
+            rows: Mutex::new(Vec::with_capacity(BATCH_SIZE)),
+            epoch: tokio::time::Instant::now(),
+            deadline: tokio::sync::watch::channel(None).0,
+        }
+    }
+
+    async fn push(&self, row: T, flush: impl FnOnce(Vec<T>)) {
+        let mut rows = self.rows.lock().await;
+        rows.push(row);
+        if rows.len() >= BATCH_SIZE {
+            self.take(&mut rows, flush);
+        } else if rows.len() == 1 {
+            // Preserve a 200 ms tick grid even after long idle periods.
+            let now = tokio::time::Instant::now();
+            let period = u128::from(BATCH_TIMEOUT_MS) * 1_000_000;
+            let remaining = period - now.duration_since(self.epoch).as_nanos() % period;
+            let nanos = u64::try_from(remaining).expect("batch interval fits in u64 nanos");
+            self.deadline
+                .send_replace(Some(now + std::time::Duration::from_nanos(nanos)));
+        }
+    }
+
+    // Start in-flight accounting before making the empty buffer visible.
+    fn take(&self, rows: &mut Vec<T>, flush: impl FnOnce(Vec<T>)) {
+        if !rows.is_empty() {
+            self.deadline.send_replace(None);
+            flush(std::mem::take(rows));
+        }
+    }
+
+    async fn flush_due(&self, flush: impl FnOnce(Vec<T>)) {
+        let mut changes = self.deadline.subscribe();
+        loop {
+            let deadline = *changes.borrow_and_update();
+            if let Some(at) = deadline {
+                tokio::select! {
+                    _ = changes.changed() => continue,
+                    () = tokio::time::sleep_until(at) => {}
+                }
+                let mut rows = self.rows.lock().await;
+                // A complete batch or an explicit flush can win the lock.
+                // Only a batch still due at this boundary may be taken.
+                if !changes.has_changed().unwrap_or(true) && tokio::time::Instant::now() >= at {
+                    self.take(&mut rows, flush);
+                    return;
+                }
+            } else {
+                let _ = changes.changed().await;
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct LiveSyncDeployer {
     pool: PgPool,
     /// The store the flush checks under the shared store lock; `None` only in test fixtures
     /// that store no files ([`LiveSyncDeployer::without_store`]).
     storage: Option<Arc<Storage>>,
-    batch: Arc<Mutex<Vec<ParsedEntity>>>,
+    batch: Arc<FlushBatch<ParsedEntity>>,
 
     flush_sem: Arc<Semaphore>,
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
@@ -668,7 +733,7 @@ impl LiveSyncDeployer {
         Self {
             pool,
             storage,
-            batch: Arc::new(Mutex::new(Vec::with_capacity(BATCH_SIZE))),
+            batch: Arc::new(FlushBatch::new()),
             flush_sem: Arc::new(Semaphore::new(flush_concurrency.max(1))),
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             idle_notify: Arc::new(tokio::sync::Notify::new()),
@@ -766,26 +831,17 @@ impl LiveSyncDeployer {
         self.flush_backlog_max - self.backlog.available_permits()
     }
 
-    /// The batch ticker as a job of the shared lifecycle (`sync-batch-flush`
-    /// in `/admin/api/jobs`), scoped to the leased sync job that owns this
-    /// deployer (`parent`; it ends with the lease): every [`BATCH_TIMEOUT_MS`]
-    /// a partial batch that no arrival completed is handed to a flush.
-    /// `deploy_entity` flushes full batches itself, and [`flush`](Self::flush)
-    /// drains on demand, so a deployer without the ticker (the tests) only
-    /// lacks the timeout.
+    /// The scoped waiter sleeps until there is a partial batch. Full
+    /// batches and explicit flushes still hand off rows synchronously.
     pub fn spawn_flush_ticker(&self, jobs: &crate::jobs::Jobs, parent: &crate::jobs::JobContext) {
         let background = self.clone();
-        let cfg =
-            crate::jobs::PeriodicCfg::every(std::time::Duration::from_millis(BATCH_TIMEOUT_MS))
-                .after_first_interval();
-        jobs.spawn_periodic_scoped(parent, "sync-batch-flush", cfg, move |_ctx| {
-            let background = background.clone();
-            async move {
-                let mut buf = background.batch.lock().await;
-                if !buf.is_empty() {
-                    background.trigger_flush(std::mem::take(&mut *buf));
+        jobs.spawn_scoped(parent, "sync-batch-flush", move |ctx| async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = ctx.cancel.cancelled() => return Ok(()),
+                    () = background.batch.flush_due(|rows| background.trigger_flush(rows)) => ctx.pass_done(),
                 }
-                Ok(())
             }
         });
     }
@@ -1287,11 +1343,9 @@ impl LiveSyncDeployer {
             );
         }
 
-        let mut buf = self.batch.lock().await;
-        buf.push(parsed);
-        if buf.len() >= BATCH_SIZE {
-            self.trigger_flush(std::mem::take(&mut *buf));
-        }
+        self.batch
+            .push(parsed, |rows| self.trigger_flush(rows))
+            .await;
 
         Ok(())
     }
@@ -1354,8 +1408,9 @@ impl LiveSyncDeployer {
     /// Flushes the buffer and waits for every in-flight flush to finish.
     pub async fn flush(&self) -> Result<(), SyncError> {
         {
-            let mut buf = self.batch.lock().await;
-            self.trigger_flush(std::mem::take(&mut *buf));
+            let mut rows = self.batch.rows.lock().await;
+            self.batch
+                .take(&mut rows, |batch| self.trigger_flush(batch));
         }
 
         loop {
