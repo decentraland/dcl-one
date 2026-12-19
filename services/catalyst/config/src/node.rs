@@ -21,6 +21,11 @@ pub enum FleetRequirement {
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
 #[derive(Args, Clone)]
 pub struct NodeConfig {
+    /// Time to continue accepting traffic after withdrawing readiness on shutdown.
+    #[arg(long, env = "SERVE_DRAIN_DELAY_MS", default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=300_000))]
+    pub serve_drain_delay_ms: u64,
+
     /// mirror, island or journey: the defaults of every sync, mirror, index,
     /// upstream, cache and write variable this one name expands into before
     /// the arguments are parsed (`catalyst posture show <name>`; a variable
@@ -205,19 +210,15 @@ pub struct NodeConfig {
 
     /// Run the fleet-wide jobs in this process: sync, the upstream mirrors,
     /// the chain indexers, the prunes, everything that changes the shared
-    /// database, the storage tree or an upstream. Every API replica must set
-    /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
-    /// socket-reading connector routes and runs the island subscriber, which
-    /// mints every cluster change. False, the process runs only the
-    /// per-process jobs, the fleet-wide jobs if FLEET_JOBS_STANDBY is set, and
-    /// explicitly enabled Comms cleanup leases.
+    /// database, the storage tree or an upstream. Cast presentation hosting
+    /// and connector candidacy default to this setting.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
     /// Let this API replica (FLEET_JOBS_ENABLED=false) contend for eligible
     /// fleet-wide job leases, so those jobs can resume here when the primary
-    /// stops. It serves no /ws and runs no island subscriber. Those
-    /// stay with the primary. Needs job leases and NATS, and the settings,
+    /// stops. Connector candidacy is separate.
+    /// Needs job leases and NATS, and the settings,
     /// keys and storage mounts of the primary: a job that takes its lease
     /// here runs with this process's configuration.
     #[arg(long, env = "FLEET_JOBS_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
@@ -229,13 +230,18 @@ pub struct NodeConfig {
     #[arg(long, env = "FLEET_JOBS_REQUIRE", value_delimiter = ',')]
     pub fleet_jobs_require: Vec<FleetRequirement>,
 
-    /// Hold the connector role of the primary under a job lease
-    /// (`comms-connector-primary`): the process admits /ws and /ws/v4 sockets
-    /// and runs the island subscriber only while it holds the lease. When it
-    /// loses the lease session it closes its sockets with 1012, answers 503 to
-    /// upgrades and admits again once it has the lease back. Off, the primary
-    /// admits sockets from startup to shutdown whatever happens to its lease
-    /// session. Needs FLEET_JOBS_ENABLED=true, job leases and NATS.
+    /// Mount the Cast routes on exactly one process. Defaults to FLEET_JOBS_ENABLED.
+    /// Point GATEWAY_PRIMARY_UPSTREAMS at that process for the life of its sessions.
+    #[arg(long, env = "CAST_PRESENTER_ENABLED", action = clap::ArgAction::Set)]
+    pub cast_presenter_enabled: Option<bool>,
+    /// Override connector candidacy independently of fleet work. Defaults to
+    /// FLEET_JOBS_ENABLED. API candidates require CONNECTOR_ROLE_LEASED.
+    #[arg(long, env = "CONNECTOR_ENABLED", action = clap::ArgAction::Set)]
+    pub connector_enabled: Option<bool>,
+    /// Opt an API replica with CONNECTOR_ENABLED into connector takeover.
+    /// Requires NATS. Every candidate, including the default fleet primary,
+    /// must hold the comms-connector-primary lease to admit sockets. Losing
+    /// the lease closes existing sockets with 1012 and refuses new upgrades.
     #[arg(long, env = "CONNECTOR_ROLE_LEASED", default_value_t = false, action = clap::ArgAction::Set)]
     pub connector_role_leased: bool,
 
@@ -250,8 +256,8 @@ pub struct NodeConfig {
     /// processes on one database run each of them in one process at a time
     /// (`jobs::Leases`). The locks belong to one backend: `DATABASE_URL` must
     /// be a direct connection or a pooler in session mode, never transaction
-    /// mode. Off, they run unconditionally: a node that never runs a second
-    /// process.
+    /// mode. Off, jobs run unconditionally in a single process. This
+    /// setting requires CONNECTOR_ENABLED=false on serve.
     #[arg(long, env = "JOB_LEASES_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub job_leases_enabled: bool,
 
@@ -375,10 +381,15 @@ impl NodeConfig {
         Ok(())
     }
 
-    /// Whether this `serve` is the one process that holds the connector
-    /// sockets and runs the island subscriber. A fleet-jobs standby is not.
+    /// Whether this process competes for the connector lease.
     pub fn connector_primary(&self) -> bool {
-        self.fleet_jobs_enabled
+        self.connector_enabled.unwrap_or(self.fleet_jobs_enabled)
+    }
+
+    /// Cast sessions and their slide pictures live on a single configured host.
+    pub fn hosts_cast(&self) -> bool {
+        self.cast_presenter_enabled
+            .unwrap_or(self.fleet_jobs_enabled)
     }
 
     /// Whether this `serve` opens the sync pool: only a process that can hold
@@ -515,6 +526,23 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn withdrawal_is_opt_in_and_bounded() {
+        let delay = |value: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--serve-drain-delay-ms",
+                value,
+            ])
+        };
+        assert_eq!(delay("300000").unwrap().node.serve_drain_delay_ms, 300000);
+        for invalid in ["300001", "-1", "10s", ""] {
+            assert!(delay(invalid).is_err());
+        }
     }
 
     #[test]
@@ -675,6 +703,22 @@ mod tests {
         assert!(!replica.runs_fleet_jobs() && !replica.connector_primary());
         assert!(primary.runs_fleet_jobs() && primary.connector_primary());
         assert_eq!(standby.serve_pg_connections(), 81);
+        assert!(primary.hosts_cast());
+        assert!(!standby.hosts_cast() && !replica.hosts_cast());
+        let presenter = super::NodeConfig {
+            cast_presenter_enabled: Some(true),
+            ..replica.clone()
+        };
+        assert!(
+            presenter.hosts_cast()
+                && !presenter.runs_fleet_jobs()
+                && !presenter.connector_primary()
+        );
+        let jobs = super::NodeConfig {
+            cast_presenter_enabled: Some(false),
+            ..primary.clone()
+        };
+        assert!(!jobs.hosts_cast() && jobs.runs_fleet_jobs());
         assert_eq!(replica.index_pg_connections(), 64);
         // One primary and three replicas: 81 + 3 * 65.
         let primary = super::NodeConfig {
@@ -688,6 +732,7 @@ mod tests {
         assert_eq!(cli.node.job_lease_namespace, "catalyst");
         assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
         assert_eq!(cli.node.job_lease_poll_ms, 15000);
+        assert_eq!(cli.node.serve_drain_delay_ms, 0);
         assert_eq!(cli.node.eth_network, "mainnet");
         assert_eq!(cli.node.request_timeout_secs, 60);
         assert!(cli.node.public_url.is_none());

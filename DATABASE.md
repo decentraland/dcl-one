@@ -278,6 +278,9 @@ area's schema is an edge in `[edges]` like any other.
 
 | Write to | Runs | Fires |
 | --- | --- | --- |
+| `presence.scene_occupancy` | `presence.observe_visitors` takes the `explore.place_visit_totals` advisory lock and calls `explore.refresh_visits` for affected parcels | each insert statement |
+| `presence.snapshots` | `presence.expire_visitors` takes the same totals lock and calls `explore.refresh_visits` for up to 100 due totals | each insert statement |
+| `presence.scene_visitor` | `presence.forget_visitors` calls `explore.refresh_visits`, taking the totals lock if a removed visit was still active | each delete statement, including snapshot cascades |
 | `worlds.world_scenes` | `explore.clear_world_removal_admin_keys` | each inserted row |
 | `explore.event` | `social.note_ranking_event` | each inserted, updated or deleted row of a local event (an insert only with a community) |
 | `explore.event` | `social.note_ranking_rebuild` | a truncate |
@@ -2988,12 +2991,10 @@ trigger configuration requires investigation before either operation.
 
 ## Place visits workload
 
-`explore.place_visits` is the `user_visits` a place without a mirrored figure
-answers (a Genesis place derived from this node's content): the distinct
-wallets this node's presence archive saw in it in the last 30 days. Explore
-reads `presence.snapshots` (`id`, `taken_at`) and `presence.scene_occupancy`
-(`snapshot_id`, `taken_at`, `pointer`, `addresses`) by shared SQL and writes
-neither; the presence collector owns them.
+A Genesis place without a mirrored figure answers the number of distinct
+wallets observed in its current parcels over the previous 30 days.
+Presence owns `presence.scene_visitor` and its snapshot lifecycle. Explore
+reads this projection and uses occupancy history only for clock skew.
 
 - Input: one occupancy row per hot scene (at most 100) per collector pass,
   every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (60 s by default), a few wallets
@@ -3001,8 +3002,7 @@ neither; the presence collector owns them.
   At the default interval thirty days is 43,200 passes, about 4.3 million
   occupancy rows and 21.6 million (pointer, wallet) pairs on a busy node with
   100 occupied scenes of five wallets; a shorter interval scales all three.
-  The cost figures below were measured at the former 300 s interval, a
-  fifth of these volumes. `presence.peer_snapshots`, the largest table,
+  `presence.peer_snapshots`, the largest table,
   gets one row per Genesis member per pass: members times 1,440 a day, so
   about 1.44 million rows a day at 1,000 members.
 - Series continuity: the presence archive's inputs changed meaning at the
@@ -3013,50 +3013,68 @@ neither; the presence collector owns them.
   same view; the snapshot interval fell from 300 s to 60 s. Compare a series
   across that date with care. The `scene_occupancy.realm` label is the node's
   `REALM_NAME` (default `main`); `PRESENCE_GENESIS_REALM` is no longer read.
-- Update rule: the leased `place-visits` job runs hourly, in one transaction
-  that sets its own `statement_timeout` (300 s, instead of the serve pool's
-  60 s) and `work_mem` (64 MB). One statement finds the window's first and
-  last snapshot ids (`snapshots_pkey`, `snapshots_taken_at_idx`) and scans
-  the occupancy primary key's `snapshot_id` range between them, so the scan
-  follows the window and not the archive's age; `taken_at` still decides
-  membership. It maps each distinct pointer to one enabled non-world
-  `explore.place` row. A base position match wins, found by a hash join on
-  `base_position`. Otherwise a row whose `raw->'positions'` holds the
-  pointer, through `place_positions_path_gin`. Ties go to the newest
-  `deployed_at`, then `id`. The statement deduplicates (place, wallet) pairs
-  across all pointers and realms of a place, counts them, upserts those rows
-  and deletes every other row. Readers see the old table or the new one,
-  never a mix.
-- Measured cost (local measurements, PostgreSQL 17.12 on an arm64 laptop,
-  default 128 MB `shared_buffers`; `EXPLAIN ANALYZE` of the shipped statement
-  inside a rolled-back transaction). The archive held 60 days of 300 s passes
-  (17,280 snapshots, 1.73 million occupancy rows, 577 MB), 100 scenes per
-  pass out of 400 pointers (one in eight off a base position), five wallets
-  each, and 5,000 places; the window held 864,000 rows and 4.32 million
-  pairs. With repeat visitors (regulars per scene changing hourly plus one
-  random wallet from 50,000: 1.47 million distinct pairs, 45,900 wallets),
-  warm runs took 5.0 s and 5.4 s at 64 MB `work_mem` (9.7 s at 4 MB, where
-  the deduplication spills 236 MB). In the worst case of no repeats (4.32
-  million distinct pairs), warm runs took 5.4 s and 7.7 s; a cold cache
-  took up to 27 s, nearly all of it reading occupancy pages. The previous
-  form of the statement, a full join on the window's snapshots with a
-  sequential scan of the archive, took 29.4 s on the worst case at 4 MB. The
-  figures are from the former 300 s interval. At 60 s the volumes are five
-  times larger, so the cold worst case scales to about 135 s against the
-  300 s bound (about two times of headroom) and the 64 MB `work_mem`
-  deduplication spills; measure it on a node with a full window. A failure
-  leaves the previous table in place and shows in the job's `last_error`.
-- Invariants: `place_id` is the primary key, and a row exists only for a
-  count above zero (`CHECK`). There is no FK to `explore.place`, because the
-  mirror's sweep and the derive delete places. A deleted, disabled or
-  world place loses its row on the next successful pass. The table is
-  derived and can be rebuilt from the archive by the next pass.
-- Read: `rows::USER_VISITS_SQL` answers the mirrored `user_visits_num`, else
-  this count (one primary-key probe per row without a mirrored figure), else
-  0. A mirrored place keeps the network-wide figure even when this node saw
-  it. The `user_visits` order sorts on the same expression. Only
-  `POST /api/places` reaches that order, over at most 100 ids, so no index
-  serves it.
+Capture and upgrade both ignore samples over five minutes ahead of the database clock.
+Each occupancy insert upserts the latest (time, snapshot ID) per pointer and
+wallet. The primary key collapses repeat sightings across realms. An older
+snapshot cannot supersede newer evidence. A reference to the winning
+snapshot cascades deletion through `scene_visitor_snapshot` during the
+archive's oldest-first retention sweep. Each new snapshot prunes up to 4096
+expired rows through `scene_visitor_expiry`. The read window applies even if
+the collector stops or cleanup falls behind.
+
+`explore.local_visits` resolves each pointer of the requested place to an
+enabled Genesis place through `place_visit_base_idx` and
+`place_positions_path_gin`. The base wins, then the newest deployment and
+smallest ID. One winning pointer uses a range count through
+`scene_visitor_window`. Multiple pointers require distinct wallets. If a
+newest sample is in the future, the query checks for an earlier valid
+observation via `scene_occupancy_pointer_idx`. Mirrored figures short
+circuit the lookup. Sorting by visits uses the same projection as display.
+
+`explore.place_visit_totals` stores one row per visited place. A missing
+row means zero. Each batch of observations refreshes the places touching
+its pointers, deduplicating across parcels. The mapping trigger checks
+both the previous and current parcels, including competitors. Snapshot
+deletion refreshes still-active memberships. The snapshot insert also
+refreshes up to 100 due totals through `place_visit_due`. The first possible
+expiry is conservative when a wallet visited several parcels. Before
+pagination and display, a statement outside the validity interval uses
+the exact count. A future sighting forces that fallback until refreshed.
+
+Updates to totals use the same transaction advisory lock across mapping,
+snapshot and seed publication. A separate READ COMMITTED statement after the
+lock observes the previous writer. Normal API reads take no advisory lock.
+A large catalogue transaction or a seed batch can delay another writer.
+
+Run `catalyst schema migrate` to completion before deploying new API readers.
+The migration commits capture and a cursor first. After concurrent index
+builds finish, a dedicated session runs the seed without a statement timeout.
+The migration transaction's local lock timeout ends at commit. The seed
+uses the session default for `lock_timeout`. Unless configured otherwise,
+lock waits have no PostgreSQL time limit and can last until the deployment
+deadline. The session checks client connectivity every 10 seconds. Normal
+pool connections keep their limits. The seed scans newest first in transactions
+of at most 64 snapshots, advancing the cursor with
+each batch. The archive scan skips superseded samples before the upsert
+to avoid locking live wallets and records changed pointers in
+`presence.visitor_seed_pointer`. It takes no totals lock. A second phase
+refreshes up to 100 pointers at a time from current membership. Repeating
+the migration resumes after the last committed batch. The archive DDL
+lock ends before the scan. Existing collectors populate
+the new table through the same insert. Legacy replicas and rollback can
+use `explore.place_visits` while their hourly totals may lag. Drop that
+table in a subsequent release after legacy writers and rollback builds
+are retired.
+
+A local PostgreSQL 18 fixture used 43,200 snapshots of 100 scenes, each
+with four regular wallets and one rotating across 5,000 values. All 5,000
+place counts agreed after adding a fresh pass. Ten warm SQL samples after
+warmup gave a median 0.66 ms to rank 5,000 places and return 24 through
+a join, including 4,900 places with no visits. The legacy keyed lookup
+took 23.44 ms in the same run. Inserting 100 scenes with rotating wallets
+took 82 ms with the totals and 3.28 ms with latest sightings alone.
+These are reduced SQL probes. Larger places, multi-parcel deduplication,
+many simultaneous expirations or competing writes can increase costs.
 
 ## Read request statement bound
 
@@ -5824,6 +5842,16 @@ pool. The workload is verified events per second, short per-room admission
 transactions, independent effect checkpoints, and bounded due-work/retention
 passes. No SQL checkout is retained across a media request.
 
+A voice webhook compares the full physical name with the generation in
+the current membership. A generated DeleteRoom authorization removes
+that generation in the same transaction as its first `voice_delete`
+attempt. Retries use the recorded physical name even if the logical
+call or community has reopened. A stale grant can recreate a retired
+room. Admission records cleanup in `social.voice_room_cleanup` and a
+`voice_plan` effect for an immediate attempt if capacity is available.
+See [Private voice pending and media workload](#private-voice-pending-and-media-workload)
+for cleanup revisions and deployment constraints.
+
 The event ID primary key protects the immutable normalized payload while its
 receipt remains. Room and identity keys serialize participant authority.
 Webhook emission time, session connection milliseconds and room creation
@@ -5968,17 +5996,47 @@ not clear streaming. Event/table size, oldest `created_at` of unfinished work,
 
 Private expiry skips locked call rows and rechecks locked participants under a fresh snapshot. Each wave claims at most four cleanup slots before the five-second budget expires. Unclaimed rows keep their due times.
 
-Voice expiry inserts `social.voice_room_cleanup` in the same statement that
-removes the expired rows. The key is `(community, room_id)`. A due index
+Voice expiry and explicit end insert `social.voice_room_cleanup` in the same statement that
+removes the voice rows. Explicit end reserves a minute for immediate
+delivery before the dispatcher retries. The key is `(community, room_id)`. A due index
 orders each kind by `due_at` then room ID. A bounded page claimed with
 `SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
-The media worker holds at most four cleanup transactions concurrently.
-Each deletes the matching revision and commits after the bounded provider
-call. Rollback restores the retry. For a reusable name, a transaction
-advisory lock keyed by community serializes deletion with the voice admission
-insert trigger, including older writers. Other foreign keys remain independent. A fresh check
-for existing users retires obsolete cleanup without deleting the new room.
-Community joins may wait for the five-second provider deadline. Unconfigured
+Step `0142_voice_room_generations` adds the nullable generation and scope columns
+to existing tables and updates the admission trigger. It rejects a legacy insert
+into a generated roster because a writer that sends a legacy grant cannot use
+a generated room. Existing calls and queued deletions retain their legacy names.
+
+An empty `social.voice_room_generation_mode` is the rolling-upgrade default.
+The single allowed row enables fresh UUIDs after draining old binaries.
+See [deployment and rollback](docs/adr/2026-12-17-gatekeeper-maintenance.md).
+The nullable `room_generation` belongs to each private call and to all
+members of one community room. The community advisory lock serializes the
+first admission with expiry, which rechecks a bounded set after locking.
+A stale webhook for a retired generation queues cleanup even if an old grant
+recreated that physical room after a successful delete. The existing
+`social.livekit_webhook_rooms` revision ledger retains one key per observed
+physical name. Expect growth with conversation count and monitor relation
+size. Deleting revision keys while delayed effects refer to them risks
+mistaking old work for the current revision.
+A generated intent stores its UUID in `room_id` and original community or call
+ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
+outside a transaction and successful completion removes only its own revision.
+Legacy entries keep a null scope. A transaction advisory lock excludes legacy
+admissions until each deletion returns. A reoccupied name discards the stale
+obligation. Voice expiry, explicit ends and webhook deletions share four
+slots per serving process. Only an outstanding webhook deletion waits for
+a slot on the request path. Completed deletes skip that wait on retry.
+When slots are full, private and generated community ends try to advance
+`due_at` to the current time for the committed revision only. An unconfigured
+replica does the same for generated private rooms. Community ends require
+LiveKit configuration. Checkout and the update share a 250 ms client budget.
+A checkout timeout leaves the one-minute fallback intact. After submission,
+PostgreSQL can still advance the deadline even if the client times out.
+A failed provider attempt keeps the one-minute retry delay.
+A populated legacy community end on a configured replica rolls back and
+returns 503 without waiting for capacity.
+Up to four legacy transactions per process may wait for the five-second
+provider deadline. Unconfigured
 workers leave queue entries for a configured successor. Failed deletions
 roll back individually without delaying the next database expiry pass.
 After five seconds the current page starts no more provider calls.
@@ -11375,9 +11433,7 @@ correctly indexed view of the same Polygon deployment.
   collections subgraph URL ends the repair, so it must refuse while
   `RepairCounts::complete()` is false: while any candidate
   is row-less, unresolved or unchecked (`rowless`, `unresolved`, `unchecked`
-  below all 0). That refusal counts live (`repair_counts`), or reads the
-  status summary below only while it is fresh and counted on the current
-  walk: a stale, foreign or absent summary never satisfies it. The Builder's
+  below all 0). That refusal uses live counts (`repair_counts`). The Builder's
   curation queue needs no such bound — a collection the repair has not
   proven is listed without a curation ("Builder curation queue workload") —
   but the verdicts a dropped source leaves unproven stay unproven.
@@ -11401,51 +11457,26 @@ correctly indexed view of the same Polygon deployment.
   - `deferred`;
   - the scan.
 
-  A job of its own, `curation-status-summary` (fleet-wide, on a node that
-  runs the Polygon mainnet collections index), counts them every thirty
-  seconds into one row (`shop.curation_status`), counted and written on one
-  snapshot with the walk it counted (owner generation, epoch) and when. All
-  of a refresh, from the wait for a connection to the commit, runs within
-  ten seconds of one deadline. The collections walk never waits for it, and
-  an RPC outage that stops the walk's gate doesn't stop it: the counts are
-  the database's alone. A pass that fails or panics is logged and the next
-  one runs on time. The public route never reads the history:
-  `/v1/indexes` reads that row and adds `computedAt`, `ageSeconds` and
-  `stale`. A summary older than five minutes (compared on the timestamps;
-  only `ageSeconds` is whole seconds), or counted on another walk, is
-  served with every count unknown and `stale` set; the next refresh
-  rewrites one counted on another walk, without waiting out the thirty
-  seconds. There is no fallback to counting the history once a summary
-  exists: a summary goes stale only when its refresh keeps failing, which
-  means the database is failing, and a read of the history would fail the
-  same way. Every answer carries `stale`,
-  `computedAt` and `ageSeconds`, whichever way it was read: `stale` is true
-  whenever the counts are unknown, and the time and age are null when the
-  counts were read live or could not be read. The summary is for display:
-  no decision reads it.
+  Each API process computes this display on demand from a read-only
+  PostgreSQL snapshot. Requests for one database and role share a single in-flight
+  read. A successful read serves for up to 30 seconds. The API checks the
+  collection walk's owner, chain, epoch and height on every cache hit. A handoff,
+  rewind or missing cursor invalidates the cached counts. The response
+  includes `computedAt`, `ageSeconds` and `stale`. Missing evidence or a
+  failed read returns unknown counts (null) and `stale` set. After a failed
+  recount, retries wait five seconds. Repeated failures double this delay
+  up to 30 seconds. A successful snapshot resets the delay.
+  One two-second deadline includes waiting for
+  a read, acquiring a connection and all statements. PostgreSQL statement
+  and lock timeouts use the remaining budget.
 
-  A count that cannot be read is null, never 0; so is every count while the
-  collections walk has no cursor. A `/v1/indexes` call has two seconds in
-  all, on one deadline: the summary's read, then, on a node with no summary
-  yet, the wait on a read of the history in flight and that read itself. A
-  summary that can't be read in time, or at all, answers null counts; the
-  history is read only when there is no summary. That read serves the calls
-  of thirty seconds for its database (host, port, socket and name, which is
-  the user's own when the connection names none), and a call waits only on
-  the read in flight for its own database. One that runs out of time
-  answers null counts and serves only five seconds.
-
-  Both the refresh and the status reads set PostgreSQL's statement and lock
-  timeouts to the time left before every statement, since a timeout restarts
-  with each statement. A statement still running at the deadline is
-  cancelled by the server, so a call that gave up leaves no connection
-  waiting on a lock behind it. The refresh commits with
-  `synchronous_commit = local`: no timeout ends a wait for a synchronous
-  standby, and the summary is for display and counted again by the next
-  refresh, so its commit waits for none.
+  API replicas ignore `shop.curation_status` and need only read access.
+  Reproduce the query timings
+  on a scratch database with `cargo test -p catalyst-shop --lib --
+  benchmark_curation_status --ignored --nocapture` from `services/catalyst`.
 
   The Builder's queue reads per-collection readiness, not these counts.
-- **Repair reads.** The status job publishes the unsettled candidate positions
+- **Repair reads.** The Polygon mainnet collections gate publishes the unsettled candidate positions
   for its chain's rescue-start block into `shop.curation_repair_debt`. Each
   position carries its collection and reason (rowless, unresolved or unchecked).
   Counts filter these positions by the caller's height. Repair pages fetch the
@@ -11456,7 +11487,7 @@ correctly indexed view of the same Polygon deployment.
     Readers resolve receipt positions to their current collection in their
     own snapshot. Settlement therefore needs only its receipt lock. A change
     to an earlier add or rescue can change the eligibility
-    of a later rescue. The job replaces the debt of the whole marked collection
+    of a later rescue. The gate replaces the debt of the whole marked collection
     using the item history in chain order. Each source transaction inserts its
     own mark per changed key. The publisher consumes the marks visible in its
     snapshot, and a concurrent writer can commit a mark for the same key
@@ -11466,14 +11497,17 @@ correctly indexed view of the same Polygon deployment.
     different rescue-start block, or truncation of either source requires full
     replay until publication. Truncating a source also truncates the publication
     marker so older snapshots observe the same visibility for both. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). Repair
-    reads and status publication take shared relation locks on the sources
+    reads and debt publication take shared relation locks on the sources
     before opening the marker. Ordinary event and receipt writes can proceed.
     The schema object pass installs the tables,
-    functions and triggers on existing databases. The first status refresh fills
+    functions and triggers on existing databases. The first gate refresh fills
     all heights from existing history.
   - **Callers.** The collections gate reads rowless positions up to finality.
-    The status summary job reads counts every thirty seconds, and a node without
-    that summary can count on a status request. A Polygon owner without a
+    The mainnet gate starts a single publication in parallel with indexing
+    at most once every 30 seconds per gate instance. Dropping the gate cancels
+    its task. The refresh has a ten-second deadline. A failure logs a warning and readers
+    still replay outstanding changes. With the walk disabled, pending changes
+    accumulate until indexing resumes. API requests never publish debt. A Polygon owner without a
     subgraph reads counts at startup.
   - **The idle check.** Every gate attempt first reads the repair's row
     alone. If an attempt found nothing to do less than a minute ago
@@ -13245,28 +13279,68 @@ every replica keeps the relay's state.
 
 ## Authenticated Social socket membership
 
-Voice-enabled Social replicas insert a random token, lowercase address and
-two-minute UTC deadline into `social.voice_socket` for each admitted
-connection. Every 30 seconds one batched update by token renews the active
-set. The address index checks for peers during disconnect. At 20,000 sockets a
-replica updates about 667 rows per second on average. The mutable deadline
-is unindexed and heap fillfactor is 45 to leave room for a full
-generation of heap-only updates on the same pages. A PostgreSQL 18 probe
-with 10,000 sockets generated a median of 797,468 WAL bytes per renewal
-over five warm updates. This projects to 2.30 GB each day at steady load
-before commits, checkpoints and connection churn. The extra heap space
-also increases the number of pages scanned for cleanup.
-The existing unanswered-call sweep scans the table for up to 1,024 stale
-registrations per pass. A cancelled upgrade can leave a temporary row.
-Expired rows neither count as peers nor authorize cancellation. The
-database transaction clock bounds the disconnect cutoff. During an outage
-replicas retry after three seconds and close only sockets whose confirmation
-is at least 110 seconds old. The private-voice
-transaction lock serializes starts, admission and final removal per wallet.
+Voice-enabled Social replicas lazily create a random generation in
+`social.voice_generation`. Each authenticated connection contributes an immutable
+`social.voice_socket` token under its lowercase wallet address. A healthy active
+replica renews one generation every 30 seconds, independent of socket count.
+Admission and release take shared transaction advisory locks on generation
+IDs while validating membership. A heartbeat takes the exclusive lock before
+checking its two-minute UTC deadline. The advisory locks keep later readers
+behind a waiting heartbeat. Each release orders its distinct lock keys before
+acquiring them. The expiry pass skips busy generations and rechecks ownership
+in a fresh READ COMMITTED snapshot after taking the exclusive locks. Neither an
+expired owner nor an abandoned upgrade can cancel a pending call.
 
-Migrate first and drain old socket owners during cutover. Older builds can
-still act on a local disconnect and do not register tokens. Use consistent
-voice configuration and one writable database on all Social replicas.
+At 10,000 connected sockets a local PostgreSQL 18 probe measured 72 bytes of
+statement WAL per heartbeat update across five warm repetitions. The previous
+per-token batch measured 797,468 bytes. With the advisory lock and commit, the
+new transaction generated 112 bytes by WAL insert position, about 0.32 MB
+per active replica per day. This projection excludes connection churn, cleanup,
+checkpoints and replication. Admission and disconnect still write per socket.
+
+`social_voice_connection_detaches_total` counts discarded database connections
+when cancellation or a deadline interrupts voice presence work. Watch its rate
+alongside PostgreSQL connection counts. Replacement connections can overlap
+with old backends until PostgreSQL detects the disconnect or cancels the
+statement. Generation creation uses the same transaction limits as admission.
+
+The call expiry pass checks up to 32 expired generations, retires empty
+ones and releases their advisory locks before scanning and deleting up to
+1,024 expired tokens. Expired generations cannot admit new sockets or
+renew. Physical removal may lag expiry.
+
+### Rolling upgrade from independent socket deadlines
+
+Use a single primary database and consistent voice configuration. Drain any
+builds that do not register tokens before relying on cross-replica verification.
+Run `catalyst schema migrate` before starting new servers. The additive object
+pass creates the generation table and the `social.voice_socket_owner` token
+mapping. The foreign key removes each mapping with its token. This costs one
+additional row per connection and avoids altering or rewriting the token table.
+All membership writers must hold the generation lock through commit. That
+lock and a live-generation check protect the mapping without a foreign key
+to the generation, which would take a tuple lock on each admission.
+
+New installations use the default token table fillfactor because generation
+tokens are immutable. The 45 percent setting remains compatible with
+per-token writers. On databases without per-token writers, operators
+can run `ALTER TABLE social.voice_socket RESET (fillfactor)` in a maintenance
+window. This changes future page allocation and does not rewrite the table.
+
+Legacy tokens have no mapping and retain their finite deadlines. New
+tokens use PostgreSQL `infinity` for the legacy deadline so an older replica
+cannot overlook a live peer. The generation deadline controls new readers.
+A legacy expiry leader cannot clean up crashed generations. Legacy readers
+can keep a call ringing until its ordinary expiry when an expired generation
+still has tokens. Generation cleanup requires a generation-aware expiry leader.
+
+To roll back, stop accepting new generation-backed connections, drain these
+replicas and wait two minutes after their final heartbeat. With no such owners
+running, verify that `SELECT count(*) FROM social.voice_generation WHERE
+valid_until > timezone('UTC',clock_timestamp())` returns zero. Remove remaining
+generation-backed tokens with `DELETE FROM social.voice_socket WHERE token
+IN (SELECT token FROM social.voice_socket_owner)` before leaving the fleet on old binaries. Leave the additive
+schema in place. Never clear live memberships to force cancellation.
 
 ## Estate data documents workload
 

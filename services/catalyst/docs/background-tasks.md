@@ -32,7 +32,7 @@ draining replica and its replacement. Paths below start at `services/catalyst`.
    quiescent full scan after concurrent opens and drops. Active voice
    membership still needs renewal even on a server without scrapes.
    `social/src/rpc/socket_presence.rs#maintain_voice_presence` renews
-   active tokens in batches. Monitor `social_voice_presence_renewal_failures_total`
+   one generation per active replica. Monitor `social_voice_presence_renewal_failures_total`
    and `social_voice_presence_closes_total`.
 5. **Make remaining process tasks drainable before combining them.** Count
    starts, completions, cancellations, panics and running tasks by fixed
