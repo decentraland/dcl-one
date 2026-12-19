@@ -113,7 +113,7 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
         status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
         0
     );
-    check_relay_expansion(&db, false).await;
+    check_relay_expansion(&db, &[]).await;
     assert_eq!(
         status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
         0
@@ -121,68 +121,64 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
     db.drop().await;
 }
 
-/// Stacked PRs may already have the relay table in their base revision.
-/// Always exercise its creation against an existing reservation as well.
+/// An incumbent can lack either table independently or both. Exercise
+/// each upgrade even if the PR's base already includes the whole layout.
 #[tokio::test]
-async fn migration_adds_relay_recovery_to_existing_reservations() {
-    let Some(db) = OwnedDatabase::new("relay_expand", Schema::Full, 4).await else {
-        assert_ne!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
-        return;
-    };
-    sqlx::query("DROP TABLE economy.relay_recovery")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        status(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
-            .await
-            .unwrap()
-            .exit_code(),
-        3
-    );
-    check_relay_expansion(&db, true).await;
-    db.drop().await;
+async fn migration_adds_relay_tables_to_existing_reservations() {
+    const RECOVERY: &str = "economy.relay_recovery";
+    const REQUESTS: &str = "economy.relay_requests";
+    for (statement, missing) in [
+        ("DROP TABLE economy.relay_recovery", &[RECOVERY][..]),
+        ("DROP TABLE economy.relay_requests", &[REQUESTS][..]),
+        (
+            "DROP TABLE economy.relay_recovery, economy.relay_requests",
+            &[RECOVERY, REQUESTS][..],
+        ),
+    ] {
+        let Some(db) = OwnedDatabase::new("relay_expand", Schema::Full, 4).await else {
+            assert_ne!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+            return;
+        };
+        sqlx::query(statement).execute(&db.pool).await.unwrap();
+        assert_eq!(
+            status(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
+                .await
+                .unwrap()
+                .exit_code(),
+            3
+        );
+        check_relay_expansion(&db, missing).await;
+        db.drop().await;
+    }
 }
 
-/// The foreign key on the new table must lock the referenced table.
-/// Keep the writer open until PostgreSQL reports the conflict, without
-/// depending on a sleep or on the order in which tasks are scheduled.
-async fn check_blocked_migration(db: &OwnedDatabase) {
+/// Keep the writer open while the real object pass runs. The outer bound
+/// catches a hang. No test lock timeout can produce the expected SQLSTATE.
+async fn check_blocked_migration(db: &OwnedDatabase, missing: &[&str]) {
     use catalyst::db::schema_migrate::MigrateError;
 
-    let migrator = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                sqlx::query("SET lock_timeout = '250ms'")
-                    .execute(conn)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect(&db.url)
-        .await
-        .unwrap();
     let failure = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        migrate(&migrator, SCHEMA_SQL, MIGRATIONS_SQL),
+        std::time::Duration::from_secs(20),
+        migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL),
     )
     .await
-    .expect("migration did not respect lock_timeout")
-    .expect_err("the new foreign key must wait for the incumbent writer");
-    migrator.close().await;
+    .expect("migration queued behind a purchase")
+    .expect_err("an active writer must prevent foreign key creation");
     let MigrateError::Sqlx(sqlx::Error::Database(err)) = failure else {
         panic!("unexpected migration failure: {failure}");
     };
     assert_eq!(err.code().as_deref(), Some("55P03"));
-    let absent: bool = sqlx::query_scalar("SELECT to_regclass('economy.relay_recovery') IS NULL")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert!(absent, "failed migration left a partially created table");
+    for table in missing {
+        let absent: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NULL")
+            .bind(*table)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert!(absent, "failed migration left {table} behind");
+    }
 }
 
-async fn check_relay_expansion(db: &OwnedDatabase, exercise_lock_conflict: bool) {
+async fn check_relay_expansion(db: &OwnedDatabase, missing: &[&str]) {
     let mut old = db.pool.acquire().await.unwrap();
     let reserve = "INSERT INTO economy.transactions
         (session_id,user_address,chain_id,contract_address,free_call)
@@ -193,8 +189,8 @@ async fn check_relay_expansion(db: &OwnedDatabase, exercise_lock_conflict: bool)
         .fetch_one(&mut *writer)
         .await
         .unwrap();
-    if exercise_lock_conflict {
-        check_blocked_migration(db).await;
+    if !missing.is_empty() {
+        check_blocked_migration(db, missing).await;
     }
     writer.commit().await.unwrap();
     migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
@@ -220,11 +216,21 @@ async fn check_relay_expansion(db: &OwnedDatabase, exercise_lock_conflict: bool)
     .unwrap();
     // Execute the incumbent's cached query after expansion, then switch back
     // to a fresh connection with no knowledge of the new lookup table.
+    let mut writer = old.begin().await.unwrap();
     sqlx::query_scalar::<_, i64>(reserve)
         .bind("overlap")
-        .fetch_one(&mut *old)
+        .fetch_one(&mut *writer)
         .await
         .unwrap();
+    // Current layouts must never take the writer-conflicting FK lock.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL),
+    )
+    .await
+    .expect("current layout queued behind a purchase")
+    .unwrap();
+    writer.commit().await.unwrap();
     old.close().await.unwrap();
     let mut rollback = sqlx::PgConnection::connect(&db.url).await.unwrap();
     let sessions: Vec<String> = sqlx::query_scalar(

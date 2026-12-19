@@ -17643,17 +17643,18 @@ Remove obsolete fields in a separate release after old readers and writers have 
 For schema changes, the Rust CI job renders the trusted base commit's
 schema and migration ledger using its own build script. The rollout test
 bootstraps an isolated database with that layout. A second fixture removes
-the relay recovery table from a disposable copy of the current schema so
-CI exercises its creation even when the base already has the table.
+each relay table separately and then both together from disposable
+copies of the current schema. This exercises each upgrade even when
+the base already has both tables.
 
-Adding the foreign key waits for open writes on `economy.transactions`.
-Later writers can queue behind that DDL. The second fixture keeps a
-reservation uncommitted, sets a 250 ms lock timeout on its migration
-session and checks that PostgreSQL returns `55P03` without leaving a
-partial table. It commits the reservation and retries the migration.
+With a reservation uncommitted, the migration must fail immediately
+with SQLSTATE `55P03` and leave the missing tables absent. The test uses
+the regular migration connection settings. It commits the reservation
+and retries the migration, then runs it again with a new write open
+to check that a current schema skips the foreign key lock.
 
 In both tests the incumbent session stays idle during the successful
-migration and reuses its prepared insert afterward. A fresh connection
+expansion and reuses its prepared insert afterward. A fresh connection
 executes test SQL against the original columns to simulate rollback.
 Neither test executes the old binary. Run locally with a trusted base and a
 disposable PostgreSQL server in `CATALYST_TEST_DATABASE_URL`.
