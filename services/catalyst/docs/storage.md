@@ -41,15 +41,20 @@ taking each exclusive lock and never probes inside the unlink batch.
 `dcl_storage_probe_duration_seconds` records one observation per probe
 with outcome `ok`, `error` or `timeout`. A blocked probe
 keeps its slot until the filesystem call returns. A failure or timeout
-makes `/health/ready` and `/health/connector` return 503 and refuses new
-mutations and collection. `/health` includes the required storage check
-in its one-second snapshot. Liveness stays independent. After storage
-recovers the next successful check restores admission automatically.
+makes `/health/ready` return 503 and refuses new mutations and collection.
+`/health` includes the required storage check in its one-second snapshot.
+Liveness stays independent. After storage recovers the next successful
+check restores admission automatically.
+
+Route WebSocket upgrades using `/health/connector` independently of HTTP
+readiness. The connector lease holder can still accept sockets during a
+blob outage. That probe skips storage while retaining listener readiness,
+the other required checks and the connector term and broker checks.
 
 The node fails closed on the first failure. To tolerate a single latency
 spike, configure consecutive readiness failures at the load balancer.
 Writes still stop immediately on a failed probe.
-A shared outage can withdraw every guarded replica. The probe cannot
+A shared outage can withdraw every guarded replica from the HTTP pool. The probe cannot
 verify volume identity, prevent a failure after admission or cancel an
 in-flight filesystem call. Scratch spools have separate capacity and
 cleanup policies.
