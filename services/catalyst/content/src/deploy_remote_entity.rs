@@ -412,6 +412,9 @@ static EVICTION_DEFERRED: std::sync::LazyLock<
 const EVICTION_FAILED: &str =
     "could not remove the corrupt local copy; a later retry will attempt it again";
 
+const EVICTION_UNAVAILABLE: &str =
+    "storage was unavailable, so the copy was kept for a later retry";
+
 /// Re-reads, re-verifies and unlinks a corrupt entity file under the exclusive store lock, so
 /// evictions in every process run one at a time, and a writer under the shared side (the sync
 /// flush, which stores a removed entity file again) runs before or after this one, never during.
@@ -429,11 +432,15 @@ async fn evict_corrupt_entity_file(
             return Ok(KEPT);
         }
     }
-    let Ok(batch) = crate::storage::gc::Pins::new(storage, &[])
+    let batch = match crate::storage::gc::Pins::new(storage, &[])
         .admit_unlink()
         .await
-    else {
-        return Ok(EVICTION_FAILED);
+    {
+        Ok(batch) => batch,
+        Err(error) => {
+            warn!(entity_id, %error, "deferring corrupt entity eviction");
+            return Ok(EVICTION_UNAVAILABLE);
+        }
     };
     let mut lock =
         match crate::storage::gc::lock_store_exclusive_uncounted(pool, EVICTION_LOCK_WAIT).await {
@@ -2352,7 +2359,7 @@ mod tests {
             evict_corrupt_entity_file(&pool, &guarded, &entity_id)
                 .await
                 .unwrap(),
-            EVICTION_FAILED
+            EVICTION_UNAVAILABLE
         );
         assert!(storage.exist(&entity_id).await.unwrap());
     }

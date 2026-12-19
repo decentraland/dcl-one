@@ -35,6 +35,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anyhow::Context as _;
 use dcl_metrics::counter;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -286,7 +287,7 @@ async fn unlink_unreferenced(
     let (mut rest, mut size) = (keys, gc::UNLINK_BATCH);
     let pins = gc::Pins::new(storage, global_scenes_urn);
     while !rest.is_empty() {
-        let batch = pins.admit_unlink().await?;
+        let batch = pins.admit_unlink().await.context(StorageUnavailable)?;
         let mut lock = gc::lock_store_exclusive_within(pool, store_lock_wait).await?;
         let started = std::time::Instant::now();
         let held = &rest[..rest.len().min(size)];
@@ -340,12 +341,19 @@ async fn run(
     result
 }
 
-/// How a pass counts: `success`, `deferred` when the exclusive store lock stayed busy, `error`
+/// Only a failed availability check defers pruning. Reference and authority
+/// errors still fail the pass.
+#[derive(Debug, thiserror::Error)]
+#[error("storage unavailable for history pruning")]
+struct StorageUnavailable;
+
+/// How a pass counts: `success`, `deferred` for unavailable storage or a busy lock, `error`
 /// on any other failure; a pass the options refused or that stopped for shutdown, not at all.
 fn run_outcome(result: &anyhow::Result<PruneReport>, cancelled: bool) -> Option<&'static str> {
     match result {
         Ok(report) if report.skipped.is_some() || cancelled => None,
         Ok(_) => Some("success"),
+        Err(e) if e.is::<StorageUnavailable>() => Some("deferred"),
         Err(e) if matches!(e.downcast_ref(), Some(gc::GcError::LockTimeout)) => Some("deferred"),
         Err(_) => Some("error"),
     }
@@ -378,6 +386,11 @@ async fn pass(
             break;
         }
         let until_id = after_id.saturating_add(ID_WINDOW).min(max_id);
+        // Check before committing deletions as well as before each unlink hold.
+        storage
+            .require_available()
+            .await
+            .context(StorageUnavailable)?;
         let pruned = prune_batch(pool, after_id, until_id, grace_secs, batch).await?;
         if pruned.found == 0 {
             after_id = until_id;
@@ -388,6 +401,9 @@ async fn pass(
         report.batches += 1;
         report.deployments += pruned.deployments;
         report.content_files += pruned.content_files;
+        // The rows are gone even if a subsequent hold must defer.
+        counter!(DEPLOYMENTS_PRUNED).increment(pruned.deployments);
+        counter!(CONTENT_FILES_PRUNED).increment(pruned.content_files);
         unlink_unreferenced(
             pool,
             storage,
@@ -397,8 +413,6 @@ async fn pass(
             &mut report,
         )
         .await?;
-        counter!(DEPLOYMENTS_PRUNED).increment(pruned.deployments);
-        counter!(CONTENT_FILES_PRUNED).increment(pruned.content_files);
         tracing::debug!(
             after_id,
             found = pruned.found,
@@ -1064,6 +1078,37 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn unavailable_storage_defers_history_pruning_before_committing_rows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("prune-outage-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let blob = put(&storage, b"prune after recovery").await;
+        let entity = crate::auth::hash::hash_bytes_v1(b"outage");
+        let orphan = deployment(&pool, &entity, "0,0", 172_800, None).await;
+        content_file(&pool, orphan, &blob, "outage.glb").await;
+        let guarded = Storage::open_layout(storage.layout().clone(), true)
+            .await
+            .unwrap();
+        std::fs::remove_dir(&guarded.layout().item_files().dir).unwrap();
+        let opts = options(Duration::from_secs(86_400), 1);
+        let result = run_once(&pool, &guarded, &opts).await;
+        assert_eq!(run_outcome(&result, false), Some("deferred"));
+        assert!(entity_exists(&pool, &entity).await);
+        assert_eq!(files_of(&pool, orphan).await, 1);
+        assert!(storage.exist(&blob).await.unwrap());
+        std::fs::create_dir(&guarded.layout().item_files().dir).unwrap();
+        let recovered = Storage::open_layout(storage.layout().clone(), true)
+            .await
+            .unwrap();
+        let report = run_once(&pool, &recovered, &opts).await.unwrap();
+        assert_eq!((report.deployments, report.content_files), (1, 1));
+        assert!(!storage.exist(&blob).await.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A pass whose unlink batch finds the exclusive store lock held past its wait (a
     /// deployment holds the shared side) fails with `LockTimeout` and counts as `deferred`.
     #[tokio::test]
@@ -1106,6 +1151,9 @@ mod tests {
         {
             use crate::series::{GC_RUNS, test_support::sample};
             let rendered = recorder.handle().render();
+            for name in [DEPLOYMENTS_PRUNED, CONTENT_FILES_PRUNED] {
+                assert_eq!(sample(&rendered, name, &[]), Some(1.0), "{rendered}");
+            }
             assert_eq!(
                 sample(
                     &rendered,

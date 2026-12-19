@@ -37,7 +37,12 @@ With protection enabled each process shares a one-second check across readiness,
 blob mutations and collection. The check lists each root and creates,
 writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
 Results are reused for 250 ms from completion. Collection probes before
-taking each exclusive lock and never probes inside the unlink batch.
+taking the exclusive lock for each unlink batch. The 250 ms hold budget
+is checked between keys, so a stalled filesystem call can keep the
+fleet-wide lock held past that budget.
+History pruning also checks storage before committing each deletion batch.
+Worlds can release expired reservations that need no file removed while
+storage is unavailable. A failed storage check defers the rest of the run.
 `storage_probe_duration_seconds` records one observation per probe
 with outcome `ok`, `error` or `timeout`. Alert on `storage_available == 0`
 per replica for ongoing outages. The gauge appears after the first guarded
