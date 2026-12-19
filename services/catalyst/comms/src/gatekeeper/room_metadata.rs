@@ -725,9 +725,15 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.livekit.configured {
         return;
     }
-    // Inventory RPCs can outlast several repair intervals. Both operations
+    // Inventory RPCs can outlast several repair intervals. All operations
     // run on every configured replica, including those without fleet leases.
     jobs.spawn_local_group("comms-room-recovery", |recovery| {
+        let webhooks = state.clone();
+        recovery.register(
+            super::webhook::RECOVERY,
+            crate::jobs::PeriodicCfg::every(Duration::from_secs(5)),
+            move |_| super::webhook::recover(webhooks.clone()),
+        );
         let inventory = state.clone();
         recovery.register(
             "comms-room-inventory",
