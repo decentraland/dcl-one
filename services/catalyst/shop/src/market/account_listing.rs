@@ -1325,10 +1325,14 @@ where
 /// networks' gauges before the passes and after them, failed or not, so a
 /// network whose passes keep failing shows its dirty age rising.
 pub async fn recompute(pool: &PgPool) -> Result<()> {
-    export_network_gauges(pool).await?;
+    // A clean snapshot may skip this tick. A later commit still forces exact
+    // reads, and a positive hint must pass all the original ownership checks.
+    if !export_network_gauges(pool).await? {
+        return Ok(());
+    }
     let passes = recompute_dirty(pool).await;
     let exported = export_network_gauges(pool).await;
-    passes.and(exported)
+    passes.and(exported.map(drop))
 }
 
 async fn recompute_dirty(pool: &PgPool) -> Result<()> {
@@ -1423,18 +1427,25 @@ pub async fn pass(pool: &PgPool, net: &str) -> Result<bool> {
 /// The networks' gauges: how long each has been dirty (0 when clean), and
 /// its cumulative overflows by reason. Gauges, not counters: the values are
 /// the cluster's, read from the database by whichever replica holds the
-/// recompute job's lease.
-async fn export_network_gauges(pool: &PgPool) -> Result<()> {
-    let rows: Vec<(String, f64, f64, f64)> = sqlx::query_as(
-        "SELECT network::text,
+/// recompute job's lease. Return whether either network needs work.
+async fn export_network_gauges(pool: &PgPool) -> Result<bool> {
+    let rows: Vec<(String, bool, f64, f64, f64)> = sqlx::query_as(
+        "SELECT network::text, capturing AND built AND dirty > clean,
                 CASE WHEN dirty > clean THEN coalesce(extract(epoch FROM clock_timestamp() - dirty_since), 0)::float8
                      ELSE 0 END,
                 overflow_captures::float8, overflow_collections::float8
-         FROM shop.account_listing_network ORDER BY network",
+         FROM shop.account_listing_network CROSS JOIN shop.account_listing_state
+         WHERE singleton ORDER BY network",
     )
     .fetch_all(pool)
     .await?;
-    for (network, age, captures, collections) in rows {
+    ensure!(
+        rows.iter().map(|r| r.0.as_str()).eq(NETWORKS),
+        "account listing snapshot requires the singleton and both network rows"
+    );
+    let mut owed = false;
+    for (network, dirty, age, captures, collections) in rows {
+        owed |= dirty;
         dcl_metrics::gauge!("catalyst_account_listing_dirty_age_seconds", "network" => network.clone())
             .set(age);
         dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network.clone(), "reason" => "captures")
@@ -1442,7 +1453,7 @@ async fn export_network_gauges(pool: &PgPool) -> Result<()> {
         dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network, "reason" => "collections")
             .set(collections);
     }
-    Ok(())
+    Ok(owed)
 }
 
 /// One pass of the index role's job. Under [`Switch::Off`], stop capture and

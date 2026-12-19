@@ -3353,3 +3353,39 @@ async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap(
     )
     .await;
 }
+
+#[tokio::test]
+async fn recompute_snapshot_requires_complete_active_state() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    assert!(!export_network_gauges(&pool).await.unwrap());
+    exec(
+        &pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='matic'",
+    )
+    .await;
+    assert!(!export_network_gauges(&pool).await.unwrap());
+    exec(
+        &pool,
+        "UPDATE shop.account_listing_state SET capturing=true,built=true",
+    )
+    .await;
+    assert!(export_network_gauges(&pool).await.unwrap());
+    exec(&pool, "UPDATE shop.account_listing_network SET clean=dirty").await;
+    assert!(!export_network_gauges(&pool).await.unwrap());
+    exec(
+        &pool,
+        "UPDATE shop.account_listing_network SET dirty=1 WHERE network='ethereum'",
+    )
+    .await;
+    assert!(export_network_gauges(&pool).await.unwrap());
+    exec(
+        &pool,
+        "DELETE FROM shop.account_listing_network WHERE network='matic'",
+    )
+    .await;
+    assert!(recompute(&pool).await.is_err());
+    exec(&pool,"INSERT INTO shop.account_listing_network(network) VALUES ('matic'); DELETE FROM shop.account_listing_state").await;
+    assert!(recompute(&pool).await.is_err());
+}
