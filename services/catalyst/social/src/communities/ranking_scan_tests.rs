@@ -1364,3 +1364,188 @@ async fn hourly_ranking_retry_only_visits_failed_ids_and_daily_refresh_still_run
         101
     );
 }
+
+#[tokio::test]
+async fn sql_score_matches_the_stored_precision_of_the_rust_oracle() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let fixtures: Value = serde_json::from_str(include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/services/catalyst/tests/fixtures/conformance/social/source-contracts/community-ranking.json"
+    ))).unwrap();
+    let mut examples: Vec<Metrics> = fixtures["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| serde_json::from_value(case["metrics"].clone()).unwrap())
+        .collect();
+    // Exercise both transitions of the boost, the moving membership window's
+    // possible counts, negative inputs and each cap.
+    for n in -1..=1100 {
+        examples.push(Metrics {
+            age_in_days: (n % 34) - 2,
+            new_members_count: i64::from(n % 53),
+            events_count: i64::from(n % 51),
+            photos_count: i64::from(n % 101),
+            streams_count: i64::from(n % 22),
+            places_count: i64::from(n % 12),
+            posts_count: i64::from(n % 103),
+            events_total_attendees: i64::from(n),
+            streams_total_participants: i64::from(n % 503),
+            has_thumbnail: i64::from(n % 2),
+            has_description: i64::from(n % 3 == 1),
+        });
+    }
+    let rows: Vec<f32> = sqlx::query_scalar(concat!(
+        "WITH metrics AS (
+           SELECT id, (m->>'ageInDays')::int AS age_in_days,
+             (m->>'hasThumbnail')::bigint AS has_thumbnail,
+             (m->>'hasDescription')::bigint AS has_description,
+             (m->>'eventsCount')::bigint AS events_count,
+             (m->>'photosCount')::bigint AS photos_count,
+             (m->>'streamsCount')::bigint AS streams_count,
+             (m->>'placesCount')::bigint AS places_count,
+             (m->>'postsCount')::bigint AS posts_count,
+             (m->>'newMembersCount')::bigint AS new_members_count,
+             (m->>'eventsTotalAttendees')::bigint AS events_total_attendees,
+             (m->>'streamsTotalParticipants')::bigint AS streams_total_participants
+           FROM jsonb_array_elements($1) WITH ORDINALITY AS entries(m,id))",
+        include_str!("ranking_score.sql"),
+        "SELECT score FROM scored ORDER BY id"
+    ))
+    .bind(json!(examples))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), examples.len());
+    for (actual, input) in rows.into_iter().zip(&examples) {
+        let expected = crate::casts::narrow_f32(score(input));
+        assert_eq!(actual.to_bits(), expected.to_bits(), "{input:?}");
+    }
+}
+
+#[tokio::test]
+async fn ranking_group_can_take_over_the_event_lease_after_scoring() {
+    use crate::jobs::{JobState, Jobs, LeaseSettings};
+    use std::time::Duration;
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let settings =
+        LeaseSettings::from_millis(format!("ranking-{}", Uuid::new_v4()), 3000, 3000).unwrap();
+    let old = Jobs::with_leases(pool.clone(), settings.clone());
+    let old_events = old
+        .leases()
+        .unwrap()
+        .try_acquire("community-ranking-events")
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs = Jobs::with_leases(pool.clone(), settings);
+    spawn_ranking(&pool, &jobs);
+    jobs.verify_lease_names().await.unwrap();
+    assert_eq!(
+        jobs.report()
+            .iter()
+            .filter(|r| r.name.starts_with("community-ranking"))
+            .count(),
+        1
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let reports = jobs.group_reports();
+            if reports
+                .iter()
+                .any(|r| r.name == "community-ranking" && r.passes == 1 && r.last_error.is_none())
+                && reports.iter().any(|r| {
+                    r.name == "community-ranking-events"
+                        && r.state == JobState::Standby
+                        && r.passes == 0
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        old_events.release().await;
+        loop {
+            let reports = jobs.group_reports();
+            if reports.len() == 2
+                && reports
+                    .iter()
+                    .all(|r| r.fleet_wide && r.passes == 1 && r.last_error.is_none())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(jobs.shutdown(Duration::from_secs(10)).await.is_empty());
+    assert!(old.shutdown(Duration::from_secs(10)).await.is_empty());
+}
+
+#[tokio::test]
+async fn ranking_batch_groups_facts_and_skips_unchanged_inactive_or_imported_rows() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let live = community(&pool, now).await;
+    let deleted = community(&pool, now).await;
+    let imported = community(&pool, now).await;
+    let ids = [live, deleted, imported];
+    sqlx::query(
+        "UPDATE social.communities SET ranking_score=-1,
+        created_at=$1, active=(id<>$2), origin=CASE WHEN id=$3 THEN 'upstream' ELSE 'local' END
+        WHERE id=ANY($4)",
+    )
+    .bind(now)
+    .bind(deleted)
+    .bind(imported)
+    .bind(ids.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO social.community_members(community_id, member_address, role, joined_at)
+        SELECT $1, '0x'||lpad(n::text,40,'0'), 'member', $2::timestamp - n * INTERVAL '1 day'
+        FROM generate_series(5,8) n",
+    )
+    .bind(live)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO social.community_posts(community_id, author_address, content)
+        SELECT $1, '0x'||repeat('1',40), 'post' FROM generate_series(1,2)",
+    )
+    .bind(live)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read = || {
+        sqlx::query_as::<_,(Uuid,f32,String)>(
+        "SELECT id, ranking_score, ctid::text FROM social.communities WHERE id=ANY($1) ORDER BY id")
+        .bind(ids.as_slice()).fetch_all(&pool)
+    };
+    recalculate_ids(&pool, &ids, now).await.unwrap();
+    let first = read().await.unwrap();
+    assert_eq!(first.len(), 3);
+    let expected = crate::casts::narrow_f32(score(&Metrics {
+        new_members_count: 3,
+        posts_count: 2,
+        ..Default::default()
+    }));
+    for &(id, value, _) in &first {
+        let wanted = if id == live { expected } else { -1.0 };
+        assert_eq!(value.to_bits(), wanted.to_bits());
+    }
+    recalculate_ids(&pool, &ids, now).await.unwrap();
+    assert_eq!(read().await.unwrap(), first);
+}

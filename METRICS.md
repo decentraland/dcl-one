@@ -2378,6 +2378,30 @@ performs this extra query; the measurement does not claim source performance par
 
 ## Community ranking and compliance cache
 
+### Scoring a page in PostgreSQL
+
+A disposable PostgreSQL 18 database ran alternating prepared statements
+under concurrent builds. Each pair read the same 100 communities. The
+baseline measured the former facts query alone, excluding the Rust
+calculation and the subsequent update. The new statement groups the facts,
+calculates the scores and performs the conditional update. The first pair
+warmed each fixture and populated the scores. The remaining pairs measured
+unchanged scores with `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`.
+
+| Communities | Memberships | Posts | Places | Measured pairs | Median previous read | Median current statement |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | 100,000 | 10,000 | 1,000 | 11 | 156.079 ms | 36.847 ms |
+| 1,000 | 1,000,000 | 1,000,000 | 10,000 | 5 | 387.069 ms | 98.322 ms |
+
+The fixtures used simplified child tables indexed by community, including
+a composite membership index on community and member. Every membership
+was recent, the thumbnail table was empty and each community had the same
+number of child rows. These measurements describe those synthetic page
+queries. Production distributions, changed-score writes, database queueing
+and request latencies can differ.
+
+### Earlier measurements
+
 A disposable PostgreSQL 18.6 database uses the schema and query text in
 `services/catalyst/social/src/communities/ranking.rs` and `compliance.rs`,
 including the cache expiry recheck. The fixture contains 100 communities, 100,000 memberships, 10,000 posts,
