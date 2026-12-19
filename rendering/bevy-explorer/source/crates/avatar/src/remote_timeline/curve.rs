@@ -745,6 +745,24 @@ fn last_unbroken(points: &[Point]) -> Option<(&Point, &Point)> {
     (!edge && !b.snap).then_some((a, b))
 }
 
+/// The sender's course across the ground at the playhead `t`, a unit vector, or zero while it
+/// stands: the path's own direction while it moves, else the velocity sent at the newest point at
+/// or before `t`. That point still moves where the path holds it before a jump it cannot draw, or
+/// where its run-on has faded out in a silence.
+fn sender_course(points: &[Point], now: &CurvePose, t: f64) -> Vec3 {
+    let path = horizontal(now.velocity);
+    if path.length() >= REST_SPEED {
+        return path.normalize();
+    }
+    let passed = points.partition_point(|p| p.s <= t);
+    points[..passed]
+        .last()
+        .and_then(|point| point.velocity)
+        .map(horizontal)
+        .filter(|velocity| velocity.length() >= REST_SPEED)
+        .map_or(Vec3::ZERO, Vec3::normalize)
+}
+
 fn horizontal(velocity: Vec3) -> Vec3 {
     Vec3::new(velocity.x, 0.0, velocity.z)
 }
@@ -1120,14 +1138,38 @@ impl PoseSampler {
             // start after a gap, a pair whose receive stamps the sender's uplink packed close.
             // What the frame would move past the cap stays behind as an offset, which closes on
             // the next frames within the same cap.
-            let step = horizontal(
+            //
+            // Nor does the frame step back along the sender's course while the sender moves on
+            // it: an avatar drawn ahead of its path (a run-on past the first state a released
+            // uplink burst brings, a playhead set back) halts and waits for the path to reach it,
+            // and the offset's velocity is held so the path still carries it forward. While the
+            // sender stands, or a collider stops its run-on, the course is toward its path: the
+            // avatar never steps away from it.
+            let whole = horizontal(
                 now.position + (self.across.offset + self.height.offset).as_vec3() - drawn,
-            );
-            let reach = drawn_cap(&speeds, &shaping) * dt_real;
-            let length = f64::from(step.length());
-            if length > reach {
-                self.across.offset -= step.as_dvec3() * (1.0 - reach / length);
+            )
+            .as_dvec3();
+            let mut course = if blocked == Vec3::ZERO {
+                sender_course(points, &now, step.t_play).as_dvec3()
+            } else {
+                DVec3::ZERO
+            };
+            if course == DVec3::ZERO {
+                course = -DVec3::new(self.across.offset.x, 0.0, self.across.offset.z)
+                    .normalize_or_zero();
             }
+            let back = whole.dot(course);
+            let mut kept = whole;
+            if back < 0.0 {
+                kept -= course * back;
+                let path = horizontal(now.velocity).as_dvec3().dot(course) * step.rate;
+                let along = self.across.velocity.dot(course);
+                if along < -path {
+                    self.across.velocity -= course * (along + path);
+                }
+            }
+            let kept = kept.clamp_length_max(drawn_cap(&speeds, &shaping) * dt_real);
+            self.across.offset -= whole - kept;
         }
         let offset = (self.across.offset + self.height.offset).as_vec3();
         self.drawn = Some(now.position + offset);
@@ -4441,11 +4483,11 @@ mod tests {
     }
 
     #[test]
-    fn an_acceleration_limit_never_runs_back_against_a_path_moving_forward() {
+    fn a_correction_never_runs_back_against_a_path_moving_forward() {
         // A run at 6 m/s that slows to 1 m/s while its states from 1.1 to 1.5 s are lost: the
         // run-on carries the avatar ahead of where the states coming again put the path, which
-        // still moves forward. On the springs the correction draws the avatar backwards; with
-        // the acceleration limit it slows, to a halt at most, and waits for the path.
+        // still moves forward. On the springs, as with the acceleration limit, the avatar slows,
+        // to a halt at most, and waits for the path.
         let arrivals = run_with_gap(6.0, 1.0, (1.0, 1.6));
         let backwards = |frames: &[(f64, RenderedPose)]| {
             drawn_velocities(frames, 0.0)
@@ -4454,11 +4496,7 @@ mod tests {
                 .map(|(_, drawn, _)| drawn.x)
                 .fold(0.0, f32::min)
         };
-        let shipped = play_shaped(Shaping::default(), &arrivals, 4.0);
-        let back = backwards(&shipped);
-        assert!(back < -0.5, "the springs draw it back at {back} m/s");
-
-        for limit in [10.0, 20.0, 40.0, 100.0] {
+        for limit in [0.0, 10.0, 20.0, 40.0, 100.0] {
             let shaping = Shaping {
                 accel_limit: limit,
                 ..Shaping::default()
@@ -4471,6 +4509,58 @@ mod tests {
                 last.offset.length() < 1e-2,
                 "{limit} m/s², {now}: {} m off",
                 last.offset
+            );
+        }
+    }
+
+    /// A run along x at 8 m/s, sent every 100 ms and received 20 ms later, whose sender's uplink
+    /// pauses from 1.0 s to `release` s and then lets everything through at once. The server
+    /// stamps what it gets with its own clock, so the first state the burst brings, where the
+    /// sender was 100 ms into the pause, comes stamped `release`, and the states after it,
+    /// 100 ms apart, show where the sender is by then, to 5 s. The sender stops dead at 4 s, at
+    /// 32 m.
+    fn released_uplink(release: f64) -> Vec<Arrival> {
+        let truth = |s: f64| {
+            let s = s.min(4.0) as f32;
+            let v = if s < 4.0 { 8.0 } else { 0.0 };
+            moving(Vec3::X * 8.0 * s, Vec3::X * v, true)
+        };
+        let before = (0..=10).map(|k| 0.1 * f64::from(k)).map(|s| (s, truth(s)));
+        let first = std::iter::once((release, truth(1.1)));
+        let after = (1..)
+            .map(|k| release + 0.1 * f64::from(k))
+            .take_while(|s| *s < 5.0)
+            .map(|s| (s, truth(s)));
+        before
+            .chain(first)
+            .chain(after)
+            .map(|(s, pose)| Arrival {
+                r: s + 0.02,
+                sample: sample(s, SampleKind::Delta, pose),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_released_uplink_burst_never_draws_the_sender_back() {
+        // Live, a 0.5 s to 3 s pause of the sender's uplink during a run drew it 0.3 to 1.1 m
+        // back at the release: the run-on had carried it 1.6 m past the newest state, and the
+        // first state of the burst, only 0.8 m past that one, put the path behind it. The avatar
+        // waits there for the path instead, then runs on to where the sender is.
+        for release in [1.5, 2.0, 3.0, 4.0] {
+            let frames = play_behind(Shaping::default(), &released_uplink(release), 10.0, 0.2);
+            let mut furthest = f32::MIN;
+            let mut back = 0.0f32;
+            for (_, pose) in &frames {
+                furthest = furthest.max(pose.position.x);
+                back = back.max(furthest - pose.position.x);
+            }
+            assert!(back < 1e-3, "release at {release} s: drawn {back} m back");
+            let (_, last) = frames.last().unwrap();
+            assert!(
+                (last.position.x - 32.0).abs() < 1e-2,
+                "release at {release} s: ends at {}",
+                last.position
             );
         }
     }
