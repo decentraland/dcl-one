@@ -54,6 +54,13 @@ recovery can still verify the original transaction.
 
 ## Relays without an approval ID
 
+Unnamed sends queue on the signer as before, independent of the named
+approval waiter limit and admission deadline. Direct relays using a
+database nonce lock require at least two pool connections. Reserve one
+after acquiring the local signer mutex so a checkpoint can commit
+independently while the other connection holds the nonce lock. A pool
+with only one connection fails closed before sending.
+
 Use the quota reservation as the recovery key for these sends. Store one
 lookup in `economy.relay_recovery` per transaction. The same dispatcher
 checks a separate batch using the provider rules above. Lock the original
