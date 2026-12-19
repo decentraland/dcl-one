@@ -131,7 +131,7 @@ five minutes total, including a solo retry after a shared read fails.
 A gate that never reports progress still times out after 60 seconds.
 
 Only Collections reports progress. It marks completed prerequisites,
-validated headers, checked factory sizes and committed hint chunks through
+validated headers, checked factory sizes and committed hints and seeds through
 `chain_jobs::gate::completed` inside the solo gate future. A send,
 a refused batch or a retry cannot extend the deadline. The timestamp
 belongs to one invocation. Background tasks cannot refresh it. A gate
@@ -150,6 +150,14 @@ under the reads lock. A retry skips saved finalized positions and reads
 provisional ones again. Missing or invalid answers still fail admission.
 The 30 seconds are a checkpoint target. A pending RPC or database wait
 can still consume the remaining gate time.
+
+Creation reads use the same 30-second flush target. A seed needs all
+five answers from the same walked block. The writer keeps partial answers
+in memory across batches and checks the walk generation and rewind epoch
+on every commit. Retries skip verified seeds. The optional RPC phase yields
+after 45 seconds without a new commit to leave time for admission. The
+fold still limits its own reads to 10 seconds and waits for missing seeds
+before publishing.
 
 Before rollout, measure gaps between completed steps and total gate time
 on `collections-index-matic`. Check the last completed step in timeout

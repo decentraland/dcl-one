@@ -2323,41 +2323,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn stalled_nft_and_sales_solo_gates_expire_at_sixty_seconds() {
+    async fn attempt_bounds_a_stalled_solo_gate_at_sixty_seconds() {
         let jobs = Jobs::new();
         let (tx, rx) = tokio::sync::oneshot::channel();
         jobs.spawn("solo-timeouts", move |ctx| async move {
-            let mut nft = projection("nft-index-matic", "http://unused");
-            nft.make = Arc::new(|| {
-                Arc::new(
-                    crate::market::nft_index::NftIndex::for_chain(ChainNet::Matic, 137).unwrap(),
-                )
-            });
-            let mut sales = projection("sales-index-matic", "http://unused");
-            sales.make = Arc::new(|| Arc::new(crate::market::sales_index::POLYGON));
-            for mut job in [nft, sales] {
-                job.gate = Some(Arc::new(|| Box::pin(std::future::pending())));
-                let acquisition = Acquisition::new(&job, None);
-                let config = Arc::new(network_config(vec![job]));
-                let start = Instant::now();
-                let done = attempt(
-                    config,
-                    0,
-                    acquisition.index,
-                    acquisition.holdings,
-                    None,
-                    Budget::fresh(1),
-                    acquisition.lost,
-                    ctx.cancel.clone(),
-                    ctx.clone(),
-                )
-                .await;
-                let Done::Attempted(Attempt::Ran(Err(error)), None, false) = done else {
-                    panic!("a stalled gate must fail before the walk");
-                };
-                assert!(error.to_string().contains("no progress"), "{error:#}");
-                assert_eq!(start.elapsed(), Duration::from_secs(60));
-            }
+            let mut job = projection("stalled", "http://unused");
+            job.gate = Some(Arc::new(|| Box::pin(std::future::pending())));
+            let acquisition = Acquisition::new(&job, None);
+            let config = Arc::new(network_config(vec![job]));
+            let start = Instant::now();
+            let done = attempt(
+                config,
+                0,
+                acquisition.index,
+                acquisition.holdings,
+                None,
+                Budget::fresh(1),
+                acquisition.lost,
+                ctx.cancel.clone(),
+                ctx.clone(),
+            )
+            .await;
+            let Done::Attempted(Attempt::Ran(Err(error)), None, false) = done else {
+                panic!("a stalled gate must fail before the walk");
+            };
+            assert!(error.to_string().contains("no progress"), "{error:#}");
+            assert_eq!(start.elapsed(), Duration::from_secs(60));
             let _ = tx.send(());
             Ok(())
         });

@@ -128,9 +128,9 @@ pub const HINT_READS_PER_REFRESH: usize = 1_000;
 /// Maximum list indexes read and kept together.
 pub const HINT_CHUNK: usize = 200;
 
-/// Check after each batch or individual response. A slow provider can otherwise exhaust
-/// even the five-minute solo gate before the first 200 hints are durable.
-const HINT_FLUSH_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// Check after each batch or individual response so a slow provider can
+/// make factory hints and creation reads durable within the idle window.
+const READ_FLUSH_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The largest list size taken as an answer: no factory lists near this
 /// many collections, so a larger one is a faulty endpoint's.
@@ -1123,7 +1123,7 @@ pub async fn refresh_hints(
     rpc: &Rpc<'_>,
     finalized: &BlockHeader,
 ) -> anyhow::Result<Refreshed> {
-    refresh_hints_every(factories, pool, rpc, finalized, HINT_FLUSH_AFTER).await
+    refresh_hints_every(factories, pool, rpc, finalized, READ_FLUSH_AFTER).await
 }
 
 async fn refresh_hints_every(
@@ -1409,6 +1409,19 @@ pub enum Unread {
 /// reads are the same whichever process makes them, and a proven row is never
 /// replaced.
 pub async fn read_seeds(pool: &PgPool, rpc: &Rpc<'_>, which: Unread) -> anyhow::Result<usize> {
+    read_seeds_every(pool, rpc, which, READ_FLUSH_AFTER).await
+}
+
+async fn read_seeds_every(
+    pool: &PgPool,
+    rpc: &Rpc<'_>,
+    which: Unread,
+    flush_after: std::time::Duration,
+) -> anyhow::Result<usize> {
+    // A stalled optional RPC must yield before the solo gate's 60 s idle
+    // limit. Keep 15 s for committing the prefix and continuing admission.
+    const RPC_IDLE: std::time::Duration = std::time::Duration::from_secs(45);
+    let mut rpc_deadline = tokio::time::Instant::now() + RPC_IDLE;
     let net = ChainNet::Matic;
     let walk: Option<WalkReads> = sqlx::query_as(
         "SELECT c.owner_generation, COALESCE(w.epoch, 0), c.last_block, c.last_block_hash, c.folded_block \
@@ -1475,20 +1488,52 @@ pub async fn read_seeds(pool: &PgPool, rpc: &Rpc<'_>, which: Unread) -> anyhow::
         .iter()
         .flat_map(|c| selectors.iter().map(move |s| (c.clone(), s.clone())))
         .collect();
-    let answers = eth_calls(rpc, &calls, &at_block(&hash)).await?;
-    if let Some((count, first)) = refusals(&answers) {
-        tracing::warn!(
-            count,
-            first_code = first,
-            "collections matic: creation reads refused; they are read again later"
-        );
+    let requests = eth_requests(&calls, &at_block(&hash));
+    let mut queue = PendingCalls::new(&requests);
+    let mut answers = Vec::with_capacity(requests.len());
+    let mut remaining = pending.as_slice();
+    let mut written = 0;
+    while !remaining.is_empty() {
+        let mut page = Vec::new();
+        let deadline = tokio::time::Instant::now() + flush_after;
+        let result = tokio::time::timeout_at(
+            rpc_deadline,
+            queue.read_into(rpc, Some(deadline), &mut page),
+        )
+        .await;
+        // A split batch can stop between selectors. Carry those answers
+        // into the next page and commit only complete collections, even
+        // when the following single request failed.
+        answers.extend(page.iter().map(answer_of));
+        let count = answers.len() / selectors.len();
+        if count > 0 {
+            let (contracts, rest) = remaining.split_at(count);
+            let complete = &answers[..count * selectors.len()];
+            if let Some((count, first)) = refusals(complete) {
+                tracing::warn!(
+                    count,
+                    first_code = first,
+                    "collections matic: creation reads refused; they are read again later"
+                );
+            }
+            let seeds: Vec<Seed> = contracts
+                .iter()
+                .zip(complete.chunks_exact(selectors.len()))
+                .filter_map(|(c, a)| seed_of(c, a, at))
+                .collect();
+            let added = write_seeds(pool, net, &seeds, &hash, Some((generation, epoch))).await?;
+            if added > 0 {
+                completed("creation batch");
+                rpc_deadline = tokio::time::Instant::now() + RPC_IDLE;
+                written += added;
+            }
+            answers.drain(..count * selectors.len());
+            remaining = rest;
+        }
+        result.context("creation RPC idle deadline reached")??;
+        anyhow::ensure!(!page.is_empty(), "missing creation responses");
     }
-    let seeds: Vec<Seed> = pending
-        .iter()
-        .zip(answers.chunks(selectors.len()))
-        .filter_map(|(c, a)| seed_of(c, a, at))
-        .collect();
-    write_seeds(pool, net, &seeds, &hash, Some((generation, epoch))).await
+    Ok(written)
 }
 
 /// What a write of the gate's reads checks has not moved since the reads
@@ -1851,15 +1896,16 @@ pub async fn gate(
             hinted.remaining
         )));
     }
-    match tokio::time::timeout(CREATION_READ_TIMEOUT, read_seeds(pool, rpc, Unread::All)).await {
-        Ok(Ok(seeded)) => {
+    // The fold has its own short timeout. Here the gate bounds the backlog
+    // and each durable prefix renews the solo idle deadline.
+    match read_seeds(pool, rpc, Unread::All).await {
+        Ok(seeded) => {
             completed("creation reads");
             if seeded > 0 {
                 tracing::info!(seeded, "collections matic: creation state read");
             }
         }
-        Err(_) => tracing::warn!("collections matic: creation reads timed out; retrying next pass"),
-        Ok(Err(e)) => {
+        Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), "collections matic: reading creation state failed; the next attempt retries")
         }
     }
@@ -6138,6 +6184,59 @@ mod tests {
         assert_eq!(finals, addresses[..2].to_vec());
     }
 
+    #[tokio::test]
+    async fn creation_gate_keeps_complete_seeds_and_retries_a_slow_partial_collection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        bind_collections_cursor(&pool, 137).await;
+        let hash = header(100).hash;
+        sqlx::query("UPDATE shop.chain_cursor SET last_block=100, last_block_hash=$1 WHERE indexer='collections' AND network='matic'")
+            .bind(&hash).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,contract_address)
+            VALUES ('matic',99,1,10,'proxy_created',$1), ('matic',99,2,10,'proxy_created',$2)")
+            .bind(OLDER).bind(CREATED).execute(&pool).await.unwrap();
+        let mut calls = gate_calls(100);
+        calls.insert(call_key(V3, nth(0), "0x64"), addr(OLDER));
+        calls.insert(call_key(V3, nth(1), "0x64"), addr(CREATED));
+        creation_answers(&mut calls, OLDER, "0x64", "First");
+        creation_answers(&mut calls, CREATED, "0x64", "Second");
+        let calls = Arc::new(std::sync::Mutex::new(calls));
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(calls.clone(), Batches::FailSingleAfter(7), Arc::default()).await;
+        assert!(
+            read_seeds_every(
+                &pool,
+                &Rpc::at(&http, &url),
+                Unread::All,
+                std::time::Duration::ZERO
+            )
+            .await
+            .is_err()
+        );
+        let names = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT name FROM shop.collection_seed WHERE verified ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(names().await, ["First"]);
+        let url = fake_rpc(calls, Batches::SlowCreation, Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        let start = tokio::time::Instant::now();
+        let verdict = super::super::chain_jobs::gate::solo(
+            std::time::Duration::from_secs(60),
+            gate(POLYGON, &pool, &rpc, None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(verdict, None);
+        assert!(start.elapsed() > CREATION_READ_TIMEOUT);
+        assert_eq!(names().await, ["First", "Second"]);
+    }
+
     /// How the fake endpoint takes a JSON-RPC batch.
     #[derive(Clone, Copy, Debug)]
     enum Batches {
@@ -6151,6 +6250,7 @@ mod tests {
         /// with the first request's id.
         Geth(usize),
         FailSingleAfter(usize),
+        SlowCreation,
     }
 
     /// The fake endpoint's `eth_call` answers by (to, data hex, block): a
@@ -6246,6 +6346,11 @@ mod tests {
         ) -> axum::response::Response {
             if delay_ms != 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            if matches!(batches, Batches::SlowCreation)
+                && body.as_array().is_some_and(|batch| batch.len() == 5)
+            {
+                tokio::time::sleep(std::time::Duration::from_secs(13)).await;
             }
             let calls = calls.lock().unwrap().clone();
             match (body, batches) {
@@ -6860,7 +6965,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_slow_response_reserves_time_to_save_before_the_next_request() {
         let start = tokio::time::Instant::now();
-        let deadline = start + HINT_FLUSH_AFTER;
+        let deadline = start + READ_FLUSH_AFTER;
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         assert!(!flush_due(deadline, start));
         tokio::time::advance(std::time::Duration::from_millis(28_900)).await;

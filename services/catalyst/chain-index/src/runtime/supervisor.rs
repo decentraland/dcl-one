@@ -162,6 +162,7 @@ mod tests {
         stop: CancellationToken,
         idle: CancellationToken,
         finish: CancellationToken,
+        fault: Option<Fault>,
         panic_once: bool,
         crashing: Option<Id>,
     }
@@ -188,6 +189,9 @@ mod tests {
 
         fn expire(&mut self, i: usize, slot: &mut SlotFor<Self>, now: Instant) {
             assert_eq!(i, 2);
+            if matches!(self.fault, Some(Fault::RetainLease)) {
+                return;
+            }
             slot.lose_lease(now + Duration::from_secs(3600));
             self.events.send("expired").unwrap();
         }
@@ -199,6 +203,9 @@ mod tests {
             tasks: &mut JoinSet<()>,
             now: Instant,
         ) {
+            if matches!(self.fault, Some(Fault::NoDispatch)) {
+                return;
+            }
             match i {
                 0 => {
                     for slot in &mut slots[..2] {
@@ -260,6 +267,42 @@ mod tests {
         }
     }
 
+    enum Fault {
+        NoDispatch,
+        RetainLease,
+    }
+
+    async fn run_faulty(fault: Fault) {
+        let (events, _rx) = mpsc::unbounded_channel();
+        let idle = CancellationToken::new();
+        idle.cancel();
+        let mut driver = std::pin::pin!(run(Driver {
+            events,
+            idle,
+            stop: CancellationToken::new(),
+            finish: CancellationToken::new(),
+            fault: Some(fault),
+            panic_once: false,
+            crashing: None,
+        }));
+        for _ in 0..2 {
+            let _ = futures::poll!(&mut driver);
+        }
+        panic!("driver contract violation went undetected");
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "dispatch made no progress")]
+    async fn dispatch_cannot_leave_an_idle_slot_due() {
+        run_faulty(Fault::NoDispatch).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "expired acquisition retained")]
+    async fn expire_must_drop_a_cancelled_lease() {
+        run_faulty(Fault::RetainLease).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn lease_loss_wakes_idle_slots_and_shutdown_drains_before_release() {
         let (events, mut rx) = mpsc::unbounded_channel();
@@ -271,6 +314,7 @@ mod tests {
             stop: stop.clone(),
             events,
             panic_once: false,
+            fault: None,
             crashing: None,
             idle: idle.clone(),
             finish: finish.clone(),
@@ -306,6 +350,7 @@ mod tests {
             idle: CancellationToken::new(),
             finish: finish.clone(),
             panic_once: true,
+            fault: None,
             crashing: None,
         }));
         for event in ["ready", "recovered", "running"] {
