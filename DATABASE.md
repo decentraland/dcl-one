@@ -673,8 +673,16 @@ when assessing whether the sweeps keep up with writes.
 
 Workload: low-rate operator edits; one keyed sync-control read before a new peer
 fetch or snapshot pass and while waiting (one-second poll); one keyed cache-epoch
-read per process on a non-leased one-second tick, including API-only replicas; the existing 15-second snapshot tick reads its
-pending generation. Production rates and latency are unmeasured. Content owns
+read per process on a non-leased one-second tick, including API-only replicas.
+The 15-second snapshot tick reads the pending generation. While a ready
+generator waits out the interval after a successful pass, the same statement
+checks for a window with `outdated` set or a generation time at the epoch.
+Startup, sync waits, due work and failure cooldowns read intent alone. The
+restart check also sees marks in the saved windows it already loads.
+A lock timeout on the combined read leaves work pending and uses the rest
+of the client deadline to refresh the local request status. A request or
+mark committed after the read can wait until the next tick.
+Production rates and latency are unmeasured. Content owns
 `content.sync_control`, `content.snapshot_control` and
 `content.deployment_cache_control`, each a typed singleton with a primary key.
 The operator console updates them through passed transactions, committing the
@@ -687,6 +695,12 @@ Each singleton read sends the limits and its SELECT together in one PostgreSQL
 simple-query message. Its implicit transaction scopes the limits to that read.
 A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
 The TS importer does not read or write these control tables.
+
+The `content-maintenance` dispatcher runs on replicas with eligible work.
+Snapshot generation, remote denylist fetches and history pruning keep
+independent leases, schedules and progress under `content-snapshots`,
+`content-denylist-remote` and `content-history-prune`. Every serving replica
+still follows the configured denylist revisions.
 
 Sync revision changes serialize on the singleton; force increments its generation
 and resumes. Fresh reads admit new work; already-admitted external work may

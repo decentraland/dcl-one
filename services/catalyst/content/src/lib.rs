@@ -696,6 +696,39 @@ pub(crate) const SNIFFED_ENTRIES: usize = 16_384;
 pub(crate) const SNIFFED_RANGES: usize = 4_096;
 
 impl ContentState {
+    /// Keep local denylist reads on every replica. Each configured operation
+    /// in the dispatcher takes its own lease and retains its own schedule.
+    pub fn spawn_maintenance(
+        self: &Arc<Self>,
+        jobs: &jobs::Jobs,
+        snapshots: Option<&Arc<snapshot_gen::SnapshotGenerator>>,
+        client: crate::http::Outbound,
+        denylist_urls: Vec<String>,
+        prune: history_prune::PruneOptions,
+    ) {
+        if !denylist_urls.is_empty() {
+            self.watch_remote_denylist(
+                jobs,
+                denylist_urls.clone(),
+                denylist::REMOTE_STORED_RELOAD_INTERVAL,
+            );
+        }
+        jobs.spawn_leased_group("content-maintenance", |group| {
+            if let Some(generator) = snapshots {
+                generator.register(group);
+            }
+            if !denylist_urls.is_empty() {
+                self.register_remote_denylist(
+                    group,
+                    client,
+                    denylist_urls,
+                    denylist::REMOTE_RELOAD_INTERVAL,
+                );
+            }
+            history_prune::register(group, self.pool.clone(), self.storage.clone(), prune);
+        });
+    }
+
     pub fn new(pool: PgPool, settings: Settings, storage: Arc<Storage>) -> Self {
         Self::with_sync(pool, settings, storage, Arc::new(SyncStatus::default()))
     }

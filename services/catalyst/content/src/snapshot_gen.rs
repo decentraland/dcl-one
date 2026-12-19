@@ -123,7 +123,8 @@ use tracing::{error, info, warn};
 use super::time_range::{self, SNAPSHOTS_INIT_TIMESTAMP_MS};
 use super::wire_types::{SnapshotMetadata, TimeRange, Timestamp};
 use super::{ContentState, SyncState};
-use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{JobContext, PeriodicCfg, PeriodicGroup};
+use crate::operator_control::{self, SnapshotIntent};
 use crate::system_properties::RAISE_PROPERTY_TO_DB_NOW_MS_SQL;
 
 pub const SNAPSHOT_HEADER: &str = "### Decentraland json snapshot";
@@ -258,9 +259,9 @@ impl SnapshotGenerator {
     }
 
     /// Registers the periodic job (`content-snapshots`).
-    pub fn spawn_job(self: &Arc<Self>, jobs: &Jobs) {
+    pub(super) fn register(self: &Arc<Self>, group: &mut PeriodicGroup<'_>) {
         let generator = self.clone();
-        jobs.spawn_periodic_leased(
+        group.register(
             JOB_NAME,
             PeriodicCfg::every(self.settings.tick),
             move |ctx| {
@@ -305,9 +306,35 @@ impl SnapshotGenerator {
         }
     }
 
+    /// Only a ready generator waiting out a successful pass needs both reads.
+    /// Even an unused SQL branch would take a table lock on the windows.
+    async fn tick_inputs(&self, ctx: &JobContext) -> sqlx::Result<(SnapshotIntent, bool)> {
+        let pool = &self.content.pool;
+        if ctx.is_cancelled() || !self.ready() || self.due() || !self.last.lock().succeeded {
+            return Ok((operator_control::read_snapshot(pool).await?, false));
+        }
+        let deadline = tokio::time::Instant::now() + operator_control::TIMEOUT;
+        let result = operator_control::read_snapshot_with_marks(pool).await;
+        // DDL on the windows must not hide a pending request from the local
+        // report. Use the remaining client budget and propagate the original
+        // lock timeout so this tick cannot start or acknowledge a pass.
+        if let Err(sqlx::Error::Database(error)) = &result
+            && error.code().as_deref() == Some("55P03")
+            && !ctx.is_cancelled()
+            && let Ok(Ok(intent)) =
+                tokio::time::timeout_at(deadline, operator_control::read_snapshot(pool)).await
+        {
+            self.requested.store(
+                intent.requested_generation > intent.completed_generation,
+                Ordering::SeqCst,
+            );
+        }
+        result
+    }
+
     async fn tick(&self, ctx: JobContext) -> anyhow::Result<()> {
         self.content.sync.refresh().await;
-        let intent = crate::operator_control::read_snapshot(&self.content.pool).await?;
+        let (intent, marked) = self.tick_inputs(&ctx).await?;
         let forced = intent.requested_generation > intent.completed_generation;
         self.requested.store(forced, Ordering::SeqCst);
         if ctx.is_cancelled() || !self.ready() {
@@ -316,11 +343,8 @@ impl SnapshotGenerator {
         self.defer_to_the_last_pass().await;
         // A window a deleter chunk marked is regenerated at the next tick, not the next
         // interval; a failed pass keeps its backoff.
-        if !self.due() {
-            let succeeded = self.last.lock().succeeded;
-            if !succeeded || (!forced && !any_marked_window(&self.content.pool).await?) {
-                return Ok(());
-            }
+        if !self.due() && (!self.last.lock().succeeded || (!forced && !marked)) {
+            return Ok(());
         }
         let end_ms = chrono::Utc::now().timestamp_millis();
         match self
@@ -489,7 +513,7 @@ impl SnapshotGenerator {
         };
         let wait = age.and_then(|age| first_pass_wait(age, self.settings.interval));
         let deadline = match wait {
-            Some(wait) if self.saved_files_present().await => Instant::now().checked_add(wait),
+            Some(wait) if self.can_defer().await => Instant::now().checked_add(wait),
             _ => None,
         };
         let mut last = self.last.lock();
@@ -506,11 +530,13 @@ impl SnapshotGenerator {
         }
     }
 
-    /// Whether every saved window names a file the store holds. The store writes a staging
+    /// The first tick reads intent alone. Check marks in the windows already
+    /// loaded for the restart check before deferring the first pass.
+    /// Every saved window must name a file the store holds. The store writes a staging
     /// file and renames it onto its final name, so a file at its name is complete; whether its
     /// bytes still hash to the name is checked by the next pass, as for every reused window.
     /// No saved row, a row without a hash, or a storage error answers no: the pass runs now.
-    async fn saved_files_present(&self) -> bool {
+    async fn can_defer(&self) -> bool {
         let saved = match saved_rows(&self.content.pool).await {
             Ok(saved) => saved,
             Err(e) => {
@@ -518,7 +544,11 @@ impl SnapshotGenerator {
                 return false;
             }
         };
-        if saved.is_empty() {
+        if saved.is_empty()
+            || saved
+                .iter()
+                .any(|row| row.outdated || row.generation_timestamp == 0)
+        {
             return false;
         }
         for row in &saved {
@@ -1053,18 +1083,6 @@ async fn read_horizon_ms(pool: &PgPool) -> Result<Timestamp, GenerationError> {
     Ok(horizon.ms)
 }
 
-/// Whether a deleter chunk marked a window (`outdated`, or the epoch an
-/// older binary still writes during a rolling deploy) that no pass has
-/// regenerated yet. A scan of a few dozen rows.
-async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM content.snapshots
-                        WHERE outdated OR generation_time = 'epoch'::timestamp)",
-    )
-    .fetch_one(pool)
-    .await?)
-}
-
 /// Advisory lock key the generator takes shared while it writes a window's row
 /// and a deleter chunk takes exclusive while it supersedes rows and marks their
 /// windows outdated.
@@ -1369,6 +1387,7 @@ fn naive(ms: Timestamp) -> Result<NaiveDateTime, GenerationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::Jobs;
     use serde_json::json;
 
     async fn one_tick(generator: Arc<SnapshotGenerator>) -> anyhow::Result<()> {
@@ -1541,7 +1560,141 @@ mod tests {
         one_tick(second.clone()).await.unwrap();
         let summary = second.report().last_summary.expect("a pass ran");
         assert!(summary.generated >= 1, "{summary:?}");
-        assert!(!any_marked_window(&pool).await.unwrap());
+        assert!(
+            !operator_control::read_snapshot_with_marks(&pool)
+                .await
+                .unwrap()
+                .1
+        );
+    }
+
+    #[tokio::test]
+    async fn quiet_ticks_take_one_checkout_and_honor_both_kinds_of_mark() {
+        use std::sync::atomic::AtomicUsize;
+        let Some((db, node)) = a_node_after_one_pass("snapshot-quiet").await else {
+            return;
+        };
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        let content = Arc::new(ContentState::new(
+            pool,
+            crate::Settings::for_tests(),
+            node.storage.clone(),
+        ));
+        let generator = SnapshotGenerator::new(content, false, Settings::from_hours(6).unwrap());
+        one_tick(generator.clone()).await.unwrap();
+        count.store(0, Ordering::Relaxed);
+        one_tick(generator.clone()).await.unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert!(generator.report().last_started_ms.is_none());
+
+        for mark in [
+            "UPDATE content.snapshots SET outdated = true WHERE number_of_entities > 0",
+            "UPDATE content.snapshots SET generation_time = 'epoch' WHERE number_of_entities > 0",
+        ] {
+            assert!(
+                sqlx::query(mark)
+                    .execute(&db)
+                    .await
+                    .unwrap()
+                    .rows_affected()
+                    > 0
+            );
+            one_tick(generator.clone()).await.unwrap();
+            assert!(generator.report().last_summary.unwrap().generated > 0);
+            assert!(
+                !operator_control::read_snapshot_with_marks(&db)
+                    .await
+                    .unwrap()
+                    .1
+            );
+        }
+        sqlx::query("DELETE FROM content.snapshot_control")
+            .execute(&db)
+            .await
+            .unwrap();
+        let before = generator.last.lock().attempt;
+        assert!(one_tick(generator.clone()).await.is_err());
+        assert_eq!(generator.last.lock().attempt, before);
+    }
+
+    #[tokio::test]
+    async fn a_window_lock_only_blocks_the_quiet_probe_and_preserves_manual_requests() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-probe-lock",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), true, Settings::from_hours(6).unwrap());
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.snapshots IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        one_tick(generator.clone()).await.unwrap();
+        assert!(generator.report().requested);
+        assert!(generator.report().last_started_ms.is_none());
+        node.state.sync.set_state(SyncState::Syncing);
+        // Startup and a due pass on an empty node only need operator intent.
+        one_tick(generator.clone()).await.unwrap();
+        assert!(!generator.report().requested);
+        let attempt = Instant::now();
+        {
+            let mut last = generator.last.lock();
+            last.attempt = Some(attempt);
+            last.succeeded = false;
+        }
+        one_tick(generator.clone()).await.unwrap();
+        assert_eq!(generator.last.lock().attempt, Some(attempt), "cooldown");
+
+        generator.last.lock().succeeded = true;
+        let request = operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let error = one_tick(generator.clone()).await.unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<sqlx::Error>()
+                .unwrap()
+                .as_database_error()
+                .unwrap()
+                .code()
+                .as_deref(),
+            Some("55P03")
+        );
+        assert!(generator.report().requested);
+        assert_eq!(generator.last.lock().attempt, Some(attempt));
+        assert_eq!(
+            operator_control::read_snapshot(&pool).await.unwrap(),
+            request
+        );
+        lock.rollback().await.unwrap();
+        one_tick(generator.clone()).await.unwrap();
+        assert_eq!(
+            operator_control::read_snapshot(&pool)
+                .await
+                .unwrap()
+                .completed_generation,
+            request.requested_generation
+        );
+        assert!(!generator.report().requested);
     }
 
     /// A saved window whose file is gone from the store (storage replaced, database kept)
