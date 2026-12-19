@@ -810,11 +810,15 @@ async fn a_partial_batch_keeps_its_first_deadline_and_cannot_steal_the_next_batc
     batch.push(2, |_| panic!()).await;
     assert!(waiter.as_mut().now_or_never().is_none());
     let mut rows = batch.rows.lock().await;
+    // Queue the replacement ahead of the timer on Tokio's FIFO mutex.
+    let replacement = batch.push(3, |_| panic!());
+    tokio::pin!(replacement);
+    assert!(replacement.as_mut().now_or_never().is_none());
     advance(1).await;
     assert!(waiter.as_mut().now_or_never().is_none());
     batch.take(&mut rows, |rows| assert_eq!(rows, [1, 2]));
     drop(rows);
-    batch.push(3, |_| panic!()).await;
+    assert!(replacement.as_mut().now_or_never().is_some());
     assert!(waiter.as_mut().now_or_never().is_none());
     advance(199).await;
     assert!(waiter.as_mut().now_or_never().is_none());
