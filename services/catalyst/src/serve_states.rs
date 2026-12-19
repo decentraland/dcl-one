@@ -72,6 +72,7 @@ pub(super) async fn ops_states(
             analytics,
         )));
     }
+    shop::spawn_transaction_reconciliation(jobs, sources.economy, &credits);
     credits.spawn_jobs(jobs).await;
 
     let rpc = ops::rpc::State::new(

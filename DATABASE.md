@@ -15488,7 +15488,13 @@ is. Drop an invalid index before retrying.
 
 ### Credit revocation sends
 
-The `credits-settlement` job is leased, but two passes can overlap while a
+Serving processes schedule `credits-settlement` and `broker-reconcile` under
+`transaction-reconciliation`. Each operation retains its own lease, interval
+and retry delay. Credit revocations require a writer with a revoker. NAME
+purchase and transfer recovery requires the NAMEs signer. Neither operation
+depends on the other being enabled. Credit reporting remains on expiry dispatch.
+
+Two `credits-settlement` passes can overlap while a
 lease changes hands or a pass outlives its lease, and both can read the same
 `credits.revocations` page. The row itself is therefore the send's claim.
 Invariants:

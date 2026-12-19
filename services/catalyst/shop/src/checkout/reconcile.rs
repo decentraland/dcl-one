@@ -1,4 +1,4 @@
-//! The broker reconciler: a `jobs::spawn_periodic` pass over the unsettled
+//! The broker reconciler: a periodic pass over the unsettled
 //! rows of the two NAME ledgers on the NAMEs chain (bounded, durable sweeps
 //! in `id` order, `LIMIT 100`, older than two minutes as of the pass clock)
 //! that reads their receipts and moves them to the status the receipt
