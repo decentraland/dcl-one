@@ -1,5 +1,8 @@
 //! Settings shared by the HTTP server and the indexing worker.
-use crate::{config::Config, config::StorageConfig, jobs, land_authz, shop, storage};
+use crate::{
+    config::{Config, FleetTopology, StorageConfig},
+    jobs, land_authz, shop, storage,
+};
 use anyhow::Context;
 use shop::types::{ChainId, EvmAddress};
 use std::path::Path;
@@ -77,8 +80,17 @@ pub fn refuse_tree_overlap(
 
 /// Opens the blob store the storage settings name ([`storage_layout`]): `serve` and every
 /// operator command that reads or collects blobs, so none opens another tree.
-pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::Storage> {
-    storage::Storage::from_layout(storage_layout(settings)?)
+pub async fn open_storage(
+    settings: &StorageConfig,
+    fleet: FleetTopology,
+) -> anyhow::Result<storage::Storage> {
+    let required = settings.requires_availability(fleet);
+    if fleet.is_multi_instance() && !required {
+        tracing::warn!(
+            "STORAGE_REQUIRE_AVAILABLE=false disables blob tree checks in a declared fleet"
+        );
+    }
+    storage::Storage::open_layout(storage_layout(settings)?, required)
         .await
         .with_context(|| format!("opening the blob store ({})", settings.describe()))
 }
@@ -87,9 +99,10 @@ pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::S
 /// authority.
 pub async fn open_node_storage(
     settings: &StorageConfig,
+    fleet: FleetTopology,
     pool: &sqlx::PgPool,
 ) -> anyhow::Result<storage::Storage> {
-    let storage = open_storage(settings).await?;
+    let storage = open_storage(settings, fleet).await?;
     storage.denylist().bind_authority(pool.clone());
     Ok(storage)
 }
@@ -131,7 +144,7 @@ pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, ow
             tracing::info!(
                 own,
                 admitted,
-                fleet_api_processes = config.node.fleet_api_processes,
+                fleet_api_processes = config.node.fleet.api_processes,
                 "PostgreSQL connections this process can open, and what the server admits"
             );
             if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
@@ -599,7 +612,17 @@ mod tests {
             "--storage-content-dir",
             content.to_str().unwrap(),
         ]);
-        let store = open_storage(&settings).await.unwrap();
+        let single = FleetTopology {
+            api_processes: 1,
+            jobs_standby: false,
+        };
+        let fleet = FleetTopology {
+            api_processes: 2,
+            ..single
+        };
+        assert!(open_storage(&settings, fleet).await.is_err());
+        assert!(!content.exists());
+        let store = open_storage(&settings, single).await.unwrap();
         assert_eq!(store.root(), content);
         assert!(content.is_dir());
         assert!(!root.join("contents").exists());

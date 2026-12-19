@@ -332,6 +332,7 @@ pub(super) async fn collect_within(
             break;
         }
         let scan = gc::scan_scenes(&state.pool, &candidates).await?;
+        let batch = gc::Pins::new(&state.storage, &[]).admit_unlink().await?;
         let mut tx = state.pool.begin().await?;
         lock_uploads(&mut tx).await?;
         match gc::lock_store_exclusive_on(&mut tx, wait).await {
@@ -358,9 +359,7 @@ pub(super) async fn collect_within(
             break;
         }
         // Re-reads every reference (the rows left in this table included) and the pins.
-        let unlinked =
-            gc::unlink_orphans_on(&mut tx, gc::Pins::new(&state.storage, &[]), &dropped, &scan)
-                .await?;
+        let unlinked = gc::unlink_orphans_on(&mut tx, batch, &dropped, &scan).await?;
         let settled: Vec<String> = dropped
             .iter()
             .filter(|cid| !unlinked.unsettled.contains(cid))
