@@ -68,6 +68,7 @@ pub(super) struct Handler {
 }
 
 struct Route {
+    named_group: bool,
     operations: Option<Arc<[Handler]>>,
     fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
@@ -181,6 +182,7 @@ impl Jobs {
         self.start_dispatcher(name, &group.routes);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn local_group_reports(&self) -> Vec<super::JobReport> {
         self.group_reports()
             .into_iter()
@@ -364,7 +366,9 @@ impl Jobs {
             self.leased.lock().push(name.clone());
         }
         let cfg = self.periodic_cfg(cfg);
+        let named_group = routes.named_group;
         routes.pending.push(Route {
+            named_group,
             operations: None,
             fleet_wide,
             trace,
@@ -716,16 +720,19 @@ impl Route {
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
-                // Includes local file operations unless they supplied their own detail.
-                trace.progress = Some(if self.operations.is_some() {
-                    format!(
-                        "pass {} {outcome} in {} ms",
-                        trace.passes,
-                        started.elapsed().as_millis()
-                    )
-                } else {
-                    outcome.to_owned()
-                });
+                // Named groups show timing on every operation. Other dispatchers
+                // retain their compact fleet status and local file pass timings.
+                trace.progress = Some(
+                    if self.named_group || (!self.fleet_wide && self.operations.is_some()) {
+                        format!(
+                            "pass {} {outcome} in {} ms",
+                            trace.passes,
+                            started.elapsed().as_millis()
+                        )
+                    } else {
+                        outcome.to_owned()
+                    },
+                );
             }
             trace.passes == 1
         };
@@ -1214,6 +1221,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leased_group_failure_does_not_block_a_healthy_sibling() {
+        let Some(pool) = catalyst_db::scratch::pool(4).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(
+            pool,
+            LeaseSettings {
+                namespace: format!("group-{}", uuid::Uuid::new_v4()),
+                ..Default::default()
+            },
+        );
+        jobs.spawn_leased_group("group", |group| {
+            group.register(
+                "failed",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                |ctx| async move {
+                    assert!(ctx.fence().is_some());
+                    anyhow::bail!("failed operation")
+                },
+            );
+            group.register(
+                "healthy",
+                PeriodicCfg::every(Duration::from_millis(20)),
+                |ctx| async move {
+                    assert!(ctx.fence().is_some());
+                    Ok(())
+                },
+            );
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut before = None;
+            loop {
+                let reports = jobs.group_reports();
+                if reports[0]
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("failed operation"))
+                {
+                    let healthy = &reports[1];
+                    assert!(healthy.last_error.is_none());
+                    if healthy.passes > *before.get_or_insert(healthy.passes) {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn leased_group_takes_over_each_legacy_job_independently() {
         let Some(pool) = catalyst_db::scratch::pool(5).await else {
             return;
@@ -1256,7 +1316,7 @@ mod tests {
                 if reports[1].passes > 0 {
                     break reports;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             };
             let progress = reports[1].progress.as_deref().unwrap();
             assert!(progress.starts_with("pass 1 success in ") && progress.ends_with(" ms"));

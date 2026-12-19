@@ -760,11 +760,24 @@ mod tests {
                 std::future::ready(Ok(()))
             },
         );
+        let grouped = Arc::new(tokio::sync::Notify::new());
+        let signal = grouped.clone();
+        jobs.spawn_leased_group("test-group", |group| {
+            group.register(
+                "test-grouped",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                move |_| {
+                    signal.notify_one();
+                    std::future::ready(Ok(()))
+                },
+            );
+        });
         jobs.start_expiry_dispatcher();
         jobs.start_notification_dispatcher();
         tokio::time::timeout(Duration::from_secs(10), async {
             ran.notified().await;
             expired.notified().await;
+            grouped.notified().await;
         })
         .await
         .unwrap();
@@ -772,11 +785,11 @@ mod tests {
             .await
             .unwrap();
         let report = read(&pool).await.unwrap();
-        for name in ["notification-dispatch", "expiry-dispatch"] {
+        for name in ["notification-dispatch", "expiry-dispatch", "test-group"] {
             let dispatcher = report.jobs.iter().find(|j| j.job.name == name).unwrap();
             assert!(!dispatcher.job.fleet_wide);
         }
-        for name in ["test-email", "test-expiry"] {
+        for name in ["test-email", "test-expiry", "test-grouped"] {
             let handler = report.jobs.iter().find(|j| j.job.name == name).unwrap();
             assert_eq!(handler.job.state, "handler");
             assert_eq!(handler.job.passes, 1);
