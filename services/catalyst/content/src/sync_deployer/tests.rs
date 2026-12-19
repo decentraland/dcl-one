@@ -93,7 +93,7 @@ fn lazy_deployer() -> LiveSyncDeployer {
     LiveSyncDeployer {
         pool: sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap(),
         storage: None,
-        batch: Arc::new(Mutex::new(Vec::new())),
+        batch: Arc::new(FlushBatch::new()),
         flush_sem: Arc::new(Semaphore::new(1)),
         in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         idle_notify: Arc::new(tokio::sync::Notify::new()),
