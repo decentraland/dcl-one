@@ -336,6 +336,14 @@ timers recover background work and request-time checks recover lazy caches.
 The `job-wakes` report shows the listener's status. Measure hint volume and additional database reads
 under sustained traffic before extending any recovery interval.
 
+When extended execution tracking sleeps are enabled, a submission only
+signals the existing local wake task after commit. Each writer coalesces
+requests into one pending hint and attempts at most one send per active
+tracker interval. The listener can shorten an idle sleep after that full
+interval. A dropped hint leaves discovery to the next receipt check or
+idle timer. The default keeps fixed polling. Compare submission latency,
+pool waits and receipt discovery delay before increasing the idle bound.
+
 ## Fleet job leases
 
 Workload: one dedicated session per process that runs fleet jobs (`serve`,
