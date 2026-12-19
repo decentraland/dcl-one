@@ -17637,11 +17637,16 @@ bootstraps an isolated database with that layout. A second fixture removes
 the relay recovery table from a disposable copy of the current schema so
 CI exercises its creation even when the base already has the table.
 
-In both tests the incumbent session commits a reservation before migration,
-stays idle during DDL and reuses its prepared insert afterward. A fresh
-connection executes test SQL against the original columns to simulate
-rollback. These tests cover neither lock contention with uncommitted
-writes nor execution of the old binary. Run locally with a trusted base and a
+Adding the foreign key waits for open writes on `economy.transactions`.
+Later writers can queue behind that DDL. The second fixture keeps a
+reservation uncommitted, sets a 250 ms lock timeout on its migration
+session and checks that PostgreSQL returns `55P03` without leaving a
+partial table. It commits the reservation and retries the migration.
+
+In both tests the incumbent session stays idle during the successful
+migration and reuses its prepared insert afterward. A fresh connection
+executes test SQL against the original columns to simulate rollback.
+Neither test executes the old binary. Run locally with a trusted base and a
 disposable PostgreSQL server in `CATALYST_TEST_DATABASE_URL`.
 
 ```sh

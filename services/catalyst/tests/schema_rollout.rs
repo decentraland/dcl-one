@@ -113,7 +113,7 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
         status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
         0
     );
-    check_relay_expansion(&db).await;
+    check_relay_expansion(&db, false).await;
     assert_eq!(
         status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
         0
@@ -140,20 +140,63 @@ async fn migration_adds_relay_recovery_to_existing_reservations() {
             .exit_code(),
         3
     );
-    check_relay_expansion(&db).await;
+    check_relay_expansion(&db, true).await;
     db.drop().await;
 }
 
-async fn check_relay_expansion(db: &OwnedDatabase) {
+/// The foreign key on the new table must lock the referenced table.
+/// Keep the writer open until PostgreSQL reports the conflict, without
+/// depending on a sleep or on the order in which tasks are scheduled.
+async fn check_blocked_migration(db: &OwnedDatabase) {
+    use catalyst::db::schema_migrate::MigrateError;
+
+    let migrator = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET lock_timeout = '250ms'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(&db.url)
+        .await
+        .unwrap();
+    let failure = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        migrate(&migrator, SCHEMA_SQL, MIGRATIONS_SQL),
+    )
+    .await
+    .expect("migration did not respect lock_timeout")
+    .expect_err("the new foreign key must wait for the incumbent writer");
+    migrator.close().await;
+    let MigrateError::Sqlx(sqlx::Error::Database(err)) = failure else {
+        panic!("unexpected migration failure: {failure}");
+    };
+    assert_eq!(err.code().as_deref(), Some("55P03"));
+    let absent: bool = sqlx::query_scalar("SELECT to_regclass('economy.relay_recovery') IS NULL")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(absent, "failed migration left a partially created table");
+}
+
+async fn check_relay_expansion(db: &OwnedDatabase, exercise_lock_conflict: bool) {
     let mut old = db.pool.acquire().await.unwrap();
     let reserve = "INSERT INTO economy.transactions
         (session_id,user_address,chain_id,contract_address,free_call)
         VALUES ($1,'buyer',137,'contract',true) RETURNING id";
+    let mut writer = old.begin().await.unwrap();
     sqlx::query_scalar::<_, i64>(reserve)
         .bind("old")
-        .fetch_one(&mut *old)
+        .fetch_one(&mut *writer)
         .await
         .unwrap();
+    if exercise_lock_conflict {
+        check_blocked_migration(db).await;
+    }
+    writer.commit().await.unwrap();
     migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
     assert_eq!(
         status(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
