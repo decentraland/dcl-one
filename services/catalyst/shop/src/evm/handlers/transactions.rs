@@ -773,7 +773,7 @@ pub(crate) async fn recover_approvals(
     let extra = super::super::recovery::recover(state, ctx).await?;
     let sweep_full = super::super::replay::sweep(&state.pool).await?;
     ctx.progress(format!(
-        "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed checked {extra}",
+        "checked {}, unresolved {unresolved}, oldest unresolved {oldest}s, unnamed claimed {extra}",
         pending.len()
     ));
     Ok(Duration::from_secs(
