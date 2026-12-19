@@ -222,6 +222,8 @@ pub async fn replace_fenced(
         raws.push(u.wallet.trim().to_string());
     }
     let mut tx = pool.begin().await?;
+    // The anti-join avoids locking unchanged wallets. A concurrent write
+    // can still reach the conflict path, so check the spelling again there.
     let written = sqlx::query(
         "INSERT INTO explore_api.denylist_users AS d (wallet, wallet_raw)
          SELECT k, r FROM unnest($1::text[], $2::text[]) AS t(k, r)

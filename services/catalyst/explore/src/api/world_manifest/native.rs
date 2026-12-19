@@ -42,8 +42,9 @@
 //!   and computes nothing.
 //! - A document with under half the held one's occupied parcels is not
 //!   published until it has been computed for [`SHRINK_HOLD`] without a
-//!   break, counted by this process (a restart or a lease change starts the
-//!   count again).
+//!   break. The standalone publisher starts the count again after a
+//!   restart or lease change. The grouped comparer keeps its watcher
+//!   across lease changes but never publishes or applies this hold.
 //! - No occupied parcel is no manifest: nothing is written, and a held one
 //!   is removed after the same hold, so the route answers unavailable.
 //!
@@ -451,6 +452,35 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    /// The mirror and comparer can run on different replicas. Record a
+    /// failed copy reload on the same marker as a failed comparison.
+    pub(in crate::api) async fn compare_latest(
+        &mut self,
+        state: &Shared,
+        ctx: &JobContext,
+    ) -> anyhow::Result<()> {
+        if let Err(error) = state
+            .world_manifest
+            .load(&state.pool, &state.content.storage)
+            .await
+        {
+            self.failed_pass(state, ctx, &error).await;
+            return Err(error);
+        }
+        self.tick(state, ctx, Instant::now()).await?;
+        Ok(())
+    }
+
+    async fn failed_pass(&mut self, state: &Shared, ctx: &JobContext, error: &anyhow::Error) {
+        self.recorded = None;
+        // The hold counts unbroken computation: a failed pass ends it.
+        self.shrink_since = None;
+        self.steady = None;
+        if let Err(e) = record_failure(&state.pool, ctx, &format!("{error:#}")).await {
+            tracing::warn!(error = %e, "recording the world manifest pass failure failed");
+        }
+    }
+
     /// One pass and its record. `now` is the job's clock, a parameter so
     /// tests can move it.
     pub async fn tick(
@@ -465,13 +495,7 @@ impl Watcher {
                 Ok(report)
             }
             Err(error) => {
-                self.recorded = None;
-                // The hold counts unbroken computation: a failed pass ends it.
-                self.shrink_since = None;
-                self.steady = None;
-                if let Err(e) = record_failure(&state.pool, ctx, &format!("{error:#}")).await {
-                    tracing::warn!(error = %e, "recording the world manifest pass failure failed");
-                }
+                self.failed_pass(state, ctx, &error).await;
                 Err(error)
             }
         }

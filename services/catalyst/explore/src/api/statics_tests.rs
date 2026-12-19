@@ -38,6 +38,8 @@ struct Stub {
     failing: Mutex<HashSet<String>>,
     forbidden: Mutex<HashSet<String>>,
     world: Mutex<Option<(Vec<u8>, String)>>,
+    /// Simulate a successor taking over while a copy request is in flight.
+    supersede_copy: Mutex<Option<PgPool>>,
     /// "poster/<file>" -> (bytes, content-type)
     posters: Mutex<HashMap<String, (Vec<u8>, String)>>,
     /// tokenURI answer per token id hex (eth_call data suffix)
@@ -114,6 +116,10 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
             .into_response();
     }
     if path == "/wm/WorldManifest.json" {
+        let successor = stub.supersede_copy.lock().take();
+        if let Some(pool) = successor {
+            supersede(&pool, "explorer-world-manifest-mirror").await;
+        }
         let Some((bytes, etag)) = stub.world.lock().clone() else {
             return StatusCode::FORBIDDEN.into_response();
         };
@@ -315,6 +321,38 @@ async fn job_ctx() -> (Jobs, crate::jobs::JobContext) {
     });
     let ctx = rx.await.unwrap();
     (jobs, ctx)
+}
+
+async fn leased_context(pool: &PgPool, name: &'static str) -> (Jobs, crate::jobs::JobContext) {
+    let jobs = Jobs::with_leases(pool.clone(), Default::default());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut tx = Some(tx);
+    jobs.spawn_leased(name, move |ctx| {
+        let tx = tx.take();
+        async move {
+            if let Some(tx) = tx {
+                let _ = tx.send(ctx.clone());
+            }
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = tokio::time::timeout(Duration::from_secs(30), rx)
+        .await
+        .expect("the lease is taken")
+        .unwrap();
+    assert!(ctx.fence().is_some());
+    (jobs, ctx)
+}
+
+async fn supersede(pool: &PgPool, name: &str) {
+    let claimed =
+        sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE name = $1")
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
 }
 
 async fn pass_row(
@@ -2575,45 +2613,27 @@ async fn a_world_manifest_pass_that_lost_its_lease_writes_nothing_and_fails() {
         &dir.0,
     )
     .await;
-    let namespace = format!("world-manifest-fence-{}", std::process::id());
-    let leased = Jobs::with_leases(
-        db.pool.clone(),
-        crate::jobs::LeaseSettings {
-            namespace: namespace.clone(),
-            ..Default::default()
-        },
-    );
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let tx = Arc::new(Mutex::new(Some(tx)));
-    leased.spawn_leased(JOB, move |ctx| {
-        let tx = tx.lock().take();
-        async move {
-            if let Some(tx) = tx {
-                let _ = tx.send(ctx.clone());
-            }
-            ctx.cancel.cancelled().await;
-            Ok(())
-        }
-    });
-    let ctx = tokio::time::timeout(Duration::from_secs(30), rx)
-        .await
-        .expect("the lease is taken")
-        .unwrap();
-    assert!(ctx.fence().is_some());
+    let (leased, ctx) = leased_context(&db.pool, JOB).await;
     let now = std::time::Instant::now();
     deploy_scene(&db.pool, "bafy-a", &["0,0"]).await;
     Watcher::default().tick(&node, &ctx, now).await.unwrap();
     let held = manifest_row(&db.pool).await.unwrap();
 
-    // Another acquisition claims the lease; this one's next write is refused.
-    sqlx::query(
-        "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1 AND name = $2",
-    )
-    .bind(&namespace)
-    .bind(JOB)
-    .execute(&db.pool)
-    .await
-    .unwrap();
+    let marker = pass_row(&db.pool, world_manifest::native::MIRROR).await;
+    let version = || {
+        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM explore.world_manifest")
+            .fetch_one(&db.pool)
+    };
+    let baseline = version().await.unwrap();
+    supersede(&db.pool, JOB).await;
+    // A stale success cannot restamp this row or replace the marker.
+    Watcher::default().tick(&node, &ctx, now).await.unwrap();
+    assert_eq!(version().await.unwrap(), baseline);
+    assert_eq!(
+        pass_row(&db.pool, world_manifest::native::MIRROR).await,
+        marker
+    );
+
     deploy_scene(&db.pool, "bafy-b", &["0,1"]).await;
     let refused = Watcher::default().tick(&node, &ctx, now).await.unwrap_err();
     assert!(
@@ -2622,6 +2642,212 @@ async fn a_world_manifest_pass_that_lost_its_lease_writes_nothing_and_fails() {
     );
     assert_eq!(manifest_row(&db.pool).await.unwrap(), held);
 
+    assert_eq!(
+        pass_row(&db.pool, world_manifest::native::MIRROR).await,
+        marker
+    );
     leased.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn stale_satellite_writes_stop_at_the_first_region_and_never_hint_a_rolled_back_prune() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    *stub.manifest.lock() = json!([[0, 0], [17, 0]]);
+    for path in ["0/0.png", "0/0.t.png", "17/0.png"] {
+        stub.regions
+            .lock()
+            .insert(path.into(), (region_png([1, 2, 3, 255]), LM.into()));
+    }
+    let dir = tmp_dir();
+    let node = node_at(
+        settings_at(serve_stub(stub.clone()).await),
+        db.pool.clone(),
+        &dir.0,
+    )
+    .await;
+    let (jobs, ctx) = leased_context(&db.pool, "explorer-satellite-mirror").await;
+    satellite::run_pass(&node, &ctx, now()).await.unwrap();
+    supersede(&db.pool, "explorer-satellite-mirror").await;
+    let versions = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM explore.satellite_region ORDER BY cx, cy, variant",
+        )
+        .fetch_all(&db.pool)
+    };
+    let baseline = versions().await.unwrap();
+    assert_eq!(baseline.len(), 3);
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    let attempt = |start| satellite::pass_body(&node, &ctx, start, now(), vec![(0, 0)]);
+
+    // A conditional restamp and a replacement both stop at the full
+    // image. A lost lease must not be treated as a recoverable HTTP miss.
+    for replaced in [false, true] {
+        if replaced {
+            stub.regions.lock().insert(
+                "0/0.png".into(),
+                (
+                    region_png([4, 5, 6, 255]),
+                    "Wed, 23 Sep 2026 11:16:59 GMT".into(),
+                ),
+            );
+        }
+        let error = attempt(now() + chrono::Duration::hours(1))
+            .await
+            .unwrap_err();
+        assert!(crate::mirror_state::fenced(&error), "{error:#}");
+        assert_eq!(stub.hits("/sat/0/0.t.png"), 1);
+        assert_eq!(versions().await.unwrap(), baseline);
+    }
+
+    // Resume past the full image to exercise a missing thumbnail, then
+    // past both images to reach the stale region prune without HTTP.
+    sqlx::query("UPDATE explore.satellite_region SET checked_at = now() - interval '2 days' WHERE variant = 'thumb'")
+        .execute(&db.pool).await.unwrap();
+    stub.regions.lock().remove("0/0.t.png");
+    let baseline = versions().await.unwrap();
+    for days in [1, 3] {
+        let error = attempt(now() - chrono::Duration::days(days))
+            .await
+            .unwrap_err();
+        assert!(crate::mirror_state::fenced(&error), "{error:#}");
+        assert_eq!(versions().await.unwrap(), baseline);
+    }
+    assert_eq!(stub.hits("/sat/0/0.t.png"), 2);
+    crate::jobs::assert_no_hint(&db.pool, &mut listener, "explorer-satellite-reload").await;
+    drop(listener);
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn a_superseded_manifest_copy_cannot_restamp_or_replace_the_held_row() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    *stub.world.lock() = Some((br#"{"occupied":["0,0"]}"#.to_vec(), "\"v1\"".into()));
+    let dir = tmp_dir();
+    let node = node_at(
+        settings_at(serve_stub(stub.clone()).await),
+        db.pool.clone(),
+        &dir.0,
+    )
+    .await;
+    let (jobs, ctx) = job_ctx().await;
+    world_manifest::run_pass(&node, &ctx).await.unwrap();
+    jobs.shutdown(Duration::from_secs(2)).await;
+    let version = || {
+        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM explore.world_manifest")
+            .fetch_one(&db.pool)
+    };
+    let baseline = version().await.unwrap();
+    let marker = pass_row(&db.pool, world_manifest::MIRROR).await;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    for changed in [false, true] {
+        if changed {
+            *stub.world.lock() = Some((br#"{"occupied":["1,1"]}"#.to_vec(), "\"v2\"".into()));
+        }
+        let (jobs, ctx) = leased_context(&db.pool, "explorer-world-manifest-mirror").await;
+        *stub.supersede_copy.lock() = Some(db.pool.clone());
+        let error = world_manifest::run_pass(&node, &ctx).await.unwrap_err();
+        assert!(crate::mirror_state::fenced(&error), "{error:#}");
+        assert_eq!(version().await.unwrap(), baseline);
+        let (passes, _, completed, error) = pass_row(&db.pool, world_manifest::MIRROR).await;
+        assert_eq!((passes, completed, error), (marker.0, marker.2, None));
+        jobs.shutdown(Duration::from_secs(2)).await;
+    }
+    crate::jobs::assert_no_hint(&db.pool, &mut listener, "explorer-manifest-reload").await;
+    drop(listener);
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn grouped_comparer_loads_a_remote_copy_on_wake_and_marks_a_failed_reload() {
+    use world_manifest::native::{JOB, MIRROR};
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    *stub.world.lock() = Some((br#"{"occupied":["0,0"]}"#.to_vec(), "\"v1\"".into()));
+    let addr = serve_stub(stub).await;
+    let dir = tmp_dir();
+    let writer = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let replica = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    // Only the diagnostic lease is eligible here. The local projection
+    // reload is absent, so the comparer must load the copy on its own.
+    let jobs = Jobs::with_leases(db.pool.clone(), Default::default())
+        .with_fleet_jobs(false)
+        .with_standby_jobs(&[JOB]);
+    jobs.spawn_leased_group("explorer-mirrors", |group| replica.register_mirrors(group));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !jobs
+            .report()
+            .iter()
+            .any(|job| job.name == "job-wakes" && job.progress.as_deref() == Some("listening"))
+            || !jobs
+                .group_reports()
+                .iter()
+                .any(|job| job.name == JOB && job.passes > 0)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(replica.world_manifest.snapshot().is_none());
+        let (publisher, ctx) = job_ctx().await;
+        world_manifest::run_pass(&writer, &ctx).await.unwrap();
+        publisher.shutdown(Duration::from_secs(2)).await;
+        let current = writer.world_manifest.snapshot().unwrap();
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM explore_api.mirror_passes
+             WHERE mirror = $1 AND cursor::jsonb #>> '{copy,blob}' = $2)",
+        )
+        .bind(MIRROR)
+        .bind(&current.cid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(replica.world_manifest.snapshot().unwrap().cid, current.cid);
+        let missing = crate::auth::hash::hash_bytes_v1(b"missing manifest");
+        sqlx::query("UPDATE explore.world_manifest SET blob_cid = $1")
+            .bind(&missing)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        crate::jobs::notify(&db.pool, "explorer-manifest-reload").await;
+        while !pass_row(&db.pool, MIRROR)
+            .await
+            .3
+            .is_some_and(|e| e.contains(&missing))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(replica.world_manifest.snapshot().is_none());
+        let (_, _, body) = call(&router(replica.clone()), "/mirrors", &[]).await;
+        let status: Value = serde_json::from_slice(&body).unwrap();
+        let marker = status["mirrors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["mirror"] == MIRROR)
+            .unwrap();
+        assert_eq!(marker["complete"], false);
+        assert!(marker["lastError"].as_str().unwrap().contains(&missing));
+        assert_eq!(status["worldManifestNative"]["copy"]["blob"], current.cid);
+    })
+    .await
+    .expect("the copied manifest comparer must follow hints before its five minute poll");
+    jobs.shutdown(Duration::from_secs(3)).await;
     db.teardown().await;
 }

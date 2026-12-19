@@ -1239,7 +1239,7 @@ async fn mirror_regions(
         } else {
             let (xs, ys): (Vec<i32>, Vec<i32>) = manifest.iter().copied().unzip();
             let mut tx = state.pool.begin().await?;
-            counts.pruned = sqlx::query(
+            let pruned = sqlx::query(
                 "DELETE FROM explore.satellite_region r
                  WHERE NOT EXISTS (SELECT 1 FROM unnest($1::int[], $2::int[]) AS m(cx, cy) WHERE m.cx = r.cx AND m.cy = r.cy)",
             )
@@ -1250,6 +1250,7 @@ async fn mirror_regions(
             .context("pruning the regions the manifest no longer lists")?
             .rows_affected();
             mirror::commit(tx, ctx).await?;
+            counts.pruned = pruned;
         }
     }
     Ok(())

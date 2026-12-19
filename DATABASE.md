@@ -450,8 +450,8 @@ a read. The `catalyst-jobs` crate is its only writer.
   denylist replacement, satellite region change (including restamps and
   pruning) or copied world manifest. Blob storage and HTTP calls run
   outside the transaction. The denylist keeps the first spelling of
-  each normalized wallet, skips unchanged rows and only wakes readers
-  when the base set changes.
+  each normalized wallet and skips unchanged rows. Adding or removing a
+  wallet or changing its stored spelling wakes readers after commit.
 - `worlds-maintenance` schedules quota checks and, when an owner reader
   is present, owner reconciliation. The two operations retain separate
   eligibility, deadlines, transactions and leases.
@@ -13994,10 +13994,13 @@ document and two stamps
 - **Job:** native publication checks every 15 s, so an unpublish or a
   pointer repair is seen like a deployment. A failed pass doubles the wait
   up to 5 minutes. When the copy mirror runs, comparison keeps its
-  independent lease in `explorer-mirrors`. Publication hints trigger a
-  comparison and the copy interval capped at 5 minutes covers lost hints
-  and local changes. Without active mirroring the standalone watcher
-  continues to run every 15 s.
+  independent lease in `explorer-mirrors`. The copy mirror sends
+  `explorer-manifest-reload` after committing a new copy. The comparer
+  reloads that copy before checking its inputs and records a failed read
+  on the native marker. To pick up missed hints and local scene changes,
+  it also runs at the shorter of the copy interval and 5 minutes. This
+  leaves the copy schedule unchanged. Without active mirroring the
+  standalone watcher continues to run every 15 s.
   - Each pass first reads its input digest in the same snapshot: the count
     and an md5 of the sorted scene pointers (the predicate above) and of the
     road positions, computed in the database, with the row's `blob_cid` and

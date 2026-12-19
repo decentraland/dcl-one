@@ -631,10 +631,22 @@ async fn unchanged_wallets_keep_their_version_and_the_first_spelling_wins() {
             .await
             .unwrap()
     );
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    denylist::replace(&db.pool, &rows[..2]).await.unwrap();
+    crate::jobs::assert_no_hint(&db.pool, &mut listener, "explorer-denylist-reload").await;
     denylist::replace(&db.pool, &[entry("0xABC")])
         .await
         .unwrap();
     assert_eq!(version().await.unwrap().0, "0xABC");
+    let wake = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake.payload(), "explorer-denylist-reload");
+    drop(listener);
     db.teardown().await;
 }
 
@@ -2225,6 +2237,15 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
             .contains(" 0xABC0000000000000000000000000000000000001 ")
     );
 
+    *mock.denylist.lock() = vec![json!({"wallet": "  "})];
+    let error = denylist::run_pass(&node.state, &ctx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("empty denylist"));
+    assert!(
+        denylist::contains_authoritative(&db.pool, "0xabc0000000000000000000000000000000000001")
+            .await
+            .unwrap()
+    );
+
     denylist::set_local(
         &db.pool,
         "0xAbC0000000000000000000000000000000000001",
@@ -2264,7 +2285,7 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
     );
     assert_eq!(
         mock.hits("denylist"),
-        2,
+        3,
         "loading at startup costs no upstream call"
     );
 
