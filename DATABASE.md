@@ -13301,16 +13301,25 @@ never resends or cancels a transaction. A confirmed broadcast hash does
 not establish successful execution on chain.
 
 Automatic lookups run for the first 24 hours, matching the quota window.
-Review unresolved records, especially those with zero attempts, before
-removing a provider. A hosted or forwarded request lost before a lookup
+Workers move expired and already settled records out of the due range by
+setting `next_attempt` to infinity. The retained evidence remains available
+for investigation. Review live due records, especially those with zero
+attempts, before removing a provider. A hosted or forwarded request lost before a lookup
 ID or response is recorded can remain unknown. A fresh client POST without
 an approval ID is a separate operation. Never automatically replay an
 ambiguous POST.
 
 ```sql
-SELECT count(*), min(t.created_at), count(*) FILTER (WHERE r.attempts = 0)
-FROM economy.relay_recovery r JOIN economy.transactions t ON t.id = r.transaction_id
-WHERE r.next_attempt <= timezone('UTC', now()) AND t.session_id IS NOT NULL;
+SELECT count(*) FILTER (WHERE live AND due) AS live_due,
+       count(*) FILTER (WHERE live AND due AND attempts = 0) AS live_due_unattempted,
+       min(created_at) FILTER (WHERE live AND due) AS oldest_live_due,
+       count(*) FILTER (WHERE NOT live) AS expired
+FROM (
+    SELECT t.created_at, r.attempts, r.next_attempt <= timezone('UTC', now()) AS due,
+           t.created_at >= timezone('UTC', now()) - interval '1 day' AS live
+    FROM economy.relay_recovery r JOIN economy.transactions t ON t.id = r.transaction_id
+    WHERE t.session_id IS NOT NULL
+) AS lookups;
 ```
 
 ## Authenticated Social socket membership
