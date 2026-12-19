@@ -142,6 +142,7 @@ export function ProfileFrame({
     >
       <div className={styles.content}>
         <div className={styles.head}>{header}</div>
+        {/* `compact` is the underline bar with no fill, over the profile gradient; the tabs keep their 64px underline look. */}
         <TabsBar
           label="Profile sections"
           variant="compact"

@@ -67,11 +67,25 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                 with self.subTest(workflow=path.name, status=status):
                     env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', ACTION='synchronize', HELD='false',
                                CHANGES='success', RUST='success', CLIPPY='success', SMOKE=status,
+                               INDEX_REQUIRED='true', INDEX_RESULT='success',
                                TOOLING='success', WEB='success', RESULTS=json.dumps({dependency: {'result': status}}))
                     result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0 if status in ('success', 'skipped') else 1,
                                      result.stdout + result.stderr)
+
+    def test_index_verification_gate(self):
+        script = textwrap.dedent(jobs()['gate'].split('        run: |\n', 1)[1])
+        for event in ('pull_request', 'push'):
+            for required in ('true', 'false', ''):
+                for status in ('success', 'failure', 'cancelled', 'skipped', ''):
+                    with self.subTest(event=event, required=required, status=status):
+                        env = dict(os.environ, GITHUB_EVENT_NAME=event, CHANGES='success',
+                                   RUST='success', CLIPPY='success', SMOKE='success', WEB='success',
+                                   TOOLING='success', INDEX_REQUIRED=required, INDEX_RESULT=status)
+                        result = subprocess.run(['bash', '-ec', script], env=env, capture_output=True)
+                        self.assertEqual(result.returncode == 0, (required, status) in
+                                         [('true', 'success'), ('false', 'skipped')])
 
     def test_the_disk_step_deletes_the_unused_sdks_only_at_25_gb_free_or_less(self):
         steps = disk_steps()
@@ -724,7 +738,8 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         command = ('python3 -m unittest tooling.tests.test_dev_workflow tooling.tests.test_ci_local '
                    'tooling.tests.test_ui_gallery_receipt.WorkflowTest tooling.tests.test_image_cache.CompileWorkflowTest')
         self.assertEqual([line for line in last.splitlines() if line.strip() and not line.lstrip().startswith('#')],
-                         ['name: Run the workflow tests', f'        run: {command}'],
+                         ['name: Run the workflow tests', "        if: github.event_name == 'pull_request'",
+                          f'        run: {command}'],
                          msg='Changes must end with exactly this step, after the steps that set its outputs')
         local = runpy.run_path(str(WORKFLOW.parents[2] / 'tooling/ci-local.py'))['WORKFLOW_TESTS'].command
         self.assertEqual(local, command, msg="ci-local must run the Changes job's workflow tests")
