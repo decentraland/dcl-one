@@ -2303,10 +2303,22 @@ the pending row's lock without losing its original queue position, so a worker
 cannot consume a mark before its source update commits. The leased
 `places-derive` job takes up to 64 oldest entries with `SKIP LOCKED`.
 Full batches are followed immediately by another check. Partial or empty
-batches resume the two-second interval. The update or removal of the
-aggregate and the consumption of its mark commit together. The worker reads
-world and scene rows without taking row locks. A failed refresh rolls back
-both effects. Consecutive refresh failures back off to at most 30 seconds.
+batches resume the two-second interval. When the world check and the
+operator poll are both due, the bounded read of `explore.place_derive_control`
+also checks `EXISTS (SELECT 1 FROM explore.world_place_updates)`. An empty
+queue skips the refresh transaction and starts both timers from the same
+instant. A mark committed later waits for the next check. A visible mark
+still goes through the locking transaction, even if another edit holds it.
+If the shared read fails, the job checks each table separately for that
+poll and the next 30 seconds. Either check runs on its own when due.
+An empty standalone refresh can bring the next world check forward to the
+next operator poll if the two checks can share that read. It never delays
+either check.
+
+The worker reads world and scene rows without taking row locks. It commits
+the aggregate update or removal together with the deletion of its queue
+entry. A failed refresh rolls back both effects. Consecutive refresh
+failures back off to at most 30 seconds.
 A full reconciliation runs at its configured interval, or sooner on an
 operator's request ("Place rebuild requests"), and can
 delay processing queued edits while it runs. The local projection and mirror
@@ -14327,10 +14339,12 @@ rates and latency are unmeasured.
   `/admin/api/jobs`) carries the last error and, until the job reports other
   progress, a line saying that the request waits. A process that takes the
   lease starts with no memory of attempts or failures, so it runs a pending
-  request with its first pass. The job checks a due world refresh before it
-  reads the row, so a batch of `explore.world_place_updates` runs between
-  two requested passes. An unreadable or missing row stops requested passes
-  only: the interval's passes do not depend on it.
+  request with its first pass. The job runs a due world refresh before it
+  acts on the request, so a batch of `explore.world_place_updates` can run
+  between two requested passes even when both checks share a read.
+  The shared read uses the same one-second lock, two-second statement and
+  three-second client limits as the operator poll. An unreadable or missing
+  row stops requested passes only. The interval's passes continue.
 - A pending request needs a process that runs fleet jobs. The console refuses
   a request, writing nothing, when `pg_locks` shows no session holding the
   `places-derive` lease (`catalyst_jobs::lease_lock_held!`, no table read)

@@ -102,6 +102,28 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<RebuildIntent> {
     .await
 }
 
+#[derive(sqlx::FromRow)]
+pub(super) struct Poll {
+    #[sqlx(flatten)]
+    pub intent: RebuildIntent,
+    pub queued: bool,
+}
+
+/// Only when both checks are due. A missing singleton fails the whole read.
+pub(super) async fn read_with_queue(pool: &PgPool) -> sqlx::Result<Poll> {
+    read_bounded(pool, |conn| {
+        Box::pin(
+            sqlx::query_as(
+                "SELECT requested_generation, completed_generation, requested_at, completed_at,
+                        EXISTS (SELECT 1 FROM explore.world_place_updates) AS queued
+                 FROM explore.place_derive_control WHERE singleton",
+            )
+            .fetch_one(conn),
+        )
+    })
+    .await
+}
+
 /// The worlds whose listing waits for its refresh, single-world requests
 /// included.
 pub async fn queued_worlds(pool: &PgPool) -> sqlx::Result<i64> {
@@ -206,8 +228,8 @@ impl Requests {
         }
     }
 
-    async fn observe(&mut self, pool: &PgPool) -> Option<RebuildIntent> {
-        match read(pool).await {
+    fn observe(&mut self, result: sqlx::Result<RebuildIntent>) -> Option<RebuildIntent> {
+        match result {
             Ok(intent) => {
                 self.unreadable = false;
                 Some(intent)
@@ -226,12 +248,12 @@ impl Requests {
     /// once for each generation, so a row that then reads badly cannot rerun
     /// the pass every poll, and never after a failure: the job's trace then
     /// says once that the request waits.
-    pub(super) async fn due(
+    pub(super) fn due(
         &mut self,
-        pool: &PgPool,
+        result: sqlx::Result<RebuildIntent>,
         ctx: &JobContext,
     ) -> Option<tokio::time::Instant> {
-        let intent = self.observe(pool).await?;
+        let intent = self.observe(result)?;
         if self.held {
             let generation = intent.requested_generation;
             if intent.pending() && generation > self.reported {
@@ -256,7 +278,7 @@ impl Requests {
 
     /// Before a full pass: the generation the pass answers when it succeeds.
     pub(super) async fn begin(&mut self, pool: &PgPool) -> Option<i64> {
-        let intent = self.observe(pool).await?;
+        let intent = self.observe(read(pool).await)?;
         self.attempted = self.attempted.max(intent.requested_generation);
         intent.pending().then_some(intent.requested_generation)
     }

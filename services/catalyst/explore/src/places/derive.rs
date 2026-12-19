@@ -45,7 +45,9 @@ use anyhow::Result;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
+use tokio::time::Instant;
 
+use super::derive_control::{self, RebuildIntent};
 use super::ingestion_notices::{
     Change, Kind, Notices, PassNotices, Problem, Pruned, SceneError, commit_with_notices,
 };
@@ -1235,6 +1237,88 @@ async fn repair_schedule<F, Fut>(
     }
 }
 
+struct PollSchedule {
+    next_update: Instant,
+    next_request: Instant,
+    update_delay: Duration,
+    combine_after: Instant,
+}
+
+#[derive(Default)]
+struct PollResult {
+    refreshed: Option<sqlx::Result<usize>>,
+    request: Option<sqlx::Result<RebuildIntent>>,
+}
+
+impl PollSchedule {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            next_update: now + WORLD_UPDATE_INTERVAL,
+            next_request: now + derive_control::POLL_INTERVAL,
+            update_delay: WORLD_UPDATE_INTERVAL,
+            combine_after: now,
+        }
+    }
+
+    async fn poll(&mut self, pool: &PgPool, url: &str, notices: Option<&Notices>) -> PollResult {
+        let now = Instant::now();
+        let mut result = PollResult::default();
+        if self.next_update <= now && self.next_request <= now && self.combine_after <= now {
+            match derive_control::read_with_queue(pool).await {
+                Ok(poll) => {
+                    let checked = Instant::now();
+                    self.next_request = checked + derive_control::POLL_INTERVAL;
+                    result.request = Some(Ok(poll.intent));
+                    if !poll.queued {
+                        self.update_delay = WORLD_UPDATE_INTERVAL;
+                        self.next_update = checked + WORLD_UPDATE_INTERVAL;
+                        return result;
+                    }
+                }
+                Err(error) => {
+                    // Either table may be unavailable. Run both paths separately
+                    // this time and during the cooldown.
+                    self.combine_after = Instant::now() + WORLD_UPDATE_MAX_RETRY;
+                    tracing::warn!(%error, "polling world updates and place rebuild requests separately");
+                }
+            }
+        }
+
+        if self.next_update <= now {
+            let refreshed = refresh_queued_worlds(pool, url, notices).await;
+            let finished = Instant::now();
+            match refreshed {
+                Ok(worlds) => {
+                    self.update_delay = WORLD_UPDATE_INTERVAL;
+                    self.next_update = finished + WORLD_UPDATE_INTERVAL;
+                    if worlds == WORLD_UPDATE_BATCH {
+                        self.next_update = finished;
+                    } else if worlds == 0
+                        && result.request.is_none()
+                        && self.next_request > finished
+                        && self.next_request >= self.combine_after
+                    {
+                        // After a backlog or retry, bring only an idle world check
+                        // forward. Never postpone a request to align the timers.
+                        self.next_update = self.next_update.min(self.next_request);
+                    }
+                }
+                Err(_) => {
+                    self.update_delay = (self.update_delay * 2).min(WORLD_UPDATE_MAX_RETRY);
+                    self.next_update = finished + self.update_delay;
+                }
+            }
+            result.refreshed = Some(refreshed);
+        }
+        if self.next_request <= now {
+            result.request = Some(derive_control::read(pool).await);
+            self.next_request = Instant::now() + derive_control::POLL_INTERVAL;
+        }
+        result
+    }
+}
+
 /// Registers the periodic derive job (`places-derive`).
 pub fn spawn_job(
     jobs: &Jobs,
@@ -1277,12 +1361,10 @@ pub fn spawn_job(
             });
             let derive = async {
                 let next_full = tokio::time::sleep(full_pass.first_delay(JOB_NAME));
-                let next_update = tokio::time::sleep(WORLD_UPDATE_INTERVAL);
-                let next_request = tokio::time::sleep(super::derive_control::POLL_INTERVAL);
-                tokio::pin!(next_full, next_update, next_request);
-                let mut requests = super::derive_control::Requests::new(full_pass.interval);
+                tokio::pin!(next_full);
+                let mut polls = PollSchedule::new();
+                let mut requests = derive_control::Requests::new(full_pass.interval);
                 let mut failures: u32 = 0;
-                let mut update_delay = WORLD_UPDATE_INTERVAL;
                 let mut full_poi_repair = needs_poi_repair(None);
                 loop {
                     tokio::select! {
@@ -1329,38 +1411,26 @@ pub fn spawn_job(
                             ctx.pass_done();
                             next_full.as_mut().reset(tokio::time::Instant::now() + wait);
                         }
-                        _ = &mut next_update => {
-                            let wait = match refresh_queued_worlds(&pool, &url, notices.as_ref()).await {
-                                Ok(worlds) => {
-                                    update_delay = WORLD_UPDATE_INTERVAL;
-                                    if worlds > 0 {
-                                        ctx.progress(format!("{worlds} world listings refreshed"));
-                                    }
-                                    if worlds == WORLD_UPDATE_BATCH {
-                                        Duration::ZERO
-                                    } else {
-                                        WORLD_UPDATE_INTERVAL
-                                    }
+                        _ = tokio::time::sleep_until(polls.next_update.min(polls.next_request)) => {
+                            let result = polls.poll(&pool, &url, notices.as_ref()).await;
+                            match result.refreshed {
+                                Some(Ok(worlds)) if worlds > 0 => {
+                                    ctx.progress(format!("{worlds} world listings refreshed"));
                                 }
-                                Err(error) => {
-                                    update_delay = (update_delay * 2).min(WORLD_UPDATE_MAX_RETRY);
-                                    tracing::warn!(%error, retry_in_secs = update_delay.as_secs(), "queued world place refresh failed");
+                                Some(Err(error)) => {
+                                    tracing::warn!(%error, retry_in_secs = polls.update_delay.as_secs(), "queued world place refresh failed");
                                     ctx.error(error.to_string());
-                                    update_delay
                                 }
-                            };
-                            next_update.as_mut().reset(tokio::time::Instant::now() + wait);
-                        }
-                        // An operator's request brings the next full pass forward, unless
-                        // the last one failed. Below the world refresh, so a due refresh
-                        // runs between two requested passes.
-                        _ = &mut next_request => {
-                            if let Some(at) = requests.due(&pool, &ctx).await
+                                _ => {}
+                            }
+                            // A due world batch runs before a request can bring
+                            // the full pass forward, including on a shared read.
+                            if let Some(request) = result.request
+                                && let Some(at) = requests.due(request, &ctx)
                                 && at < next_full.deadline()
                             {
                                 next_full.as_mut().reset(at);
                             }
-                            next_request.as_mut().reset(tokio::time::Instant::now() + super::derive_control::POLL_INTERVAL);
                         }
                     }
                 }
@@ -1374,6 +1444,170 @@ pub fn spawn_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn poll_both(schedule: &mut PollSchedule, pool: &PgPool) -> PollResult {
+        schedule.next_update = Instant::now();
+        schedule.next_request = schedule.next_update;
+        schedule.poll(pool, "/content", None).await
+    }
+
+    #[tokio::test]
+    async fn quiet_poll_skips_delete_and_a_later_commit_drains_in_pages() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let asked = derive_control::request(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let mut schedule = PollSchedule::new();
+        assert_eq!(schedule.next_update, schedule.next_request);
+
+        // This session's uncommitted mark is invisible. SHARE lets the worker
+        // read but would block even a DELETE that returned no rows.
+        let mut edit = pool.begin().await.unwrap();
+        mark_world_dirty(&mut edit, "late.dcl.eth").await.unwrap();
+        sqlx::query("LOCK TABLE explore.world_place_updates IN SHARE MODE")
+            .execute(&mut *edit)
+            .await
+            .unwrap();
+        let quiet = tokio::time::timeout(Duration::from_secs(5), poll_both(&mut schedule, pool))
+            .await
+            .expect("an empty queue needs no DELETE");
+        assert!(quiet.refreshed.is_none());
+        assert_eq!(quiet.request.unwrap().unwrap(), asked);
+        assert_eq!(schedule.next_update, schedule.next_request);
+        edit.commit().await.unwrap();
+
+        // A visible mark held by another edit is still work. The regular
+        // transaction skips its lock and leaves it for a later poll.
+        let mut edit = pool.begin().await.unwrap();
+        mark_world_dirty(&mut edit, "late.dcl.eth").await.unwrap();
+        let locked = poll_both(&mut schedule, pool).await;
+        assert_eq!(locked.refreshed.unwrap().unwrap(), 0);
+        edit.rollback().await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO explore.world_place_updates (world_name)
+             SELECT i || '.dcl.eth' FROM generate_series(1, 99) i",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let first = poll_both(&mut schedule, pool).await;
+        assert_eq!(first.refreshed.unwrap().unwrap(), 64);
+        assert_eq!(first.request.unwrap().unwrap(), asked);
+        assert!(schedule.next_update <= Instant::now());
+        let second = schedule.poll(pool, "/content", None).await;
+        assert_eq!(second.refreshed.unwrap().unwrap(), 36);
+        assert!(schedule.next_update > Instant::now());
+        assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 0);
+        assert_eq!(derive_control::read(pool).await.unwrap(), asked);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn blocked_control_read_falls_back_to_a_world_refresh_and_stays_separate() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_lock",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        mark_world_dirty(&mut pool.acquire().await.unwrap(), "queued.dcl.eth")
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE explore.place_derive_control IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let mut schedule = PollSchedule::new();
+        let fallback = tokio::time::timeout(Duration::from_secs(8), poll_both(&mut schedule, pool))
+            .await
+            .expect("both control reads are bounded");
+        assert_eq!(fallback.refreshed.unwrap().unwrap(), 1);
+        assert!(fallback.request.unwrap().is_err());
+        held.commit().await.unwrap();
+
+        let separate = poll_both(&mut schedule, pool).await;
+        assert_eq!(separate.refreshed.unwrap().unwrap(), 0);
+        assert!(separate.request.unwrap().is_ok());
+        schedule.next_update = Instant::now();
+        schedule.next_request = schedule.next_update + Duration::from_secs(1);
+        let update = schedule.poll(pool, "/content", None).await;
+        assert_eq!(update.refreshed.unwrap().unwrap(), 0);
+        assert!(schedule.next_update > schedule.next_request);
+        schedule.combine_after = Instant::now();
+        assert!(poll_both(&mut schedule, pool).await.refreshed.is_none());
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn queue_failures_back_off_independently_and_an_empty_check_realigns_the_timers() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_retry",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let asked = derive_control::request(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE explore.world_place_updates RENAME TO updates_away")
+            .execute(pool)
+            .await
+            .unwrap();
+        let mut schedule = PollSchedule::new();
+        let fallback = poll_both(&mut schedule, pool).await;
+        assert!(fallback.refreshed.unwrap().is_err());
+        assert_eq!(fallback.request.unwrap().unwrap(), asked);
+        assert_eq!(schedule.update_delay, Duration::from_secs(4));
+        let retry = schedule.next_update;
+        schedule.next_request = Instant::now();
+        let request_only = schedule.poll(pool, "/content", None).await;
+        assert!(request_only.refreshed.is_none());
+        assert_eq!(request_only.request.unwrap().unwrap(), asked);
+        assert_eq!(schedule.next_update, retry);
+
+        schedule.next_request = Instant::now() + Duration::from_secs(60);
+        for secs in [8, 16, 30, 30] {
+            schedule.next_update = Instant::now();
+            let update_only = schedule.poll(pool, "/content", None).await;
+            assert!(update_only.refreshed.unwrap().is_err());
+            assert!(update_only.request.is_none());
+            assert_eq!(schedule.update_delay, Duration::from_secs(secs));
+        }
+        sqlx::query("ALTER TABLE explore.updates_away RENAME TO world_place_updates")
+            .execute(pool)
+            .await
+            .unwrap();
+        schedule.combine_after = Instant::now();
+        schedule.next_update = Instant::now();
+        let request_at = Instant::now() + Duration::from_secs(1);
+        schedule.next_request = request_at;
+        let recovered = schedule.poll(pool, "/content", None).await;
+        assert_eq!(recovered.refreshed.unwrap().unwrap(), 0);
+        assert!(recovered.request.is_none());
+        assert_eq!(schedule.update_delay, WORLD_UPDATE_INTERVAL);
+        assert_eq!(schedule.next_update, request_at);
+        assert_eq!(schedule.next_request, request_at);
+        db.drop().await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_deferred_derive_during_repair_overrides_the_successful_repair_deadline() {
