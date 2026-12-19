@@ -94,6 +94,18 @@ class Routing(unittest.TestCase):
             self.assertTrue(inputs.changed(first, second))
             self.assertTrue(inputs.changed(second, self.tree(path, unrelated)))
 
+    def test_legacy_trade_scripts_trigger_replay_and_drift(self):
+        for script in ("rebind-legacy-catalogue-to-testnet.sql",
+                       "rebuild-quarantined-legacy-sepolia-trades.sql"):
+            with self.subTest(script=script):
+                path = "tooling/migration/" + script
+                base = self.tree(path, "SELECT 1")
+                verify.drift(True)
+                head = self.tree(path, "SELECT 2")
+                self.assertTrue(inputs.changed(base, head))
+                with self.assertRaisesRegex(SystemExit, script):
+                    verify.drift(False)
+
     def test_scope(self):
         for path in [inputs.CHAIN + "runtime/scan.rs", inputs.LAND + "indexer.rs", inputs.LAND_SCHEMA,
                      inputs.CATALYST + "jobs/src/lib.rs", inputs.CATALYST + "shared/src/casts.rs",

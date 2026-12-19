@@ -16,6 +16,8 @@ PROOF = "tooling/index-proof/"
 WORKFLOW = ".github/workflows/index-verification.yml"
 FILES = {
     SHOP_SCHEMA, LAND_SCHEMA, WORKFLOW,
+    "tooling/migration/rebind-legacy-catalogue-to-testnet.sql",
+    "tooling/migration/rebuild-quarantined-legacy-sepolia-trades.sql",
     "schemas/60_ops.sql", "schemas/35_shop_account_listing.sql",
     CATALYST + "jobs/src/lib.rs", CATALYST + "shared/src/casts.rs",
     CATALYST + "Cargo.lock", CATALYST + "Cargo.toml",
