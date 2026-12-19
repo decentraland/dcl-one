@@ -5842,6 +5842,16 @@ pool. The workload is verified events per second, short per-room admission
 transactions, independent effect checkpoints, and bounded due-work/retention
 passes. No SQL checkout is retained across a media request.
 
+A voice webhook compares the full physical name with the generation in
+the current membership. A generated DeleteRoom authorization removes
+that generation in the same transaction as its first `voice_delete`
+attempt. Retries use the recorded physical name even if the logical
+call or community has reopened. A stale grant can recreate a retired
+room. Admission records cleanup in `social.voice_room_cleanup` and a
+`voice_plan` effect for an immediate attempt if capacity is available.
+See [Private voice pending and media workload](#private-voice-pending-and-media-workload)
+for cleanup revisions and deployment constraints.
+
 The event ID primary key protects the immutable normalized payload while its
 receipt remains. Room and identity keys serialize participant authority.
 Webhook emission time, session connection milliseconds and room creation
@@ -5986,17 +5996,47 @@ not clear streaming. Event/table size, oldest `created_at` of unfinished work,
 
 Private expiry skips locked call rows and rechecks locked participants under a fresh snapshot. Each wave claims at most four cleanup slots before the five-second budget expires. Unclaimed rows keep their due times.
 
-Voice expiry inserts `social.voice_room_cleanup` in the same statement that
-removes the expired rows. The key is `(community, room_id)`. A due index
+Voice expiry and explicit end insert `social.voice_room_cleanup` in the same statement that
+removes the voice rows. Explicit end reserves a minute for immediate
+delivery before the dispatcher retries. The key is `(community, room_id)`. A due index
 orders each kind by `due_at` then room ID. A bounded page claimed with
 `SKIP LOCKED` receives a new `revision` and a one-minute retry delay.
-The media worker holds at most four cleanup transactions concurrently.
-Each deletes the matching revision and commits after the bounded provider
-call. Rollback restores the retry. For a reusable name, a transaction
-advisory lock keyed by community serializes deletion with the voice admission
-insert trigger, including older writers. Other foreign keys remain independent. A fresh check
-for existing users retires obsolete cleanup without deleting the new room.
-Community joins may wait for the five-second provider deadline. Unconfigured
+Step `0142_voice_room_generations` adds the nullable generation and scope columns
+to existing tables and updates the admission trigger. It rejects a legacy insert
+into a generated roster because a writer that sends a legacy grant cannot use
+a generated room. Existing calls and queued deletions retain their legacy names.
+
+An empty `social.voice_room_generation_mode` is the rolling-upgrade default.
+The single allowed row enables fresh UUIDs after draining old binaries.
+See [deployment and rollback](docs/adr/2026-12-17-gatekeeper-maintenance.md).
+The nullable `room_generation` belongs to each private call and to all
+members of one community room. The community advisory lock serializes the
+first admission with expiry, which rechecks a bounded set after locking.
+A stale webhook for a retired generation queues cleanup even if an old grant
+recreated that physical room after a successful delete. The existing
+`social.livekit_webhook_rooms` revision ledger retains one key per observed
+physical name. Expect growth with conversation count and monitor relation
+size. Deleting revision keys while delayed effects refer to them risks
+mistaking old work for the current revision.
+A generated intent stores its UUID in `room_id` and original community or call
+ID in `logical_scope`. No foreign key survives teardown. DeleteRoom runs
+outside a transaction and successful completion removes only its own revision.
+Legacy entries keep a null scope. A transaction advisory lock excludes legacy
+admissions until each deletion returns. A reoccupied name discards the stale
+obligation. Voice expiry, explicit ends and webhook deletions share four
+slots per serving process. Only an outstanding webhook deletion waits for
+a slot on the request path. Completed deletes skip that wait on retry.
+When slots are full, private and generated community ends try to advance
+`due_at` to the current time for the committed revision only. An unconfigured
+replica does the same for generated private rooms. Community ends require
+LiveKit configuration. Checkout and the update share a 250 ms client budget.
+A checkout timeout leaves the one-minute fallback intact. After submission,
+PostgreSQL can still advance the deadline even if the client times out.
+A failed provider attempt keeps the one-minute retry delay.
+A populated legacy community end on a configured replica rolls back and
+returns 503 without waiting for capacity.
+Up to four legacy transactions per process may wait for the five-second
+provider deadline. Unconfigured
 workers leave queue entries for a configured successor. Failed deletions
 roll back individually without delaying the next database expiry pass.
 After five seconds the current page starts no more provider calls.
