@@ -13079,16 +13079,20 @@ writes through the explore pool, as the upstream auth server keeps it in Redis.
 Socket.IO sessions hold the requests they create on the replica that owns
 the connection. The gateway consistently routes Engine.IO polling and
 upgrades by client address. The shared wake listener runs the local
-socket observer. After a committed validation, outcome or relay settlement,
-the writer queues a static hint without waiting for delivery. A replica with
-bindings reads current outcomes in pages of 256 keys. The observer waits
-500 ms after a pass, or 250 ms on a hint. Hints coalesce and carry no
+socket observer. Successful validation and outcome submissions and completed
+relay settlements queue a static hint without waiting for delivery. Stale
+claim expiry and release at the settlement deadline may write an indeterminate
+outcome without a hint. A replica with bindings reads current outcomes in pages
+of 256 keys. The observer waits 500 ms after a pass. A hint can shorten the
+wait to 250 ms only after a successful read. Hints coalesce and carry no
 request data. With no bindings the observer ignores remote hints and checks
 the local registry once a minute without SQL. An insertion wakes it early.
 Idle time falls outside the measured pass, so the job reports completed
 checks without recording an idle minute as work.
 The socket and HTTP poll share a row-locked outcome claim.
 If the socket cannot queue the event, the claim rolls back for HTTP pickup.
+Shutdown can interrupt a page read, pool wait or uncommitted claim before
+delivery. Once an event is enqueued, the observer finishes the commit.
 
 Workload: a sign-in is one create, one or two recover reads, a validation mark
 at most, one outcome and a poll about once a second until the outcome lands;

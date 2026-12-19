@@ -2394,6 +2394,21 @@ mod tests {
             idle.progress
                 .is_some_and(|line| line.ends_with("no local bindings"))
         );
+        // Observe the writer independently of the socket recovery timer.
+        let mut hints = sqlx::postgres::PgListener::connect_with(&socket_state.pool)
+            .await
+            .unwrap();
+        hints.listen("catalyst_jobs").await.unwrap();
+        async fn assert_hint(hints: &mut sqlx::postgres::PgListener) {
+            let hint = tokio::time::timeout(std::time::Duration::from_secs(5), hints.recv())
+                .await
+                .expect("auth writer did not notify")
+                .unwrap();
+            assert_eq!(
+                hint.payload(),
+                crate::shared::notifications::wake::AUTH_OUTCOMES
+            );
+        }
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";
@@ -2471,6 +2486,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_hint(&mut hints).await;
         let push = receive().await;
         let event: Value = serde_json::from_str(
             push.strip_prefix("42")
@@ -2486,6 +2502,7 @@ mod tests {
         let outcome = serde_json::to_vec(&json!({ "sender": sender, "result": null })).unwrap();
         let (status, _) = call(&http_router, json_post(&format!("{path}/outcome"), outcome)).await;
         assert_eq!(status, StatusCode::OK);
+        assert_hint(&mut hints).await;
         let push = receive().await;
         let event: Value = serde_json::from_str(
             push.strip_prefix("42")
@@ -2496,6 +2513,7 @@ mod tests {
             event,
             json!(["outcome", { "requestId": id, "sender": sender, "result": null }])
         );
+        drop(hints);
         let (status, _) = call(&http_router, get_req(&format!("/auth-api/requests/{id}"))).await;
         assert_eq!(status, StatusCode::GONE);
         assert!(

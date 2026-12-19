@@ -428,6 +428,35 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     #[tokio::test(start_paused = true)]
+    async fn local_activity_ignores_hints_after_failure_until_a_read_succeeds() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let gap = Duration::from_millis(500);
+        let mut fail = true;
+        jobs.watch_local_activity(
+            "socket",
+            Arc::new(Notify::new()),
+            gap,
+            Duration::from_secs(60),
+            move || {
+                tx.send(tokio::time::Instant::now()).unwrap();
+                std::future::ready(if std::mem::take(&mut fail) {
+                    Err(anyhow::anyhow!("pool exhausted"))
+                } else {
+                    Ok(true)
+                })
+            },
+        );
+        let failed = rx.recv().await.unwrap();
+        jobs.wakes.subscribers.signal("socket");
+        let recovered = rx.recv().await.unwrap();
+        assert_eq!(recovered - failed, gap);
+        jobs.wakes.subscribers.signal("socket");
+        assert_eq!(rx.recv().await.unwrap() - recovered, gap / 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn local_activity_ignores_remote_hints_until_bound_then_coalesces_and_recovers() {
         let jobs = Jobs::new();
         let local = Arc::new(Notify::new());

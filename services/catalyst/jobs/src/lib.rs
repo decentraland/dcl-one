@@ -770,18 +770,21 @@ impl Jobs {
                 // during a read stay pending for the next pass.
                 let _ = signal.notified().now_or_never();
                 let _ = local.notified().now_or_never();
-                let mut bound = true;
+                let mut bound = None;
                 report
                     .run(async {
-                        bound = read().await?;
-                        Ok((!bound).then(|| "no local bindings".to_owned()))
+                        let active_bindings = read().await?;
+                        bound = Some(active_bindings);
+                        Ok((!active_bindings).then(|| "no local bindings".to_owned()))
                     })
                     .await;
-                if bound {
-                    if !wake::wait(&cancel, active, Some(&signal), active / 2).await {
-                        break;
-                    }
-                } else if !wake::wait(&cancel, idle, Some(&local), active).await {
+                let (delay, hint, gap) = match bound {
+                    Some(true) => (active, Some(signal.as_ref()), active / 2),
+                    Some(false) => (idle, Some(local.as_ref()), active),
+                    // A failed or panicking read always gets the full retry delay.
+                    None => (active, None, active),
+                };
+                if !wake::wait(&cancel, delay, hint, gap).await {
                     break;
                 }
             }
