@@ -3196,4 +3196,5 @@ async fn land_idle_probe_rechecks_journal_and_fold_even_without_a_new_order() {
     }
     fx.sql("UPDATE shop.trade_listing_state SET predicate_version=predicate_version+1 WHERE network='ethereum'").await;
     assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
 }

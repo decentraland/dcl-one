@@ -2162,4 +2162,5 @@ async fn item_idle_probe_preserves_new_work_and_checks_the_published_decision() 
         assert!(!item_offer::can_skip(&fx.pool).await.unwrap(), "{change}");
         fx.refresh().await;
     }
+    fx.drop().await;
 }
