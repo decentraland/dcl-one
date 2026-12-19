@@ -10,9 +10,9 @@
 //! list is sorted, which the places server does not do, so equal sets give
 //! equal bytes and one blob id.
 //!
-//! The leased `explorer-world-manifest` job ([`watch`]) passes every
-//! [`WATCH_INTERVAL`] over one snapshot of the database: nothing notifies
-//! it, so an unpublish or a pointer repair is seen like a deployment. A pass
+//! Native publication ([`watch`]) checks every [`WATCH_INTERVAL`]. A node
+//! actively copying a manifest compares on publication and periodically,
+//! with the same independent `explorer-world-manifest` lease. A pass
 //! first reads an [`InputDigest`]: a digest, taken in the database, of exactly the
 //! rows it would read (the scene pointers and the road list), with the held
 //! row's and the served document's blob ids. After a pass that left nothing
@@ -469,7 +469,7 @@ impl Watcher {
                 // The hold counts unbroken computation: a failed pass ends it.
                 self.shrink_since = None;
                 self.steady = None;
-                if let Err(e) = record_failure(&state.pool, &format!("{error:#}")).await {
+                if let Err(e) = record_failure(&state.pool, ctx, &format!("{error:#}")).await {
                     tracing::warn!(error = %e, "recording the world manifest pass failure failed");
                 }
                 Err(error)
@@ -837,6 +837,7 @@ impl Watcher {
             ctx.progress(format!("{MIRROR}: {json}"));
         }
         let stored = async {
+            let mut tx = state.pool.begin().await?;
             sqlx::query(
                 "INSERT INTO explore_api.mirror_passes AS p
                      (mirror, passes, items, cursor, started_at, completed_at, last_error)
@@ -849,7 +850,7 @@ impl Watcher {
             .bind(MIRROR)
             .bind(report.native.as_ref().map_or(0, |n| i64::from(n.occupied)))
             .bind(&json)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await?;
             if report.state == Outcome::Current
                 && let Some(native) = &report.native
@@ -859,10 +860,10 @@ impl Watcher {
                      WHERE id = 1 AND blob_cid = $1",
                 )
                 .bind(&native.blob)
-                .execute(&state.pool)
+                .execute(&mut *tx)
                 .await?;
             }
-            Ok::<_, sqlx::Error>(())
+            super::mirror::commit(tx, ctx).await
         }
         .await;
         match stored {
@@ -873,7 +874,8 @@ impl Watcher {
 }
 
 /// A failed pass on the marker: started and not complete, with its error.
-async fn record_failure(pool: &PgPool, error: &str) -> sqlx::Result<()> {
+async fn record_failure(pool: &PgPool, ctx: &JobContext, error: &str) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO explore_api.mirror_passes (mirror, started_at, last_error)
          VALUES ($1, timezone('UTC', now()), $2)
@@ -882,9 +884,9 @@ async fn record_failure(pool: &PgPool, error: &str) -> sqlx::Result<()> {
     )
     .bind(MIRROR)
     .bind(error)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    super::mirror::commit(tx, ctx).await
 }
 
 /// The last pass any process recorded, for `GET /mirrors`.

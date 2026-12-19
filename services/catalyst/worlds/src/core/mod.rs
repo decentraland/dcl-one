@@ -541,9 +541,10 @@ impl CoreState {
     /// an ENS resolver or authorizing NAME reader, and the
     /// fleet-wide `worlds-partial-upload-cleanup` registered before file maintenance starts.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
+        jobs.spawn_leased_group("worlds-maintenance", |group| {
         if self.policy.can_reconcile_owners() {
             let state = self.clone();
-            jobs.spawn_periodic_leased(
+            group.register(
                 "worlds-owner-reconcile",
                 crate::jobs::PeriodicCfg::every(self.settings.owner_reconcile_interval)
                     .with_jitter(std::time::Duration::from_secs(60)),
@@ -563,6 +564,16 @@ impl CoreState {
                 "worlds-owner-reconcile skipped because neither an ENS resolver nor a NAME authority is configured"
             );
         }
+        let state = self.clone();
+        group.register(
+            "worlds-quota",
+            crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL),
+            move |_ctx| {
+                let state = state.clone();
+                async move { state.quota_pass().await }
+            },
+        );
+        });
         let state = self.clone();
         jobs.register_file_sweep(
             "worlds-partial-upload-cleanup",
@@ -595,15 +606,6 @@ impl CoreState {
                         .await
                         .map(|batch| pace.after(batch))
                 }
-            },
-        );
-        let state = self.clone();
-        jobs.spawn_periodic_leased(
-            "worlds-quota",
-            crate::jobs::PeriodicCfg::every(quota::QUOTA_PASS_INTERVAL),
-            move |_ctx| {
-                let state = state.clone();
-                async move { state.quota_pass().await }
             },
         );
         let limits = &self.settings.upload_limits;

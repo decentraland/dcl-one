@@ -8935,7 +8935,14 @@ async fn owner_reconciliation_registers_only_with_a_reader() {
             let jobs = super::Jobs::new().with_fleet_jobs(fleet);
             state.spawn_jobs(&jobs);
             let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
-            assert_eq!(registered("worlds-owner-reconcile"), enabled);
+            let handlers = jobs.group_reports();
+            let handler = |name: &str| handlers.iter().find(|job| job.name == name);
+            assert_eq!(handler("worlds-owner-reconcile").is_some(), enabled);
+            assert!(handler("worlds-quota").is_some());
+            assert!(handlers.iter().all(|job| job.fleet_wide));
+            assert_eq!(registered("worlds-maintenance"), fleet);
+            assert!(!registered("worlds-owner-reconcile"));
+            assert!(!registered("worlds-quota"));
             assert!(!registered("worlds-scene-eviction"));
             assert!(
                 jobs.expiry_names()
