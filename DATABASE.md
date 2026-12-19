@@ -633,6 +633,7 @@ Normal intervals apply after draining.
 | `profile-image-jobs-retention` | Hourly, closed and unclaimed profile image jobs | 5,000 per category |
 | `worlds-scene-eviction` | Hourly, rows of `worlds.retired_world_scenes` older than `SCENE_EVICTION_TTL_MS` | 1,000 unlocked rows |
 | `private-voice-chat-expiry` | Pending calls after their deadline, on the configured tick | One configured batch |
+| `credits-settlement-report` | Every `CHECKOUT_WORKER_INTERVAL_SECS` on credits writers | One gauge snapshot and a daily stale-order count sharing a 60 s deadline |
 | `credits-fulfillment-maintenance` | Configured interval on serve, at least one second | One statement for stale authorizations and alerts, up to 5,000 per purge category |
 | `trades-count-fold` | Every minute on the index role | One locked fold when at least two deltas are visible |
 | `sale-categories-*` | Every two seconds on each enabled sales network on the index role | 512 positions per batch, two-second work budget checked between stages |

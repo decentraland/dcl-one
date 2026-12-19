@@ -303,12 +303,9 @@ pub fn revocations(sent: usize, confirmed: usize, failed: usize) {
     }
 }
 
-/// The gauges one leased job sets, cleared when the lease they were set
-/// under ends. The job owns one, built when it is spawned; [`Self::arm`] at
-/// each pass, with the pass's cancellation token (the lease session's,
-/// cancelled when the lease is lost, the run fails or the process stops),
-/// spawns one task per session that sets the gauges back to 0 once the
-/// session ends.
+/// A job arms one clear per lease or unleased process. Use the token
+/// spanning all passes. The dispatcher cancels a pass token when that pass
+/// finishes, while the gauges must remain visible until the lease ends.
 pub struct LeaseGauges {
     session: Mutex<Option<CancellationToken>>,
     clear: fn(),
@@ -357,7 +354,7 @@ pub fn usage_index(ready: bool, lag_seconds: Option<f64>) {
     }
 }
 
-/// The settlement gauges, from one read per settlement pass.
+/// The settlement gauges, from one read per settlement report pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub pledges_live: i64,

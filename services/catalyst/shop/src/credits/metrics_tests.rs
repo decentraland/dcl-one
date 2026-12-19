@@ -610,6 +610,80 @@ async fn wait_for(handle: &dcl_metrics::PrometheusHandle, series: &str, want: f6
     panic!("{series} never read {want}:\n{}", handle.render());
 }
 
+/// A completed pass cancels its own token, but the snapshot must survive until
+/// the report loses its lease. Reacquiring the lease must arm a fresh clear.
+#[tokio::test]
+async fn settlement_gauges_follow_the_report_lease_through_loss_and_shutdown() {
+    use crate::jobs::{Jobs, LeaseSettings, Leases};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let Some(db) = OwnDatabase::create("settlement_lease").await else {
+        return;
+    };
+    let (recorder, handle) = recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    authorization(
+        &db.pool,
+        &salt(),
+        &scratch_wallet().address,
+        100,
+        "authorized",
+        super::store::now() + chrono::Duration::minutes(10),
+    )
+    .await;
+    let settings = LeaseSettings {
+        // Drive the first keepalive only after the peer takes the lease.
+        keepalive: Duration::from_secs(60),
+        poll: Duration::from_millis(100),
+        ..Default::default()
+    };
+    let jobs = Jobs::with_leases(db.pool.clone(), settings.clone()).with_first_pass_now(true);
+    super::settlement::spawn_settlement_job(
+        &jobs,
+        state_credits(&db.pool),
+        None,
+        true,
+        Duration::from_secs(3600),
+    );
+    jobs.start_expiry_dispatcher();
+    let leases = jobs.leases().unwrap();
+    wait_for(&handle, "credits_pledges_live", 1.0).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(leases.held(), ["credits-settlement-report"]);
+    assert_eq!(value(&handle, "credits_pledged_usd_cents"), 100.0);
+
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(leases.backend_pid().await.unwrap())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    let peer = Arc::new(Leases::new(db.pool.clone(), settings));
+    let held = peer
+        .try_acquire("credits-settlement-report")
+        .await
+        .unwrap()
+        .unwrap();
+    leases.keepalive_once().await;
+    wait_for(&handle, "credits_pledges_live", 0.0).await;
+    assert_eq!(value(&handle, "credits_pledged_usd_cents"), 0.0);
+
+    held.release().await;
+    wait_for(&handle, "credits_pledges_live", 1.0).await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    wait_for(&handle, "credits_pledges_live", 0.0).await;
+    assert!(leases.held().is_empty());
+    drop(peer);
+    db.drop().await;
+}
+
 /// A job's gauges read 0 once the lease they were set under ends (here the
 /// process stops its jobs), so a serve replica that no longer runs the job
 /// never keeps exporting what it last saw: the settlement job's snapshot,

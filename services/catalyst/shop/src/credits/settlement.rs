@@ -1738,6 +1738,8 @@ pub fn spawn_settlement_job(
     let gate = Arc::new(PassGate::new(REPORT_JOB));
     let gauges = Arc::new(metrics::LeaseGauges::settlement());
     let shutdown = jobs.root_token();
+    // Both reads share the dispatcher's 60 s deadline. A timeout leaves
+    // an unfinished daily count due for the next report pass.
     jobs.register_expiry(REPORT_JOB, cfg.clone(), move |ctx| {
         let credits = credits.clone();
         let report = report.clone();
