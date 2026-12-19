@@ -309,22 +309,18 @@ impl Drop for ScratchRoot {
     }
 }
 
+/// The fleet size alone must activate the storage check. Each process
+/// receives the same pre-provisioned trees, even after a replacement.
 async fn start_guarded(db: &OwnedDatabase, root: &Path, name: &str, content: &Path) -> Node {
-    for folder in ["contents", "item-files", "evidence"] {
-        std::fs::create_dir_all(content.join(folder)).unwrap();
-    }
     start(
         db,
         root,
         name,
         content,
-        &[
-            ("STORAGE_REQUIRE_AVAILABLE", "true"),
-            (
-                "STORAGE_REPORT_EVIDENCE_DIR",
-                content.join("evidence").to_str().unwrap(),
-            ),
-        ],
+        &[(
+            "STORAGE_REPORT_EVIDENCE_DIR",
+            content.join("evidence").to_str().unwrap(),
+        )],
     )
     .await
 }
@@ -355,6 +351,7 @@ async fn guarded_upload_failover_smoke_test() {
         return;
     };
     let _cleanup = ScratchRoot(root.clone());
+    std::fs::create_dir(content.join("evidence")).unwrap();
     let mut writer = start_guarded(&db, &root, "writer", &content).await;
     let mut survivor = start_guarded(&db, &root, "survivor", &content).await;
     let wallet = PrivateKeySigner::random();
@@ -426,6 +423,7 @@ async fn running_replicas_withdraw_and_recover_when_each_required_tree_returns()
         return;
     };
     let _cleanup = ScratchRoot(root.clone());
+    std::fs::create_dir(content.join("evidence")).unwrap();
     let mut a = start_guarded(&db, &root, "a", &content).await;
     let mut b = start_guarded(&db, &root, "b", &content).await;
     let wallet = PrivateKeySigner::random();
