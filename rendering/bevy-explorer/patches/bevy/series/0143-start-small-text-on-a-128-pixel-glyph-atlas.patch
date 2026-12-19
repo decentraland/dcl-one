@@ -3,53 +3,131 @@ Subject: Start small text on a 128 pixel glyph atlas
 Date: 2026-12-18T17:10:56+00:00
 
 ---
+diff --git a/crates/bevy_image/src/dynamic_texture_atlas_builder.rs b/crates/bevy_image/src/dynamic_texture_atlas_builder.rs
+index e056e438eb226129db01c629a5f1f1a898ef8da7..c45415da75b038b9a1fe5ab7f809d09b5a6fd8ad 100644
+--- a/crates/bevy_image/src/dynamic_texture_atlas_builder.rs
++++ b/crates/bevy_image/src/dynamic_texture_atlas_builder.rs
+@@ -39,6 +39,39 @@ impl DynamicTextureAtlasBuilder {
+         }
+     }
+ 
++    /// Grow a CPU-backed 2D atlas without moving any existing rectangles.
++    ///
++    /// The layout and image must belong to this builder. The image must have
++    /// a single layer and mip level, with uncompressed pixels.
++    ///
++    /// # Panics
++    /// Panics if the sizes disagree, either dimension shrinks, or the image
++    /// lacks CPU pixels or has multiple layers or mip levels.
++    pub fn grow(&mut self, layout: &mut TextureAtlasLayout, image: &mut Image, size: UVec2) {
++        assert_eq!(self.atlas_allocator.size(), to_size2(layout.size));
++        assert_eq!(image.size(), layout.size);
++        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 1);
++        assert_eq!(image.texture_descriptor.mip_level_count, 1);
++        let pixel_size = image.texture_descriptor.format.pixel_size();
++        let old_stride = image.width() as usize * pixel_size;
++        let new_stride = size.x as usize * pixel_size;
++        let pixels = image.data.as_mut().expect("atlas must have CPU pixels");
++        self.atlas_allocator.grow(to_size2(size));
++
++        // Image::resize alone would reinterpret old rows at the new stride.
++        let mut expanded = vec![0; new_stride * size.y as usize];
++        for (src, dst) in pixels
++            .chunks_exact(old_stride)
++            .zip(expanded.chunks_exact_mut(new_stride))
++        {
++            dst[..old_stride].copy_from_slice(src);
++        }
++        *pixels = expanded;
++        image.texture_descriptor.size.width = size.x;
++        image.texture_descriptor.size.height = size.y;
++        layout.size = size;
++    }
++
+     /// Add a new texture to `atlas_layout`.
+     ///
+     /// It is the user's responsibility to pass in the correct [`TextureAtlasLayout`].
 diff --git a/crates/bevy_text/src/font_atlas_set.rs b/crates/bevy_text/src/font_atlas_set.rs
-index 0d2ac801263c3e9e6ff02cef92ff27ae0fa45b23..7a5e17ba95e85d67efeb931a4315c6407e2d964a 100644
+index 0d2ac801263c3e9e6ff02cef92ff27ae0fa45b23..72223f7fbfb3e7cdbc446eb7a116f6bc6b51cade 100644
 --- a/crates/bevy_text/src/font_atlas_set.rs
 +++ b/crates/bevy_text/src/font_atlas_set.rs
-@@ -11,6 +11,8 @@ use bevy_render::{
+@@ -11,6 +11,10 @@ use bevy_render::{
  
  use crate::{error::TextError, Font, FontAtlas, FontSmoothing, GlyphAtlasInfo};
  
 +const SMALL_TEXT_MAX_PHYSICAL_SIZE: f32 = 14.0;
++const SMALL_PAGE: u32 = 128;
++const INITIAL_PAGE: u32 = 256;
 +
  /// A map of font faces to their corresponding [`FontAtlasSet`]s.
  #[derive(Debug, Default, Resource)]
  pub struct FontAtlasSets {
-@@ -136,9 +138,16 @@ impl FontAtlasSet {
+@@ -118,13 +122,23 @@ impl FontAtlasSet {
+             font_smoothing,
+         )?;
+         let mut add_char_to_font_atlas = |atlas: &mut FontAtlas| -> Result<(), TextError> {
+-            atlas.add_glyph(
+-                textures,
+-                texture_atlases,
+-                physical_glyph.cache_key,
+-                &glyph_texture,
+-                offset,
+-            )
++            let key = physical_glyph.cache_key;
++            let result = atlas.add_glyph(textures, texture_atlases, key, &glyph_texture, offset);
++            if result.is_ok() || glyph_texture.size().max_element() >= SMALL_PAGE {
++                return result;
++            }
++
++            // All text at this size shares the page. Grow it once so cached
++            // and new glyphs still batch together, even after many labels.
++            let layout = texture_atlases.get_mut(&atlas.texture_atlas).unwrap();
++            if layout.size != UVec2::splat(SMALL_PAGE) {
++                return result;
++            }
++            let image = textures.get_mut(&atlas.texture).unwrap();
++            atlas
++                .dynamic_texture_atlas_builder
++                .grow(layout, image, UVec2::splat(INITIAL_PAGE));
++            atlas.add_glyph(textures, texture_atlases, key, &glyph_texture, offset)
+         };
+         if !font_atlases
+             .iter_mut()
+@@ -136,9 +150,16 @@ impl FontAtlasSet {
                  .size
                  .height
                  .max(glyph_texture.width());
 -            // Most size and smoothing combinations only need a few glyphs.
 -            // Grow subsequent pages normally and leave room for glyph padding.
 -            let minimum = if font_atlases.is_empty() { 256 } else { 512 };
-+            // Sparse small text fits a 128 px page. Overflow adds a page
-+            // without resizing existing pages or moving their glyphs.
 +            // Round strictly up to fit the first glyph plus its padding.
-+            let small = f32::from_bits(physical_glyph.cache_key.font_size_bits)
-+                <= SMALL_TEXT_MAX_PHYSICAL_SIZE;
-+            let minimum = match (small, font_atlases.len()) {
-+                (true, 0) => 128,
-+                (true, 1) | (false, 0) => 256,
-+                _ => 512,
++            let minimum = if !font_atlases.is_empty() {
++                512
++            } else if f32::from_bits(physical_glyph.cache_key.font_size_bits)
++                <= SMALL_TEXT_MAX_PHYSICAL_SIZE
++            {
++                SMALL_PAGE
++            } else {
++                INITIAL_PAGE
 +            };
              let containing = (1u32 << (32 - glyph_max_size.leading_zeros())).max(minimum);
              font_atlases.push(FontAtlas::new(
                  textures,
 diff --git a/crates/bevy_text/src/text2d.rs b/crates/bevy_text/src/text2d.rs
-index fac01d1322f9416d4bffbb690abd7d25991f6e54..74464682f9849e4d56a4cf0fbd0e6b9b305993ba 100644
+index fac01d1322f9416d4bffbb690abd7d25991f6e54..773c3fc689f0cef3ce50a21375aba29bc2af23af 100644
 --- a/crates/bevy_text/src/text2d.rs
 +++ b/crates/bevy_text/src/text2d.rs
-@@ -411,7 +411,7 @@ mod tests {
+@@ -411,7 +411,8 @@ mod tests {
          let mut images = Assets::default();
          let mut system = CosmicFontSystem::default();
          let mut cache = SwashCache::default();
 -        let mut render = |text: &str, font_size| {
++        let mut cached = None;
 +        let mut render = |text: &str, font_size, scale| {
              let style = TextFont {
                  font: font.clone(),
                  font_size,
-@@ -423,7 +423,7 @@ mod tests {
+@@ -423,7 +424,7 @@ mod tests {
                      &mut info,
                      &fonts,
                      std::iter::once((Entity::PLACEHOLDER, 0, text, &style, Color::WHITE)),
@@ -58,7 +136,44 @@ index fac01d1322f9416d4bffbb690abd7d25991f6e54..74464682f9849e4d56a4cf0fbd0e6b9b
                      &TextLayout::new_with_no_wrap(),
                      TextBounds::default(),
                      &mut sets,
-@@ -450,13 +450,27 @@ mod tests {
+@@ -439,10 +440,34 @@ mod tests {
+             for glyph in info.glyphs {
+                 let atlas = glyph.atlas_info;
+                 let image = images.get(&atlas.texture).unwrap();
+-                let rect =
+-                    layouts.get(&atlas.texture_atlas).unwrap().textures[atlas.location.glyph_index];
++                let layout = layouts.get(&atlas.texture_atlas).unwrap();
++                assert_eq!(layout.size, image.size());
++                let rect = layout.textures[atlas.location.glyph_index];
+                 assert!(rect.max.cmple(image.size()).all());
+                 assert!(rect.width() > 0 && rect.height() > 0);
++                // An existing label keeps its handles and pixel coordinates
++                // when another label forces the shared page to grow.
++                if font_size == 14.0 && glyph.byte_index == 0 && text.starts_with('!') {
++                    let mut pixels = Vec::new();
++                    for y in rect.min.y..rect.max.y {
++                        let start = ((y * image.width() + rect.min.x) * 4) as usize;
++                        pixels.extend_from_slice(
++                            &image.data.as_ref().unwrap()[start..start + rect.width() as usize * 4],
++                        );
++                    }
++                    let snapshot = (
++                        atlas.texture.id(),
++                        atlas.texture_atlas.id(),
++                        atlas.location.glyph_index,
++                        rect,
++                        pixels,
++                    );
++                    if let Some(original) = &cached {
++                        assert_eq!(original, &snapshot);
++                    } else {
++                        cached = Some(snapshot);
++                    }
++                }
+             }
+             images
+                 .iter()
+@@ -450,13 +475,27 @@ mod tests {
                  .sum::<usize>()
          };
  
@@ -72,7 +187,7 @@ index fac01d1322f9416d4bffbb690abd7d25991f6e54..74464682f9849e4d56a4cf0fbd0e6b9b
 +        // Repeating the alphabet shifts glyphs into different subpixel bins.
 +        let extended = alphabet.repeat(3);
 +        let small = render(&extended, 14.0, 1.0);
-+        assert_eq!(small, (128 * 128 + 256 * 256) * 4);
++        assert_eq!(small, 256 * 256 * 4);
 +        assert_eq!(render(&extended, 14.0, 1.0), small);
 +        assert_eq!(render("A", 80.0, 1.0), small + 256 * 256 * 4);
 +        let dense = render(&alphabet, 80.0, 1.0);

@@ -356,13 +356,14 @@ across workers:
 
 ## UI
 
-- Each font face, physical size and smoothing combination starts with a
-  128 × 128 glyph atlas up to 14 physical pixels and a 256 × 256 atlas
-  above that size, instead of upstream Bevy’s 512 × 512. When the 128 × 128
-  page fills, adding a 256 × 256 page brings the total to 320 KiB of RGBA
-  pixels. Further pages are at least 512 × 512. Each page fits its first
-  glyph plus padding and never resizes, so glyph coordinates stay valid.
-  Switching textures within a text block can split UI batches.
+- Text sharing a font face, physical size and smoothing mode accumulates glyphs
+  for the lifetime of that font asset. The first atlas starts at 128 × 128 up
+  to 14 physical pixels and 256 × 256 above that, instead of upstream Bevy's
+  512 × 512. On overflow from ordinary glyphs, the 128 × 128 page grows once
+  to 256 × 256. `DynamicTextureAtlasBuilder::grow` preserves the existing
+  rectangles and copies pixels at the new row stride. Cached text keeps the
+  same handles and batches with new glyphs. Further pages start at 512 × 512.
+  Each new page fits its first glyph plus padding.
 - `BorderColor { left, top, right, bottom }` with `BorderColor::all` (upstream #18682).
 - `CameraCursorPosition` on a camera gives UI picking a per-camera cursor, for render-to-texture
   UI; cursor positions are in physical coordinates.
