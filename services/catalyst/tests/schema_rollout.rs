@@ -87,6 +87,11 @@ async fn serve_preflight_refuses_read_only_sessions_on_a_current_layout() {
 async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
     use catalyst::db::schema_migrate::{fresh_steps, parse_steps, record_steps};
     let Some(base) = std::env::var_os("CATALYST_TEST_ROLLOUT_BASE") else {
+        assert!(
+            std::env::var_os("CATALYST_TEST_ROLLOUT_REQUIRED").is_none(),
+            "missing required CATALYST_TEST_ROLLOUT_BASE fixture"
+        );
+        eprintln!("skipping base upgrade because CATALYST_TEST_ROLLOUT_BASE is unset");
         return;
     };
     let base = std::path::PathBuf::from(base);
@@ -95,8 +100,7 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
     let db = OwnedDatabase::new("relay_roll", Schema::Blank, 4)
         .await
         .expect("set CATALYST_TEST_DATABASE_URL for the rollout check");
-    let mut old = db.pool.acquire().await.unwrap();
-    let mut tx = old.begin().await.unwrap();
+    let mut tx = db.pool.begin().await.unwrap();
     // Only the trusted base revision supplies this fixture.
     sqlx::raw_sql(sqlx::AssertSqlSafe(prior.clone()))
         .execute(&mut *tx)
@@ -105,6 +109,43 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
     let steps = fresh_steps(parse_steps(&ledger)).unwrap();
     record_steps(&mut *tx, &steps, true).await.unwrap();
     tx.commit().await.unwrap();
+    assert_eq!(
+        status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
+        0
+    );
+    check_relay_expansion(&db).await;
+    assert_eq!(
+        status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
+        0
+    );
+    db.drop().await;
+}
+
+/// Stacked PRs may already have the relay table in their base revision.
+/// Always exercise its creation against an existing reservation as well.
+#[tokio::test]
+async fn migration_adds_relay_recovery_to_existing_reservations() {
+    let Some(db) = OwnedDatabase::new("relay_expand", Schema::Full, 4).await else {
+        assert_ne!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        return;
+    };
+    sqlx::query("DROP TABLE economy.relay_recovery")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        status(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .exit_code(),
+        3
+    );
+    check_relay_expansion(&db).await;
+    db.drop().await;
+}
+
+async fn check_relay_expansion(db: &OwnedDatabase) {
+    let mut old = db.pool.acquire().await.unwrap();
     let reserve = "INSERT INTO economy.transactions
         (session_id,user_address,chain_id,contract_address,free_call)
         VALUES ($1,'buyer',137,'contract',true) RETURNING id";
@@ -113,20 +154,14 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
         .fetch_one(&mut *old)
         .await
         .unwrap();
+    migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
     assert_eq!(
-        status(&db.pool, &prior, &ledger).await.unwrap().exit_code(),
+        status(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .exit_code(),
         0
     );
-    migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL).await.unwrap();
-    for (schema, migrations) in [(&*prior, &*ledger), (SCHEMA_SQL, MIGRATIONS_SQL)] {
-        assert_eq!(
-            status(&db.pool, schema, migrations)
-                .await
-                .unwrap()
-                .exit_code(),
-            0
-        );
-    }
     let id: i64 = sqlx::query_scalar(reserve)
         .bind("new")
         .fetch_one(&db.pool)
@@ -167,5 +202,4 @@ async fn incumbent_and_candidate_share_relay_reservations_through_expansion() {
         .unwrap();
     assert_eq!(pending, 0);
     rollback.close().await.unwrap();
-    db.drop().await;
 }

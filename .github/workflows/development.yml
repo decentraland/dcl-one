@@ -193,12 +193,11 @@ jobs:
           disable_annotations: true
       - name: Render the pull request base for rolling schema tests
         if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
-          if ! git diff --quiet "$BASE_SHA" HEAD -- schemas services/catalyst/db services/catalyst/tests/schema_rollout.rs tooling/catalyst-test-rollout-base.sh; then
-            bash tooling/catalyst-test-rollout-base.sh "$BASE_SHA" "$RUNNER_TEMP/rollout-base"
+          base=$(git rev-parse HEAD^1)
+          if ! git diff --quiet "$base" HEAD -- schemas services/catalyst/db services/catalyst/tests/schema_rollout.rs tooling/catalyst-test-rollout-base.sh; then
+            bash tooling/catalyst-test-rollout-base.sh "$base" "$RUNNER_TEMP/rollout-base"
+            echo "CATALYST_TEST_ROLLOUT_REQUIRED=1" >> "$GITHUB_ENV"
             echo "CATALYST_TEST_ROLLOUT_BASE=$RUNNER_TEMP/rollout-base" >> "$GITHUB_ENV"
           fi
       - name: Run backend tests with PostgreSQL and isolated NATS

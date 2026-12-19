@@ -17624,9 +17624,15 @@ Remove obsolete fields in a separate release after old readers and writers have 
 
 For schema changes, the Rust CI job renders the trusted base commit's
 schema and migration ledger using its own build script. The rollout test
-bootstraps an isolated database with that layout, leaves a writer connected
-during the upgrade, exercises both reservation formats and checks a fresh
-rollback connection. Run the same test locally with a trusted base and a
+bootstraps an isolated database with that layout. A second fixture removes
+the relay recovery table from a disposable copy of the current schema so
+CI exercises its creation even when the base already has the table.
+
+In both tests the incumbent session commits a reservation before migration,
+stays idle during DDL and reuses its prepared insert afterward. A fresh
+connection executes test SQL against the original columns to simulate
+rollback. These tests cover neither lock contention with uncommitted
+writes nor execution of the old binary. Run locally with a trusted base and a
 disposable PostgreSQL server in `CATALYST_TEST_DATABASE_URL`.
 
 ```sh
