@@ -318,6 +318,9 @@ impl SnapshotGenerator {
         // DDL on the windows must not hide a pending request from the local
         // report. Use the remaining client budget and propagate the original
         // lock timeout so this tick cannot start or acknowledge a pass.
+        // Only a lock on the windows can be avoided by dropping that read.
+        // On pool or statement timeout, leave the report for the next tick
+        // instead of adding another query to a busy database.
         if let Err(sqlx::Error::Database(error)) = &result
             && error.code().as_deref() == Some("55P03")
             && !ctx.is_cancelled()
