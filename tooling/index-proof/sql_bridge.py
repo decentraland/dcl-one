@@ -74,7 +74,8 @@ row_rules = {
 }
 template = (here / 'SqlBridge.lean.in').read_text()
 spec = (here / "shop/Spec.lean").read_text()
-template = template.replace("@ALLOWED@", spec[spec.index("def allowed"):spec.index("def call")])
+allowed = spec[spec.index("def allowed"):spec.index("def call")]
+template = template.replace("@ALLOWED@", allowed)
 terms = [translate(expression(ready), ready_rules), translate(expression(rows[7:-len(tail)]), row_rules)]
 for i, (a, b) in enumerate([terms, [terms[0].replace('600000000','599999999'), terms[1]],
                             [terms[0], terms[1].replace('!ms.any','ms.any')]]):
@@ -95,23 +96,20 @@ for i, (a, b) in enumerate([terms, [terms[0].replace('600000000','599999999'), t
 if os.environ.get("CATALYST_TEST_DATABASE_URL"):
     cases = subprocess.check_output(["lean", "+leanprover/lean4:v4.36.0", "--run", "ReadCases.lean"],
                                     cwd=here, env=dict(os.environ, LEAN_PATH=str(out)), text=True)
+    oracle = out / "ReadyCases.lean"
+    oracle.write_text((here / "ReadyCases.lean.in").read_text().replace("@ALLOWED@", allowed))
+    values = subprocess.check_output(["lean", "+leanprover/lean4:v4.36.0", "--run", oracle], text=True)
+    rows_sql = ",\n".join(values.splitlines())
     statements = [f"""BEGIN;
     CREATE SCHEMA shop;
     CREATE TABLE shop.chain_cursor(indexer text, network text, folded_block bigint);
     CREATE TABLE shop.projection_write(indexer text, network text, projection text, pending boolean);
     PREPARE visibility(text,text,text[],text) AS SELECT coalesce(({rows}),false);
     PREPARE readiness(timestamp,bigint,bigint) AS
-    SELECT count(*),count(*) FILTER (WHERE (({ready}) IS TRUE) IS DISTINCT FROM
-      (full_history AND coalesce(folded_block=100,false) AND
-       coalesce(chain_id=CASE WHEN network='matic' THEN 137 ELSE 1 END,false)
-       AND quarantined_at IS NULL AND coalesce(extract(epoch from ($1-folded_at)) BETWEEN -600 AND 1800,false)))
-    FROM (SELECT *,100::bigint last_block,$1 + age * interval '1 microsecond' folded_at
-      FROM unnest(ARRAY['matic','ethereum']) n(network)
-      CROSS JOIN unnest(ARRAY[1,137,80002,NULL]::bigint[]) i(chain_id)
-      CROSS JOIN unnest(ARRAY[99,100,101,NULL]::bigint[]) h(folded_block)
-      CROSS JOIN unnest(ARRAY[NULL,-1800000001,-1800000000,0,600000000,600000001]) t(age)
-      CROSS JOIN unnest(ARRAY[true,false]) f(full_history)
-      CROSS JOIN unnest(ARRAY[NULL,$1::timestamp]) q(quarantined_at)) c;
+    SELECT count(*),count(*) FILTER (WHERE (({ready}) IS TRUE) IS DISTINCT FROM expected)
+    FROM (SELECT *,100::bigint last_block,$1 + age * interval '1 microsecond' folded_at,
+                 CASE WHEN quarantine THEN $1 END quarantined_at
+          FROM (VALUES {rows_sql}) v(network,chain_id,folded_block,age,full_history,quarantine,expected)) c;
     EXECUTE readiness('2026-01-01',1,137);"""]
     answers = ["768|0"]
     for case in cases.splitlines():

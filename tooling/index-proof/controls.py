@@ -3,7 +3,7 @@ import copy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from verify import WORK, audit_axioms, receipt
+from verify import WORK, audit_axioms, check_options, receipt
 
 
 def reject(label, check, *args):
@@ -22,11 +22,19 @@ for axiom in ["sorryAx", "Unreviewed.fact"]:
 reject("missing root", audit_axioms, "", {"test"})
 base = WORK / "normalization.json"
 receipt("normalization", base)
+reject("wrong unit", receipt, "shop", base)
+reject("kernel bypass", check_options, "set_option debug.skipKernelTC true")
 with TemporaryDirectory() as folder:
     original = json.loads(base.read_text())
-    for name in ["production", "Spec", "Proof", "axioms", "unfinished", "taint", "body", "unselected"]:
+    for name in ["crate", "file", "root", "production", "Spec", "Proof", "axioms", "unfinished", "taint", "body", "unselected"]:
         data = copy.deepcopy(original)
-        if name == "production":
+        if name == "crate":
+            data["configuration"]["crate_name"] = "other"
+        elif name == "root":
+            data["scope"]["roots"] = ["other"]
+        elif name == "file":
+            data["sources"][0]["relative_path"] = "other.rs"
+        elif name == "production":
             data["sources"][0]["sha256"] = "0" * 64
         elif name in ["Spec", "Proof"]:
             entry, = [s for s in data["audit"]["sources"] if s["module"] == name]

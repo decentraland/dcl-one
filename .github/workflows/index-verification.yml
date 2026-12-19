@@ -5,11 +5,11 @@ permissions:
   contents: read
 concurrency:
   group: index-verification-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   correspondence:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -22,7 +22,7 @@ jobs:
 
   rust-proof:
     needs: correspondence
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -31,13 +31,17 @@ jobs:
       - name: Verify production cursor arithmetic and event order
         run: |
           cargo install --locked kani-verifier --version 0.68.0
-          cargo kani setup
+          bundle="$RUNNER_TEMP/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/model-checking/kani/releases/download/kani-0.68.0/$(basename "$bundle")" -o "$bundle"
+          echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $bundle" | sha256sum -c -
+          cargo kani setup --use-local-bundle "$bundle"
           python3 tooling/index-proof/extract.py
           RUSTFLAGS=--edition=2024 kani tooling/index-proof/Arithmetic.rs
           RUSTFLAGS=--edition=2024 kani .agent-work/index-proof/Bounds.rs
       - name: Install pinned Anneal
         run: |
           cargo install --locked cargo-anneal --version 0.2.0-alpha.19
+          # The pinned crate checks its embedded toolchain SHA-256 before unpacking.
           cargo anneal setup
       - name: Check production decisions under containment
         run: |
@@ -60,11 +64,11 @@ jobs:
 
   replay:
     needs: correspondence
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 60
     services:
       postgres:
-        image: postgres:18
+        image: postgres:18@sha256:ee424c089b6914364967a22e5a14775073126c4ac9e6b4b2e377d48dfea46f4f
         env:
           POSTGRES_PASSWORD: scratch
         ports:
@@ -86,8 +90,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-venv postgresql-client elan protobuf-compiler libclang-dev libasound2-dev libudev-dev
           python3 -m venv "$RUNNER_TEMP/index-env"
-          "$RUNNER_TEMP/index-env/bin/pip" install pglast==8.9
-          elan toolchain install leanprover/lean4:v4.36.0
+          "$RUNNER_TEMP/index-env/bin/pip" install --require-hashes --only-binary=:all: -r tooling/index-proof/requirements.txt
+          archive="$RUNNER_TEMP/lean.tar.zst"
+          curl -fsSL --retry 3 https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst -o "$archive"
+          echo "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  $archive" | sha256sum -c -
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
+          elan toolchain link leanprover/lean4:v4.36.0 "$RUNNER_TEMP/lean-4.36.0-linux"
           curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
       - name: Verify replay, publication and recovery
         run: |
@@ -97,10 +105,15 @@ jobs:
           python3 tooling/index-proof/mutations.py
       - name: Exercise production readers, writers and PostgreSQL triggers
         working-directory: services/catalyst
+        shell: bash
         run: |
           cargo test --locked -p catalyst-chain-index --lib -- --test-threads 3
           cargo test --locked -p catalyst-land-authz --lib -- --test-threads 3
-          cargo test --locked -p catalyst-shop --lib -- --test-threads 3 market::chain_walk::tests market::index_tests:: market::nft_index::tests market::committee_index::tests market::sale_fold::settlements::tests
+          for suite in chain_walk::tests index_tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
+            log="$RUNNER_TEMP/shop-tests.log"
+            cargo test --locked -p catalyst-shop --lib -- --test-threads 3 "market::${suite}::" | tee "$log"
+            grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$log" || { echo "::error::No passing tests in $suite"; exit 1; }
+          done
       - name: Compare generated histories with the Lean oracle
         run: |
           python3 tooling/index-proof/differential.py

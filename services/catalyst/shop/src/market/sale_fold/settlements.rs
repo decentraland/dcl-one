@@ -867,6 +867,29 @@ mod tests {
             extra: None,
         }
     }
+
+    #[tokio::test]
+    async fn save_refuses_a_missing_payment_before_writing_payouts() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let split = Split {
+            payer: Some("payer".into()),
+            payee: Some("payee".into()),
+            legs: vec![leg("seller", "payee", U256::from(503))],
+        };
+        let error = save(&mut conn, ChainNet::Matic, &payment("order"), split)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "settlement input changed");
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.sale_payout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
     fn tx(payer: &str, to: &str, amount: u64) -> Transfer {
         Transfer {
             currency: "mana".into(),

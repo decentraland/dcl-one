@@ -39,10 +39,6 @@ def require(condition, message):
 
 def drift(record):
     entries = inputs.reviewed()
-    # Review the implementation together with the exact model and proof inputs.
-    for path in HERE.rglob("*"):
-        if path.is_file() and path.suffix in {".lean", ".in", ".rs", ".json", ".cfg", ".tla"}:
-            entries[str(path.relative_to(ROOT))] = sha(path)
     if record:
         BASELINE.write_text("".join(f"{value}  {key}\n" for key, value in sorted(entries.items())))
         return
@@ -99,8 +95,6 @@ def evidence():
     files = [BASELINE, WORK / "Bounds.rs", ROOT / ".github/workflows/index-verification.yml",
              ROOT / ".github/workflows/development.yml"]
     files.extend(ROOT / entry.split("  ", 1)[1] for entry in BASELINE.read_text().splitlines())
-    files.extend(path for path in HERE.rglob("*")
-                 if path.is_file() and path.suffix in {".lean", ".in", ".rs", ".py", ".json", ".cfg", ".tla"})
     for unit in UNITS:
         path = WORK / (unit + ".json")
         receipt(unit, path)
@@ -119,7 +113,14 @@ def audit_axioms(output, roots):
         require(not axioms or set(axioms.split(", ")) <= ALLOWED, "Unexpected axiom in " + name)
 
 
+def check_options(text):
+    require(not re.search(r"\bdebug\s*\.", text), "Debug options are forbidden in Lean proofs")
+
+
 def models():
+    for path in HERE.rglob("*"):
+        if path.suffix in {".lean", ".in"} and path.is_file():
+            check_options(path.read_text())
     spec = (HERE / "normalization/Spec.lean").read_text()
     definition = spec[spec.index("def transition"):spec.index("def call")]
     for unit in ["ordered", "coverage", "checkpoint", "land"]:

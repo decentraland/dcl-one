@@ -76,15 +76,16 @@ class DevelopmentWorkflowTest(unittest.TestCase):
 
     def test_index_verification_gate(self):
         script = textwrap.dedent(jobs()['gate'].split('        run: |\n', 1)[1])
-        for required in ('true', 'false', ''):
-            for status in ('success', 'failure', 'cancelled', 'skipped', ''):
-                with self.subTest(required=required, status=status):
-                    env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', CHANGES='success',
-                               RUST='success', CLIPPY='success', SMOKE='success', WEB='success',
-                               TOOLING='success', INDEX_REQUIRED=required, INDEX_RESULT=status)
-                    result = subprocess.run(['bash', '-ec', script], env=env, capture_output=True)
-                    self.assertEqual(result.returncode == 0, (required, status) in
-                                     [('true', 'success'), ('false', 'skipped')])
+        for event in ('pull_request', 'push'):
+            for required in ('true', 'false', ''):
+                for status in ('success', 'failure', 'cancelled', 'skipped', ''):
+                    with self.subTest(event=event, required=required, status=status):
+                        env = dict(os.environ, GITHUB_EVENT_NAME=event, CHANGES='success',
+                                   RUST='success', CLIPPY='success', SMOKE='success', WEB='success',
+                                   TOOLING='success', INDEX_REQUIRED=required, INDEX_RESULT=status)
+                        result = subprocess.run(['bash', '-ec', script], env=env, capture_output=True)
+                        self.assertEqual(result.returncode == 0, (required, status) in
+                                         [('true', 'success'), ('false', 'skipped')])
 
     def test_the_disk_step_deletes_the_unused_sdks_only_at_25_gb_free_or_less(self):
         steps = disk_steps()

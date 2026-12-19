@@ -19,6 +19,8 @@ on:
       - 'tooling/docker-hub-pull.sh'
       - 'tooling/tests/**'
       - 'tooling/migration/**'
+      - 'tooling/index-proof/**'
+      - '.github/workflows/index-verification.yml'
       - 'services/catalyst/**'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
@@ -62,7 +64,7 @@ env:
 jobs:
   changes:
     name: Changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 10
     outputs:
@@ -73,22 +75,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          persist-credentials: false
       - name: Select index verification
         id: index
-        run: python3 tooling/index-proof/inputs.py HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+        env:
+          BASE: ${{ github.event.before || 'HEAD^1' }}
+        run: python3 tooling/index-proof/inputs.py "$BASE" HEAD >> "$GITHUB_OUTPUT"
       - name: Select the jobs
+        if: github.event_name == 'pull_request'
         id: plan
         env:
           CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
         run: python3 tooling/dev-ci.py plan
       - name: Select web unit coverage
+        if: github.event_name == 'pull_request'
         id: web-coverage
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
       # These suites read files outside push.paths, so every pull request runs them.
       - name: Run the workflow tests
+        if: github.event_name == 'pull_request'
         run: python3 -m unittest tooling.tests.test_dev_workflow tooling.tests.test_ci_local tooling.tests.test_ui_gallery_receipt.WorkflowTest tooling.tests.test_image_cache.CompileWorkflowTest
   rust:
     name: Rust tests
@@ -556,7 +564,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.index == 'true'
     uses: ./.github/workflows/index-verification.yml
-  # Required on main. Index verification must succeed for each selected pull request.
+  # Required on main. Index verification must succeed for selected PRs and main pushes.
   # Other dependencies may pass or be skipped by the job plan.
   gate:
     name: CI gate
@@ -576,7 +584,7 @@ jobs:
           INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
           INDEX_RESULT: ${{ needs.index-verification.result }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
             case "$INDEX_REQUIRED:$INDEX_RESULT" in
               true:success|false:skipped) ;;
               *) echo "::error::Index verification required=$INDEX_REQUIRED result=$INDEX_RESULT"; exit 1 ;;

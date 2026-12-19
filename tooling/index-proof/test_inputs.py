@@ -57,24 +57,35 @@ class Routing(unittest.TestCase):
         ]:
             first = self.tree(path, code)
             second = self.tree(path, code + "\n" + unrelated)
-            self.assertFalse(inputs.changed(first, second))
+            self.assertTrue(inputs.changed(first, second))
             self.assertTrue(inputs.changed(second, self.tree(path, unrelated)))
 
     def test_scope(self):
-        for path in [inputs.CHAIN + "runtime/scan.rs", inputs.LAND + "indexer.rs",
-                     inputs.MARKET + "nft_index.rs", inputs.MARKET + "bid_fold_rows.sql",
-                     inputs.LAND_SCHEMA]:
+        for path in [inputs.CHAIN + "runtime/scan.rs", inputs.LAND + "indexer.rs", inputs.LAND_SCHEMA,
+                     inputs.WORKFLOW, inputs.PROOF + "verify.py", inputs.PROOF + "shop/request.json",
+                     inputs.CATALYST + "Cargo.lock", inputs.CATALYST + "shop/src/evm/addresses.json",
+                     *(inputs.MARKET + name for name in ("sale_terms.rs", "sale_reads/seller_evidence.sql",
+                       "index_tests/model_replay.rs", "index_tests/reader_cases.txt", "sale_fold/payout_cases.txt"))]:
             self.assertTrue(inputs.selected(path), path)
-        for path in ["README.md", ".github/workflows/index-verification.yml", "schemas/10_explore.sql",
-                     "tooling/index-proof/Protocol.lean", inputs.MARKET + "orders.rs",
-                     inputs.LAND + "routes.rs", inputs.CHAIN + "portal/tests.rs", "services/catalyst/Cargo.lock"]:
+        for path in ["README.md", "schemas/10_explore.sql", inputs.MARKET + "orders.rs",
+                     inputs.LAND + "routes.rs", inputs.PROOF + "README.md"]:
             self.assertFalse(inputs.selected(path), path)
 
-    def test_model_drift_is_checked_but_does_not_schedule_proof_jobs(self):
+    def test_only_tracked_proof_files_are_reviewed(self):
+        path = inputs.PROOF + "verify.py"
+        self.tree(path, "pass")
+        verify.drift(True)
+        (self.root / inputs.PROOF / "scratch.py").write_text("pass")
+        verify.drift(False)
+        (self.root / path).write_text("exit()")
+        with self.assertRaisesRegex(SystemExit, "verify.py"):
+            verify.drift(False)
+
+    def test_model_drift_is_checked_and_schedules_proof_jobs(self):
         first = self.tree("tooling/index-proof/Market.lean", "def expected := true")
         verify.drift(True)
         second = self.tree("tooling/index-proof/Market.lean", "def expected := false")
-        self.assertFalse(inputs.changed(first, second))
+        self.assertTrue(inputs.changed(first, second))
         with self.assertRaisesRegex(SystemExit, "Market.lean"):
             verify.drift(False)
 

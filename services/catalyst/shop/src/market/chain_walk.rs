@@ -110,6 +110,16 @@ pub enum ChainNet {
     Matic,
 }
 
+// The scan bounds use whole blocks per second and whole seconds per block.
+const _: () = {
+    let mut networks: &[ChainNet] = &[ChainNet::Ethereum, ChainNet::Matic];
+    while let [net, rest @ ..] = networks {
+        assert!(net.min_block_ms() > 0 && 1000_u64.is_multiple_of(net.min_block_ms()));
+        assert!(net.max_block_ms() > 0 && net.max_block_ms().is_multiple_of(1000));
+        networks = rest;
+    }
+};
+
 impl From<super::graph::Network> for ChainNet {
     fn from(net: super::graph::Network) -> Self {
         match net {
@@ -192,7 +202,7 @@ impl ChainNet {
     /// The fewest milliseconds two blocks are apart on average over a span:
     /// `block_at_or_before` never lands after a timestamp when it divides
     /// by this.
-    pub fn min_block_ms(self) -> u64 {
+    pub const fn min_block_ms(self) -> u64 {
         match self {
             ChainNet::Ethereum => 1_000,
             ChainNet::Matic => 500,
@@ -202,7 +212,7 @@ impl ChainNet {
     /// The most milliseconds two blocks are apart on average over a span:
     /// `time_at_most` never lands before the real block time with it (a
     /// longer halt is caught by the late-contract check with exact times).
-    pub fn max_block_ms(self) -> u64 {
+    pub const fn max_block_ms(self) -> u64 {
         match self {
             ChainNet::Ethereum => 30_000,
             ChainNet::Matic => 6_000,
@@ -3909,6 +3919,23 @@ mod tests {
         assert_eq!(target_block(0, None), 0);
         assert!(within_publish_lag(ChainNet::Ethereum, 1_000, 963));
         assert!(!within_publish_lag(ChainNet::Ethereum, 1_000, 962));
+    }
+
+    #[test]
+    fn the_ready_sql_is_the_rust_rule() {
+        let sql = ready_sql("c", "$9");
+        for condition in [
+            "c.full_history",
+            "c.folded_block = c.last_block",
+            "c.chain_id = CASE c.network",
+            "c.quarantined_at IS NULL",
+            "c.folded_at <= $9 + interval '600 seconds'",
+            "c.folded_at >= $9 - interval '30 minutes'",
+        ] {
+            assert!(sql.contains(condition), "{sql}");
+        }
+        assert_eq!(READY_WINDOW, ChronoDuration::minutes(30));
+        assert_eq!(MAX_CLOCK_SKEW, ChronoDuration::seconds(600));
     }
 
     #[tokio::test]

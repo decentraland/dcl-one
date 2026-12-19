@@ -27,8 +27,9 @@ theorem rowCorrespondence (published : Bool) (ms : List Reader.Marker)
 theorem readyCorrespondence (full quarantine ethereum : Bool)
     (tip now eth matic : Int) (height chain stamp : Option Int) :
     @READY@ =
-    (full && height == some tip && chain == some (if ethereum then eth else matic) &&
-     !quarantine && stamp.any (fun t => decide (-600000000 ≤ now - t ∧ now - t ≤ 1800000000))) := by
+    allowed full (height == some tip) (chain == some (if ethereum then eth else matic))
+      quarantine (stamp.any (fun t => decide (-600000000 ≤ now - t ∧ now - t ≤ 1800000000))) := by
+  rw [← readyRule]
   cases stamp with
   | none => simp
   | some t =>
