@@ -341,8 +341,7 @@ async fn run(
     result
 }
 
-/// Only a failed availability check defers pruning. Reference and authority
-/// errors still fail the pass.
+/// Distinguish failed availability checks from reference and authority errors.
 #[derive(Debug, thiserror::Error)]
 #[error("storage unavailable for history pruning")]
 struct StorageUnavailable;
@@ -397,14 +396,14 @@ async fn pass(
             tokio::task::yield_now().await;
             continue;
         }
-        let blobs_before = report.blobs;
+        let before = report.clone();
         report.batches += 1;
         report.deployments += pruned.deployments;
         report.content_files += pruned.content_files;
         // The rows are gone even if a subsequent hold must defer.
         counter!(DEPLOYMENTS_PRUNED).increment(pruned.deployments);
         counter!(CONTENT_FILES_PRUNED).increment(pruned.content_files);
-        unlink_unreferenced(
+        let result = unlink_unreferenced(
             pool,
             storage,
             &opts.global_scenes_urn,
@@ -412,13 +411,19 @@ async fn pass(
             &pruned.keys,
             &mut report,
         )
-        .await?;
+        .await;
+        // A later hold can fail after some files have already been removed.
+        counter!(BLOBS_UNLINKED).increment(report.blobs - before.blobs);
+        counter!(BLOBS_KEPT).increment(report.blobs_kept - before.blobs_kept);
+        counter!(BLOB_FAILURES).increment(report.blob_failures - before.blob_failures);
+        counter!(BYTES_FREED).increment(report.bytes - before.bytes);
+        result?;
         tracing::debug!(
             after_id,
             found = pruned.found,
             deployments = pruned.deployments,
             content_files = pruned.content_files,
-            blobs = report.blobs - blobs_before,
+            blobs = report.blobs - before.blobs,
             "content history prune: batch"
         );
         // A full batch may leave more in the window: continue after its last id.
@@ -432,10 +437,6 @@ async fn pass(
             tokio::time::sleep(opts.pause_between_batches).await;
         }
     }
-    counter!(BLOBS_UNLINKED).increment(report.blobs);
-    counter!(BLOBS_KEPT).increment(report.blobs_kept);
-    counter!(BLOB_FAILURES).increment(report.blob_failures);
-    counter!(BYTES_FREED).increment(report.bytes);
     report.elapsed_ms = crate::shared::casts::millis(started.elapsed());
     tracing::info!(
         deployments = report.deployments,
@@ -1106,6 +1107,54 @@ mod tests {
         let report = run_once(&pool, &recovered, &opts).await.unwrap();
         assert_eq!((report.deployments, report.content_files), (1, 1));
         assert!(!storage.exist(&blob).await.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_deferred_second_batch_preserves_the_first_unlink_in_the_metrics() {
+        use crate::series::test_support::{recorder, sample};
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("prune-partial-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let first = put(&storage, b"first").await;
+        let second = put(&storage, b"second").await;
+        deployment(&pool, &first, "0,0", 172_800, None).await;
+        let id = deployment(&pool, &second, "1,0", 172_800, None).await;
+        content_file(&pool, id, &second, "second.glb").await;
+
+        // Hold the second batch at its row deletion until a writer has the
+        // shared store lock. Only the first batch can finish unlinking.
+        let mut row = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM content.content_files WHERE deployment = $1 FOR UPDATE")
+            .bind(id)
+            .execute(&mut *row)
+            .await
+            .unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        let recorder = recorder();
+        let metrics = dcl_metrics::set_default_local_recorder(&recorder);
+        let opts = PruneOptions {
+            store_lock_wait: Duration::from_millis(100),
+            ..options(Duration::from_secs(86_400), 1)
+        };
+        let (result, ()) = tokio::join!(run_once(&pool, &storage, &opts), async {
+            assert!(
+                crate::shared::test_wait::until(async || !storage.exist(&first).await.unwrap())
+                    .await
+            );
+            gc::lock_store_shared(&mut writer).await.unwrap();
+            row.rollback().await.unwrap();
+        });
+        drop(metrics);
+        writer.rollback().await.unwrap();
+        assert_eq!(run_outcome(&result, false), Some("deferred"));
+        assert!(storage.exist(&second).await.unwrap());
+        let rendered = recorder.handle().render();
+        assert_eq!(sample(&rendered, DEPLOYMENTS_PRUNED, &[]), Some(2.0));
+        assert_eq!(sample(&rendered, BLOBS_UNLINKED, &[]), Some(1.0));
+        assert_eq!(sample(&rendered, BYTES_FREED, &[]), Some(5.0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
