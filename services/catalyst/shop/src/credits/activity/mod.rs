@@ -1,9 +1,11 @@
 //! Finalized Shop activity. The sender consumes committed history independently
 //! of the folds. No production transport is constructed in shadow mode.
+mod across;
 mod cards;
 mod chain;
 mod delivery;
 mod ledger;
+mod shared_credits;
 pub(super) use ledger::{activity_owns, missing_epoch, terminal};
 #[cfg(test)]
 mod tests;
@@ -18,6 +20,7 @@ use sqlx::{FromRow, PgPool};
 use std::{sync::Arc, time::Duration};
 
 const FRESH: i64 = 900;
+const ETH_SALE_WINDOW: i64 = 30 * 60;
 const SALE_GRACE: i64 = 60;
 const FINANCIAL_WINDOW: i64 = 24 * 60 * 60;
 const FINANCIAL: [&str; 8] = [
@@ -164,10 +167,20 @@ struct Event {
     batch: Option<uuid::Uuid>,
 }
 
+fn sale_lifetime(network: &str) -> i64 {
+    if network == "ethereum" {
+        ETH_SALE_WINDOW
+    } else {
+        FRESH
+    }
+}
+
 impl Event {
     fn lifetime(&self) -> i64 {
         if FINANCIAL.contains(&self.kind.as_str()) {
             FINANCIAL_WINDOW
+        } else if self.sale() {
+            sale_lifetime(self.field("network"))
         } else {
             FRESH
         }
@@ -237,7 +250,11 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     // A trade observed just before the window closes can reach us before
     // the sale fold identifies the mint and payment. Keep the original
     // window and cap this first observation at the usual expiry margin.
-    let due = if e.sale() && lane == "raw" && e.field("method") == "unknown" {
+    let due = if e.sale()
+        && e.field("network") != "ethereum"
+        && lane == "raw"
+        && e.field("method") == "unknown"
+    {
         e.due.max(now + SALE_GRACE)
     } else {
         e.due
@@ -281,7 +298,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
              THEN excluded.data||jsonb_build_object('sourceKind','both','window',a.data->'window','width',a.data->'width')
              WHEN a.state='pending' AND a.batch IS NULL AND a.kind='sale'
                AND (jsonb_typeof(a.canonical->'funding')='object' OR jsonb_typeof(excluded.canonical->'funding')='object'
-                    OR a.data->>'method' IN ('Credits','Credits + MANA'))
+                    OR a.data->>'method' IN ('Credits','Credits + MANA','sharedCredits','sharedCreditsWithMana'))
                AND (a.canonical->'block' IS DISTINCT FROM excluded.canonical->'block'
                     OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
                     OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding')
@@ -355,8 +372,15 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> R
         let rpc = crate::chain_index::rpc::Rpc::at(http, &s.endpoints[i]);
         if !matches!(
             tokio::time::timeout(
-                Duration::from_secs(20),
-                chain::scan(pool, s, net, &rpc, start)
+                chain::SCAN_LIMIT,
+                chain::scan(
+                    pool,
+                    s,
+                    net,
+                    &rpc,
+                    &crate::chain_index::rpc::Rpc::at(http, &s.endpoints[1]),
+                    start
+                )
             )
             .await,
             Ok(Ok(()))
