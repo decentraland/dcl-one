@@ -26,6 +26,8 @@ crate::shared::send_sync_once! {
         pub enforcement: Arc<Enforcement>,
         pub statistics: Arc<crate::stats::Reader>,
         pub(crate) _statistics_subscription: crate::gatekeeper::bus::NatsSubscription,
+        /// Diagnostic subscriptions on replicas without an outbound feed job.
+        pub(super) replica_feed: parking_lot::Mutex<Vec<crate::gatekeeper::bus::NatsSubscription>>,
         pub started_at: std::time::Instant,
         pub(super) started_unix_secs: u64,
         pub started: std::sync::atomic::AtomicBool,

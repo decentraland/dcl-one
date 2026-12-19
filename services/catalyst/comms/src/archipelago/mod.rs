@@ -55,10 +55,9 @@ pub async fn build_state(
     build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
 }
 
-/// Wires the connector to the gatekeeper's bus. Every process receives the
-/// feed through `archipelago-feed`, which stops with the other jobs. The
-/// primary starts the gatekeeper's island subscriber with the returned state
-/// and keeps its socket jobs across connector lease loss and reacquisition.
+/// Wires the connector to the gatekeeper's bus. Every configured replica
+/// receives the feed. Connector candidates keep the outbound job across
+/// lease terms and run the island subscriber while holding the lease.
 ///
 /// Pass no recorder when Social writes are disabled. Only a primary records
 /// successful challenge handshakes. Replicas ignore any supplied recorder.
@@ -128,6 +127,7 @@ pub async fn build_state_for_role(
         ws_ping_gate: Default::default(),
         statistics,
         _statistics_subscription: statistics_subscription,
+        replica_feed: Default::default(),
         started_at: std::time::Instant::now(),
         started_unix_secs: crate::casts::unix_secs(),
         started: std::sync::atomic::AtomicBool::new(false),
@@ -243,6 +243,18 @@ pub(crate) mod test_support {
     /// `settings` over `bus`, with the feed job running on a registry nobody shuts down.
     pub(crate) async fn state_over(settings: Settings, bus: Arc<dyn NatsBus>) -> AppState {
         state_on(settings, bus, &Jobs::new()).await
+    }
+
+    /// Build the configured connector role without Social writes.
+    pub(super) async fn state_for_role(
+        bus: Arc<dyn NatsBus>,
+        primary: bool,
+        jobs: &Jobs,
+    ) -> AppState {
+        let gatekeeper = Arc::new(comms_state(lazy_pool()).with_bus(bus));
+        super::build_state_for_role(Settings::for_tests(), gatekeeper, None, primary, jobs)
+            .await
+            .expect("state")
     }
 
     /// `settings` over `bus`, with the feed job on `jobs`. The pool never connects: an
@@ -391,7 +403,13 @@ mod tests {
             super::spawn_jobs(&state, &jobs);
             let report = jobs.report();
             let registered = |name: &str| report.iter().any(|job| job.name == name);
-            assert!(registered("archipelago-feed"));
+            assert_eq!(
+                report
+                    .iter()
+                    .filter(|job| job.name == "archipelago-feed")
+                    .count(),
+                usize::from(primary)
+            );
             assert!(!registered("archipelago-metrics"));
             assert!(!registered("archipelago-ban-sweep"));
             assert_eq!(
@@ -794,7 +812,29 @@ mod tests {
     async fn every_replica_serves_remote_pulse_statistics_without_local_sockets() {
         use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let bus = Arc::new(InProcessBus::new());
-        let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
+        let jobs = crate::jobs::Jobs::new();
+        let state = super::test_support::state_for_role(bus.clone(), false, &jobs).await;
+        let mounts = mounts(
+            state,
+            false,
+            Default::default(),
+            Arc::new(crate::content::Denylist::default()),
+        );
+        for router in [&mounts.root, &mounts.stats, &mounts.connector] {
+            let upgrade = Request::get("/ws")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(upgrade).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            status(&mounts.root, Method::GET, "/peers").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         let snapshot = Snapshot {
             members: vec![Member {
                 wallet: "0x00000000000000000000000000000000000000cc".into(),
@@ -808,12 +848,6 @@ mod tests {
         for frame in frames(&snapshot, uuid::Uuid::new_v4(), 1, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        let mounts = mounts(
-            state,
-            false,
-            Default::default(),
-            Arc::new(crate::content::Denylist::default()),
-        );
         let response = mounts
             .root
             .oneshot(
@@ -1244,4 +1278,5 @@ pub async fn shutdown(state: &AppState) {
         let remaining = cap as usize - state.handlers.available_permits();
         tracing::warn!(remaining, "socket teardown exceeded shutdown budget");
     }
+    state.replica_feed.lock().clear();
 }
