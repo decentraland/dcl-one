@@ -70,8 +70,7 @@ impl AppStateInner {
 
     /// Probe handlers check candidacy and listener readiness separately.
     pub async fn connector_ready(&self) -> bool {
-        self.can_upgrade().await
-            && (self.gatekeeper.connector_term.get().is_some() || self.broker_ready())
+        self.can_upgrade().await && self.broker_ready()
     }
 
     /// Coalesce unauthenticated requests and probes per term. An idle connection

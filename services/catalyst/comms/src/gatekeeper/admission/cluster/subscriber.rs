@@ -362,12 +362,15 @@ impl ClusterSubscriber {
 
     /// Start the link before checking eligibility. A brokerless standalone
     /// connector can own a term without a feed.
-    pub(super) fn connect_candidate(&self) -> bool {
-        if !self.bus.is_enabled() {
-            return false;
+    pub(super) fn connect_candidate(&self) -> (bool, super::BrokerTiming) {
+        let enabled = self.bus.is_enabled();
+        if enabled {
+            self.bus.connect();
         }
-        self.bus.connect();
-        true
+        (
+            enabled,
+            super::BrokerTiming::new(self.config.broker_grace_ms),
+        )
     }
 
     /// Registers the one subscription on Pulse's cluster feed and kicks off the connection; from

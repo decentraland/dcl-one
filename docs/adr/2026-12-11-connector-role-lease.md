@@ -19,7 +19,8 @@ Every connector candidate takes the `comms-connector-primary` job lease, includi
 - When the process loses the lease, or shuts down, the term ends: every socket closes with 1012, then the subscriber stops. The process stands by for the lease and opens the next term when it has it.
 - A term opens only after the sockets of the previous one are gone, so a socket never outlives its term.
 - With NATS configured, a candidate checks broker readiness before each lease attempt. After acquisition it registers the island subscription and waits for a broker round trip before opening admission.
-- Loss of broker readiness immediately rejects new upgrades. If readiness remains down for ten seconds of local samples, the holder closes sockets with 1012, stops the subscriber and releases the connector lease. It waits the normal standby interval before trying again. A brokerless standalone primary skips these checks.
+- Loss of broker readiness immediately rejects new upgrades. Once the loss exceeds `CLUSTER_BROKER_GRACE_MS`, an unhealthy holder closes sockets with 1012, stops the subscriber and releases the connector lease. A brokerless standalone primary skips these checks.
+- A healthy sample pauses the handoff. Only a stable link resets the outage clock. Stability requires half the grace period, capped at two seconds, sampled every quarter of that duration. The same recovery check runs when a candidate finds its broker unavailable and after the normal standby wait following a voluntary yield. A brief reconnect cannot repeatedly reset the outage clock or win back the lease.
 - `/health` does not depend on the role. Its `server` check fails only on shutdown.
 
 `CONNECTOR_ENABLED` defaults to `FLEET_JOBS_ENABLED`. Every candidate requires `JOB_LEASES_ENABLED=true`. API candidates also require `CONNECTOR_ROLE_LEASED=true` and `NATS_URL`. Leaving `CONNECTOR_ROLE_LEASED` unset on the primary still requires it to acquire the lease.
@@ -33,6 +34,8 @@ We accept a signalling reconnect even on a single primary to prevent overlapping
 Upgrades receive 503 until a candidate acquires the lease. After the database recovers, the standby poll can add up to `JOB_LEASE_POLL_MS` plus 25% jitter. Discovery and client retries add further delay. The polling interval alone cannot bound recovery time.
 
 An isolated NATS outage can leave PostgreSQL reachable. Voluntary release lets another candidate serve those players while other leases on the original session continue. During a shared broker outage, disconnected candidates wait locally without advancing the lease generation. A short interruption can recover with existing sockets. Sustained loss also closes sockets in a single-primary deployment with a configured broker.
+
+The grace period defaults to 10,000 ms and starts at the first observed readiness loss. On a quiet link the [bus supervisor](../../services/catalyst/comms/src/gatekeeper/bus/broker.rs) checks a request and reply on its own inbox every five seconds, with a two-second deadline. A silent partition just after a successful check can therefore add about seven seconds before the connector observes a failure. Scheduling, active broker work, sampling and drain time can add further delay. The SDK ping interval does not control these checks.
 
 Before enabling takeover, stop any older unleased owner and deploy the [gateway routing change](https://github.com/decentraland/dcl-one/pull/5110). Keep Cast on a designated presenter and drain its presentations separately. See the [rolling deployment steps](../../infra/containers/README.md#rolling-a-catalyst-api).
 

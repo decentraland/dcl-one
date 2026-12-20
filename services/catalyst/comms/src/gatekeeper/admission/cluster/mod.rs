@@ -62,6 +62,8 @@ pub struct ClusterConfig {
     pub self_hosted_token_quarantine: bool,
     /// `CLUSTER_DRAIN_TIMEOUT_MS`: graceful shutdown budget; 0 cancels immediately.
     pub drain_timeout_ms: u64,
+    /// `CLUSTER_BROKER_GRACE_MS`: tolerated readiness loss before a connector handoff.
+    pub broker_grace_ms: u64,
     pub peer_state_max: usize,
     pub peer_state_ttl_ms: u64,
     /// `ARCHIPELAGO_CONTROL_V4_AUDIENCE`: the realm-lane fence's audience (the old
@@ -79,6 +81,7 @@ impl Default for ClusterConfig {
             island_token_ttl_seconds: DEFAULT_ISLAND_TOKEN_TTL_SECONDS,
             self_hosted_token_quarantine: true,
             drain_timeout_ms: DEFAULT_DRAIN_TIMEOUT_MS,
+            broker_grace_ms: 10_000,
             peer_state_max: peer_state::DEFAULT_PEER_STATE_MAX,
             peer_state_ttl_ms: peer_state::DEFAULT_PEER_STATE_TTL_MS,
             control_v4_audience: None,
@@ -160,24 +163,59 @@ pub trait ConnectorTerm: Send + Sync + 'static {
     async fn close(self: Arc<Self>);
 }
 
-// Give a reconnect time to restore subscriptions without forcing players to
-// reconnect. A longer outage can leave a healthy candidate unable to serve
-// while the affected process still holds its PostgreSQL lease.
-const BROKER_GRACE: Duration = Duration::from_secs(10);
+#[derive(Clone, Copy)]
+struct BrokerTiming {
+    grace: Duration,
+    stable: Duration,
+    sample: Duration,
+}
 
-async fn sustained_broker_loss(ready: impl Fn() -> bool) {
-    let mut since = None;
-    loop {
-        if ready() {
-            since = None;
-        } else if since
-            .get_or_insert_with(tokio::time::Instant::now)
-            .elapsed()
-            >= BROKER_GRACE
-        {
-            return;
+impl BrokerTiming {
+    fn new(grace_ms: u64) -> Self {
+        let grace = Duration::from_millis(grace_ms.clamp(1_000, 300_000));
+        let stable = (grace / 2).min(Duration::from_secs(2));
+        Self {
+            grace,
+            stable,
+            sample: stable / 4,
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    // A ready sample pauses a handoff. Only stable recovery clears the
+    // original outage, so brief reconnects cannot hold the lease forever.
+    async fn sustained_loss(self, ready: impl Fn() -> bool) {
+        let mut loss = None;
+        let mut recovery = None;
+        loop {
+            let now = tokio::time::Instant::now();
+            if ready() {
+                if recovery.get_or_insert(now).elapsed() >= self.stable {
+                    loss = None;
+                }
+            } else {
+                recovery = None;
+                if loss.get_or_insert(now).elapsed() >= self.grace {
+                    return;
+                }
+            }
+            tokio::time::sleep(self.sample).await;
+        }
+    }
+
+    async fn wait_for_recovery(self, ready: impl Fn() -> bool) {
+        let mut since = None;
+        loop {
+            if !ready() {
+                since = None;
+            } else if since
+                .get_or_insert_with(tokio::time::Instant::now)
+                .elapsed()
+                >= self.stable
+            {
+                return;
+            }
+            tokio::time::sleep(self.sample).await;
+        }
     }
 }
 
@@ -247,9 +285,16 @@ impl ClusterRuntime {
         term: Arc<dyn ConnectorTerm>,
     ) {
         let candidate = self.subscriber.clone();
-        let requires_broker = candidate.connect_candidate();
+        let (requires_broker, timing) = candidate.connect_candidate();
+        let wait = move |yielded: bool| {
+            if !requires_broker || (!yielded && candidate.is_ready()) {
+                return None;
+            }
+            let candidate = candidate.clone();
+            Some(async move { timing.wait_for_recovery(|| candidate.is_ready()).await })
+        };
         let subscriber = self.subscriber.clone();
-        jobs.spawn_leased_fallback_when(name, move || !requires_broker || candidate.is_ready(), move |ctx| {
+        jobs.spawn_leased_fallback_when(name, wait, move |ctx| {
             let subscriber = subscriber.clone();
             let term = term.clone();
             async move {
@@ -265,14 +310,14 @@ impl ClusterRuntime {
                 tokio::select! {
                     biased;
                     _ = ctx.cancel.cancelled() => {},
-                    _ = sustained_broker_loss(|| subscriber.is_ready()), if requires_broker => {
+                    _ = timing.sustained_loss(|| subscriber.is_ready()), if requires_broker => {
                         tracing::warn!("yielding connector lease after sustained NATS readiness loss");
                     }
                     _ = async {
                         // Registering the island feed invalidates the previous broker
                         // round trip. Wait for the new subscription before admission.
                         while requires_broker && !subscriber.is_ready() {
-                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            tokio::time::sleep(timing.sample / 10).await;
                         }
                         term.clone().open(fence).await;
                         opened = true;
@@ -293,30 +338,56 @@ impl ClusterRuntime {
 }
 
 #[cfg(test)]
-mod config_tests {
+mod broker_handoff_tests {
     use super::*;
+    use std::cell::Cell;
+    use tokio::time::timeout;
 
     #[tokio::test(start_paused = true)]
-    async fn connector_yields_after_continuous_broker_loss_only() {
-        use std::cell::Cell;
+    async fn stable_recovery_resets_the_outage() {
+        let timing = BrokerTiming::new(1_000);
         let ready = Cell::new(false);
-        let lost = sustained_broker_loss(|| ready.get());
+        let lost = timing.sustained_loss(|| ready.get());
         tokio::pin!(lost);
-        assert!(
-            tokio::time::timeout(BROKER_GRACE / 2, &mut lost)
-                .await
-                .is_err()
-        );
+        assert!(timeout(timing.grace / 2, &mut lost).await.is_err());
         ready.set(true);
-        assert!(tokio::time::timeout(BROKER_GRACE, &mut lost).await.is_err());
+        assert!(timeout(timing.grace, &mut lost).await.is_err());
         ready.set(false);
-        assert!(
-            tokio::time::timeout(BROKER_GRACE / 2, &mut lost)
-                .await
-                .is_err()
-        );
-        tokio::time::timeout(BROKER_GRACE, lost).await.unwrap();
+        assert!(timeout(timing.grace / 2, &mut lost).await.is_err());
+        timeout(timing.grace, lost).await.unwrap();
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_brief_reconnect_cannot_keep_the_lease_through_a_flapping_link() {
+        let timing = BrokerTiming::new(10_000);
+        let ready = Cell::new(false);
+        let lost = timing.sustained_loss(|| ready.get());
+        tokio::pin!(lost);
+        assert!(timeout(Duration::from_secs(9), &mut lost).await.is_err());
+        ready.set(true);
+        assert!(timeout(Duration::from_secs(1), &mut lost).await.is_err());
+        ready.set(false);
+        timeout(2 * timing.sample, lost).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_yielder_needs_consecutive_ready_samples_to_contend_again() {
+        let timing = BrokerTiming::new(10_000);
+        let ready = Cell::new(true);
+        let recovered = timing.wait_for_recovery(|| ready.get());
+        tokio::pin!(recovered);
+        assert!(timeout(timing.stable / 2, &mut recovered).await.is_err());
+        ready.set(false);
+        assert!(timeout(timing.stable, &mut recovered).await.is_err());
+        ready.set(true);
+        assert!(timeout(timing.stable / 2, &mut recovered).await.is_err());
+        timeout(timing.stable, recovered).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
 
     #[test]
     fn the_legacy_mode_keeps_the_inert_defaults() {

@@ -135,6 +135,7 @@ async fn takeover(loss: Loss) {
                 },
             )
             .env("CHALLENGE_REQUEST_TIMEOUT", "60000")
+            .env("CLUSTER_BROKER_GRACE_MS", "2000")
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
             .env("JOB_LEASE_NAMESPACE", db.name())
             .env("JOB_LEASE_KEEPALIVE_MS", "3000")
@@ -273,23 +274,58 @@ async fn takeover(loss: Loss) {
     await_status(&client, &second, "connector", StatusCode::OK).await;
     let (successor, _) = tokio_tungstenite::connect_async(ws(&second)).await.unwrap();
     drop(successor);
-    b.kill().await.unwrap();
     if let Some((_, active)) = path {
-        // The surviving API must not contend during a sustained outage,
-        // even after the healthy successor has gone away.
         let generation = || async {
-            sqlx::query_scalar::<_, i64>("SELECT generation FROM ops.job_lease_fence WHERE namespace=$1 AND name='comms-connector-primary'")
-                .bind(db.name()).fetch_one(&db.pool).await.unwrap()
+            sqlx::query_scalar::<_, i64>(
+                "SELECT generation FROM ops.job_lease_fence
+                 WHERE namespace=$1 AND name='comms-connector-primary'",
+            )
+            .bind(db.name())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
         };
         let successor_generation = generation().await;
         assert!(successor_generation >= 2);
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        active.send(true).unwrap();
+        // A only reaches this standby message after its broker has recovered
+        // and its first SQL attempt has seen B's lease. Waiting on HTTP
+        // readiness alone could pass while A was still disconnected.
+        let log = root.join("first/serve.log");
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if std::fs::read_to_string(&log).unwrap().lines().any(|line| {
+                    line.contains("comms-connector-primary")
+                        && line.contains("standby: another process holds the lease")
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "A failed to rejoin as standby: {}",
+                crate::serve::tail(&log)
+            )
+        });
         assert_eq!(generation().await, successor_generation);
         assert_eq!(status(&client, &first, "ready").await, StatusCode::OK);
-        active.send(true).unwrap();
+        assert_eq!(
+            status(&client, &first, "connector").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(matches!(tokio_tungstenite::connect_async(ws(&first)).await,
+            Err(Error::Http(response)) if response.status() == StatusCode::SERVICE_UNAVAILABLE));
+        assert_eq!(status(&client, &second, "connector").await, StatusCode::OK);
+
+        b.kill().await.unwrap();
         await_status(&client, &first, "connector", StatusCode::OK).await;
         assert_eq!(generation().await, successor_generation + 1);
         a.kill().await.unwrap();
+    } else {
+        b.kill().await.unwrap();
     }
     db.drop().await;
     let _ = std::fs::remove_dir_all(root);

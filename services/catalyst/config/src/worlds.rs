@@ -564,6 +564,10 @@ pub struct WorldsConfig {
     #[arg(long, env = "CLUSTER_DRAIN_TIMEOUT_MS", default_value_t = 5_000)]
     pub cluster_drain_timeout_ms: u64,
 
+    /// Time to tolerate lost broker readiness before yielding the connector lease.
+    #[arg(long, env = "CLUSTER_BROKER_GRACE_MS", default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1_000..=300_000))]
+    pub cluster_broker_grace_ms: u64,
+
     /// Island JWT lifetime, capped at 60 s (the takeover quarantine waits it out).
     #[arg(long, env = "CLUSTER_ISLAND_TOKEN_TTL_SECONDS", default_value_t = 60)]
     pub cluster_island_token_ttl_seconds: u64,
@@ -724,6 +728,24 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn cluster_broker_grace_has_a_bounded_positive_window() {
+        let with = |value: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///c",
+                "--cluster-broker-grace-ms",
+                value,
+            ])
+        };
+        let defaults = parse(&["x", "--database-url", "postgres:///c"]).unwrap();
+        assert_eq!(defaults.worlds.cluster_broker_grace_ms, 10_000);
+        assert_eq!(with("1000").unwrap().worlds.cluster_broker_grace_ms, 1_000);
+        assert!(with("999").is_err());
+        assert!(with("300001").is_err());
     }
 
     #[test]
