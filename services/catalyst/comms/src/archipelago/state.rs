@@ -6,6 +6,7 @@ use crate::archipelago::enforcement::Enforcement;
 use crate::archipelago::feed::{FeedCache, Outbox};
 use crate::archipelago::registry::PeersRegistry;
 use crate::deny_list::DenyList;
+use crate::gatekeeper::bus::NatsSubscription;
 use std::sync::Arc;
 
 crate::shared::send_sync_once! {
@@ -13,6 +14,7 @@ crate::shared::send_sync_once! {
         #[cfg(feature = "test-support")]
         pub ws_ping_gate: super::ws::assignment_test_support::PingGate,
         pub settings: Settings,
+        /// True for every configured connector candidate, including standbys between lease terms.
         pub(super) primary: bool,
         pub sockets: Arc<tokio::sync::Semaphore>,
         /// Sockets that have not completed the handshake; released at the welcome.
@@ -25,7 +27,9 @@ crate::shared::send_sync_once! {
         pub(super) upgrade_probe: tokio::sync::Mutex<Option<UpgradeProbe>>,
         pub enforcement: Arc<Enforcement>,
         pub statistics: Arc<crate::stats::Reader>,
-        pub(crate) _statistics_subscription: crate::gatekeeper::bus::NatsSubscription,
+        pub(crate) _statistics_subscription: NatsSubscription,
+        /// Non-candidates retain these until connector shutdown.
+        pub(super) diagnostic_subscriptions: parking_lot::Mutex<Vec<NatsSubscription>>,
         pub started_at: std::time::Instant,
         pub(super) started_unix_secs: u64,
         pub started: std::sync::atomic::AtomicBool,
