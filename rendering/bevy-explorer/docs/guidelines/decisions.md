@@ -2761,7 +2761,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The web console layer writes no User Timing entries.** The browser retains these entries
   for the lifetime of the page and each worker. In every web build, the layer disables event
   timings and forwards only log events to `tracing-wasm`, which always marks and measures
-  spans it receives. Other layers can still record spans.
+  spans it receives. The DevTools Performance panel no longer shows these tracing entries.
+  To inspect spans, use the [in-app profiler](profiling.md) in a `performance-profiler` build
+  or Tracy on native.
 - **The analytics performance event reads the sampler's snapshot.** `PerformanceMetrics` counts
   hiccups against the sampler's threshold (the larger of 50 ms and two target frames, so 66.7 ms
   at a 30 FPS cap), takes real frame times with no 250 ms cap, and is sent once per 15 s sample,

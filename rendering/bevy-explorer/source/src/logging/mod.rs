@@ -89,7 +89,7 @@ impl Logging {
 
 // User Timing entries live for the lifetime of the page and each worker.
 // The event setting leaves span timings enabled, so forward only events.
-// This also preserves cached span interest for the other layers.
+// A per-layer filter would make every span callsite's interest `sometimes`.
 #[cfg(target_arch = "wasm32")]
 struct WebConsole(tracing_wasm::WASMLayer);
 
