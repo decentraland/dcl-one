@@ -295,6 +295,22 @@ See [Remote content deny lists](#remote-content-deny-lists) for the remote
 projection write measurements. Measure each affected write with and without
 its trigger before changing it.
 
+## Jobs skipped at startup
+
+A Serve process without a configured NATS broker delivers Social events
+locally. It accepts sockets immediately without starting `social-event-fanout`.
+A configured link still starts fanout and waits for the first subscription,
+even when disconnected at startup.
+
+`relayer-accounts` refreshes the local OpenZeppelin list only where the
+transaction route accepts writes and the provider is configured. Read-only
+replicas still register `approval-settlement-recovery`. A temporary outage or
+an operator pause keeps refresh enabled on writers.
+
+`transfer-received-notifications` matches gifts to sales only on Polygon
+mainnet. It stays registered when another process publishes the indexes
+to the shared database. A different configured chain skips this handler.
+
 ## Periodic job wake-ups
 
 A `serve` process with eligible subscribers opens one extra PostgreSQL

@@ -229,6 +229,17 @@ async fn pages(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
 }
 
 pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+    // A separate indexer can publish to this database. Only an incompatible
+    // chain rules out a match for the lifetime of this process.
+    if !state
+        .settings
+        .market
+        .indexes
+        .serves_mainnet(ChainNet::Matic)
+    {
+        tracing::info!("transfer_received notifications require Polygon mainnet");
+        return;
+    }
     let pool = state.pool.clone();
     let chain_id = state.settings.market.indexes.chain_id(ChainNet::Matic);
     if !state.settings.market.indexes.nft_enabled
@@ -269,6 +280,33 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
 pub(crate) mod tests {
     use super::*;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    #[tokio::test]
+    async fn gift_notices_require_polygon_but_allow_remote_indexers() {
+        let polygon = ChainNet::Matic;
+        for (chain, expected) in [
+            (polygon.testnet_chain_id(), false),
+            (polygon.chain_id(), true),
+        ] {
+            let mut settings = crate::market::Settings::for_tests();
+            settings.market.indexes.chain_id_matic = chain;
+            settings.market.indexes.nft_enabled = false;
+            settings.market.indexes.trade_events_enabled = false;
+            let state = Arc::new(MarketplaceState::new(
+                PgPoolOptions::new().connect_lazy_with(Default::default()),
+                crate::http::Outbound::for_tests(),
+                settings,
+            ));
+            let jobs = Jobs::new();
+            spawn(&state, &jobs);
+            let names = jobs.delivery_names();
+            if expected {
+                assert_eq!(names, ["transfer-received-notifications"]);
+            } else {
+                assert!(names.is_empty());
+            }
+        }
+    }
 
     /// A database of its own: the chain cursors and producer cursors are global.
     pub(crate) struct PrivateDb {
