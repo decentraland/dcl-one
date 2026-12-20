@@ -252,31 +252,67 @@ export class AuthServerProvider {
   private static awaitOutcomeWithTimeout = async (socket: Socket, requestResponse: any) => {
     const delayMs = new Date(requestResponse.expiration).getTime() - Date.now();
     const safeDelayMs = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
-
-    const onMessage = (msg: any) => {
-      if (msg.requestId === requestResponse.requestId) {
-        socket.off('outcome', onMessage);
-        resolve(msg);
+    const { requestId, resumeToken } = requestResponse;
+    // Only the creating client gets the token. Never put it in the wallet
+    // link, logs or persistent storage. Older relays omit it.
+    const proof = resumeToken ? { requestId, resumeToken } : undefined;
+    let finished = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let generation = 0;
+    // Recheck even a successful bind. A socket may disappear before the
+    // connect listener is installed, or lose the frame after enqueue.
+    const schedule = (delay: number) => {
+      clearTimeout(retry);
+      retry = setTimeout(resume, delay + Math.floor(Math.random() * 1000));
+    };
+    const resume = async () => {
+      clearTimeout(retry);
+      if (!proof || finished || !socket.connected) return;
+      const attempt = ++generation;
+      const bound = await socket
+        .timeout(5000)
+        .emitWithAck('resume', proof)
+        .catch(() => undefined);
+      if (!finished && socket.connected && attempt === generation) {
+        schedule(bound?.resumed ? 15_000 : 2000);
       }
     };
-
-    let resolve: (value: any) => void;
-    const resultPromise = new Promise<any>(r => {
-      resolve = r;
-    });
-
+    const onDisconnect = (reason: string) => {
+      ++generation;
+      clearTimeout(retry);
+      if (!finished && reason === 'io server disconnect') socket.connect();
+    };
+    const { promise, resolve, reject } = Promise.withResolvers<any>();
+    const deadline = setTimeout(() => reject(new RelayError('expired', 'Timeout')), safeDelayMs);
+    const onMessage = (msg: any) => {
+      if (msg.requestId === requestId) resolve(msg);
+    };
     socket.on('outcome', onMessage);
-
-    const timeoutPromise = new Promise<any>((_, reject) => {
-      setTimeout(() => {
-        socket.off('outcome', onMessage);
-        reject(new RelayError('expired', 'Timeout'));
-      }, safeDelayMs);
-    });
-
+    if (proof) {
+      socket.on('connect', resume);
+      socket.on('disconnect', onDisconnect);
+      schedule(15_000);
+    }
     try {
-      return await Promise.race([timeoutPromise, resultPromise]);
+      AuthServerProvider.openAuthDapp(requestId);
+      const outcome = await promise;
+      finished = true;
+      if (proof && socket.connected) {
+        // Losing the acknowledgment must never turn a delivered signature
+        // into a failure. An unacknowledged result expires on the relay.
+        await socket
+          .timeout(2000)
+          .emitWithAck('acknowledge', proof)
+          .catch(() => undefined);
+      }
+      return outcome;
     } finally {
+      finished = true;
+      clearTimeout(deadline);
+      clearTimeout(retry);
+      socket.off('outcome', onMessage);
+      socket.off('connect', resume);
+      socket.off('disconnect', onDisconnect);
       socket.disconnect();
     }
   };
@@ -315,10 +351,9 @@ export class AuthServerProvider {
     const url = AuthServerProvider.authServerUrl;
     const base = URL.canParse(url) ? new URL(url) : null;
     const path = base?.pathname.replace(/\/+$/, '');
+    const options = { transports: ['websocket'], query: { outcomeAck: '1' } };
     const socket =
-      base && path
-        ? io(base.origin, { path: `${path}/socket.io`, transports: ['websocket'] })
-        : io(url, { transports: ['websocket'] });
+      base && path ? io(base.origin, { path: `${path}/socket.io`, ...options }) : io(url, options);
 
     await new Promise<void>((resolve, reject) => {
       const cleanup = () => {
@@ -464,8 +499,6 @@ export class AuthServerProvider {
       params,
       authChain: identity.authChain,
     });
-
-    AuthServerProvider.openAuthDapp(requestResponse.requestId);
 
     const outcome = await AuthServerProvider.awaitOutcomeWithTimeout(socket, requestResponse);
 

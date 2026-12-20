@@ -66,6 +66,7 @@ describe('AuthServerProvider.request', () => {
       await expect(sendTransaction()).resolves.toBe('0xhash');
       expect(ioMock).toHaveBeenCalledWith('https://dcl.dev', {
         path: '/auth-api/socket.io',
+        query: { outcomeAck: '1' },
         transports: ['websocket'],
       });
     });
@@ -170,12 +171,75 @@ describe('AuthServerProvider.request', () => {
       it('should use WebSocket on the relay host', async () => {
         await sendTransaction();
         expect(ioMock).toHaveBeenCalledWith('https://auth-api.decentraland.org', {
+          query: { outcomeAck: '1' },
           transports: ['websocket'],
         });
       });
 
       it('should resolve with the hash', async () => {
         await expect(sendTransaction()).resolves.toBe('0xhash');
+      });
+    });
+
+    describe('and a replacement relay owns the reconnected socket', () => {
+      const proof = { requestId: 'req-1', resumeToken: 'private-test-receipt' };
+      let socket: ReturnType<typeof fakeSocket> & { connected: boolean };
+      let listeners: Map<string, (message?: unknown) => void>;
+      let open: ReturnType<typeof vi.fn>;
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        open = vi.fn();
+        AuthServerProvider.setOpenBrowser(open);
+        listeners = new Map();
+        socket = { ...fakeSocket(undefined), connected: true };
+        socket.on = (event, listener) => {
+          listeners.set(event, listener);
+          if (event === 'connect' && !listeners.has('outcome'))
+            queueMicrotask(() => listener(undefined));
+        };
+        socket.emitWithAck.mockResolvedValueOnce({
+          ...proof,
+          expiration: new Date(Date.now() + 60_000).toISOString(),
+        });
+        ioMock.mockReturnValue(socket);
+      });
+
+      afterEach(() => vi.useRealTimers());
+
+      it('should rebind without signing again and apply only one delivered result even when the acknowledgement is lost', async () => {
+        const pending = sendTransaction();
+        await vi.advanceTimersByTimeAsync(0);
+        socket.emitWithAck.mockRejectedValueOnce(new Error('lost resume'));
+        listeners.get('connect')!();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(socket.emitWithAck).toHaveBeenNthCalledWith(2, 'resume', proof);
+        expect(socket.emitWithAck).toHaveBeenNthCalledWith(3, 'resume', proof);
+        socket.emitWithAck.mockRejectedValueOnce(new Error('lost acknowledgment'));
+        listeners.get('outcome')!({ requestId: 'req-2', result: 'other' });
+        listeners.get('outcome')!({ requestId: 'req-1', result: 'original' });
+        listeners.get('outcome')!({ requestId: 'req-1', result: 'duplicate' });
+        await expect(pending).resolves.toBe('original');
+        expect(socket.emitWithAck).toHaveBeenNthCalledWith(4, 'acknowledge', proof);
+        expect(socket.emitWithAck).toHaveBeenCalledTimes(4);
+        expect(open).toHaveBeenCalledOnce();
+        expect(JSON.stringify(open.mock.calls)).not.toContain(proof.resumeToken);
+        expect(socket.disconnect).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('should recover a missed frame after a successful bind without a new connection event', async () => {
+        const pending = sendTransaction();
+        await vi.advanceTimersByTimeAsync(0);
+        socket.emitWithAck.mockResolvedValueOnce({ resumed: true });
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(socket.emitWithAck).toHaveBeenNthCalledWith(2, 'resume', proof);
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(socket.emitWithAck).toHaveBeenNthCalledWith(3, 'resume', proof);
+        listeners.get('outcome')!({ requestId: 'req-1', result: 'original' });
+        await expect(pending).resolves.toBe('original');
+        expect(open).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
       });
     });
 

@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     AppState, CreateRequestBody, CreateRequestResponse, DEFAULT_BODY_SIZE_BYTES,
-    HttpOutcomeMessage, RelayJson, claim_outcome, create_request, get_request_v2, naive,
-    now_micros, post_request_validation, submit_outcome,
+    HttpOutcomeMessage, Receipt, RelayJson, acknowledge_outcome, claim_outcome, create_request,
+    get_request_v2, naive, now_micros, post_request_validation, receipt_hash, submit_outcome,
 };
 use crate::jobs::Jobs;
 use crate::shared::cors::{decentraland_cors, is_decentraland_origin};
@@ -52,10 +52,31 @@ pub(crate) struct SocketBindings {
 struct Binding {
     socket: SocketRef,
     expiration: DateTime<Utc>,
+    resume_hash: Option<[u8; 32]>,
     validation_sent: bool,
 }
 
 impl SocketBindings {
+    /// Only the creator and a socket proving possession of its receipt may bind.
+    fn bind(
+        &self,
+        id: String,
+        socket: SocketRef,
+        expiration: DateTime<Utc>,
+        resume_hash: Option<[u8; 32]>,
+    ) {
+        self.bindings.insert(
+            id,
+            Binding {
+                socket,
+                expiration,
+                resume_hash,
+                validation_sent: false,
+            },
+        );
+        self.bound.notify_one();
+    }
+
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
         let state = std::sync::Arc::downgrade(state);
         let cancel = jobs.root_token();
@@ -134,8 +155,12 @@ impl SocketBindings {
                 }
                 if status == "signed" {
                     let socket = binding.socket.clone();
+                    let hash = binding.resume_hash;
                     drop(binding);
-                    if let Err(error) = self.deliver_outcome(state, &id, &socket, cancel).await {
+                    if let Err(error) = self
+                        .deliver_outcome(state, &id, &socket, hash, cancel)
+                        .await
+                    {
                         tracing::warn!(%error, "auth relay socket outcome delivery failed");
                     }
                 }
@@ -149,8 +174,29 @@ impl SocketBindings {
         state: &AppState,
         id: &str,
         socket: &SocketRef,
+        resume_hash: Option<[u8; 32]>,
         cancel: &CancellationToken,
     ) -> sqlx::Result<()> {
+        if let Some(hash) = resume_hash {
+            let Some(result) = cancel
+                .run_until_cancelled(super::read_receipt(state, id, &hash))
+                .await
+            else {
+                return Ok(());
+            };
+            if let Some(outcome) = result?.flatten() {
+                let payload: Value = serde_json::from_str(&outcome)
+                    .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+                if socket.emit("outcome", &payload).is_err() {
+                    return Ok(());
+                }
+            }
+            // A successful enqueue ends only this binding. A reconnect can
+            // bind again until the requester acknowledges receipt.
+            self.bindings
+                .remove_if(id, |_, current| current.socket.id == socket.id);
+            return Ok(());
+        }
         // Before emit, dropping an uncommitted claim rolls it back. Once
         // queued, finish the commit even if shutdown has started.
         let Some(tx) = cancel.run_until_cancelled(state.pool.begin()).await else {
@@ -214,6 +260,14 @@ pub(crate) fn router(state: AppState) -> Router {
 #[serde(rename_all = "camelCase")]
 struct RequestId {
     request_id: uuid::Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestReceipt {
+    request_id: uuid::Uuid,
+    #[serde(flatten)]
+    receipt: Receipt,
 }
 
 #[derive(Deserialize)]
@@ -283,7 +337,14 @@ fn register(socket: SocketRef, state: AppState) {
                 let source = client_source(&state, peer.as_ref(), &headers);
                 let response = crate::shared::eip1654_budget::with_source(source, async {
                     crate::shared::eip1654_budget::debug_assert_scoped("the auth socket's request");
-                    create_request(State(state.clone()), peer, headers, RelayJson(body)).await
+                    create_request(
+                        State(state.clone()),
+                        peer,
+                        headers,
+                        socket.req_parts().uri.clone(),
+                        RelayJson(body),
+                    )
+                    .await
                 })
                 .await;
                 if response.status() != StatusCode::CREATED {
@@ -294,16 +355,80 @@ fn register(socket: SocketRef, state: AppState) {
                     && ack.send(&body).is_ok()
                     && socket.connected()
                 {
-                    state.auth_sockets.bindings.insert(
+                    state.auth_sockets.bind(
                         created.request_id,
-                        Binding {
-                            socket,
-                            expiration: created.expiration,
-                            validation_sent: false,
-                        },
+                        socket,
+                        created.expiration,
+                        created.resume_token.as_deref().map(receipt_hash),
                     );
-                    state.auth_sockets.bound.notify_one();
                 }
+            }
+        },
+    );
+
+    let resume_state = state.clone();
+    socket.on(
+        "resume",
+        move |socket: SocketRef, TryData(data): TryData<RequestReceipt>, ack: AckSender| {
+            let state = resume_state.clone();
+            async move {
+                EVENTS.handle(["resume"]).increment(1);
+                let Ok(data) = data else {
+                    return bad_message(ack);
+                };
+                let id = data.request_id.to_string();
+                let hash = receipt_hash(&data.receipt.resume_token);
+                let expires = sqlx::query_scalar::<_, chrono::NaiveDateTime>(
+                    "SELECT expiration FROM explore_api.auth_requests
+                     WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3",
+                )
+                .bind(&id)
+                .bind(hash.as_slice())
+                .bind(naive(now_micros()))
+                .fetch_optional(&state.pool)
+                .await;
+                match expires {
+                    Ok(Some(expiration)) if socket.connected() => {
+                        state
+                            .auth_sockets
+                            .bind(id, socket, expiration.and_utc(), Some(hash));
+                        let _ = ack.send(&json!({"resumed": true}));
+                    }
+                    Ok(_) => {
+                        let _ = ack.send(&json!({"resumed": false}));
+                    }
+                    Err(err) => {
+                        ack_response(
+                            ack,
+                            super::internal_error("auth-api: rebinding request", err),
+                        )
+                        .await
+                    }
+                }
+            }
+        },
+    );
+
+    let acknowledge_state = state.clone();
+    socket.on(
+        "acknowledge",
+        move |TryData(data): TryData<RequestReceipt>, ack: AckSender| {
+            let state = acknowledge_state.clone();
+            async move {
+                EVENTS.handle(["acknowledge"]).increment(1);
+                let Ok(data) = data else {
+                    return bad_message(ack);
+                };
+                ack_response(
+                    ack,
+                    acknowledge_outcome(
+                        State(state),
+                        Path(data.request_id.to_string()),
+                        RelayJson(data.receipt),
+                    )
+                    .await,
+                )
+                .await;
             }
         },
     );
