@@ -101,6 +101,17 @@ impl PeriodicGroup<'_> {
         self.jobs
             .register_route(&self.routes, self.scope, name.into(), cfg, pass);
     }
+
+    /// A successful pass chooses its next delay. Errors still follow the
+    /// configured retry policy and wakes respect the operation's minimum gap.
+    pub fn register_with_delay<F, Fut>(&mut self, name: &'static str, cfg: PeriodicCfg, body: F)
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
+        self.jobs
+            .register_route(&self.routes, self.scope, name.into(), cfg, boxed_body(body));
+    }
 }
 
 // Only named groups require exclusive names. Ordinary jobs may restart
@@ -1607,6 +1618,47 @@ mod tests {
         for report in reports {
             assert_eq!(report.state, crate::JobState::StoodDown);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_group_honours_idle_wakes_retry_backoff_and_sibling_progress() {
+        let jobs = Jobs::new();
+        let (tx, mut events) = unbounded_channel();
+        let start = Instant::now();
+        let wake = jobs.local_waker("committed");
+        let cfg = PeriodicCfg::every(Duration::from_secs(5))
+            .with_idle_wake("committed")
+            .with_error_backoff(Duration::from_secs(60));
+        jobs.spawn_leased_group("work", |group| {
+            let mut pass = 0;
+            group.register_with_delay("adaptive", cfg, move |_| {
+                pass += 1;
+                tx.send(start.elapsed().as_secs()).unwrap();
+                let failed = matches!(pass, 2 | 3);
+                async move {
+                    anyhow::ensure!(!failed, "retry");
+                    Ok(Duration::from_secs(30))
+                }
+            });
+            group.register(
+                "sibling",
+                PeriodicCfg::every(Duration::from_secs(2)),
+                |_| async { Ok(()) },
+            );
+        });
+        assert_eq!(events.recv().await, Some(0));
+        for _ in 0..100 {
+            wake();
+        }
+        assert_eq!(events.recv().await, Some(5));
+        assert_eq!(events.recv().await, Some(10));
+        wake();
+        assert_eq!(events.recv().await, Some(20));
+        assert_eq!(events.recv().await, Some(50));
+        let reports = jobs.group_reports();
+        let sibling = reports.iter().find(|r| r.name == "sibling").unwrap();
+        assert!(sibling.passes >= 25);
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

@@ -304,11 +304,6 @@ pub fn shop_router(state: SharedState) -> Router {
     DataWrites::guard_open(app, writes_enabled, OPEN_WHILE_DISABLED)
 }
 
-/// The execution tracker.
-pub fn spawn_jobs(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    tracker::spawn(state, jobs);
-}
-
 /// The quote route stays open while writes are disabled: it changes
 /// nothing and a web2 buyer's guidance depends on it.
 pub const OPEN_WHILE_DISABLED: &[&str] = &[quote::ROUTE];

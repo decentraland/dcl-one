@@ -36,7 +36,7 @@ use super::MarketplaceState;
 use super::casts::{self, OutOfRange};
 use super::chain_walk::{self, ChainNet, INDEXER_NFT};
 use super::nft_index::Catalogue;
-use crate::jobs::{Jobs, PeriodicCfg};
+use crate::jobs::{PeriodicCfg, PeriodicGroup};
 
 pub const ALGORITHM: &str = "co-ownership-holdings-v1";
 pub const NEIGHBORS_PER_ITEM: usize = 50;
@@ -907,7 +907,7 @@ fn progress(wait: Duration, pass: &Pass) -> String {
 /// [`rebuild_due_in`] says so; each pass names the wait before the next
 /// ([`scheduled_pass`]). The interval is `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS`,
 /// at least [`MIN_REBUILD_INTERVAL`].
-pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+pub(super) fn register(state: &Arc<MarketplaceState>, group: &mut PeriodicGroup<'_>) {
     if !state.settings.market.indexes.nft_enabled {
         return;
     }
@@ -922,7 +922,7 @@ pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     let cfg = PeriodicCfg::every(interval)
         .with_jitter(REBUILD_JITTER)
         .with_error_backoff(Duration::from_secs(6 * 3600));
-    jobs.spawn_periodic_leased_with_delay("item-neighbours", cfg, move |ctx| {
+    group.register_with_delay("item-neighbours", cfg, move |ctx| {
         let pool = pool.clone();
         async move {
             let published = published_networks(&pool, catalogue)
@@ -1994,7 +1994,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Runs the job as `spawn_job` attaches it, under a lease and with the
+    /// Runs the job as `register` attaches it, under a lease and with the
     /// first pass right away, until that pass ends: its progress line and
     /// its error.
     async fn first_pass(state: &Arc<MarketplaceState>, pool: &PgPool) -> (String, Option<String>) {
@@ -2006,10 +2006,10 @@ mod tests {
             },
         )
         .with_first_pass_now(true);
-        spawn_job(state, &jobs);
+        jobs.spawn_leased_group("market-listings", |group| register(state, group));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         let ended = loop {
-            let report = jobs.report();
+            let report = jobs.group_reports();
             let job = report.iter().find(|j| j.name == "item-neighbours").unwrap();
             if job.passes >= 1 {
                 break (

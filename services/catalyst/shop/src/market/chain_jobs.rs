@@ -1796,7 +1796,7 @@ pub(super) fn register_listings(group: &mut crate::jobs::PeriodicGroup<'_>, pool
     super::item_offer::register(group, pool);
 }
 
-/// Schedule listings and per-network sales accounting under `market-listings`.
+/// Schedule listings, item neighbours and per-network sales accounting under `market-listings`.
 /// The chain supervisors ingest blocks independently of accounting RPCs.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
     log_switches(state, rentals);
@@ -1808,6 +1808,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         register_listings(group, state.pool.clone());
         super::account_listing::register_build(state, group);
         register_sales(state, jobs, group);
+        super::neighbours::register(state, group);
     });
     for net in ChainNet::ALL {
         let projections = projections(state, net, rentals);

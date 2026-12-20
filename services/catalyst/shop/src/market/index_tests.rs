@@ -10491,6 +10491,7 @@ async fn each_sales_operation_starts_the_same_dispatcher_as_trade_listings() {
     for allowed in [
         None,
         Some("trade-listing-legs"),
+        Some("item-neighbours"),
         Some("sales-accounting-ethereum"),
         Some("sales-accounting-matic"),
     ] {
@@ -10614,6 +10615,7 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         .map(|j| j.name)
         .collect();
     for grouped in [
+        "item-neighbours",
         "trade-listing-legs",
         "land-listing-refresh",
         "item-offer-refresh",
@@ -10640,7 +10642,6 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         "collections-mirror",
         "items-mirror",
         "trades-mirror",
-        "item-neighbours",
     ] {
         assert!(
             names.iter().any(|n| n == required),

@@ -10902,8 +10902,10 @@ scheduler checks this timestamp before skipping an idle drain. An older
 version stands down for ten minutes after this timestamp (below).
 
 The index worker's `market-listings` scheduler runs the three offer and trade
-operations, account listing build and recompute on mainnet, and receipt
-accounting for each enabled mainnet network with an RPC endpoint. The
+operations, account listing build and recompute on mainnet, receipt
+accounting for each enabled mainnet network with an RPC endpoint, and
+`item-neighbours` when NFT indexing is enabled. The neighbour rebuild
+retains its lease, publication fence, initial jitter and per-pass delay. The
 `sales-accounting-ethereum` and `sales-accounting-matic` leases stay separate.
 Chain ingestion and category cleanup run outside that scheduler.
 The `market-listings` report shows the first outstanding operation error.
@@ -15753,11 +15755,16 @@ is. Drop an invalid index before retrying.
 
 ### Credit revocation sends
 
-Serving processes schedule `credits-settlement` and `broker-reconcile` under
-`transaction-reconciliation`. Each operation retains its own lease, interval
-and retry delay. Credit revocations require a writer with a revoker. NAME
-purchase and transfer recovery requires the NAMEs signer. Neither operation
-depends on the other being enabled. Credit reporting remains on expiry dispatch.
+Serving processes schedule `credits-settlement`, `credits-usage-index`,
+`broker-reconcile` and `executions-track` under `transaction-reconciliation`.
+The usage index keeps its own finalized-block reader, publication cursor and
+write gate. Collection-only processes can own this operation without signing
+or debiting. The index command does not settle credits. Each operation retains
+its own lease, interval and retry delay. Credit revocations require a writer
+with a revoker. NAME purchase and transfer recovery requires the NAMEs signer.
+Execution tracking needs a venue RPC endpoint and can run without either
+signer. A writer without RPC still forwards committed execution hints when
+idle delays are enabled. Credit reporting remains on expiry dispatch.
 
 Two `credits-settlement` passes can overlap while a
 lease changes hands or a pass outlives its lease, and both can read the same

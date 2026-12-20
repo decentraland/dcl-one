@@ -5,7 +5,7 @@
 //! a cross-chain order detail), so a pledge minted by `POST
 //! /credits/authorize` was never debited; that is why the lane stayed off.
 //!
-//! One `jobs::spawn_periodic` pass (`credits-usage-index`), the
+//! One `credits-usage-index` pass in `transaction-reconciliation` follows the
 //! `land_authz` pattern:
 //! - `eth_getLogs` over `CREDITS_MANAGER_CONTRACT` and the CreditUsed topic
 //!   on the collections chain (`RPC_ENDPOINT_POLYGON`, `COLLECTIONS_CHAIN_ID`)

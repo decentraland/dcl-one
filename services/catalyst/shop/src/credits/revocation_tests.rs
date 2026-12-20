@@ -137,7 +137,7 @@ fn random_key() -> String {
     format!("0x{}", hex::encode(PrivateKeySigner::random().to_bytes()))
 }
 
-fn economy(pool: &sqlx::PgPool, names_enabled: bool) -> crate::evm::SharedState {
+pub(super) fn economy(pool: &sqlx::PgPool, names_enabled: bool) -> crate::evm::SharedState {
     let url = "http://127.0.0.1:1";
     Arc::new(
         crate::evm::State::new(
@@ -172,6 +172,31 @@ fn writer(
     state
 }
 
+pub(super) fn tracker_state(pool: &sqlx::PgPool, rpc: bool) -> crate::mana::SharedState {
+    let http = crate::http::Outbound::for_tests();
+    let market = Arc::new(crate::market::MarketplaceState::new(
+        pool.clone(),
+        http.clone(),
+        crate::market::Settings::for_tests(),
+    ));
+    let rentals = Arc::new(crate::rentals::State::new(
+        pool.clone(),
+        None,
+        crate::rentals::Settings {
+            writes_enabled: false,
+        },
+        None,
+    ));
+    Arc::new(crate::mana::State::with_venues(
+        pool.clone(),
+        http,
+        market,
+        rentals,
+        crate::mana::Settings::default(),
+        crate::mana::venues::Book::production(|_| rpc.then(|| "http://127.0.0.1:1".into())),
+    ))
+}
+
 #[tokio::test]
 async fn transaction_reconciliation_keeps_independent_signer_and_writer_gates() {
     let pool = super::tests::lazy_pool();
@@ -182,20 +207,37 @@ async fn transaction_reconciliation_keeps_independent_signer_and_writer_gates() 
                 let sender =
                     signed.then(|| Arc::new(revoker(&pool, "http://127.0.0.1:1", &random_key())));
                 let state = writer(&pool, writes, sender);
-                for fleet in [false, true] {
+                for (fleet, tracking) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
                     let jobs = crate::jobs::Jobs::new().with_fleet_jobs(fleet);
-                    crate::spawn_transaction_reconciliation(&jobs, &economy, &state);
+                    crate::spawn_transaction_reconciliation(
+                        &jobs,
+                        &economy,
+                        &state,
+                        &tracker_state(&pool, tracking),
+                    );
                     // Registration is synchronous. Stop before any network or database access.
                     jobs.root_token().cancel();
                     let parents = jobs.report();
                     let revocations = writes && signed;
-                    assert_eq!(parents.len(), usize::from(fleet && (names || revocations)));
+                    assert_eq!(
+                        parents.len(),
+                        usize::from(fleet && (names || revocations || tracking))
+                    );
                     if let Some(parent) = parents.first() {
                         assert_eq!(parent.name, "transaction-reconciliation");
                         assert!(!parent.fleet_wide);
                     }
                     let group = jobs.group_reports();
-                    assert_eq!(group.len(), usize::from(names) + usize::from(revocations));
+                    assert_eq!(
+                        group.len(),
+                        usize::from(names) + usize::from(revocations) + usize::from(tracking)
+                    );
+                    assert_eq!(
+                        group.iter().any(|op| op.name == "executions-track"),
+                        tracking
+                    );
                     assert!(group.iter().all(|op| op.fleet_wide));
                     if !fleet {
                         assert!(
@@ -246,7 +288,12 @@ async fn a_configured_sender_reports_its_error_without_stopping_the_report() {
         .unwrap();
     let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
     let state = writer(&db.pool, true, Some(sender));
-    crate::spawn_transaction_reconciliation(&jobs, &economy(&db.pool, true), &state);
+    crate::spawn_transaction_reconciliation(
+        &jobs,
+        &economy(&db.pool, true),
+        &state,
+        &tracker_state(&db.pool, false),
+    );
     register_report(
         &jobs,
         state.credits.clone(),

@@ -865,7 +865,11 @@ async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<Duration> {
 
 /// Attaches `executions-track` when at least one chain of the book has a
 /// JSON-RPC endpoint to read receipts from.
-pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
+pub(crate) fn register(
+    state: &Arc<State>,
+    jobs: &Jobs,
+    group: &mut crate::jobs::PeriodicGroup<'_>,
+) {
     if !state.settings.idle_interval.is_zero()
         && state.settings.idle_interval <= state.settings.track_interval
     {
@@ -895,7 +899,7 @@ pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
     if state.settings.idle_interval > state.settings.track_interval {
         cfg = cfg.with_idle_wake(WAKE);
     }
-    jobs.spawn_periodic_leased_with_delay("executions-track", cfg, move |ctx| {
+    group.register_with_delay("executions-track", cfg, move |ctx| {
         let state = state.clone();
         async move { run_pass(&state, &ctx).await }
     });
