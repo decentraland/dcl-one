@@ -27,6 +27,9 @@
 //!   or expired, one consumed near its MANA cap, and one its wallet cannot
 //!   cover each queue an alert (`alerts.rs`): the first two in the
 //!   settlement's transaction, the last once that rolled back.
+//! - **Reporting** (`credits-settlement-report` in expiry dispatch): one
+//!   leased writer publishes the settlement gauges and checks daily for
+//!   stale processing orders, even when no revoker is configured.
 //! - **Revocation** ([`Revoker`], the `credits-settlement` job): the outbox
 //!   `credits.revocations` is drained with `revokeCredits(bytes32[])` from
 //!   the `CREDITS_REVOKER_KEY_FILE` signer when one is configured. Each
@@ -1714,11 +1717,9 @@ impl StaleProcessingReport {
     }
 }
 
-/// The `credits-settlement` job runs the revocation pass every `interval`
-/// when a revoker is configured. It writes local authority, so it runs only
-/// while `OPS_WRITES_ENABLED` is on. Each pass
-/// also reports, daily, the processing orders nothing moved
-/// ([`settlement_job_pass`]).
+/// Only senders can own the revocation lease. Every writer can run
+/// the separate read-only snapshot and daily report, including fleets
+/// where revocations are intentionally queued without a sender.
 pub fn spawn_settlement_job(
     jobs: &Jobs,
     credits: Credits,
@@ -1732,65 +1733,68 @@ pub fn spawn_settlement_job(
         );
         return;
     }
-    if revoker.is_none() {
-        tracing::info!(
-            "CREDITS_REVOKER_KEY_FILE unset: credit revocations queue in credits.revocations and are not sent"
-        );
-    }
-    let gate = Arc::new(PassGate::new(JOB_NAME));
+    const REPORT_JOB: &str = "credits-settlement-report";
+    let cfg = PeriodicCfg::every(interval)
+        .with_jitter(Duration::from_secs(5))
+        .with_error_backoff(Duration::from_secs(300));
     let report = Arc::new(StaleProcessingReport::default());
-    // The pass's gauges are cleared when the lease they were set under ends.
+    let gate = Arc::new(PassGate::new(REPORT_JOB));
     let gauges = Arc::new(metrics::LeaseGauges::settlement());
-    jobs.spawn_periodic_leased(
-        JOB_NAME,
-        PeriodicCfg::every(interval)
-            .with_jitter(Duration::from_secs(5))
-            .with_error_backoff(Duration::from_secs(300)),
-        move |ctx| {
-            let credits = credits.clone();
-            let revoker = revoker.clone();
-            let gate = gate.clone();
-            let report = report.clone();
-            gauges.arm(&ctx.cancel);
-            async move {
-                settlement_job_pass(
-                    &credits,
-                    revoker.as_deref(),
-                    &gate,
-                    writes_enabled,
-                    Some(&ctx),
-                    &report,
-                )
+    let shutdown = jobs.root_token();
+    // Both reads share the dispatcher's 60 s deadline. A timeout leaves
+    // an unfinished daily count due for the next report pass.
+    jobs.register_expiry(REPORT_JOB, cfg.clone(), move |ctx| {
+        let credits = credits.clone();
+        let report = report.clone();
+        let gate = gate.clone();
+        // The dispatcher cancels the child token after every pass. A
+        // snapshot belongs to the whole lease (or the unleased process).
+        gauges.arm(
+            ctx.lease()
+                .map_or(&shutdown, crate::jobs::LeaseControl::lost),
+        );
+        async move {
+            settlement_job_pass(&credits, &gate, writes_enabled, Some(&ctx), &report)
                 .await
                 .map(|_| ())
-            }
-        },
-    );
+        }
+    });
+    let Some(revoker) = revoker else {
+        tracing::info!(
+            "No credits revoker configured on this replica. Revocations remain available to configured senders."
+        );
+        return;
+    };
+    jobs.spawn_periodic_leased(JOB_NAME, cfg, move |ctx| {
+        let revoker = revoker.clone();
+        async move {
+            let outcome = revoker
+                .run_pass(Some(&ctx))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
+            Ok(())
+        }
+    });
 }
 
-/// One pass of the settlement job: [`settlement_pass`], then the daily
-/// report. The report only reads, so a pass whose revocations failed still runs it: an order stuck processing is not silenced by
-/// another failure. A pass with the switch off skips it, as it skips every
-/// write: this node does not speak for the ledger yet.
+/// Keep the daily report independent of provider or gauge read failures.
 pub(super) async fn settlement_job_pass(
     credits: &Credits,
-    revoker: Option<&Revoker>,
     gate: &PassGate,
     writes_enabled: bool,
     ctx: Option<&JobContext>,
     report: &StaleProcessingReport,
 ) -> anyhow::Result<bool> {
-    let ran = settlement_pass(credits, revoker, gate, writes_enabled, ctx).await;
+    let ran = settlement_pass(credits, gate, writes_enabled, ctx).await;
     if !matches!(ran, Ok(false)) {
         report.run(credits, REPORT_STALE_PROCESSING_EVERY).await;
     }
     ran
 }
 
-/// One settlement pass; `false` when the switch is off and nothing was written.
 pub(super) async fn settlement_pass(
     credits: &Credits,
-    revoker: Option<&Revoker>,
     gate: &PassGate,
     writes_enabled: bool,
     ctx: Option<&JobContext>,
@@ -1801,24 +1805,12 @@ pub(super) async fn settlement_pass(
         }
         return Ok(false);
     }
-    let revoked = match revoker {
-        Some(revoker) => Some(revoker.run_pass(ctx).await),
-        None => None,
-    };
-    if let Some(Ok(outcome)) = &revoked {
-        metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
-    }
-    // The settlement gauges, from one read per pass, taken whatever the
-    // revoker did (an RPC outage is when pending revocations matter); a
-    // failed read leaves them as they were and never fails the pass.
     match metrics::Snapshot::read(credits).await {
-        Ok(snapshot) => snapshot.record(),
+        Ok(snapshot) if !ctx.is_some_and(JobContext::is_cancelled) => snapshot.record(),
+        Ok(_) => return Ok(false),
         Err(e) => {
             tracing::warn!(error = %e, "credits metrics snapshot failed; gauges keep their last values")
         }
-    }
-    if let Some(Err(e)) = revoked {
-        return Err(anyhow::anyhow!("{e}"));
     }
     Ok(true)
 }
@@ -2075,6 +2067,11 @@ async fn revocation_batch(
     pool: &sqlx::PgPool,
     chain: i64,
 ) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND attempts < $2)"
+    ).bind(chain).bind(REVOCATION_MAX_ATTEMPTS).fetch_one(pool).await? {
+        return Ok(Vec::new());
+    }
     let mut sweep = crate::worker_progress::Sweep::begin(pool, "credit_revocations", chain).await?;
     let mut rows = Vec::new();
     for _ in 0..2 {
@@ -2110,6 +2107,9 @@ mod progress_tests {
             return;
         };
         sqlx::query("INSERT INTO credits.revocations (credit_hash, authorization_id, chain_id, contract, reason, status, tx_hash) SELECT '0x' || lpad(to_hex(n * 100), 64, '0'), n::text, 137, '0x0000000000000000000000000000000000000001', 'test', 'sent', CASE WHEN n = 21 THEN 'ready' ELSE 'pending' END FROM generate_series(1, 21) n").execute(&db.pool).await.unwrap();
+        assert!(revocation_batch(&db.pool, 1).await.unwrap().is_empty());
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM shop.worker_progress WHERE worker='credit_revocations' AND scope=1)")
+            .fetch_one(&db.pool).await.unwrap());
         let first = revocation_batch(&db.pool, 137).await.unwrap();
         assert_eq!(first.len(), 20);
         assert!(

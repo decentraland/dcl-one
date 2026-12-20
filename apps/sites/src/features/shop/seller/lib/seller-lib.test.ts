@@ -226,7 +226,7 @@ describe("listing import is restricted to eligible primary inventory", () => {
       ["signs, and the relay's answer is lost with a revert's name", { relay: () => Promise.reject(Object.assign(new Error("lost"), { name: "TxRevertedError" })) }, ["may-be-sent"]],
       ["declines to sign", { declines: "eth_signTypedData_v4" }, []],
       ["signs, and the relay never answers", { relay: noAnswer }, ["may-be-sent"]],
-      ["signs, the relay fails and they decline to send it themselves", { relay: answered(null, 502), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
+      ["signs, the relay sends nothing and they decline to send it themselves", { relay: answered({ ok: false, error: "relay_disabled", not_sent: true }, 503), declines: "eth_sendTransaction" }, ["may-be-sent", "may-be-sent"]],
       ["signs, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true }, ["may-be-sent", "not-sent"]],
       ["signs in-app, relay only, and it reverts", { relay: answered({ ok: true, txHash: HASH }), reverts: true, relayOnly: true }, ["may-be-sent", "not-sent"]],
       ["signs, and it is confirmed", { relay: answered({ ok: true, txHash: HASH }) }, ["may-be-sent", "confirmed"]],
@@ -792,7 +792,16 @@ describe("an email account's in-app signer in the creator's store, which pays no
     });
     const old = await classicOrder(wallet);
     const signed: string[] = [];
-    const inApp = managedShopProvider(wallet.address, async (typed) => (signed.push(String((typed as { primaryType?: unknown }).primaryType)), `0x${"1".repeat(130)}`), async () => undefined);
+    const { managedTypedDataCheck } = await import("@/data/lib/auth/managed-typed-data");
+    // The in-app signer signs with the account's own key, after the page's real check of what it is asked to sign.
+    const inApp = managedShopProvider(
+      wallet.address,
+      async (typed) => {
+        signed.push(String((typed as { primaryType?: unknown }).primaryType));
+        return (await wallet.request({ method: "eth_signTypedData_v4", params: [wallet.address, JSON.stringify(typed)] } as never)) as string;
+      },
+      managedTypedDataCheck(() => async () => `0x${"0".repeat(63)}1`),
+    );
     const asked: string[] = [];
     const request = inApp.request.bind(inApp);
     inApp.request = ((args: { method: string; params?: unknown }) => (asked.push(args.method), request(args as never))) as typeof inApp.request;

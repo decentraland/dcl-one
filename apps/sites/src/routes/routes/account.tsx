@@ -1,5 +1,5 @@
 import "@dcl/one-ui/foundations/foundations.css";
-import { Outlet, useLocation } from "react-router";
+import { Outlet, useLoaderData, useLocation } from "react-router";
 
 import { AccountLayout, type AccountSection } from "@/features/account/AccountLayout";
 
@@ -14,15 +14,18 @@ export function meta() {
   return [{ title: "Account Settings | Decentraland" }, { name: "robots", content: "noindex" }];
 }
 
+const SECTIONS: readonly AccountSection[] = ["wallets", "notifications", "credits", "security", "delete"];
+
 function sectionOf(pathname: string): AccountSection | null {
   const section = pathname.replace(/\/+$/, "").split("/")[2];
-  return section === "wallets" || section === "notifications" || section === "credits" ? section : null;
+  return SECTIONS.find((known) => known === section) ?? null;
 }
 
 /** `/account`: the signed-in member's settings; each section reads its data with the browser's session. */
 export default function AccountRoute() {
   const { pathname } = useLocation();
+  const { creditsSettings } = useLoaderData<typeof loader>();
   return (
-    <AccountLayout active={sectionOf(pathname)}>{(identity) => <Outlet context={identity} />}</AccountLayout>
+    <AccountLayout active={sectionOf(pathname)} creditsSettings={creditsSettings}>{(identity) => <Outlet context={identity} />}</AccountLayout>
   );
 }

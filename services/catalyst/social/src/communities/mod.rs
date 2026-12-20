@@ -540,7 +540,7 @@ impl State {
                     }
                 },
                 None => {
-                    tracing::warn!(%community_id, %target, room = %crate::comms::rooms::community_voice_chat_room_name(&community_id), "no voice transport attached; the private community voice seat stays")
+                    tracing::warn!(%community_id, %target, "no voice transport attached, the private community voice seat stays")
                 }
             },
             Ok(_) => {}

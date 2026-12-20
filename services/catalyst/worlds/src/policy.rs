@@ -58,6 +58,8 @@ use crate::shared::identity::{
     Address, AuthorityNotEstablished, COMMUNITY_MEMBERSHIP_SQL, PermissionDecision,
 };
 
+pub(crate) type ReconciledHolder = Result<Option<Address>, String>;
+
 // The access vocabulary `Policy` returns and reads lives in `comms::access`.
 pub use crate::comms::access::{
     Access, AccessGrant, AccessType, Ban, LandOperators, SceneRef, WorldAdmission, world_blocked,
@@ -1107,7 +1109,7 @@ impl Policy {
     pub(crate) async fn reconcile_owners(
         &self,
         worlds: &[WorldName],
-    ) -> std::collections::HashMap<String, Result<Option<Address>, String>> {
+    ) -> std::collections::HashMap<String, ReconciledHolder> {
         let mut out = std::collections::HashMap::new();
         let mut dcl: Vec<(&WorldName, String)> = Vec::new();
         let mut ens: Vec<String> = Vec::new();

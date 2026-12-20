@@ -7,7 +7,7 @@
 // MANA. The wallet may be asked up to three times: to take the current listing down, to let the Marketplace move the collection's items, and to sign the listing.
 
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
-import { fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
+import { Alert, Button, fitsManaAction, GeneralVerified, InputWebCreatorTools, ShopManaAction, ShopManaMark } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
@@ -44,6 +44,7 @@ import { listingLabel } from "../../market/components/AssetTile";
 import { EnsureQueryClient, formatDate, ManaAmount, manaNetworkOf, useShopProvider } from "../../market/components/kit";
 import { manaInUsd, tomorrow } from "../../market/components/OfferDialog";
 import { useIsOwner, useTokenParams, type TokenRecord } from "../../market/components/TokenAction";
+import { EstateCheckError, useOfferedEstate } from "../../market/components/useOfferedEstate";
 import { BlockedBody, TokenAsset, TokenDialog, TokenDoneBody, tokenName, TokenNameText, useKeptScreen, useSignerBlock, type Block, type TokenDialogSlot } from "../../market/components/tokenDialog";
 import { liveTradeId, markListingCancelled } from "../../market/lib/dead-listings";
 import { parseTypedMana, typedManaProblem } from "../../market/lib/mana";
@@ -115,6 +116,8 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
       </>
     ),
   });
+  // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
+  if (error instanceof EstateCheckError) return failed(error.why);
   // Signed and sent to the Shop: its words are read as its own, never as the wallet's.
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
@@ -172,14 +175,17 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   // Off Polygon the wallet sends the approval, and what takes a listing down, itself; a classic order's cancellation, always.
   const classic = replaces && current.kind === "order";
   const pays = !isPolygon(chainId) || classic || phase.kind === "pays";
-  const block = useSellBlock(token, pays);
+  // An Estate is listed bound to the parcels its page shows: the Marketplace sells it only with their fingerprint.
+  const estate = useOfferedEstate({ contractAddress: token.contractAddress, chainId, tokenId: token.tokenId }, true, "sell");
+  const signer = useSellBlock(token, pays);
+  const block: Block | null = signer ?? (estate.empty ? { text: estate.empty } : null);
   const network = manaNetworkOf(chainId);
   const name = tokenName(token);
   const named = <TokenNameText token={token} />;
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !Number.isFinite(expiresAtMs) || expiresAtMs <= now();
-  const ready = amount !== null && !invalidDate && !block && !changed;
+  const ready = amount !== null && !invalidDate && !block && !changed && estate.ready;
   const busy = phase.kind === "working";
   useLeaveHold(busy);
 
@@ -218,6 +224,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       await checkToken();
       // Checked before any wallet work, so a listing that changed asks for no permission either.
       let old = await readCurrent();
+      // So is an Estate: one that isn't as the page shows it has nothing taken down or approved for it.
+      await estate.fingerprint();
       // The Marketplace's permission comes before the current listing goes down: a step that fails here leaves it on sale.
       const approval = await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait }));
       if (approval !== null) {
@@ -225,8 +233,12 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
         await checkToken();
         old = await readCurrent();
+        // And the Estate, before its current listing is taken down for a replacement that couldn't be signed.
+        if (old) await estate.fingerprint();
       }
       if (old) {
+        // The date once more, right before the listing on sale goes down: a replacement past it couldn't be listed.
+        if (!(expiresAtMs > now())) return setPhase({ kind: "form" });
         go("cancel");
         if (old.kind === "trade") {
           const trade = old.trade;
@@ -240,12 +252,15 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         }
       }
       go("sign");
+      // Read again after the wallet's steps: what is signed is the Estate as it is now, still the one the page shows.
+      // A read that fails here may follow a paid cancellation: it is tried again before the attempt ends.
+      const fingerprint = await estate.fingerprint({ tries: 3 });
       // The listing as confirmed here: this token, this price to this account, until this date.
       const confirmed = confirmIntent({
         kind: "listing",
         account,
         chainId,
-        asset: { kind: "token", contract: token.contractAddress, tokenId: BigInt(token.tokenId) },
+        asset: { kind: "token", contract: token.contractAddress, tokenId: BigInt(token.tokenId), ...(fingerprint ? { extra: fingerprint } : {}) },
         price: { kind: "mana", wei: amount },
         beneficiary: account,
         uses: 1,
@@ -257,6 +272,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         nft: { contractAddress: token.contractAddress, tokenId: token.tokenId, chainId },
         priceWei: amount,
         expiresAtMs,
+        fingerprint,
       });
       // A review that ended while the wallet signed sends nothing, and says so as a failure of signing.
       assertReviewLive(review);
@@ -329,6 +345,18 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         <DialogBody>
           <p className={styles.lead}>{current ? "Set a new price for your item and choose an expiration date." : "Set a price for your item and choose an expiration date."}</p>
           {asset}
+          {estate.retry ? (
+            <Alert
+              tone="error"
+              control={
+                <Button size="sm" variant="secondary" onClick={estate.retry}>
+                  Try again
+                </Button>
+              }
+            >
+              We couldn&apos;t read this Estate&apos;s parcels, so it can&apos;t be listed yet.
+            </Alert>
+          ) : null}
           <form
             className={styles.form}
             onSubmit={(event) => {

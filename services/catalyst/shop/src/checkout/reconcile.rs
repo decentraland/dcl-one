@@ -215,14 +215,38 @@ async fn reconcile_recorded_once(
     Ok(advanced)
 }
 
+/// A new row after this read is eligible on the next pass. Keep the
+/// strict grace period and chain filter in sync with receipt_batch.
+async fn due_ledgers(
+    pool: &sqlx::PgPool,
+    chain: i64,
+    pass_clock: NaiveDateTime,
+) -> sqlx::Result<(bool, bool)> {
+    sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM shop.broker_purchases WHERE status='sent' AND chain_id=$1 AND updated_at < $2),
+                EXISTS(SELECT FROM shop.name_transfers WHERE status='sent' AND chain_id=$1 AND updated_at < $2)",
+    )
+    .bind(chain).bind(due_before(pass_clock)).fetch_one(pool).await
+}
+
 /// One pass of the `broker-reconcile` job: the NAMEs chain signer settles
 /// the NAME buys and transfers.
 pub async fn run_pass(state: &Arc<State>, ctx: &JobContext) -> anyhow::Result<()> {
     let pass_clock = now();
     let mut advanced = 0u64;
     if let Some(signer) = state.eth_signer.as_ref() {
-        advanced += reconcile_once(state, signer, pass_clock).await?;
-        advanced += reconcile_name_transfers_once(state, signer, pass_clock).await?;
+        let (purchases, transfers) = due_ledgers(
+            &state.pool,
+            crate::types::chain_id_column(signer.chain_id())?,
+            pass_clock,
+        )
+        .await?;
+        if purchases {
+            advanced += reconcile_once(state, signer, pass_clock).await?;
+        }
+        if transfers {
+            advanced += reconcile_name_transfers_once(state, signer, pass_clock).await?;
+        }
     }
     if advanced > 0 {
         tracing::info!(advanced, "broker reconcile pass");
@@ -347,6 +371,10 @@ mod tests {
             return;
         };
         let clock = chrono::Utc::now().naive_utc();
+        assert_eq!(
+            due_ledgers(&db.pool, 137, clock).await.unwrap(),
+            (false, false)
+        );
         for (ledger, insert) in [
             (
                 "broker_purchases",
@@ -367,6 +395,16 @@ mod tests {
             .execute(&db.pool)
             .await
             .unwrap();
+            assert_eq!(
+                due_ledgers(&db.pool, 1, clock).await.unwrap(),
+                (false, false)
+            );
+            let flags = due_ledgers(&db.pool, 137, clock).await.unwrap();
+            assert!(if ledger == "broker_purchases" {
+                flags.0
+            } else {
+                flags.1
+            });
             let first = receipt_batch(&db.pool, ledger, 137, clock).await.unwrap();
             assert_eq!(first.len(), 100);
             // Simulate a crash after selection: no outcome is written. A fresh

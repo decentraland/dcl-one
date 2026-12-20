@@ -121,12 +121,29 @@ export type OptimizeToolsInfo = {
 
 // Host ⇄ worker contract: the job goes to the worker in OPTIMIZER_JOB, messages come back as
 // one JSON object per stdout line.
-export type OptimizeWorkerJob = { command: 'run'; projectPath: string; options: OptimizeOptions };
+export type OptimizeWorkerJob =
+  | { command: 'run'; projectPath: string; options: OptimizeOptions }
+  // Each texture is read from `dir` and written back beside itself as `<file>.resized`.
+  | { command: 'resize'; dir: string; textures: (TextureResizeSize & { file: string })[] };
 
 export type OptimizeWorkerMessage =
   | { type: 'progress'; progress: Omit<OptimizeProgress, 'path'> }
   | { type: 'result'; result: OptimizeResult }
+  | { type: 'resized'; count: number }
   | { type: 'error'; message: string };
+
+// What a texture's alpha channel is: how much of each pixel shows (`coverage`), or data that the
+// colour does not depend on (`data`). It decides how the texture is resized (main's
+// optimizer/resize.ts).
+export type TextureAlpha = 'coverage' | 'data';
+
+export type TextureResizeSize = { width: number; height: number; alpha: TextureAlpha };
+
+// One texture the import dialog asks the optimizer's toolchain to resize, to an exact size.
+export type TextureResizeRequest = TextureResizeSize & { data: Uint8Array };
+
+// Whether the host has the toolchain that resizes textures, and the download it takes otherwise.
+export type TextureTools = { installed: boolean; downloadSizeMb: number };
 
 export const DEFAULT_OPTIMIZE_OPTIONS: OptimizeOptions = {
   mesh: {
