@@ -172,12 +172,14 @@ struct BrokerTiming {
 
 impl BrokerTiming {
     fn new(grace_ms: u64) -> Self {
-        let grace = Duration::from_millis(grace_ms.clamp(1_000, 300_000));
-        let stable = (grace / 2).min(Duration::from_secs(2));
+        // Registering the island feed invalidates readiness. Allow a full
+        // broker round trip plus one sample before considering a handoff.
+        let grace = Duration::from_millis(grace_ms.clamp(3_000, 300_000));
+        let stable = grace / 2;
         Self {
             grace,
             stable,
-            sample: stable / 4,
+            sample: (stable / 4).min(Duration::from_millis(500)),
         }
     }
 
@@ -343,9 +345,16 @@ mod broker_handoff_tests {
     use std::cell::Cell;
     use tokio::time::timeout;
 
+    #[test]
+    fn minimum_grace_covers_the_subscription_deadline_and_a_sample() {
+        let timing = BrokerTiming::new(0);
+        assert_eq!(timing.grace, Duration::from_secs(3));
+        assert!(timing.grace > crate::protocol::bus::REQUEST_DEADLINE + timing.sample);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stable_recovery_resets_the_outage() {
-        let timing = BrokerTiming::new(1_000);
+        let timing = BrokerTiming::new(3_000);
         let ready = Cell::new(false);
         let lost = timing.sustained_loss(|| ready.get());
         tokio::pin!(lost);
@@ -359,15 +368,26 @@ mod broker_handoff_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_brief_reconnect_cannot_keep_the_lease_through_a_flapping_link() {
-        let timing = BrokerTiming::new(10_000);
-        let ready = Cell::new(false);
-        let lost = timing.sustained_loss(|| ready.get());
-        tokio::pin!(lost);
-        assert!(timeout(Duration::from_secs(9), &mut lost).await.is_err());
-        ready.set(true);
-        assert!(timeout(Duration::from_secs(1), &mut lost).await.is_err());
-        ready.set(false);
-        timeout(2 * timing.sample, lost).await.unwrap();
+        for (grace_ms, down_ms, up_ms) in [
+            (10_000, 9_000, 1_000),
+            (10_000, 8_000, 2_500),
+            (60_000, 50_000, 3_000),
+        ] {
+            let timing = BrokerTiming::new(grace_ms);
+            assert_eq!(timing.stable, timing.grace / 2);
+            assert_eq!(timing.sample, Duration::from_millis(500));
+            let ready = Cell::new(false);
+            let lost = timing.sustained_loss(|| ready.get());
+            tokio::pin!(lost);
+            let down = Duration::from_millis(down_ms);
+            let up = Duration::from_millis(up_ms);
+            assert!(timeout(down, &mut lost).await.is_err());
+            ready.set(true);
+            assert!(timeout(up, &mut lost).await.is_err());
+            ready.set(false);
+            let remaining = timing.grace.saturating_sub(down + up);
+            timeout(remaining + 2 * timing.sample, lost).await.unwrap();
+        }
     }
 
     #[tokio::test(start_paused = true)]

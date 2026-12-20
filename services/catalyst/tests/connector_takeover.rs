@@ -135,7 +135,7 @@ async fn takeover(loss: Loss) {
                 },
             )
             .env("CHALLENGE_REQUEST_TIMEOUT", "60000")
-            .env("CLUSTER_BROKER_GRACE_MS", "2000")
+            .env("CLUSTER_BROKER_GRACE_MS", "3000")
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
             .env("JOB_LEASE_NAMESPACE", db.name())
             .env("JOB_LEASE_KEEPALIVE_MS", "3000")
@@ -186,6 +186,17 @@ async fn takeover(loss: Loss) {
         matches!(tokio_tungstenite::connect_async(ws(&second)).await,
         Err(Error::Http(response)) if response.status() == StatusCode::SERVICE_UNAVAILABLE)
     );
+    let generation = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT generation FROM ops.job_lease_fence
+             WHERE namespace=$1 AND name='comms-connector-primary'",
+        )
+        .bind(db.name())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let original_generation = generation().await;
     if loss == Loss::Crash {
         a.kill().await.unwrap();
     } else {
@@ -275,18 +286,8 @@ async fn takeover(loss: Loss) {
     let (successor, _) = tokio_tungstenite::connect_async(ws(&second)).await.unwrap();
     drop(successor);
     if let Some((_, active)) = path {
-        let generation = || async {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT generation FROM ops.job_lease_fence
-                 WHERE namespace=$1 AND name='comms-connector-primary'",
-            )
-            .bind(db.name())
-            .fetch_one(&db.pool)
-            .await
-            .unwrap()
-        };
         let successor_generation = generation().await;
-        assert!(successor_generation >= 2);
+        assert_eq!(successor_generation, original_generation + 1);
         active.send(true).unwrap();
         // A only reaches this standby message after its broker has recovered
         // and its first SQL attempt has seen B's lease. Waiting on HTTP

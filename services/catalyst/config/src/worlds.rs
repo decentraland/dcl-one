@@ -566,7 +566,7 @@ pub struct WorldsConfig {
     pub cluster_drain_timeout_ms: u64,
 
     /// Time to tolerate lost broker readiness before yielding the connector lease.
-    #[arg(long, env = "CLUSTER_BROKER_GRACE_MS", default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1_000..=300_000))]
+    #[arg(long, env = "CLUSTER_BROKER_GRACE_MS", default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(3_000..=300_000))]
     pub cluster_broker_grace_ms: u64,
 
     /// Island JWT lifetime, capped at 60 s (the takeover quarantine waits it out).
@@ -744,8 +744,8 @@ mod tests {
         };
         let defaults = parse(&["x", "--database-url", "postgres:///c"]).unwrap();
         assert_eq!(defaults.worlds.cluster_broker_grace_ms, 10_000);
-        assert_eq!(with("1000").unwrap().worlds.cluster_broker_grace_ms, 1_000);
-        assert!(with("999").is_err());
+        assert_eq!(with("3000").unwrap().worlds.cluster_broker_grace_ms, 3_000);
+        assert!(with("2999").is_err());
         assert!(with("300001").is_err());
     }
 
