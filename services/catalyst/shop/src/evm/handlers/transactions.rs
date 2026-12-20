@@ -766,6 +766,11 @@ impl Probe {
         // to use the pool when the worker has only a single connection.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
         let poll = async {
+            // A checkout timeout also consumes the poll budget and triggers fallback.
+            metrics::recovery_check(match self {
+                Self::All => "probe",
+                Self::AfterNamed => "remaining",
+            });
             let conn = tokio::time::timeout_at(deadline, state.pool.acquire())
                 .await
                 .map_err(|_| sqlx::Error::PoolTimedOut)??;
@@ -798,11 +803,10 @@ impl Probe {
                 )
             })
         });
-        let (statement, label) = match self {
-            Self::All => (&SQL[0], "probe"),
-            Self::AfterNamed => (&SQL[1], "remaining"),
+        let statement = match self {
+            Self::All => &SQL[0],
+            Self::AfterNamed => &SQL[1],
         };
-        metrics::recovery_check(label);
         let poll = sqlx::raw_sql(statement.as_str()).fetch_all(&mut *conn);
         match tokio::time::timeout_at(deadline, poll).await {
             Ok(result) => {
