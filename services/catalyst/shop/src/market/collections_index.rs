@@ -1879,20 +1879,21 @@ async fn revalidate_with_retry(
     single_first: &AtomicBool,
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
-    let token = reads_token(pool, net).await?;
-    let walked: Option<i64> = sqlx::query_scalar(
-        "SELECT last_block FROM shop.chain_cursor WHERE indexer = $1 AND network = $2 AND full_history",
-    )
-    .bind(INDEXER_COLLECTIONS)
-    .bind(net.db_name())
-    .fetch_optional(pool)
-    .await?;
-    let through: Option<i64> =
-        sqlx::query_scalar("SELECT checked_through FROM shop.collection_walk WHERE network = $1")
-            .bind(net.db_name())
-            .fetch_optional(pool)
-            .await?
-            .flatten();
+    // Always return one row. Rotation can exist before the first cursor,
+    // while a partial walk carries a token but cannot decide old hints.
+    let (generation, epoch, walked, through): (Option<i64>, i64, Option<i64>, Option<i64>) =
+        sqlx::query_as(
+            "SELECT c.owner_generation, COALESCE(w.epoch, 0),
+                    CASE WHEN c.full_history THEN c.last_block END, w.checked_through
+             FROM (VALUES ($2::text)) AS n(network)
+             LEFT JOIN shop.chain_cursor c ON c.network = n.network AND c.indexer = $1
+             LEFT JOIN shop.collection_walk w ON w.network = n.network",
+        )
+        .bind(INDEXER_COLLECTIONS)
+        .bind(net.db_name())
+        .fetch_one(pool)
+        .await?;
+    let token = generation.map(|g| (g, epoch));
     let mut turn = pending_heights(pool, walked, through, max_heights).await?;
     let pending = turn.len();
     turn.truncate(max_heights);
@@ -1960,7 +1961,9 @@ async fn revalidate_with_retry(
     sqlx::query(
         "INSERT INTO shop.collection_walk (network, epoch, checked_through) VALUES ($1, $2, $3) \
          ON CONFLICT (network) DO UPDATE \
-         SET epoch = shop.collection_walk.epoch + $2, checked_through = EXCLUDED.checked_through",
+         SET epoch = shop.collection_walk.epoch + $2, checked_through = EXCLUDED.checked_through \
+         WHERE EXCLUDED.epoch <> 0 \
+            OR shop.collection_walk.checked_through IS DISTINCT FROM EXCLUDED.checked_through",
     )
     .bind(net.db_name())
     .bind(i64::from(undone > 0))
@@ -4762,6 +4765,37 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_checks_insert_then_preserve_the_walk_tuple_until_rotation_changes() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        let checkpoint = || async {
+            sqlx::query_as::<_, (String, i64, Option<i64>)>(
+                "SELECT xmin::text, epoch, checked_through FROM shop.collection_walk WHERE network='matic'",
+            ).fetch_one(&pool).await.unwrap()
+        };
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        let first = checkpoint().await;
+        assert_eq!((first.1, first.2), (0, None));
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        assert_eq!(first, checkpoint().await);
+        sqlx::query("UPDATE shop.collection_walk SET checked_through=42 WHERE network='matic'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        assert_eq!(checkpoint().await.2, None);
+        // A demotion must change epoch even with the same NULL rotation.
+        hint_read(&pool, 0, CREATED, 10, &left_branch()).await;
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 1);
+        let changed = checkpoint().await;
+        assert_eq!((changed.1, changed.2), (1, None));
     }
 
     #[tokio::test]
