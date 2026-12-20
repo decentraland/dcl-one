@@ -209,6 +209,43 @@ async fn a_claim_rechecks_later_queues_that_became_due_after_the_poll() {
 }
 
 #[tokio::test]
+async fn a_sparse_named_claim_rechecks_empty_queues_with_one_read() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    future_named_checkpoint(&pool).await;
+    due(&pool).await;
+    let registry = dcl_metrics::Registry::new(&[super::super::metrics::FAMILIES]).unwrap();
+    let recorder = registry
+        .build_recorder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
+    let jobs = Jobs::new();
+    let ctx = recovery_context(&jobs).await;
+    let service = state(pool, Settings::for_tests());
+    let next = recover_approvals(&service, &ctx, &AtomicBool::new(false))
+        .await
+        .unwrap();
+    assert_eq!(next, Duration::from_secs(15));
+    let scrape = recorder.handle().render();
+    for query in ["probe", "named", "remaining"] {
+        assert!(
+            scrape.contains(&format!(
+                r#"catalyst_relay_recovery_checks_total{{query="{query}"}} 1"#
+            )),
+            "{scrape}"
+        );
+    }
+    assert!(!scrape.contains(r#"query="unnamed""#), "{scrape}");
+    assert!(!scrape.contains(r#"query="sweep""#), "{scrape}");
+    assert!(
+        scrape.contains(r#"catalyst_relay_recovery_claim_age_seconds_count{queue="named"} 1"#),
+        "{scrape}"
+    );
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
 async fn relay_poll_skips_idle_queues_but_checks_all_after_a_full_sweep() {
     let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
         return;
