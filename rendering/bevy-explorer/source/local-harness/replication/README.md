@@ -33,17 +33,20 @@ observer's, and `script` a key script of the file's `scripts` or `scenarios` (th
 recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
 case runs in both. A field the file does not define fails the parse.
 
-`hosts` runs the timing of the live rig's own hosts under a case's network in the models, as the
-live tools meet it under every case: a browser client hands each Pulse input to its network some
-milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of the inputs held a
-further 6 ms on average), and the local Pulse server sends each tick's messages when its system
-timer wakes, up to 15.625 ms late. Both are measured from the relays' logs of five clean headed
-sessions (`crates/avatar/src/link_sim.rs`, `HostPath`). The hosts also run their WebTransport
-connection: when no other datagram follows a lost one within the probe timeout (the round trip
-and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the relay's
-loss chain meets every datagram. It is on for the cases the live tools play and off for the
-models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it in the self replica,
-where `clean` names the rig's profile, so the live case is `clean --hosts on`.
+`hosts` runs the live rig's sending browser and its connection under a case's network in the
+models, as the live tools meet them under every case: a browser client hands each Pulse input to
+its network some milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of
+the inputs held a further 6 ms on average), measured from the relays' logs of five clean headed
+sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
+probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
+round trip and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
+relay's loss chain meets every datagram. It is on for the cases the live tools play and off for
+the models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it in the self
+replica, where `clean` names the rig's profile, so the live case is `clean --hosts on`.
+A local Pulse server on the default Windows timer also sends each tick's messages when that
+timer wakes, up to 15.625 ms late; the live rig's server raises its timer resolution, so the
+models leave this out unless `--server-timer on` (`Net::with_server_timer`) puts it back to
+compare with recordings of such a server.
 
 The live tools' relay impairs only the way down to the observer, so in a case they play the
 models send the observer's resync requests up clean and unstalled; the models' own cases send

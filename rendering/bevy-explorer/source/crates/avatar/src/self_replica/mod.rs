@@ -1190,11 +1190,14 @@ struct NetImpairCommand {
     /// The path the options change: `both` (the default), `pulse` or `livekit`
     #[arg(long)]
     path: Option<String>,
-    /// The live rig's hosts under the Pulse hops, `on` or `off`: a browser's send path on the
-    /// sender's and the server's timer on the observer's (on by default for a case the live tools
-    /// play)
+    /// A browser's send path under the sender's Pulse hop and the WebTransport connection's
+    /// probes under both, `on` or `off` (on by default for a case the live tools play)
     #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
     hosts: Option<bool>,
+    /// A local Pulse server's default Windows timer (15.625 ms) under the observer's Pulse hop,
+    /// `on` or `off` (off unless given; only recordings of such a server carry it)
+    #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
+    server_timer: Option<bool>,
 }
 
 fn net_impair_command(
@@ -1241,6 +1244,7 @@ fn net_changes(command: &NetImpairCommand) -> Changes {
         reorder_ms: command.reorder_ms,
         path: command.path.clone(),
         hosts: command.hosts,
+        server_timer: command.server_timer,
     }
 }
 
@@ -1311,6 +1315,12 @@ fn label(base: &str, changes: &Changes) -> String {
             "hosts",
             changes
                 .hosts
+                .map(|on| if on { "on" } else { "off" }.to_owned()),
+        ),
+        (
+            "server-timer",
+            changes
+                .server_timer
                 .map(|on| if on { "on" } else { "off" }.to_owned()),
         ),
     ];

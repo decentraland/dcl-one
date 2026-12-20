@@ -188,8 +188,8 @@ impl HostPath {
         }),
         timer_ms: 0.0,
     };
-    /// The live rig's local Pulse server, on a system timer of 15.625 ms: its 50 ms ticks come 46.9
-    /// or 62.5 ms apart, and 86 % of the messages to the observer reach its relay spread evenly
+    /// A local Pulse server on the default Windows system timer of 15.625 ms, as the live rig ran
+    /// before it raised the server's timer resolution: its 50 ms ticks come 46.9 or 62.5 ms apart, and 86 % of the messages to the observer reach its relay spread evenly
     /// over one timer period around the 50 ms grid (11013 in the same sessions; the rest, the
     /// transport's acknowledgements, fall anywhere). Each send here draws its wait on its own,
     /// which keeps that spread but not the ticks' pattern of intervals.
@@ -734,24 +734,34 @@ impl Net {
         self.sender_pulse.unwrap_or(self.pulse)
     }
 
-    /// The network with the live rig's hosts under its Pulse hops, or without any: a browser's
-    /// send path on the sender's ([`HostPath::BROWSER`]), the server's timer on the
-    /// observer's ([`HostPath::SERVER_TIMER`]), and the WebTransport connection between them on
-    /// both ([`LinkSpec::webtransport`]). LiveKit's hops are left as they are.
+    /// The network with the live rig's sending browser under its Pulse hops, or without it: the
+    /// browser's send path on the sender's ([`HostPath::BROWSER`]) and the WebTransport connection
+    /// of the live clients on both ([`LinkSpec::webtransport`]). LiveKit's hops and the server's
+    /// timer ([`Self::with_server_timer`]) are left as they are.
     pub fn with_hosts(self, on: bool) -> Net {
-        let (sender, server) = if on {
-            (Some(HostPath::BROWSER), Some(HostPath::SERVER_TIMER))
-        } else {
-            (None, None)
-        };
         let up = LinkSpec {
-            host: sender,
+            host: on.then_some(HostPath::BROWSER),
             webtransport: on,
             ..self.sender_hop()
         };
         let pulse = LinkSpec {
-            host: server,
             webtransport: on,
+            ..self.pulse
+        };
+        Net {
+            pulse,
+            sender_pulse: (up != pulse).then_some(up),
+            ..self
+        }
+    }
+
+    /// The network with the coarse timer of a local Pulse server under the observer's Pulse hop
+    /// ([`HostPath::SERVER_TIMER`]), or without it. Only recordings of a server on the default
+    /// Windows timer carry it; the sender's and LiveKit's hops are left as they are.
+    pub fn with_server_timer(self, on: bool) -> Net {
+        let up = self.sender_hop();
+        let pulse = LinkSpec {
+            host: on.then_some(HostPath::SERVER_TIMER),
             ..self.pulse
         };
         Net {

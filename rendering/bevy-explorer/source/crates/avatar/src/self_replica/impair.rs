@@ -123,9 +123,12 @@ pub(super) struct Changes {
     pub(super) reorder: Option<f64>,
     pub(super) reorder_ms: Option<f64>,
     pub(super) path: Option<String>,
-    /// The live rig's hosts under the Pulse hops, on or off ([`Net::with_hosts`]), whatever
-    /// `path` names.
+    /// The live rig's sending browser under the sender's Pulse hop and its WebTransport
+    /// connection under both, on or off ([`Net::with_hosts`]), whatever `path` names.
     pub(super) hosts: Option<bool>,
+    /// A local Pulse server's default Windows timer under the observer's Pulse hop, on or off
+    /// ([`Net::with_server_timer`]), whatever `path` names.
+    pub(super) server_timer: Option<bool>,
 }
 
 fn share(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
@@ -268,6 +271,9 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     }
     if let Some(on) = changes.hosts {
         net = net.with_hosts(on);
+    }
+    if let Some(on) = changes.server_timer {
+        net = net.with_server_timer(on);
     }
     for (path, spec) in [
         ("pulse", &net.pulse),
@@ -618,12 +624,12 @@ mod tests {
         assert_eq!(
             net.pulse,
             LinkSpec {
-                host: Some(HostPath::SERVER_TIMER),
                 webtransport: true,
                 ..LinkSpec::delay(5.0)
             }
         );
         assert_eq!(net.sender_hop().one_way_ms, 250.0);
+        assert_eq!(net.sender_hop().host, Some(HostPath::BROWSER));
         assert_eq!(net.observer_up, Some(LinkSpec::delay(0.0)));
         // a stall at random times, placed from the run's seed, and reported with its spreads
         let wifi = impairment("wifi-spike", &none).unwrap();
@@ -637,11 +643,13 @@ mod tests {
         assert_eq!(net.observer_stall.unwrap().at_ms, 10_000.0);
     }
 
-    /// `--hosts` puts the live rig's hosts under any conditions' Pulse hops, or takes them away
+    /// `--hosts` puts the live rig's sending browser under any conditions' sender's hop, and
+    /// `--server-timer` the old server timer under the observer's, or takes them away
     #[test]
     fn hosts_go_on_and_off_by_name() {
         let on = Changes {
             hosts: Some(true),
+            server_timer: Some(true),
             ..Default::default()
         };
         let net = impairment("clean", &on).unwrap().net;
@@ -651,8 +659,16 @@ mod tests {
                 name: Net::CLEAN.name,
                 ..net
             },
-            Net::CLEAN.with_hosts(true)
+            Net::CLEAN.with_hosts(true).with_server_timer(true)
         );
+        let browser = Changes {
+            hosts: Some(true),
+            ..Default::default()
+        };
+        let browser = impairment("clean", &browser).unwrap().net;
+        assert_eq!(browser.pulse.host, None);
+        assert_eq!(browser.sender_hop().host, Some(HostPath::BROWSER));
+        assert!(browser.pulse.webtransport && browser.sender_hop().webtransport);
         let reported = impairment_json(&Impairment {
             label: "clean --hosts true".into(),
             net,
@@ -668,6 +684,7 @@ mod tests {
         let case = impairment("u150-up", &off).unwrap().net;
         assert_eq!(case.pulse.host, None);
         assert_eq!(case.sender_hop().host, None);
+        assert!(!case.pulse.webtransport && !case.sender_hop().webtransport);
         assert_eq!(case.sender_hop().one_way_ms, 150.0);
     }
 }

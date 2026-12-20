@@ -96,10 +96,10 @@ pub(crate) struct Case {
     /// What the rig and the self replica cannot model of the case; absent when they model it all.
     #[serde(rename = "model_gap")]
     pub _model_gap: Option<String>,
-    /// Whether the models run the live rig's hosts under the case's network: a browser client's
-    /// send path on the sender's uplink, the server's timer on the observer's downlink, and the
-    /// WebTransport connection on both ([`Net::with_hosts`]). Absent, on for a case the live tools
-    /// play ([`Self::live`]) and off for the models' own ([`SCENARIOS`]).
+    /// Whether the models run the live rig's sending browser under the case's network: its send
+    /// path on the sender's uplink and the WebTransport connection on both Pulse hops
+    /// ([`Net::with_hosts`]). Absent, on for a case the live tools play ([`Self::live`]) and off
+    /// for the models' own ([`SCENARIOS`]).
     pub hosts: Option<bool>,
 }
 
@@ -437,8 +437,14 @@ mod tests {
         assert!(clean.hosts());
         let net = clean.net().unwrap();
         assert_eq!(net.sender_hop().host, Some(link_sim::HostPath::BROWSER));
-        assert_eq!(net.pulse.host, Some(link_sim::HostPath::SERVER_TIMER));
         assert!(net.sender_hop().webtransport && net.pulse.webtransport);
+        // the server's timer only for recordings of a server on the default Windows timer
+        assert_eq!(net.pulse.host, None);
+        let timer = net.with_server_timer(true);
+        assert_eq!(timer.pulse.host, Some(link_sim::HostPath::SERVER_TIMER));
+        assert!(timer.pulse.webtransport);
+        assert_eq!(timer.sender_hop(), net.sender_hop());
+        assert_eq!(timer.with_server_timer(false), net);
         // LiveKit is left as the live tools leave it
         assert_eq!(net.livekit, LinkSpec::delay(0.0));
         assert_eq!(
@@ -462,6 +468,7 @@ mod tests {
             );
         }
     }
+
     /// the live tools' relay impairs only the way down to the observer, so in a case they play
     /// its resync requests go up clean and unstalled, whatever its downlink; the models' own
     /// cases send them up a hop of the downlink's conditions, as the rig's cells do
