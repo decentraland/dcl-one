@@ -699,6 +699,9 @@ struct StartOptions {
     /// How far east of the player's first state the ghost's observer stands, when the server model
     /// picks the tier by its distance.
     observer_east: Option<f32>,
+    /// Whether this client's Pulse connection carries the scene-driven animation at the start
+    /// ([`PulseCarriesSceneAnimation`]), as the live clients' does: the reply and the header name it.
+    over_pulse: bool,
 }
 
 /// Hide the player's avatar (`hide-avatar`) or draw the ghost's trajectory (`gizmos`), or stop.
@@ -811,6 +814,7 @@ fn start(
     );
     header["inputBudget"] = json!(options.input_budget.name());
     header["observerEast"] = json!(options.observer_east);
+    header["overPulse"] = json!(options.over_pulse);
     recording.begin(header.to_string());
     let reply = json!({
         "started": true,
@@ -820,6 +824,7 @@ fn start(
         "tier": options.tier.name(),
         "inputBudget": options.input_budget.name(),
         "observerEast": options.observer_east,
+        "overPulse": options.over_pulse,
         "offsetEast": options.offset_east,
         "tuning": settings.json(),
         "playback": playback.json(),
@@ -982,6 +987,7 @@ fn self_replica_command(
     wallet: Res<Wallet>,
     keys: Res<ButtonInput<KeyCode>>,
     players: Query<Entity, With<PrimaryUser>>,
+    over_pulse: Res<PulseCarriesSceneAnimation>,
 ) {
     let Some(Ok(command)) = input.take() else {
         return;
@@ -1001,6 +1007,7 @@ fn self_replica_command(
                     tier: command.tier.unwrap_or_default(),
                     input_budget: command.input_budget.unwrap_or_default(),
                     observer_east: command.observer_east.filter(|east| east.is_finite()),
+                    over_pulse: over_pulse.0,
                 })
             })();
             let result = options.and_then(|options| {
@@ -1815,7 +1822,7 @@ fn record_frame(
 #[cfg(test)]
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy, transform::TransformPlugin};
-    use common::structs::{HidePlayerAvatar, PlayerAddress};
+    use common::structs::{HidePlayerAvatar, PlayerAddress, SceneDrivenAnimationRequest};
     use comms::global_crdt::ForeignPlayer;
 
     use bevy::ecs::event::{EventCursor, Events};
@@ -1887,6 +1894,7 @@ mod tests {
             tier: Tier::Near,
             input_budget: InputBudget::Refuse,
             observer_east: None,
+            over_pulse: false,
         }
     }
 
@@ -1903,7 +1911,13 @@ mod tests {
                       impairment: Res<Impairment>,
                       playback: Res<RemotePlayback>,
                       player: Query<(&GlobalTransform, &AvatarShape), With<PrimaryUser>>,
-                      real: Res<Time<Real>>| {
+                      real: Res<Time<Real>>,
+                      over_pulse: Res<PulseCarriesSceneAnimation>| {
+                    // as the command reads the carrier
+                    let options = StartOptions {
+                        over_pulse: over_pulse.0,
+                        ..options.clone()
+                    };
                     start(
                         &mut commands,
                         &mut replica,
@@ -1912,7 +1926,7 @@ mod tests {
                         &playback,
                         &real,
                         None,
-                        options.clone(),
+                        options,
                     )
                 },
             )
@@ -2037,6 +2051,107 @@ mod tests {
             (player_x - ghost_x).abs() < 0.05,
             "the ghost stands at {ghost_x}, the player at {player_x}"
         );
+    }
+
+    /// The player stops as under the movement scene: its locomotion clip plays on, and the clip's
+    /// speed falls a step every 0.1 s for 0.35 s with the scene's movement blend. The delta that
+    /// stops the player is lost on its way to the ghost. Returns how far the ghost stands from the
+    /// player 0.4 s after the stop, the stops lost and the silence probes sent by then.
+    fn lose_a_stop_under_a_falling_clip(over_pulse: bool) -> (f32, u64, u64) {
+        let (mut app, player) = app();
+        app.insert_resource(PulseCarriesSceneAnimation(over_pulse));
+        app.world_mut().entity_mut(player).insert(SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                src: "assets/animations/Walk.glb".into(),
+                scene_hash: "bafyscene".into(),
+                content_hash: "bafywalk".into(),
+                r#loop: true,
+                speed: 1.0,
+                movement_scene: true,
+                ..Default::default()
+            }),
+        });
+        start_run(&mut app, Net::CLEAN, 1.0);
+        app.world_mut()
+            .resource_mut::<SelfReplica>()
+            .run
+            .as_mut()
+            .unwrap()
+            .loopback
+            .lose_stops();
+        walk(&mut app, player, 2.0);
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(player)
+            .unwrap()
+            .velocity = Vec3::ZERO;
+        let stop = app.world().resource::<Time<Real>>().elapsed_secs_f64();
+        let speeds = [0.8, 0.6, 0.4, 0.2];
+        for _ in 0..(0.4 / FRAME.as_secs_f64()).round() as usize {
+            let since = app.world().resource::<Time<Real>>().elapsed_secs_f64() - stop;
+            let speed = speeds[((since / 0.1) as usize).min(speeds.len() - 1)];
+            let mut anim = app.world_mut().get_mut::<SceneDrivenAnim>(player).unwrap();
+            let clip = anim.active.as_mut().unwrap();
+            if clip.speed != speed {
+                clip.speed = speed;
+            }
+            app.update();
+        }
+
+        let ghost = ghost(&mut app);
+        let world = app.world();
+        let player_x = world.get::<Transform>(player).unwrap().translation.x;
+        let ghost_x = world.get::<Transform>(ghost).unwrap().translation.x - 1.0;
+        let loopback = &world
+            .resource::<SelfReplica>()
+            .run
+            .as_ref()
+            .unwrap()
+            .loopback;
+        (
+            (player_x - ghost_x).abs(),
+            loopback.stops_lost(),
+            loopback.probes_sent(),
+        )
+    }
+
+    /// while Pulse carries the scene's clip, as it does the live clients', the clip's speed
+    /// changes after a stop go in the player's Pulse inputs: the next delta shows the lost stop,
+    /// the ghost asks for the state and stands where the player stopped within 0.4 s, without
+    /// waiting for a silence to probe. Without the carrier the clip goes in the animation packet,
+    /// the inputs after the stop change nothing the server keeps, and nothing shows the stop by
+    /// then.
+    #[test]
+    fn a_lost_stop_is_found_by_the_next_delta_when_pulse_carries_the_clip() {
+        let (off, stops_lost, probes) = lose_a_stop_under_a_falling_clip(true);
+        assert_eq!(stops_lost, 1);
+        assert!(
+            off < 0.05,
+            "the ghost stands {off} m from the player 0.4 s after the stop"
+        );
+        assert_eq!(probes, 0, "the ghost probed a silence");
+
+        let (off, stops_lost, _) = lose_a_stop_under_a_falling_clip(false);
+        assert_eq!(stops_lost, 1);
+        assert!(
+            off >= 0.05,
+            "without the carrier the ghost stands {off} m from the player 0.4 s after the stop"
+        );
+    }
+
+    /// the reply to the start and the recording's header name whether this client's Pulse
+    /// connection carries the scene animation, as the live clients' does
+    #[test]
+    fn the_recording_header_names_the_animation_carrier() {
+        for carrier in [false, true] {
+            let (mut app, _) = app();
+            app.insert_resource(PulseCarriesSceneAnimation(carrier));
+            let reply = try_start(&mut app, Net::N0, options(1.0)).unwrap();
+            assert_eq!(reply["overPulse"], carrier, "{reply}");
+            app.update();
+            let lines = drain_all(&mut app);
+            assert_eq!(lines[0]["type"], "header");
+            assert_eq!(lines[0]["overPulse"], carrier, "{}", lines[0]);
+        }
     }
 
     /// the ghost is a remote avatar to the playback and nobody to comms and scenes: no entity

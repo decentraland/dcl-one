@@ -6,9 +6,9 @@
 //!
 //! The rig's two clients write one recording:
 //! - `header`: `format`, `clock` (`rig`: seconds on the rig's virtual clock), `tickMs`, `seed`,
-//!   `tier`, `offsetEast` (0), `net` (`name`; `pulse`, the sender's hop up to the server, and
-//!   `observer`, the observer's hop down, each `oneWayMs` and `jitterMs`) and `rig` (`cell`,
-//!   `scenario`, `fps`, `warmUp`).
+//!   `tier`, `offsetEast` (0), `overPulse` (the source's clips go in its Pulse inputs), `net`
+//!   (`name`; `pulse`, the sender's hop up to the server, and `observer`, the observer's hop
+//!   down, each `oneWayMs` and `jitterMs`) and `rig` (`cell`, `scenario`, `fps`, `warmUp`).
 //! - `frame`, one at each of the source's frames and each of the observer's, in time order, one
 //!   line where the two fall together: `player`, the source (`pos` in metres, `yaw` in degrees about
 //!   up, zero facing north, as the self replica records them), on every line, straight between
@@ -134,6 +134,7 @@ pub(super) fn lines(
         "seed": seed,
         "tier": scenario.tier.name(),
         "offsetEast": 0,
+        "overPulse": scenario.clips_over_pulse,
         "net": {
             "name": net.name,
             "pulse": hop(&net.sender_hop()),

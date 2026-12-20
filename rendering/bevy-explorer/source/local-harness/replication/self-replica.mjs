@@ -8,6 +8,7 @@
 //     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start] (or a key script of cases.json: s62)
 //     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40]
 //     [--seed 1] [--offset 1] [--fps 60] [--impair '--hosts on'] [--headed] [--no-table] [--dry-run]
+//     [--pulse 127.0.0.1:7743] [--cert <sha-256 of a self-signed Pulse certificate>]
 //
 // One Chrome (the web driver's, a temporary profile, muted) opens the page in preview mode
 // (`?preview`, which the commands need) and signs in as a guest (`?guest=1`), and
@@ -16,6 +17,12 @@
 // `<profile>__<scenario>.jsonl` (the recording) and `.meta.json` (the replies, the marks
 // of the scenario on the recording's clock, errors); then `matrix.json` and, unless `--no-table`,
 // `table.md` from `uv run self-replica-table.py <out>`. Exit 0 when every cell is complete.
+//
+// `--pulse` and `--cert` name the Pulse server the page connects to (`pulseServer`,
+// `pulseCertificateHash`), as the live sessions do. A cell of a cases.json case is refused unless
+// `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the scene
+// animation, as the live clients' does, so its clips go in its Pulse inputs and not in the
+// animation packet.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -208,7 +215,7 @@ export function parseArgs(argv) {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
     scenarios: BUILT_IN, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
     position: [20, 40], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
-    impair: '',
+    impair: '', pulse: null, cert: null,
   }
   const list = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
   for (let i = 0; i < argv.length; i++) {
@@ -228,6 +235,9 @@ export function parseArgs(argv) {
       case '--headed': o.headed = true; break
       // options every cell's /net_impair takes after its profile, e.g. `--hosts on`
       case '--impair': o.impair = v().trim(); break
+      // the Pulse server the page connects to, host:port, and its self-signed certificate's SHA-256
+      case '--pulse': o.pulse = v().trim(); break
+      case '--cert': o.cert = v().trim(); break
       case '--no-table': o.table = false; break
       case '--dry-run': o.dryRun = true; break
       default: throw new Error(`unknown argument ${a}`)
@@ -239,6 +249,7 @@ export function parseArgs(argv) {
   if (!Number.isInteger(o.seed) || o.seed < 0) throw new Error('--seed takes a non-negative integer')
   if (!Number.isFinite(o.offset) || Math.abs(o.offset) > 100) throw new Error('--offset takes metres within 100')
   if (!Number.isFinite(o.fps) || o.fps < 10 || o.fps > 240) throw new Error('--fps takes 10 to 240')
+  if (o.cert && !o.pulse) throw new Error('--cert names the certificate of the --pulse server: give --pulse too')
   if (!o.out) {
     const d = new Date(), p2 = (n) => String(n).padStart(2, '0')
     o.out = `self-replica-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
@@ -263,6 +274,8 @@ export function pageUrl(o) {
   page.searchParams.set('baseDomain', o.baseDomain)
   page.searchParams.set('realm', o.realm)
   page.searchParams.set('position', o.position.join(','))
+  if (o.pulse) page.searchParams.set('pulseServer', o.pulse)
+  if (o.cert) page.searchParams.set('pulseCertificateHash', o.cert)
   return page.href
 }
 
@@ -334,6 +347,14 @@ export async function runCell(driver, o, cell) {
   await still()
   if ((await json('/world_state')).keyboardClaimed === true) await con('/press_key Escape')
 
+  // --- a case's cell runs only with the scene animation over Pulse, as the live clients send it
+  const needsPulse = CASES.includes(cell.profile)
+  if (needsPulse) {
+    meta.replies.pulse = await waitFor('Pulse carrying the scene animation (/pulse_state sceneAnimation)', 60_000,
+      async () => { const p = await json('/pulse_state'); return p.sceneAnimation === true && p })
+      .catch((e) => { meta.errors.push(e.message); return null })
+  }
+
   // --- the conditions and the playback settings, then the replica
   meta.replies.netImpair = await json(`/net_impair ${impairArgs(cell, o)}`)
   meta.replies.playback = await json('/remote_playback reset')
@@ -349,6 +370,14 @@ export async function runCell(driver, o, cell) {
   }
   const tStart = now()
   meta.replies.start = safeJson(started)
+  meta.overPulse = meta.replies.start?.overPulse ?? null
+  if (needsPulse && meta.overPulse !== true) {
+    await con('/self_replica stop').catch(() => {})
+    for (let n = 0; n < 100 && linesOf(await con('/self_replica drain --max-lines 5000')).length; n++);
+    throw new Error(`refused: the case ${cell.profile} runs with the scene animation over Pulse, as the live clients ` +
+      `send it, and /self_replica start replied overPulse ${meta.overPulse}: give --pulse <host:port> ` +
+      '(and --cert for a self-signed server) of a Pulse server that carries it')
+  }
 
   // --- drain beside the script: the header first, the footer last
   let header = false, footer = false, ghost = false, draining = true, maxSpeed = 0

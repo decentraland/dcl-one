@@ -5,8 +5,10 @@
 //!   `mid` or `far`), `offsetEast` (metres the ghost is drawn east of where it plays; its
 //!   recorded `pos` has it taken off), `tuning` (what reaches the ghost and where it is
 //!   drawn, as `/self_replica status` reports it), `playback` (how every remote avatar plays, the
-//!   ghost among them, as `/remote_playback show` reports it) and `net` (the conditions, as
-//!   `/net_impair` reports them).
+//!   ghost among them, as `/remote_playback show` reports it), `net` (the conditions, as
+//!   `/net_impair` reports them), `inputBudget` and `observerEast` (as `/self_replica start` took
+//!   them) and `overPulse` (whether this client's Pulse connection carried the scene animation at
+//!   the start, as the live clients' does; without it the clips go in the animation packet).
 //! - `frame`, one a rendered frame from the first after the start: `i`, `t` and `dt` (real
 //!   seconds since the start, the one clock of both sides), `player` and `ghost` ([`Side`]; `ghost`
 //!   is null until its first state arrived; its `play` is [`playback_json`]'s), and `io`: what the

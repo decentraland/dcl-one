@@ -447,7 +447,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   that; inputs past the server's budget of 20 a second, 16 at once, disconnect the player,
   `refuse` by default, or are dropped, `drop`) and the receive path of remote avatars, on
   a clock of its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
-  `self_replica start` as the holder. It records the player and the ghost frame by frame on one
+  `self_replica start` as the holder. The start's reply and the recording's header say whether
+  this client's Pulse connection carries the scene animation (`overPulse`), as the live clients'
+  does; without it the clips go in the animation packet. It records the player and the ghost frame by frame on one
   clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
   most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one
   `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected

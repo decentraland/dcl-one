@@ -162,14 +162,21 @@ the sender or the playback. The recorder below opens the page with `?preview`.
 2. Record and tabulate:
 
    ```sh
-   node local-harness/replication/self-replica.mjs --out sr-after
+   node local-harness/replication/self-replica.mjs --out sr-after --pulse 127.0.0.1:7743 --cert <sha-256>
    ```
 
    It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on the
    Locomotion Track (world `sdk7testscenes.dcl.eth` on
    `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 6
-   scenarios. It writes one `<profile>__<scenario>.jsonl`
-   recording and a `.meta.json` per cell, then `table.md`. `--dry-run` prints the cells and each
+   scenarios. `--pulse` and `--cert` name the Pulse server the page connects to and its
+   self-signed certificate's SHA-256 (`pulseServer`, `pulseCertificateHash`), as the live
+   sessions do. A cell under a case of `cases.json` (`clean` among the four) runs only when
+   `/self_replica start` replies `overPulse: true`: the client's Pulse connection carries the
+   scene animation, as the live clients' does, so the clip and its speed go in its Pulse inputs
+   and a stop lost on the way to the ghost shows at the next delta. Without it the clips go in
+   the animation packet, nothing the server keeps changes after a stop, and the recorder refuses
+   the cell. The recording's header says which (`overPulse`). It writes one
+   `<profile>__<scenario>.jsonl` recording and a `.meta.json` per cell, then `table.md`. `--dry-run` prints the cells and each
    scenario's timeline without a browser; `--headed` shows the window (keep it in front: a
    hidden page stops drawing). Two builds compare with
    `uv run local-harness/replication/self-replica-table.py sr-after --before sr-before`.
