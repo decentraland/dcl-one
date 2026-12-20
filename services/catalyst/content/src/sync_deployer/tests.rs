@@ -1455,6 +1455,63 @@ async fn delete_entity_rows(pool: &PgPool, ids: &[&str]) {
     }
 }
 
+/// A stale cached blob fails before asking the collector for the shared lock.
+/// The next flush can use a repaired view and restore an evicted entity.
+#[tokio::test]
+async fn sync_checks_reused_bytes_before_the_store_lock_and_retries_after_repair() {
+    let Some(pool) = test_pool(3).await else {
+        return;
+    };
+    let (writer, tmp) = temp_storage("flush-view").await;
+    let view = tmp.join("peer");
+    let _tmp = crate::sync_test_support::RemoveOnDrop(tmp);
+    let (id, hash, raw) = stored_profile(&writer, &unique()).await;
+    let peer = |key: &str| crate::storage::resolve_file_path(&view, key).unwrap();
+    let content = writer.retrieve(&hash).await.unwrap().unwrap();
+    for key in [&id, &hash] {
+        std::fs::create_dir_all(peer(key).parent().unwrap()).unwrap();
+    }
+    std::fs::write(peer(&id), &raw).unwrap();
+    std::fs::write(peer(&hash), vec![0; content.len()]).unwrap();
+    let layout = writer
+        .layout()
+        .clone()
+        .with_read_views(vec![view.clone()], vec![], vec![])
+        .unwrap();
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let entities =
+        [parse_entity_for_deploy(raw.as_bytes(), &id, &signed_chain(&id).await).unwrap()];
+
+    let collector = crate::storage::gc::lock_store_exclusive(&pool)
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        flush_batch(&pool, Some(&storage), &entities),
+    )
+    .await
+    .expect("byte comparison waited on the collector")
+    .unwrap_err();
+    collector.rollback().await.unwrap();
+    assert!(matches!(error, SyncError::Storage(_)));
+    assert!(!is_entity_deployed(&pool, &id, 0).await.unwrap());
+
+    std::fs::write(peer(&hash), content).unwrap();
+    storage.delete_strict(&id).await.unwrap();
+    assert!(
+        flush_batch(&pool, Some(&storage), &entities)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(is_entity_deployed(&pool, &id, 0).await.unwrap());
+    assert_eq!(
+        storage.retrieve(&id).await.unwrap().as_deref(),
+        Some(raw.as_bytes())
+    );
+    delete_entity_rows(&pool, &[&id]).await;
+}
+
 /// A file unlinked between sync's download and its flush: the flush, checking under the shared
 /// store lock, leaves that entity out (no row names the missing file) and records it for the
 /// retry worker; the rest of the batch commits.

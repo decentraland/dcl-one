@@ -25,15 +25,14 @@ pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::Stora
                 .storage_report_evidence_dir
                 .clone()
                 .map(storage::TreeBinding::any),
-        );
-    let mut dirs = vec![
-        ("content", layout.content().dir.as_path()),
-        ("item-files", layout.item_files().dir.as_path()),
-        ("scratch", layout.scratch()),
-    ];
-    if let Some(evidence) = layout.report_evidence() {
-        dirs.push(("report-evidence", evidence.dir.as_path()));
-    }
+        )
+        .with_read_view_min_bytes_per_second(settings.storage_read_view_min_bytes_per_second)
+        .with_read_views(
+            settings.storage_content_read_views.clone(),
+            settings.storage_item_files_read_views.clone(),
+            settings.storage_report_evidence_read_views.clone(),
+        )?;
+    let dirs = layout.directories();
     for (i, (a, dir_a)) in dirs.iter().enumerate() {
         for (b, dir_b) in &dirs[i + 1..] {
             anyhow::ensure!(
@@ -549,6 +548,8 @@ mod tests {
             "/srv/node",
             "--storage-report-evidence-dir",
             "/shared/report-evidence",
+            "--storage-report-evidence-read-views",
+            "/peer/evidence",
         ]))
         .unwrap();
         for dir in [
@@ -557,6 +558,8 @@ mod tests {
             "/srv/node/item-files/art",
             "/shared",
             "/shared/report-evidence/x",
+            "/peer",
+            "/peer/evidence/x",
         ] {
             assert!(
                 refuse_tree_overlap(&layout, "BADGES_ASSETS_DIR", Path::new(dir)).is_err(),

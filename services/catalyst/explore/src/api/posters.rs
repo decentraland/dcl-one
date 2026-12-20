@@ -228,7 +228,7 @@ pub async fn serve(state: &Shared, kind: Kind, file: &str) -> anyhow::Result<Ser
                     tokio::task::spawn_blocking(move || crate::auth::hash::hash_bytes_v1(&body)).await.context("poster hash task")?
                 };
                 let storage = &state.content.storage;
-                if !storage.exist(&cid).await.context("probing the poster blob")? {
+                if !storage.published(&cid).await.context("probing the poster blob")? {
                     storage.store(&cid, body.clone()).await.context("storing the poster blob")?;
                 }
                 sqlx::query(
@@ -298,22 +298,31 @@ async fn answer(state: Shared, kind: Kind, file: String) -> Response {
         Ok(Served::Miss) => not_found(),
         Err(e) => {
             tracing::warn!(kind = kind.as_str(), file, error = %format!("{e:#}"), "poster read-through failed");
-            (
-                if e.downcast_ref::<crate::storage::StorageError>()
-                    .is_some_and(|error| {
-                        matches!(error, crate::storage::StorageError::Authority(_))
-                    })
-                {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::BAD_GATEWAY
-                },
-                [(header::CACHE_CONTROL, "no-store")],
-                axum::Json(json!({ "ok": false, "error": "the poster bucket could not be read" })),
-            )
-                .into_response()
+            read_through_error(&e)
         }
     }
+}
+
+fn read_through_error(error: &anyhow::Error) -> Response {
+    use crate::storage::StorageError;
+
+    let storage = error.downcast_ref::<StorageError>();
+    let retry = storage.is_some_and(StorageError::retryable_write);
+    let status = if retry || matches!(storage, Some(StorageError::Authority(_))) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    let response = (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(json!({ "ok": false, "error": "the poster bucket could not be read" })),
+    )
+        .into_response();
+    if retry {
+        return crate::storage::retry_later(response);
+    }
+    response
 }
 
 async fn get_poster(State(state): State<Shared>, Path(file): Path<String>) -> Response {
@@ -334,6 +343,20 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_poster_waiting_for_a_read_view_is_retryable_and_uncacheable() {
+        for context in ["probing the poster blob", "storing the poster blob"] {
+            let error = anyhow::Error::new(crate::storage::StorageError::NotVisible(
+                std::io::ErrorKind::NotFound.into(),
+            ))
+            .context(context);
+            let response = read_through_error(&error);
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+        }
+    }
 
     #[tokio::test]
     async fn stored_posters_use_one_authority_statement_and_sql_failure_is_uncacheable() {

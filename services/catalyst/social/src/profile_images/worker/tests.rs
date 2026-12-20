@@ -159,7 +159,7 @@ async fn fixture_with(stub: Stub, batch: usize, peers: Option<Peers>) -> Option<
         WorkerSettings {
             batch,
             poll: Duration::from_millis(100),
-            max_attempts: 3,
+            max_attempts: WorkerSettings::MAX_ATTEMPTS,
             stop_grace: Duration::from_millis(200),
             fault_pause: Duration::from_millis(800),
         },
@@ -1158,6 +1158,108 @@ async fn reports(health: &Health, wanted: Readiness) {
             health.readiness()
         )
     });
+}
+
+#[tokio::test]
+async fn a_lagging_picture_delays_only_its_job_without_spending_attempts() {
+    let Some(mut f) = fixture(Stub::default(), 2).await else {
+        return;
+    };
+    let mirror = Storage::from_config(&f.dir.join("mirror")).await.unwrap();
+    let layout = crate::storage::StorageLayout::legacy(&f.dir)
+        .with_read_views(vec![mirror.root().to_owned()], vec![], vec![])
+        .unwrap();
+    let storage = Arc::new(Storage::open_layout(layout, true).await.unwrap());
+    f.worker = Arc::new(Worker::new(
+        f.pool.clone(),
+        storage.clone(),
+        ImageCache::new(f.pool.clone(), storage, 0, None),
+        f.stub.clone(),
+        f.worker.settings.clone(),
+    ));
+    assert!(f.worker.storage_available().await);
+
+    // The second picture of one avatar has yet to reach the mirror.
+    let (late, ready) = (entity("late"), entity("ready"));
+    let (a, b) = (avatar(), avatar());
+    deploy(&f.pool, &late, Some(&a), 2).await;
+    deploy(&f.pool, &ready, Some(&b), 1).await;
+    let picture = |kind: &str, look: &Value| Bytes::from(format!("{kind} {}", avatar_hash(look)));
+    for data in [
+        picture("body", &a),
+        picture("body", &b),
+        picture("face", &b),
+    ] {
+        mirror
+            .store(&crate::auth::hash::hash_bytes_v1(&data), data)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE social.profile_image_jobs SET attempts = $2 WHERE entity_id = $1")
+        .bind(&late)
+        .bind(WorkerSettings::MAX_ATTEMPTS - 1)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let mut runs = JoinSet::new();
+    f.worker.fill(&mut runs).await.unwrap();
+    assert_eq!(runs.join_next().await.unwrap().unwrap(), None);
+    assert_eq!(f.worker.health().readiness(), Readiness::Ready);
+    assert_eq!(status(&f.pool, &ready).await, "done");
+    let (state, attempts, alone, _) = job(&f.pool, &late).await;
+    assert_eq!(
+        (state.as_str(), attempts, alone),
+        ("queued", WorkerSettings::MAX_ATTEMPTS - 1, false)
+    );
+    assert!(!f.cache.holds(&late, ImageKind::Body).await);
+    assert!(!f.cache.holds(&late, ImageKind::Face).await);
+    f.worker.fill(&mut runs).await.unwrap();
+    assert!(runs.is_empty(), "the retry waits for the mirror");
+
+    let face = picture("face", &a);
+    let cid = crate::auth::hash::hash_bytes_v1(&face);
+    mirror.store(&cid, face.clone()).await.unwrap();
+    due_now(&f.pool, &late).await;
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &late).await, "done");
+
+    // A reused picture goes through the same publication check before a draw.
+    mirror.delete(&cid).await.unwrap();
+    let again = entity("same avatar");
+    deploy(&f.pool, &again, Some(&a), 3).await;
+    f.worker.fill(&mut runs).await.unwrap();
+    assert_eq!(runs.join_next().await.unwrap().unwrap(), None);
+    let (state, attempts, ..) = job(&f.pool, &again).await;
+    assert_eq!((state.as_str(), attempts), ("queued", 0));
+    mirror.store(&cid, face).await.unwrap();
+    due_now(&f.pool, &again).await;
+    drain(&f).await;
+    assert_eq!(status(&f.pool, &again).await, "reused");
+    assert_eq!(f.stub.sizes(), vec![2, 1]);
+
+    // A permanently different copy must eventually exhaust the retry budget,
+    // even if its length matches the original.
+    let corrupt = entity("corrupt mirror");
+    let mut wrong = picture("face", &a).to_vec();
+    wrong[0] ^= 1;
+    std::fs::write(
+        crate::storage::resolve_file_path(mirror.root(), &cid).unwrap(),
+        wrong,
+    )
+    .unwrap();
+    deploy(&f.pool, &corrupt, Some(&a), 4).await;
+    sqlx::query("UPDATE social.profile_image_jobs SET attempts = $2 WHERE entity_id = $1")
+        .bind(&corrupt)
+        .bind(WorkerSettings::MAX_ATTEMPTS - 1)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    drain(&f).await;
+    let (state, attempts, ..) = job(&f.pool, &corrupt).await;
+    assert_eq!(
+        (state.as_str(), attempts),
+        ("failed", WorkerSettings::MAX_ATTEMPTS)
+    );
 }
 
 #[tokio::test]

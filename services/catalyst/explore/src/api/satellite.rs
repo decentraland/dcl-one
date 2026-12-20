@@ -1389,7 +1389,7 @@ async fn mirror_region(
             if !state
                 .content
                 .storage
-                .exist(&cid)
+                .published(&cid)
                 .await
                 .context("probing the region blob")?
             {

@@ -122,6 +122,132 @@ meanwhile; where they do not (`EMLINK` on these claims) the path is probed
 again right before the rename. A window read that ends before the
 file's size is an error, never a short answer.
 
+## Verifying replicated storage
+
+Use the same configuration on every replica behind one load balancer.
+The operator chooses and maintains the storage topology. Scratch and upload
+spools can stay local on each process. Keep the PostgreSQL database shared.
+
+- For a shared filesystem with immediate cross-node visibility, leave the
+  read views unset. Verify publication and failover on the actual mounts.
+- For asynchronously replicated trees, mount each additional serving copy
+  read-only on every writer and name its path below. A read view is a
+  directory of sharded files, just like the corresponding writable tree.
+  Include a gateway copy when the gateway serves files from a separate
+  mount. Only name copies of that same namespace.
+
+| Writable tree | Optional comma-separated read views |
+| --- | --- |
+| Content | `STORAGE_CONTENT_READ_VIEWS` |
+| Private Builder files | `STORAGE_ITEM_FILES_READ_VIEWS` |
+| Restricted report evidence | `STORAGE_REPORT_EVIDENCE_READ_VIEWS` |
+
+For example, two replicas can both use the settings below. On each one
+the operator mounts the local writable copy at `/data/content` and the
+other replica's read-only copy at `/views/peer`. A gateway with its own
+read path gets a separate content view.
+
+```sh
+FLEET_API_PROCESSES=2
+STORAGE_ROOT_FOLDER=/data/content
+STORAGE_CONTENT_READ_VIEWS=/views/peer/contents,/views/gateway/contents
+STORAGE_ITEM_FILES_READ_VIEWS=/views/peer/item-files
+STORAGE_REPORT_EVIDENCE_DIR=/data/evidence
+STORAGE_REPORT_EVIDENCE_READ_VIEWS=/views/peer/evidence
+```
+
+Each setting accepts up to eight absolute paths without `..` or symlinks.
+Keep them disjoint from each other, scratch, all writer trees and any
+directory served as static files. Evidence views require a restricted
+evidence directory. Give the gateway access only to public content.
+Each writer needs the same view policy, including workers and maintenance
+commands. The corresponding CLI options are `--storage-content-read-views`,
+`--storage-item-files-read-views` and `--storage-report-evidence-read-views`.
+
+Opening the store checks read view paths for overlap without contacting
+the peers. Publication checks reject symlinks along the path to each
+file. A missing or unreachable view can block writes while local downloads,
+collection and HTTP readiness continue. Strict generator confinement
+separately inspects the filesystems of protected paths, including read
+views, when starting an imposter baker.
+
+Before a store returns success, Catalyst compares the local file with the
+supplied data and every configured copy. Reusing an existing CID also
+requires a byte comparison. Missing paths get up to 750 ms to appear
+across all views. Writers that recheck verified CIDs under the shared
+store lock reopen the files and check their lengths without reading bytes
+or waiting for replication. This recheck has 32 independent slots per tree
+and a two-second deadline per CID. A batch gets two seconds plus 10 ms per
+additional group of 32 files, up to ten seconds in total.
+
+Each process runs up to eight full comparisons per tree, with two 64 KiB
+buffers per comparison. Waiting for a slot has a separate 30-second limit.
+Once a slot is available, Catalyst allows five seconds to open and size the
+local file. The full deadline from that same start is five seconds plus
+the aggregate bytes to compare divided by `STORAGE_READ_VIEW_MIN_BYTES_PER_SECOND`,
+rounded up to whole seconds. Set a positive rate in the environment or
+with `--storage-read-view-min-bytes-per-second`. The default is 8388608
+(8 MiB/s).
+Count the local file, each read view and any supplied source. For example,
+a 256 MiB upload with two views gets 133 seconds at the default rate.
+Reusing that CID without a supplied source gets 101 seconds.
+
+With read views, Camera Reel imports, Shop uploads, profile images, event
+posters and world manifests verify the files before acquiring a database
+connection for the new rows. The transaction rechecks metadata under the GC lock.
+Writers that have already opened a row transaction, including photo uploads,
+allow up to 20 seconds in total for verification and queueing before the GC
+lock. This keeps the transaction within the database's 30-second idle limit.
+Large scene and video uploads verify before starting the row transaction.
+
+Retries of the same report evidence file share a budget across replicas.
+Three immediate checks are allowed per report and file hash, with one
+check restored every five seconds. A 429 asks the client to wait before
+retrying. The retry does not spend the upload byte budget again. Filing
+uses a separate per-report bucket at the same rate. Both paths also charge
+one token per file against shared 15-second budgets of 10 per wallet,
+20 per source address and 40 across the node. Each process admits two
+concurrent evidence rechecks. A failed shared budget check or exhausted
+concurrency returns 503 before reading the files.
+
+A mismatch, read error or timeout fails publication. HTTP writers return
+a retryable error. Honor `Retry-After` and retry the same upload. The
+local file may already exist. A blocked filesystem call keeps its slot
+until it returns. Test the largest supported uploads under load and lower
+the configured rate if comparisons need more time.
+
+The check witnesses bytes at publication time. Replication, atomic file
+replacement, durability, deletion ordering, protection against stale
+copies returning, and mount selection remain the operator's responsibility.
+Replicate immutable files independently of database publication so a
+writer never waits on a copy that requires its own transaction to commit.
+Reconcile existing data before enabling new readers. Where the writer
+cannot observe the other serving trees, use synchronous storage or keep
+those copies out of the serving pool until they have caught up.
+
+### Exercising two paths
+
+From `services/catalyst`, point `CATALYST_TEST_DATABASE_URL` at a disposable
+PostgreSQL cluster with database creation privileges. Use two distinct
+absolute paths to the same empty writable test directory through independent
+mounts. The suite creates a fresh child directory per test and deletes it
+afterward. Keep production trees out of these tests.
+
+```sh
+CATALYST_TEST_STORAGE_A=/test/mount-a \
+CATALYST_TEST_STORAGE_B=/test/mount-b \
+cargo test --locked -p catalyst --test node_3 -- storage_two_processes:: --test-threads=1
+```
+
+Omit both paths for a local temporary-directory run. The suite alternates
+signed upload batches between processes, kills the final writer, verifies
+downloads through the survivor, resumes an interrupted download, exercises
+collection and tests retry after delayed or incorrect copies. On Unix one
+test removes one process's path to check independent withdrawal. Separately
+repeat the exercise across actual hosts. Check the bytes immediately
+through each serving endpoint, including every file-serving gateway,
+and confirm that a real mount outage withdraws only the affected replica.
+
 ## Commands that open the store
 
 `serve`, `profile-images`, `storage gc`, `storage migrate-report-evidence`,

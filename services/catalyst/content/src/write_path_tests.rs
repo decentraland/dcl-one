@@ -3273,6 +3273,7 @@ async fn a_replay_proves_what_a_fresh_deploy_proves_first() {
             chain.clone(),
             "LOCAL",
             Some(signed_at),
+            None,
         )
         .await
         .unwrap_or_else(|e| panic!("{:?}", e.errors()));

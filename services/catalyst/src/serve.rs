@@ -355,6 +355,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
+    if !config.marketplace.chain_rpc_observe_scope.is_empty()
+        || !config.marketplace.chain_rpc_observe_replica.is_empty()
+    {
+        tracing::warn!("CHAIN_RPC_OBSERVE settings apply only to the index process");
+    }
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
         tracing::info!("{line}");
     }
@@ -471,11 +476,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             settings,
         )
     });
-    match &snapshot_gen {
-        Some(generator) => generator.spawn_job(&jobs),
-        None => tracing::info!(
+    if snapshot_gen.is_none() {
+        tracing::info!(
             "SNAPSHOT_GENERATION_INTERVAL_HOURS=0: no snapshot generation; /snapshots serves what content.snapshots holds"
-        ),
+        );
     }
 
     // The explore, explorer-boot, worlds and marketplace domains: every one
@@ -898,7 +902,13 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "remote denylists loaded"
         );
     }
-    content.spawn_remote_denylist(&jobs, http_client.clone(), denylist_urls);
+    content.spawn_maintenance(
+        &jobs,
+        snapshot_gen.as_ref(),
+        http_client.clone(),
+        denylist_urls,
+        content::history_prune::PruneOptions::from_config(&config),
+    );
     let gateway_cap = content::create_entity::gateway_cap_warning(&content.settings);
     for warning in config
         .content
@@ -924,14 +934,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "CONTENT_WRITES_ENABLED=false: POST /entities and DELETE /scenes/{{coord}} answer 503"
         );
     }
-    // The content history prune (src/content/history_prune.rs): behind
-    // CONTENT_HISTORY_PRUNE_ENABLED; it logs once why it is not running.
-    content::history_prune::spawn(
-        &jobs,
-        pool.clone(),
-        storage.clone(),
-        content::history_prune::PruneOptions::from_config(&config),
-    );
 
     if config.shop.credits_trial_mode {
         shop::credits::trial::refuse_a_shared_key(
