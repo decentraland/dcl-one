@@ -144,6 +144,8 @@ pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, ow
                 own,
                 admitted,
                 fleet_api_processes = config.node.fleet.api_processes,
+                peak_api_processes = config.node.peak_api_processes(),
+                peak_serve_connections = config.node.peak_serve_pg_connections(),
                 "PostgreSQL connections this process can open, and what the server admits"
             );
             if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
@@ -617,6 +619,7 @@ mod tests {
         ]);
         let single = FleetTopology {
             api_processes: 1,
+            api_surge: 0,
             jobs_standby: false,
         };
         let fleet = FleetTopology {

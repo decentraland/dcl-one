@@ -19,8 +19,8 @@ the scratch root: `content-uploads`, `worlds-uploads` and `item-videos`.
 
 ### Runtime availability checks
 
-Storage checks are required by default when `FLEET_API_PROCESSES` exceeds one
-or `FLEET_JOBS_STANDBY=true`. Declare the total API process count on every
+Storage checks are required by default when `FLEET_API_PROCESSES` plus
+`FLEET_API_SURGE` exceeds one or `FLEET_JOBS_STANDBY=true`. Set both counts on every
 replica, profile image worker and maintenance command. A single process
 without a standby role keeps the diagnostic check and automatic directory
 creation. The process count must be configured explicitly.

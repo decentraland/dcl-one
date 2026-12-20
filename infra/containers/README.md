@@ -315,15 +315,31 @@ Set `FLEET_API_PROCESSES` on every `serve` process, the primary included, to the
 of `serve` processes the gateway spreads API requests over. It defaults to 1. Change it
 in the same rollout that changes the replica count.
 
+Set `FLEET_API_SURGE` to the maximum extra processes during a rolling replacement
+(default 0). This adds to the peak connection budget and applies fleet startup
+checks without changing the denominator for client limits. Declare the same
+surge on maintenance commands. If the peak exceeds one, every API must use
+`NATS_URL`, even with `SERVE_STANDALONE=true`.
+
+Set `FLEET_JOB_PROCESSES` to the peak count of general job contenders among
+these processes, including standbys. Set `FLEET_SYNC_PROCESSES` to the peak
+number opening a sync pool. Use the same counts throughout the deployment.
+Both counts are optional. The declared counts must fit the peak and include
+each process's role. A worker in a multi-process deployment with job leases
+disabled must explicitly declare `FLEET_JOB_PROCESSES=1`. Use this exception
+only when the deployment prevents overlapping workers, including during
+replacement. Connector candidates and job standbys always require leases.
+Use direct or session-pooled PostgreSQL connections for locks and listeners.
+
 Before increasing the count or enabling a jobs standby, provision the content,
 item files and any configured evidence roots on all replicas. Check write
 access as the service user. A missing root prevents startup and an unwritable
 root keeps a new replica unready. Use a surge rollout and wait for the new
 replica's `/health/ready` to return 200 before draining an existing one.
 Declare the same API count for `profile-images` and storage maintenance commands.
-A count above one or `FLEET_JOBS_STANDBY=true` makes writable storage
+A peak above one or `FLEET_JOBS_STANDBY=true` makes writable storage
 required by default. When replacing a single process with a temporary
-overlap, set `STORAGE_REQUIRE_AVAILABLE=true` on both. See
+overlap, set `FLEET_API_SURGE=1` on both. See
 [storage availability checks](../../services/catalyst/docs/storage.md#runtime-availability-checks)
 for rollout and rollback settings.
 
@@ -437,10 +453,20 @@ what to size it from.
 
 At startup `serve` logs what it can open and what the server admits to its role (the server's
 `max_connections` less its reserved slots, lowered by the role's or the database's
-`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 5 for each of the other
-`FLEET_API_PROCESSES` is more than that; `catalyst index` warns about its own ceiling. Neither
-refuses to start: the check cannot see the other processes' settings, or the limit of a pooler in
-front of the server.
+`CONNECTION LIMIT`). It warns when the peak estimate exceeds that limit. Multiply
+`PG_POOL_SIZE + 5` by the peak API count and add one sync pool per
+`FLEET_SYNC_PROCESSES`. Without that setting, a process with sync enabled
+counts all declared general job contenders. With both role counts omitted,
+the estimate assumes every peer has the local role. Use the explicit sync
+count for mixed deployments. The estimate assumes identical pool sizes.
+
+At the default sizes, two sync contenders can open 162 connections. With
+`FLEET_API_SURGE=1` and an identical replacement that grows to 243.
+If only one of the three opens a sync pool, set `FLEET_SYNC_PROCESSES=1`
+for an estimate of 211. Two API-only processes need up to 130 before surge.
+Add indexers, other services and maintenance headroom separately.
+`catalyst index` warns about its own ceiling. Neither process refuses to start
+on a budget warning. Check the pooler limit and actual pool settings separately.
 
 Past the server's limit PostgreSQL refuses the new connection. The pool keeps trying for its
 acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
@@ -666,7 +692,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Scene streaming keys (`/scene-stream-access`, the Admin Toolkit's "Live stream") are LiveKit Ingress RTMP endpoints: the APIs ask the external LiveKit's Ingress service for one and hand out the `url` and `stream_key` it answers. The deployment runs [LiveKit Ingress](https://github.com/livekit/ingress) beside its LiveKit server, both on one Redis: the server's config sets `redis` and `ingress.rtmp_base_url` (the public `rtmp://<host>:<port>/x` a streaming app pushes to), and the ingress config sets the same `api_key`/`api_secret` and `redis`, `ws_url` (the server's signaling URL), `rtmp_port` (public TCP) and `whip_port: -1` (the APIs create RTMP ingresses only). Without Redis, `/scene-stream-access` answers 500 (`ingress not connected (redis required)`); with Redis but no ingress process, it hands out keys that nothing listens for. The ingress refuses a stream with `server capacity exceeded` unless `cpu_cost.min_idle_ratio` of the machine's CPU (default 30%) stays idle after the stream's `rtmp_cpu_cost`. `tooling/dev.py` runs the same pair locally.
 - Run `schema apply` (empty) or `schema migrate` as a job before the new API. Never reset an existing database.
 
-**Fleet job upgrade.** A primary running with `FLEET_API_PROCESSES=1`
+**Fleet job upgrade.** A primary running with one API and zero surge
 keeps its configured providers, including when `NODE_POSTURE` is unset.
 Count plain API replicas as well as the primary. If the count is already
 greater than one, set the same
@@ -675,7 +701,7 @@ on every fleet job contender **before upgrading**. Also set the list before
 adding a standby, increasing the count or overlapping two versions.
 
 With job leases enabled, the following requirements apply to standbys and
-to primaries running with `FLEET_API_PROCESSES > 1`. Plain API replicas
+to primaries with a peak API count above one. Plain API replicas
 do not contend for these jobs.
 
 - If only one world owner source is available, declare `world-names` or

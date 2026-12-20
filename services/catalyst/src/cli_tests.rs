@@ -548,6 +548,7 @@ fn every_command_opening_the_store_reads_the_same_variables() {
             "STORAGE_ROOT_FOLDER",
             "STORAGE_REQUIRE_AVAILABLE",
             "FLEET_API_PROCESSES",
+            "FLEET_API_SURGE",
             "FLEET_JOBS_STANDBY",
             "STORAGE_CONTENT_DIR",
             "STORAGE_ITEM_FILES_DIR",
@@ -587,6 +588,7 @@ fn every_store_command_defaults_to_guarded_storage_for_fleets_and_honors_overrid
         for (extra, expected) in [
             (&[][..], false),
             (&["--fleet-api-processes", "2"][..], true),
+            (&["--fleet-api-surge", "1"][..], true),
             (&["--fleet-jobs-standby", "true"][..], true),
             (&["--storage-require-available", "true"][..], true),
             (

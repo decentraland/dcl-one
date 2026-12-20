@@ -9,11 +9,9 @@
 //! `two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it`.
 use std::time::{Duration, Instant};
 
+use crate::serve::FleetDb;
 use alloy::signers::local::PrivateKeySigner;
-use catalyst::{
-    db::scratch::{OwnedDatabase, Schema},
-    shared::signed_fetch::test_support::signed_headers_by,
-};
+use catalyst::shared::signed_fetch::test_support::signed_headers_by;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
@@ -79,7 +77,7 @@ fn assert_budget(what: &str, admitted: usize, budget: usize, started: Instant, p
 
 #[tokio::test]
 async fn two_serve_processes_enforce_one_budget() {
-    let Some(db) = OwnedDatabase::new("fleet_limits", Schema::Full, 4).await else {
+    let Some(db) = FleetDb::new("fleet_limits", 4).await else {
         assert_ne!(
             std::env::var("GITHUB_ACTIONS").as_deref(),
             Ok("true"),
@@ -97,9 +95,9 @@ async fn two_serve_processes_enforce_one_budget() {
         let path = root.join(name);
         std::fs::create_dir_all(&path).unwrap();
         let mut cmd = serve_command(&db, &path);
-        // No broker: the limits reach both processes through the database
-        // alone. Both are API replicas (`FLEET_JOBS_ENABLED=false`).
-        cmd.env("SERVE_STANDALONE", "true")
+        // Both API replicas share the database and broker.
+        cmd.env("NATS_URL", &db.nats_url)
+            .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
             .env("FLEET_API_PROCESSES", "2")
             .env("SOCIAL_WRITES_ENABLED", "true")
             .env("DATA_WRITES_ENABLED", "true")

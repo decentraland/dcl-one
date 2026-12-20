@@ -49,11 +49,17 @@ pub struct FleetTopology {
         value_parser = clap::value_parser!(u32).range(1..=1024)
     )]
     pub api_processes: u32,
+
+    /// Additional serve processes that can overlap during replacement.
+    /// Used for the peak connection budget without changing per-client quotas.
+    #[arg(long = "fleet-api-surge", env = "FLEET_API_SURGE", default_value_t = 0,
+        value_parser = clap::value_parser!(u32).range(0..=1024))]
+    pub api_surge: u32,
 }
 
 impl FleetTopology {
     pub fn is_multi_instance(&self) -> bool {
-        self.jobs_standby || self.api_processes > 1
+        self.jobs_standby || self.api_processes > 1 || self.api_surge > 0
     }
 }
 
@@ -91,6 +97,16 @@ pub struct NodeConfig {
     /// capped below PG_POOL_SIZE.
     #[arg(long, env = "SYNC_PG_POOL_SIZE", default_value_t = 0)]
     pub sync_pg_pool_size: u32,
+
+    /// Peak number of serve processes running or standing by for general
+    /// fleet jobs, including replacements. Leave unset when unknown.
+    #[arg(long, env = "FLEET_JOB_PROCESSES", value_parser = clap::value_parser!(u32).range(0..=2048))]
+    pub fleet_job_processes: Option<u32>,
+
+    /// Peak number of serve processes with a sync pool, including replacements.
+    /// Set for mixed roles. By default assume peers have this process's settings.
+    #[arg(long, env = "FLEET_SYNC_PROCESSES", value_parser = clap::value_parser!(u32).range(0..=2048))]
+    pub fleet_sync_processes: Option<u32>,
 
     #[arg(long, env = "HTTP_SERVER_HOST", default_value = "127.0.0.1")]
     pub http_server_host: String,
@@ -425,21 +441,66 @@ impl NodeConfig {
         self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS
     }
 
-    /// What to log when the API processes of the node can ask PostgreSQL for
-    /// more connections than it admits: `own` for this process and a replica's
-    /// share for each of the other `FLEET_API_PROCESSES`, which are taken to
-    /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
+    pub fn peak_api_processes(&self) -> u32 {
+        self.fleet.api_processes + self.fleet.api_surge
+    }
+
+    /// Validate declared peak counts independently of the steady-state
+    /// request limits. A lone unleased worker can serve multiple API peers.
+    pub(crate) fn validate_fleet_counts(&self) -> anyhow::Result<()> {
+        let peak = self.peak_api_processes();
+        if let Some(jobs) = self.fleet_job_processes {
+            anyhow::ensure!(
+                jobs >= u32::from(self.runs_fleet_jobs())
+                    && jobs <= peak - u32::from(!self.runs_fleet_jobs()),
+                "FLEET_JOB_PROCESSES must fit the peak API count and include this process's role"
+            );
+        }
+        if let Some(sync) = self.fleet_sync_processes {
+            anyhow::ensure!(
+                sync >= u32::from(self.opens_sync_pool())
+                    && sync <= peak - u32::from(!self.opens_sync_pool())
+                    && sync
+                        <= self.fleet_job_processes.unwrap_or(peak)
+                            - u32::from(self.runs_fleet_jobs() && !self.opens_sync_pool()),
+                "FLEET_SYNC_PROCESSES must fit the peak API and worker counts and include this process's role"
+            );
+        }
+        if peak > 1 && self.runs_fleet_jobs() && !self.job_leases_enabled {
+            anyhow::ensure!(
+                self.fleet_job_processes == Some(1),
+                "fleet workers require JOB_LEASES_ENABLED=true unless FLEET_JOB_PROCESSES=1 explicitly declares a single worker"
+            );
+        }
+        Ok(())
+    }
+
+    /// Use the local pool sizes across the fleet. The explicit sync count
+    /// lets a plain API account for peers that also run sync.
+    pub fn peak_serve_pg_connections(&self) -> u64 {
+        let peak = self.peak_api_processes();
+        let sync = self.fleet_sync_processes.unwrap_or_else(|| {
+            if self.sync_enabled {
+                self.fleet_job_processes
+                    .unwrap_or(if self.runs_fleet_jobs() { peak } else { 0 })
+            } else {
+                0
+            }
+        });
+        u64::from(peak) * (u64::from(self.pg_pool_size) + u64::from(SERVE_CONNECTIONS_BESIDE_POOLS))
+            + u64::from(sync) * u64::from(self.sync_pool_size())
+    }
+
     pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
-        let replica = self.pg_pool_size + SERVE_CONNECTIONS_BESIDE_POOLS;
-        let others = self.fleet.api_processes.saturating_sub(1);
-        let needed = u64::from(own) + u64::from(others) * u64::from(replica);
+        let needed = self.peak_serve_pg_connections();
         (needed > u64::from(admitted)).then(|| {
             format!(
                 "the node's API processes can open {needed} PostgreSQL connections \
-                 ({own} here, {replica} in each of {others} more) and the server admits \
-                 {admitted}: past that a connection is refused and the request waits out \
-                 the pool's acquire timeout. Lower PG_POOL_SIZE or raise max_connections; \
-                 the index, Pulse and the message router need theirs too"
+                 ({own} here, {} processes at peak including {} extra) and the server admits \
+                 {admitted}. Lower PG_POOL_SIZE or raise max_connections. Allow room for \
+                 the index, Pulse and the message router too",
+                self.peak_api_processes(),
+                self.fleet.api_surge
             )
         })
     }
@@ -738,12 +799,13 @@ mod tests {
         };
         assert!(!jobs.hosts_cast() && jobs.runs_fleet_jobs());
         assert_eq!(replica.index_pg_connections(), 64);
-        // One primary and three replicas: 81 + 3 * 65.
+        // One sync pool and three ordinary replicas.
         let primary = super::NodeConfig {
             fleet: super::FleetTopology {
                 api_processes: 4,
                 ..primary.fleet
             },
+            fleet_sync_processes: Some(1),
             ..primary
         };
         assert_eq!(primary.pg_budget_warning(81, 276), None);

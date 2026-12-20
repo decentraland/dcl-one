@@ -1,6 +1,5 @@
 //! The root probe on an actual serve replica and its configured service checks.
-#[path = "support/nats_broker.rs"]
-pub(crate) mod nats_broker;
+pub(crate) use crate::serve::nats_broker;
 
 use std::{path::Path, time::Duration};
 
@@ -71,7 +70,7 @@ async fn wait_for(
 
 #[tokio::test]
 async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
-    let Some(db) = OwnedDatabase::new("readiness", Schema::Full, 2).await else {
+    let Some(db) = crate::serve::FleetDb::new("readiness", 2).await else {
         return;
     };
     let root = std::env::temp_dir().join(format!("catalyst-readiness-{}", uuid::Uuid::new_v4()));
@@ -83,7 +82,8 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
     let log = root.join("serve.log");
     for standalone in [true, false] {
         let mut cmd = serve_command(&db, &root);
-        cmd.env("SERVE_STANDALONE", "true")
+        cmd.env("NATS_URL", &db.nats_url)
+            .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
             .env("FLEET_API_PROCESSES", "3")
             .env("SERVE_UNSYNCED", standalone.to_string());
         if !standalone {
@@ -97,6 +97,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
             "status": "pass",
             "apiProcesses": 3,
             "details": {
+                "nats": {"required": false, "status": "pass"},
                 "server": {"required": true, "status": "pass"},
                 "postgres": {"required": false, "status": "pass"},
                 "social-rpc": {"required": true, "status": "pass"},
