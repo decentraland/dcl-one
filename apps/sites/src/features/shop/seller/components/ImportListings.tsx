@@ -18,11 +18,12 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { ChainId } from "@shop/model/chain";
 import { primaryListingUses, randomSalt, usdCentsToUsdWei } from "../../market/lib/trades";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { LoadFailure, Loading, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
+import { LoadFailure, Loading, useShopAccountKind, useShopProvider, useWalletBlock, writeFailureText } from "../../market/components/kit";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { useImportable } from "../hooks";
 import { countConfirmations, importListing, IMPORTED_LISTING_TERM_MS, RELIST_FAILED_MESSAGE, RelistFailedError, type ImportItem, type ImportPhase } from "../lib/import";
 import { cancellationMayBeSent, cancellationNotSent, forgetSettled, oldListingDown, settleMoving, useMovingListings, type MovingListing } from "../lib/movingListings";
+import { reportShopFailure } from "../../market/lib/failureReport";
 import styles from "./SellerForms.module.css";
 
 const PHASE_TEXT: Record<ImportPhase["step"], string> = {
@@ -57,6 +58,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
   const [running, setRunning] = useState(false);
   // The seller's confirmation of this run (`@shop/model/review`), ended when the screen goes.
   const attempts = useReviewAttempts();
+  const accountKind = useShopAccountKind();
   const [confirmations, setConfirmations] = useState<{ total: number } | null>(null);
 
   const chosen = useMemo(() => creations.filter((c) => selected[c.oldTradeId] && outcomes[c.oldTradeId]?.state !== "done"), [creations, selected, outcomes]);
@@ -119,6 +121,7 @@ export function ImportListingsView({ creations, owned, onClose }: { creations: I
         if (gone) setRemoved((r) => ({ ...r, [item.oldTradeId]: true }));
         const message = gone ? RELIST_FAILED_MESSAGE : writeFailureText(e);
         setOutcomes((o) => ({ ...o, [item.oldTradeId]: { state: "failed", message } }));
+        void reportShopFailure({ flow: "import_listings", error: e, chainId: item.chainId, account: accountKind });
       }
     }
     setRunning(false);

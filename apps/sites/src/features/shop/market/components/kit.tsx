@@ -18,6 +18,7 @@ import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { declined, isTxPending, isTxReverted } from "../lib/tx";
+import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import "../market.css";
 
 let fallbackClient: QueryClient | null = null;
@@ -224,6 +225,12 @@ export function WriteStatus({ state }: { state: WriteState }) {
   );
 }
 
+/** How the account signs, as a failure report names it: the in-app signer (web2) or a browser wallet (web3). */
+export function useShopAccountKind(): ShopAccountKind {
+  const walletKind = useShopWallet().host?.walletKind;
+  return walletKind === "managed" ? "web2" : walletKind ? "web3" : "unknown";
+}
+
 /** A write's lifecycle as one state value, with the owner's click as the only trigger. */
 /**
  * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
@@ -231,9 +238,10 @@ export function WriteStatus({ state }: { state: WriteState }) {
  * still holds then goes no further. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
  * isn't live again if that is undone.
  */
-export function useWrite(ended = false) {
+export function useWrite(ended = false, flow?: ShopFlow) {
   const [state, setState] = useState<WriteState>({ kind: "idle" });
   const attempts = useReviewAttempts(ended);
+  const accountKind = useShopAccountKind();
   const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
     setState({ kind: "working", label });
     try {
@@ -242,6 +250,8 @@ export function useWrite(ended = false) {
       return true;
     } catch (error) {
       setState({ kind: "failed", error });
+      // `flow`: the screen's name for the action, reported with the failure's category (`failureReport`).
+      if (flow) void reportShopFailure({ flow, error, account: accountKind });
       return false;
     }
   };

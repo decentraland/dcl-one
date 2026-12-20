@@ -18,7 +18,7 @@ export default function SaveToLists({ itemKey, itemName, onClose }: { itemKey: s
   // The reader's own choices over what the lists say: a list read again (after one is created) keeps them.
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
-  const write = useWrite();
+  const write = useWrite(false, "save_to_list");
   const newList = useListDraft();
   const creatingList = useSaveList();
   const results = lists.data?.results ?? [];
