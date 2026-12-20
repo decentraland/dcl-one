@@ -1085,14 +1085,15 @@ where
     Box::new(move |ctx| Box::pin(body(ctx)))
 }
 
-fn fixed_periodic_body<F, Fut>(interval: Duration, mut task: F) -> JobBody<Duration>
+fn fixed_periodic_body<F, Fut, T>(interval: Duration, mut task: F) -> JobBody<T>
 where
+    T: From<Duration> + 'static,
     F: FnMut(JobContext) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     boxed_body(move |ctx| {
         let pass = task(ctx);
-        async move { pass.await.map(|()| interval) }
+        async move { pass.await.map(|()| T::from(interval)) }
     })
 }
 

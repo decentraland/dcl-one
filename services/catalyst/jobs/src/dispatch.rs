@@ -75,7 +75,7 @@ struct Route {
     trace: Arc<parking_lot::Mutex<super::Trace>>,
     name: String,
     cfg: PeriodicCfg,
-    body: RouteBody,
+    body: JobBody<Option<Duration>>,
     wake: Option<Arc<Notify>>,
     guard: Option<LeaseGuard>,
     due: Instant,
@@ -83,9 +83,17 @@ struct Route {
     failures: u32,
 }
 
-enum RouteBody {
-    Recurring(JobBody<Duration>),
-    Drain(JobBody<std::ops::ControlFlow<()>>),
+// Box just one future per pass. None means that the handler has
+// permanently drained. A recurring operation always schedules a delay.
+pub(super) fn recurring_body<F, Fut>(mut body: F) -> JobBody<Option<Duration>>
+where
+    F: FnMut(JobContext) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+{
+    boxed_body(move |ctx| {
+        let pass = body(ctx);
+        async move { pass.await.map(Some) }
+    })
 }
 
 /// One process-local dispatcher with independent periodic operations.
@@ -266,18 +274,20 @@ impl Jobs {
         &self,
         name: impl Into<String>,
         cfg: PeriodicCfg,
-        body: F,
+        mut body: F,
     ) where
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<std::ops::ControlFlow<()>>> + Send + 'static,
     {
-        self.register_body(
-            &self.deliveries,
-            Scope::Fleet,
-            name.into(),
-            cfg,
-            RouteBody::Drain(boxed_body(body)),
-        );
+        let interval = cfg.interval;
+        let pass = boxed_body(move |ctx| {
+            let run = body(ctx);
+            async move {
+                run.await
+                    .map(|step| step.continue_value().map(|()| interval))
+            }
+        });
+        self.register_route(&self.deliveries, Scope::Fleet, name.into(), cfg, pass);
     }
 
     /// Run on each enabled fleet worker when SQL claims individual rows.
@@ -296,7 +306,7 @@ impl Jobs {
             Scope::Worker,
             name.into(),
             cfg,
-            boxed_body(body),
+            recurring_body(body),
         );
     }
 
@@ -315,7 +325,7 @@ impl Jobs {
             Scope::Fleet,
             name.into(),
             cfg,
-            boxed_body(body),
+            recurring_body(body),
         );
     }
 
@@ -345,7 +355,7 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
     {
-        let pass = boxed_body(move |ctx| {
+        let pass = recurring_body(move |ctx| {
             let cancel = ctx.cancel.clone();
             let run = body(ctx);
             async move {
@@ -366,18 +376,7 @@ impl Jobs {
         scope: Scope,
         name: String,
         cfg: PeriodicCfg,
-        body: JobBody<Duration>,
-    ) {
-        self.register_body(group, scope, name, cfg, RouteBody::Recurring(body));
-    }
-
-    fn register_body(
-        &self,
-        group: &parking_lot::Mutex<Routes>,
-        scope: Scope,
-        name: String,
-        cfg: PeriodicCfg,
-        body: RouteBody,
+        body: JobBody<Option<Duration>>,
     ) {
         let fleet_wide = matches!(scope, Scope::Fleet | Scope::AnyReplica);
         let eligible = match scope {
@@ -712,14 +711,7 @@ impl Route {
         let started = Instant::now();
         let cancel = pass.cancel.clone();
         let result = {
-            let run = catch_panic(async {
-                match &mut self.body {
-                    RouteBody::Recurring(body) => body(pass).await.map(Some),
-                    RouteBody::Drain(body) => body(pass)
-                        .await
-                        .map(|step| step.continue_value().map(|()| self.cfg.interval)),
-                }
-            });
+            let run = catch_panic(async { (self.body)(pass).await });
             tokio::pin!(run);
             if let Some(guard) = &self.guard {
                 tokio::select! {
@@ -765,12 +757,13 @@ impl Route {
             return self;
         }
         let now = Instant::now();
-        let drained = matches!(result, Ok(Ok(None)));
         let (outcome, error) = match result {
             Ok(Ok(delay)) => {
                 if let Some(delay) = delay {
                     self.due = now + delay;
                     self.earliest_wake = Some(now + self.cfg.wake_min_gap);
+                } else {
+                    self.retired = true;
                 }
                 self.failures = 0;
                 self.trace.lock().last_error = None;
@@ -795,8 +788,16 @@ impl Route {
             tracing::warn!(route = %self.name, %error, "handler failed");
             self.trace.lock().last_error = Some(error);
         }
+        if self.retired
+            && let Some(guard) = self.guard.take()
+        {
+            Box::pin(guard.release()).await;
+        }
         let first_pass = {
             let mut trace = self.trace.lock();
+            if self.retired {
+                trace.state = Some(super::JobState::Finished);
+            }
             trace.passes += 1;
             trace.awaiting_first_pass = false;
             if trace.progress_version == version {
@@ -816,25 +817,27 @@ impl Route {
             }
             trace.passes == 1
         };
-        let detail = if self.operations.is_some() {
+        // Copy the detail straight into the parent report. Avoid keeping a
+        // temporary copy or a trace lock while publishing the report.
+        let report = |detail: &str| {
+            let mut message = String::with_capacity(self.name.len() + 2 + detail.len());
+            message.push_str(&self.name);
+            message.push_str(": ");
+            message.push_str(detail);
+            message
+        };
+        let message = if self.operations.is_some() {
             // Preserve the first-pass marker under each file operation's lease name.
             if first_pass {
                 tracing::info!(job = %self.name, "first pass done");
             }
             self.refresh_parent_error(&ctx);
-            self.trace.lock().progress.clone().unwrap_or_default()
+            report(self.trace.lock().progress.as_deref().unwrap_or_default())
         } else {
-            outcome.to_owned()
+            report(outcome)
         };
-        ctx.progress(format!("{}: {detail}", self.name));
+        ctx.progress(message);
         ctx.pass_done();
-        if drained {
-            if let Some(guard) = self.guard.take() {
-                Box::pin(guard.release()).await;
-            }
-            self.trace.lock().state = Some(super::JobState::Finished);
-            self.retired = true;
-        }
         self
     }
 }
