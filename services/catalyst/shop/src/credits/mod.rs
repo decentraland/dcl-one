@@ -64,7 +64,8 @@
 //! switch's twin; `POST /prices/quote` stays open, a read). Jobs:
 //! `credits-fulfillment-maintenance` (authorization expiry and captcha
 //! cleanup, every `CHECKOUT_WORKER_INTERVAL_SECS`; `maintenance.rs`),
-//! `credits-settlement` (on the same interval) and `credits-usage-index`
+//! the writer-only settlement report in expiry dispatch, the independent
+//! revocation sender on writers with a configured key, and `credits-usage-index`
 //! (with `CREDITS_USAGE_INDEX_ENABLED`, `RPC_ENDPOINT_POLYGON` and
 //! `CREDITS_MANAGER_CONTRACT`; it debits the ledger it folds, as the old
 //! reconciler did, so it is local authority too: it runs in `serve` and
@@ -1190,8 +1191,8 @@ impl State {
         self.credits.attach_revenue_events(events)
     }
 
-    /// Every node runs the maintenance tick (authorization expiry and
-    /// captcha cleanup) and the credits jobs below.
+    /// Register credit maintenance and reporting. The node registers the
+    /// revoker separately in [`crate::spawn_transaction_reconciliation`].
     pub async fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let mut delivery = self.alerts.clone();
         if self.settings.writes_enabled {
@@ -1207,10 +1208,9 @@ impl State {
             jobs,
             self.settings.checkout_worker_interval,
         );
-        settlement::spawn_settlement_job(
+        settlement::register_report(
             jobs,
             self.credits.clone(),
-            self.revoker.clone(),
             self.settings.writes_enabled,
             self.settings.checkout_worker_interval,
         );

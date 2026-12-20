@@ -10447,21 +10447,131 @@ async fn mana_sync_stop_and_regressed_finality_clear_publication() {
 }
 
 #[tokio::test]
+async fn enabled_roles_register_market_dispatchers() {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    let state = trades_from_upstream(state_over(pool, "https://rpc.example.org/", settings, true));
+    let index = crate::jobs::Jobs::new();
+    let api = crate::jobs::Jobs::new();
+    state.spawn_index_jobs(&index, None);
+    state.spawn_api_jobs(&api);
+    // Registration is synchronous. Cancel before the current-thread runtime
+    // polls any worker so the wiring test needs neither a database nor RPC.
+    index.root_token().cancel();
+    api.root_token().cancel();
+    let names: Vec<_> = index.report().into_iter().map(|j| j.name).collect();
+    assert!(!names.iter().any(|n| n == "sales-accounting"));
+    for expected in ["market-listings", "market-imports"] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "missing {expected} in {names:?}"
+        );
+    }
+    assert!(api.report().iter().any(|j| j.name == "market-coupons"));
+    for jobs in [index, api] {
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_sales_operation_starts_the_same_dispatcher_as_trade_listings() {
+    use crate::jobs::{Jobs, LeaseSettings};
+
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    let state = state_over(pool.clone(), "https://rpc.example.org/", settings, true);
+    // A group starts only when at least one operation is eligible. Allow one
+    // at a time so a listing operation cannot hide a separate sales dispatcher.
+    for allowed in [
+        None,
+        Some("trade-listing-legs"),
+        Some("sales-accounting-ethereum"),
+        Some("sales-accounting-matic"),
+    ] {
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(allowed.as_slice());
+        crate::market::chain_jobs::spawn_jobs(&state, &jobs, None);
+        jobs.root_token().cancel();
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "market-listings"),
+            allowed.is_some(),
+            "eligible operation {allowed:?}"
+        );
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn coupon_group_keeps_the_import_writer_gate() {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    for (writes, configured) in [(false, true), (true, true), (true, false)] {
+        let mut state = state_over(
+            pool.clone(),
+            "https://rpc.example.org/",
+            index_settings(100, 1000),
+            writes,
+        );
+        let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
+        settings.coupons_sync_upstream_url = Some("https://coupons.example.org".into());
+        if !configured {
+            settings.market.trade_rpc_urls = RpcEndpoints::default();
+        }
+        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        state.spawn_api_jobs(&jobs);
+        let grouped = jobs.group_reports();
+        assert_eq!(
+            grouped
+                .iter()
+                .any(|r| r.name == "coupon-state-refresh" && r.fleet_wide),
+            configured
+        );
+        assert_eq!(
+            grouped
+                .iter()
+                .any(|r| r.name == "coupon-sync" && r.fleet_wide),
+            writes && configured
+        );
+        assert!(jobs.report().iter().all(|r| !r.name.starts_with("coupon-")));
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
-    let Some(db) = ScratchDb::create().await else {
-        return;
-    };
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
     let mut settings = index_settings(100, 1000);
     settings.mana_transfers_enabled = true;
     settings.sales_enabled = true;
     settings.committee_enabled = true;
-    let mut state = state_over(db.pool.clone(), "https://rpc.example.org/", settings, false);
+    let mut state = state_over(pool, "https://rpc.example.org/", settings, false);
     let inner = Arc::get_mut(&mut state).unwrap();
     inner.settings.market.mirrors_enabled = true;
     inner.settings.trades_sync_upstream_url = Some("https://market.example.org/".into());
     let api = crate::jobs::Jobs::new().with_fleet_jobs(false);
     state.spawn_api_jobs(&api);
-    let names: Vec<_> = api.report().into_iter().map(|j| j.name).collect();
+    let names: Vec<_> = api
+        .report()
+        .into_iter()
+        .chain(api.group_reports())
+        .map(|j| j.name)
+        .collect();
     for forbidden in [
         "chain-walk-ethereum",
         "chain-walk-matic",
@@ -10497,7 +10607,33 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
             .iter()
             .all(|job| !expiry.contains(&job.name))
     );
-    let names: Vec<_> = worker.report().into_iter().map(|j| j.name).collect();
+    let names: Vec<_> = worker
+        .report()
+        .into_iter()
+        .chain(worker.group_reports())
+        .map(|j| j.name)
+        .collect();
+    for grouped in [
+        "trade-listing-legs",
+        "land-listing-refresh",
+        "item-offer-refresh",
+        "trades-mirror",
+        "collections-mirror",
+        "items-mirror",
+        "account-listings-build",
+        "account-listings-recompute",
+        "sales-accounting-ethereum",
+        "sales-accounting-matic",
+    ] {
+        assert!(!worker.report().iter().any(|j| j.name == grouped));
+        assert!(
+            worker
+                .group_reports()
+                .iter()
+                .any(|j| j.name == grouped && j.fleet_wide),
+            "missing grouped operation {grouped}: {names:?}"
+        );
+    }
     for required in [
         "chain-walk-ethereum",
         "chain-walk-matic",
@@ -10522,7 +10658,6 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
             .await
             .is_empty()
     );
-    db.drop().await;
 }
 
 /// `catalyst index` walks rentals on each configured Ethereum chain,
@@ -12021,7 +12156,7 @@ mod supervisor {
     use super::*;
     use crate::jobs::{JobState, Jobs, LeaseSettings, PeriodicCfg};
     use crate::market::chain_group;
-    use crate::market::chain_jobs::{self, MakeIndex, Projection, Supervisor};
+    use crate::market::chain_jobs::{self, MakeIndex, NetworkConfig, Projection};
     use std::time::Duration;
 
     /// A real index with hooks: a fold that waits for `fold_gate` (counting
@@ -12257,8 +12392,12 @@ mod supervisor {
         }
     }
 
-    fn supervisor(st: &SharedState, net: ChainNet, projections: Vec<Projection>) -> Supervisor {
-        Supervisor {
+    fn network_config(
+        st: &SharedState,
+        net: ChainNet,
+        projections: Vec<Projection>,
+    ) -> NetworkConfig {
+        NetworkConfig {
             name: chain_jobs::job_name(net),
             pool: st.pool.clone(),
             http: st.http.clone(),
@@ -12331,7 +12470,7 @@ mod supervisor {
         let net = ChainNet::Matic;
         let jobs = Jobs::new().with_first_pass_now(true);
         let job = projection("mana-transfers-index", net, &url, mana(net));
-        chain_jobs::spawn(&jobs, supervisor(&st, net, vec![job]));
+        chain_jobs::spawn(&jobs, network_config(&st, net, vec![job]));
         expect_polygon_observation(&db.pool, &url, 100).await;
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
@@ -12467,7 +12606,7 @@ mod supervisor {
                 Arc::new(move || Arc::new(TradeEventsIndex { net, chain_id: 137 })),
             ),
         ];
-        let mut sup = supervisor(&st, net, projections);
+        let mut sup = network_config(&st, net, projections);
         if check_repair_and_failure {
             // Give the database time to schedule both owner checks even on busy CI.
             // The benchmark keeps the production one-millisecond window.
@@ -12663,7 +12802,7 @@ mod supervisor {
         )
         .with_first_pass_now(true);
         let start = std::time::Instant::now();
-        chain_jobs::spawn(&jobs, supervisor(&st, net, vec![job]));
+        chain_jobs::spawn(&jobs, network_config(&st, net, vec![job]));
         tokio::time::timeout(Duration::from_secs(30), ready.notified())
             .await
             .expect("no lease acquired");
@@ -12816,7 +12955,7 @@ mod supervisor {
             lease_settings(&namespace, Duration::from_millis(100)),
         )
         .with_first_pass_now(true);
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, projections));
+        chain_jobs::spawn(&jobs, network_config(&st, ChainNet::Matic, projections));
         eventually("mana published", || {
             published(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
         })
@@ -12951,7 +13090,7 @@ mod supervisor {
         });
         chain_jobs::spawn_with(
             &jobs,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![
@@ -13033,7 +13172,7 @@ mod supervisor {
         let (leases, gate, asked) = gated(&jobs, &["mana-transfers-index-matic"]);
         chain_jobs::spawn_with(
             &jobs,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![projection(
@@ -13584,7 +13723,10 @@ mod supervisor {
         };
         let st = state_over(db.pool.clone(), &url, settings, false);
         let jobs = Jobs::new().with_first_pass_now(true);
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, nft_and_sales(&url)));
+        chain_jobs::spawn(
+            &jobs,
+            network_config(&st, ChainNet::Matic, nft_and_sales(&url)),
+        );
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
             eventually("each walked alone to the head", || async {
                 published(&db.pool, indexer, ChainNet::Matic).await
@@ -13769,7 +13911,7 @@ mod supervisor {
             p.cfg = PeriodicCfg::every(Duration::from_secs(1))
                 .with_error_backoff(Duration::from_millis(400));
         }
-        let sup = supervisor(&st, ChainNet::Matic, projections);
+        let sup = network_config(&st, ChainNet::Matic, projections);
         let stats = sup.stats.clone();
         chain_jobs::spawn_with(&first, sup, Some(leases));
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
@@ -13863,7 +14005,7 @@ mod supervisor {
                 }) as Arc<dyn ChainIndex>
             })
         };
-        let mut sup = supervisor(
+        let mut sup = network_config(
             &st,
             ChainNet::Matic,
             vec![
@@ -13971,7 +14113,7 @@ mod supervisor {
             p.cfg = PeriodicCfg::every(Duration::from_secs(1))
                 .with_error_backoff(Duration::from_millis(400));
         }
-        let mut sup = supervisor(&st, ChainNet::Matic, projections);
+        let mut sup = network_config(&st, ChainNet::Matic, projections);
         sup.member_deadline = Duration::from_millis(300);
         let stats = sup.stats.clone();
         let jobs = Jobs::new().with_first_pass_now(true);
@@ -14079,7 +14221,7 @@ mod supervisor {
         let jobs = Jobs::new().with_first_pass_now(true);
         chain_jobs::spawn(
             &jobs,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![
@@ -14608,7 +14750,7 @@ mod supervisor {
             })
         };
         let jobs = Jobs::new().with_first_pass_now(true);
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, projections));
+        chain_jobs::spawn(&jobs, network_config(&st, ChainNet::Matic, projections));
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
             eventually("each walked alone to the head", || async {
                 published(&db.pool, indexer, ChainNet::Matic).await
@@ -14694,7 +14836,7 @@ mod supervisor {
             })
         };
         let jobs = Jobs::new().with_first_pass_now(true);
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, projections));
+        chain_jobs::spawn(&jobs, network_config(&st, ChainNet::Matic, projections));
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
             eventually("each walked alone to the head", || async {
                 published(&db.pool, indexer, ChainNet::Matic).await
@@ -14765,7 +14907,10 @@ mod supervisor {
         let url = serve(chain.clone()).await;
         let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000_000), false);
         let jobs = Jobs::new().with_first_pass_now(true);
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, nft_and_sales(&url)));
+        chain_jobs::spawn(
+            &jobs,
+            network_config(&st, ChainNet::Matic, nft_and_sales(&url)),
+        );
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
             eventually("each walked alone to the head", || async {
                 published(&db.pool, indexer, ChainNet::Matic).await
@@ -14984,6 +15129,74 @@ mod supervisor {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn a_stuck_solo_gate_retries_without_reading_or_blocking_a_peer() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        // Separate endpoints keep both attempts solo even at the same height.
+        let blocked = FakeChain::new(100, vec![], 1000, 1000);
+        let healthy = FakeChain::new(100, vec![], 1000, 1000);
+        blocked.finalized_lag.store(2, Ordering::SeqCst);
+        healthy.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(blocked.clone()).await;
+        let peer_url = serve(healthy).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate: chain_jobs::Gate = {
+            let calls = calls.clone();
+            let open = open.clone();
+            Arc::new(move || {
+                // Only a new invocation can see the release. Already pending
+                // checks never wake and must be dropped by the supervisor.
+                let admitted = open.load(Ordering::SeqCst);
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if !admitted {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(None)
+                })
+            })
+        };
+        let net = ChainNet::Matic;
+        let mut gated = projection("mana-transfers-index", net, &url, mana(net));
+        gated.gate = Some(gate);
+        let peer = projection(
+            "committee-index",
+            net,
+            &peer_url,
+            Arc::new(|| Arc::new(super::super::committee_index::POLYGON)),
+        );
+        let mut sup = network_config(&st, net, vec![gated, peer]);
+        sup.member_deadline = Duration::from_millis(200);
+        let jobs = Jobs::new().with_first_pass_now(true);
+        chain_jobs::spawn(&jobs, sup);
+        eventually("a fresh check after the stuck gate", || async {
+            calls.load(Ordering::SeqCst) >= 2
+        })
+        .await;
+        eventually("the peer publishes independently", || async {
+            published(&db.pool, chain_walk::INDEXER_COMMITTEE, net).await
+        })
+        .await;
+        assert_eq!(blocked.requests.load(Ordering::SeqCst), 0);
+        assert!(
+            cursor(&db.pool, chain_walk::INDEXER_MANA, net)
+                .await
+                .is_none()
+        );
+        open.store(true, Ordering::SeqCst);
+        eventually("a new gate admits the retry", || async {
+            published(&db.pool, chain_walk::INDEXER_MANA, net).await
+        })
+        .await;
+        assert_eq!(last_block(&db.pool, chain_walk::INDEXER_MANA).await, 98);
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+    }
+
     /// The members' own steps run side by side: two gates held up cost the
     /// healthy member one deadline (2 s), not two, and a gate that panics as
     /// it is called fails its member alone.
@@ -15023,7 +15236,7 @@ mod supervisor {
             gate: Some(gate.clone()),
             ..p
         };
-        let mut sup = supervisor(
+        let mut sup = network_config(
             &st,
             ChainNet::Matic,
             vec![
@@ -15101,6 +15314,20 @@ mod supervisor {
             .unwrap();
         assert!(!matches!(job.state, JobState::Finished | JobState::Failed));
         armed.store(false, Ordering::SeqCst);
+        // Clearing the flag cannot wake an already pending solo gate.
+        // After its deadline a fresh check must let each writer catch up.
+        for indexer in [
+            INDEXER_TRADE_EVENTS,
+            chain_walk::INDEXER_COMMITTEE,
+            INDEXER_SALES,
+        ] {
+            eventually("released projection publishes the new head", || async {
+                cursor(&db.pool, indexer, ChainNet::Matic)
+                    .await
+                    .is_some_and(|c| c.last_block == 1_098 && c.folded_block == Some(1_098))
+            })
+            .await;
+        }
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
     }
@@ -15153,7 +15380,7 @@ mod supervisor {
             })
         };
         let jobs = Jobs::new().with_first_pass_now(true);
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, projections));
+        chain_jobs::spawn(&jobs, network_config(&st, ChainNet::Matic, projections));
         for indexer in [INDEXER_NFT, INDEXER_SALES] {
             eventually("each walked alone to the head", || async {
                 published(&db.pool, indexer, ChainNet::Matic).await
@@ -15301,7 +15528,7 @@ mod supervisor {
                 .with_error_backoff(Duration::from_millis(400)),
             ..projection(job, ChainNet::Matic, &url, make)
         };
-        let sup = supervisor(
+        let sup = network_config(
             &st,
             ChainNet::Matic,
             vec![
@@ -15434,7 +15661,7 @@ mod supervisor {
         });
         chain_jobs::spawn_with(
             &jobs,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![
@@ -15520,7 +15747,7 @@ mod supervisor {
         let (leases, gate, asked) = gated(&jobs, &["mana-transfers-index-matic"]);
         chain_jobs::spawn_with(
             &jobs,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![
@@ -15643,7 +15870,10 @@ mod supervisor {
             )
         };
         let jobs = Jobs::new().with_first_pass_now(true);
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, vec![projection]));
+        chain_jobs::spawn(
+            &jobs,
+            network_config(&st, ChainNet::Matic, vec![projection]),
+        );
         eventually("a sixth gate call", || {
             let calls = calls.clone();
             async move { calls.lock().len() >= 6 }
@@ -15688,7 +15918,7 @@ mod supervisor {
                 mana(ChainNet::Matic),
             )
         };
-        chain_jobs::spawn(&jobs, supervisor(&st, ChainNet::Matic, vec![failing]));
+        chain_jobs::spawn(&jobs, network_config(&st, ChainNet::Matic, vec![failing]));
         eventually("the first attempt failed on another chain", || {
             let amoy = amoy.clone();
             async move { amoy.requests.load(Ordering::SeqCst) == 1 }
@@ -15754,7 +15984,7 @@ mod supervisor {
         .with_first_pass_now(true);
         chain_jobs::spawn(
             &a,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![projection(
@@ -15808,7 +16038,7 @@ mod supervisor {
         .with_first_pass_now(true);
         chain_jobs::spawn(
             &b,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![projection(
@@ -15878,7 +16108,7 @@ mod supervisor {
         .with_first_pass_now(true);
         chain_jobs::spawn(
             &first,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![projection(
@@ -15900,7 +16130,7 @@ mod supervisor {
         .with_first_pass_now(true);
         chain_jobs::spawn(
             &second,
-            supervisor(
+            network_config(
                 &st,
                 ChainNet::Matic,
                 vec![
@@ -15957,7 +16187,7 @@ mod supervisor {
             ] {
                 chain_jobs::spawn(
                     jobs,
-                    supervisor(
+                    network_config(
                         &st,
                         net,
                         vec![projection("mana-transfers-index", net, url, mana(net))],
@@ -16031,7 +16261,7 @@ mod supervisor {
         for jobs in [&with_leases, &without_leases] {
             chain_jobs::spawn(
                 jobs,
-                supervisor(
+                network_config(
                     &st,
                     ChainNet::Matic,
                     vec![projection(
@@ -16135,7 +16365,7 @@ mod supervisor {
                 .with_error_backoff(Duration::from_millis(400)),
             ..projection(job, ChainNet::Matic, &url, make)
         };
-        let mut sup = supervisor(
+        let mut sup = network_config(
             &st,
             ChainNet::Matic,
             vec![
@@ -19073,6 +19303,7 @@ mod sale_accounting;
 mod sale_refold;
 
 mod cancelled_trades;
+mod conformance;
 mod historical_routes;
 mod replay;
 mod royalties;

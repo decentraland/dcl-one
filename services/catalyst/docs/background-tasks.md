@@ -59,7 +59,7 @@ python3 -B tooling/catalyst-background-tasks.py
 ```
 
 Run the exporter for exact counts at the current revision. The table gives approximate sizes.
-The six categories are mutually exclusive per call. One function can
+The seven categories are mutually exclusive per call. One function can
 contribute several calls. One spawn inside a loop may launch many tasks.
 
 | JSON kind | Sites | What matches |
@@ -68,6 +68,7 @@ contribute several calls. One spawn inside a loop may launch many tasks.
 | method | ~60 | Receiver calls such as `.spawn`, including registered jobs, join sets, child processes and domain wrappers |
 | interval | ~30 | Interval and delayed-start interval constructors |
 | sleep | ~150 | Sleeps and absolute deadlines, including one-off retry waits and backpressure |
+| join | 13 | JoinSet task completions, including shutdown drains |
 | receive | ~160 | Receive, try-receive, watch-change and notification waits, including nonblocking checks |
 | blocking | ~70 | Blocking pool calls for CPU or synchronous I/O |
 
@@ -112,14 +113,14 @@ by one fleet leader when it holds local users, queues or sockets.
 | `comms/src/pulse/cluster/nats.rs#retry_takeovers` | link | A pending takeover arms a one-second retry. | Keep the retry state across reconnects. |
 | `comms/src/pulse/cluster/nats.rs#drain` | link | Discovery ticks share the cluster drain with outbound events. | Keep discovery scoped to the connected feed. |
 | `comms/src/gatekeeper/bus/broker.rs#run` | link | A request deadline runs alongside a periodic readiness probe. | Keep the probe independent of caller activity. |
-| `comms/src/archipelago/feed.rs#run_legacy_producer` | registered | The archipelago feed publishes legacy positions every 500 ms. | Retire only after the last consumer migrates. This is inside the feed job. |
-| `comms/src/archipelago/feed.rs#run` | registered | Readiness polling and reconciliation share the feed with outbox delivery. | Use link changes for fast recovery while retaining reconciliation after missed signals. |
+| `comms/src/archipelago/feed.rs#run_legacy_producer` | registered | Only connector candidates run the 500 ms timer that publishes legacy positions. | Retire only after the last consumer migrates. This is inside the feed job. |
+| `comms/src/archipelago/feed.rs#run` | registered | Only connector candidates run the feed job that polls readiness, reconciles sessions and drains the outbox. | Use link changes for fast recovery while retaining reconciliation after missed signals. |
 | `comms/src/archipelago/ws.rs#handle_socket` | connection | Legacy ownership checks close stale connections. | Compare eligible sockets and read rates before batching checks. Keep a safety deadline even with push revocation. |
 | `social/src/rpc/mod.rs#spawn_jobs` | process | Each RPC server maintains local socket state while serving connections. | Measure the cost per active socket and keep lifecycle work independent of metrics scrapes. |
 | `worlds/src/scene_state/mod.rs#spawn_jobs` | registered | The scene authority job combines wakes with a one-second recheck. | Retain recovery on lost signals and stop with the local scene host. |
 | `multiplayer/src/main.rs#main` | process | The controller reconciles rooms periodically alongside a reconnecting event consumer. Shutdown aborts the consumer and drains lifecycle work. | Keep reconciliation for missed events and idempotent overlap. |
 | `src/abgen.rs#work` | registered | The conversion worker ticks while listening for work. | Keep recovery for pending conversions. Do not count its ticker as a second worker. |
-| `content/src/sync/orchestrator.rs#heartbeat_while_busy` | operation | A ten-second sync heartbeat runs during long work. Dropping its guard aborts it. | Keep long operations visible to readiness checks. |
+| `content/src/sync/status_mirror.rs#spawn_publisher` | sync lease | The leader publishes state, holder and heartbeat together every five seconds, including during bootstrap. | Report liveness independently of frontier progress. |
 | `content/src/sync/worker.rs#wait_to_start` | operation | Print reminders until bootstrap, delay expiry or cancellation. | Charge this wait to the blocked job. |
 | `db/src/schema_migrate.rs#build_concurrently` | operation | Report progress while an index builds. | Keep scoped to the migration command. |
 | `jobs/src/lib.rs#spawn_periodic_at` | framework | Create a timer for a registered periodic body. | Count the registration once, regardless of the framework call. |
@@ -159,7 +160,9 @@ by one fleet leader when it holds local users, queues or sockets.
 | `worlds/src/scene_state/delegation.rs#renewal_loop` | scene | Renew scoped credentials for a running scene. | Preserve per-scene expiry, cancellation and refresh isolation. |
 | `jobs/src/wake.rs#listen` | framework | A shared PostgreSQL listener reconnects and signals local consumers. | Keep one listener per process with catch-up after reconnect. |
 | `shop/src/mana/feed_rate.rs#spawn_refresher` | registered | Each serving replica keeps a local exchange rate with adaptive delay. | Share published observations only with a bounded stale-price policy. |
-| `shop/src/market/chain_jobs.rs#run` | registered | A supervisor issues lease requests and runs independent chain attempts. | Count the supervisor separately from its in-flight lease operations. Preserve per-projection failure isolation. |
+| `shop/src/market/chain_jobs/gate.rs#solo` | operation | A timer bounds each solo admission attempt. | Keep the idle deadline and total cap independent. |
+| `shop/src/market/chain_jobs.rs#dispatch` | registered | ShopDriver issues lease requests and dispatches independent chain attempts. | Preserve per-projection failure isolation. |
+| `chain-index/src/runtime/supervisor.rs#run` | registered | The network supervisor schedules due slots, processes lease loss and drains its JoinSet before releasing leases. | Count the loop separately from its in-flight lease operations and attempts. |
 | `land-authz/src/indexer.rs#run_job_pass` | operation | A pass records an observed chain head alongside publication within a deadline. | Keep cancellation and the pass budget. This has no independent schedule. |
 | `explore/src/api/map/mod.rs#watch` | registered | Refresh the published map on changes to watched inputs. | Preserve revision checks even with producer hints. |
 | `explore/src/api/world_manifest/native.rs#watch` | registered | Watch manifest publication with adaptive delay. | Preserve independent readiness and retry deadlines. |
