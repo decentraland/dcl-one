@@ -9,7 +9,8 @@
 //! at each teleport), [`Loopback::tick`] at each server tick and [`Loopback::deliver`] at each
 //! observer frame, all in time order. Times are milliseconds on the caller's clock;
 //! [`Loopback::new`]'s `clock` is the instant that clock reads zero at, from which the decoder's
-//! receipts are stamped.
+//! receipts are stamped. The observer's frames are its clock too: a web observer takes a Pulse
+//! message in on the frame after the one it arrived by ([`Loopback::deliver`]).
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -27,7 +28,7 @@ use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net, Stall};
 #[derive(Debug, Clone)]
 pub enum Arrival {
     /// A movement state of the source, as the Pulse decoder hands it on: `timestamp` is the server
-    /// tick in seconds, and `teleport` marks a discontinuity.
+    /// tick in seconds, and `teleport` marks a discontinuity. Its arrival is the receipt's.
     Movement {
         movement: Box<rfc4::Movement>,
         timestamp: f64,
@@ -118,8 +119,8 @@ const PUBLISHED_KEPT: usize = 1024;
 
 /// What reaches the observer on one of its connections.
 enum Delivered {
-    /// A Pulse message, and whether it went reliably.
-    Pulse(pulse::ServerMessage, bool),
+    /// A Pulse message, whether it went reliably and when it arrived, milliseconds.
+    Pulse(pulse::ServerMessage, bool, f64),
     LiveKit(rfc4::SceneDrivenAnimation),
 }
 
@@ -156,15 +157,21 @@ pub struct Loopback {
     /// there ([`Self::observe_east`]).
     observer_east: Option<f32>,
     /// The observer is the live rig's web client, its Pulse connection WebTransport
-    /// ([`Net::with_hosts`]): the requests it makes on a frame leave on its next
-    /// ([`Self::deliver`]).
-    requests_wait_a_frame: bool,
+    /// ([`Net::with_hosts`]): it takes a Pulse message in on the frame after the one it arrived
+    /// by, and the requests its playback makes on a frame leave on its next ([`Self::deliver`]).
+    web_observer: bool,
+    /// The Pulse messages that reached a web observer by its last frame, each with whether it
+    /// went reliably and its arrival, milliseconds: its next frame takes them in.
+    unread: Vec<(pulse::ServerMessage, bool, f64)>,
     /// The requests made on the observer's last frame, each with the arrival that made it,
     /// milliseconds, when they wait a frame.
     held_requests: Vec<(f64, pulse::ResyncRequest)>,
     /// How long after the arrival that made it each request left, milliseconds.
     #[cfg(test)]
     request_lags: Vec<f64>,
+    /// How long after its arrival the decoder stamped each Pulse message's receipt, milliseconds.
+    #[cfg(test)]
+    receipt_lags: Vec<f64>,
     /// How long each request waited at the server for the tick that answers it, milliseconds.
     #[cfg(test)]
     request_waits: Vec<f64>,
@@ -196,10 +203,13 @@ impl Loopback {
             stops_lost: 0,
             probes_sent: 0,
             observer_east: None,
-            requests_wait_a_frame: net.pulse.webtransport,
+            web_observer: net.pulse.webtransport,
+            unread: Vec::new(),
             held_requests: Vec::new(),
             #[cfg(test)]
             request_lags: Vec::new(),
+            #[cfg(test)]
+            receipt_lags: Vec::new(),
             #[cfg(test)]
             request_waits: Vec::new(),
         }
@@ -253,13 +263,12 @@ impl Loopback {
         true
     }
 
-    /// A request the observer makes on its frame at `now_ms`, from what arrived at `arrival_ms`:
-    /// up its hop at once, or on its next frame when its client is the live rig's web client. That
-    /// client runs on one thread: the frame that reads a delta makes the request, and the send
-    /// goes only once the frame hands the thread back. On the live rig a request leaves 20 to
-    /// 25 ms after the delta that made it at the median, and the next frame here is that late.
+    /// A request the observer's playback or the decoder's retries make on its frame at `now_ms`,
+    /// from what arrived at `arrival_ms`: up its hop at once, or on its next frame when its client
+    /// is the live rig's web client. That client runs on one thread, so the send goes only once
+    /// the frame hands the thread back.
     fn request(&mut self, now_ms: f64, arrival_ms: f64, request: pulse::ResyncRequest) {
-        if self.requests_wait_a_frame {
+        if self.web_observer {
             self.held_requests.push((arrival_ms, request));
         } else {
             self.send_request(now_ms, arrival_ms, request);
@@ -276,7 +285,7 @@ impl Loopback {
     /// Change the network from the next transmission on; sends on their way keep their arrival.
     pub fn set_net(&mut self, net: &Net) {
         let hops = hops(net, self.seed);
-        self.requests_wait_a_frame = net.pulse.webtransport;
+        self.web_observer = net.pulse.webtransport;
         self.inputs.set_spec(hops.inputs);
         self.down.set_spec(hops.down);
         self.resyncs.set_spec(hops.resyncs);
@@ -382,10 +391,20 @@ impl Loopback {
         }
     }
 
-    /// Everything that has reached the observer by `now_ms`, in arrival order, each with its
-    /// arrival in milliseconds. The Pulse decoder reads each message at its arrival; the resync
-    /// requests it makes go back up at `now_ms`, the observer's frame, or at its next frame's
-    /// ([`Self::request`]). Call it once a frame.
+    /// Everything the observer takes in on its frame at `now_ms`, in the order it does, each with
+    /// its arrival in milliseconds: a Pulse movement's is its receipt. Call it once a frame.
+    ///
+    /// A native observer's transport stamps each Pulse message as it reads it off the socket, so
+    /// the decoder reads each at its arrival. A web observer ([`Net::with_hosts`]) takes in on
+    /// this frame what arrived by its last, stamped now: its engine runs its frames back to back
+    /// on one thread, whose event loop reads the browser's datagrams about once a frame. On the
+    /// live rig its receipts come 19, 26 and 35 ms after the relay released the datagram at the
+    /// 10th, 50th and 90th percentiles, and never sooner than 17.7 ms (2016 states of five
+    /// unimpaired sessions at 60 frames a second; 19, 27 and 39 ms under Wi-Fi stalls): 1 to 2
+    /// frames, 1.5 at the median, as here. A resync request the decoder makes of what it reads
+    /// goes up at once, 1 to 2 frames after the delta that made it arrived, as the live rig's
+    /// leave 20 to 25 ms after it at the median; one the playback makes, or a retry, goes on the
+    /// next frame ([`Self::request`]).
     pub fn deliver(&mut self, now_ms: f64) -> Vec<(f64, Arrival)> {
         for (arrival_ms, request) in std::mem::take(&mut self.held_requests) {
             self.send_request(now_ms, arrival_ms, request);
@@ -394,28 +413,36 @@ impl Loopback {
         for (at, anim) in self.livekit_up.deliver(now_ms) {
             self.livekit_down.send(at, Delivery::Unreliable, anim);
         }
-        let mut arrived: Vec<(f64, Delivered)> = self
-            .down
-            .deliver(now_ms)
+        let mut arrived: Vec<(f64, Delivered)> = std::mem::take(&mut self.unread)
             .into_iter()
-            .map(|(at, (message, reliable))| (at, Delivered::Pulse(message, reliable)))
-            .chain(
-                self.livekit_down
-                    .deliver(now_ms)
-                    .into_iter()
-                    .map(|(at, anim)| (at, Delivered::LiveKit(anim))),
-            )
+            .map(|(message, reliable, at)| (now_ms, Delivered::Pulse(message, reliable, at)))
             .collect();
+        for (at, (message, reliable)) in self.down.deliver(now_ms) {
+            if self.web_observer {
+                self.unread.push((message, reliable, at));
+            } else {
+                arrived.push((at, Delivered::Pulse(message, reliable, at)));
+            }
+        }
+        arrived.extend(
+            self.livekit_down
+                .deliver(now_ms)
+                .into_iter()
+                .map(|(at, anim)| (at, Delivered::LiveKit(anim))),
+        );
+        // stable: what a web observer takes in at once keeps its order of arrival
         arrived.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut arrivals = Vec::with_capacity(arrived.len());
         for (at_ms, delivered) in arrived {
-            let (message, reliable) = match delivered {
+            let (message, reliable, arrived_ms) = match delivered {
                 Delivered::LiveKit(anim) => {
                     arrivals.push((at_ms, Arrival::SceneAnim(anim)));
                     continue;
                 }
-                Delivered::Pulse(message, reliable) => (message, reliable),
+                Delivered::Pulse(message, reliable, arrived_ms) => (message, reliable, arrived_ms),
             };
+            #[cfg(test)]
+            self.receipt_lags.push(at_ms - arrived_ms);
             let at = self.instant(at_ms);
             for event in self.decoder.handle_received(message, at, at, reliable) {
                 match event {
@@ -434,9 +461,9 @@ impl Loopback {
                             receipt,
                         },
                     )),
-                    // the observer sends what it handles this frame, in time order with the
-                    // retries below
-                    PulseEvent::Resync(request) => self.request(now_ms, at_ms, request),
+                    // the observer sends what it handles this frame at once, in time order with
+                    // the retries below
+                    PulseEvent::Resync(request) => self.send_request(now_ms, arrived_ms, request),
                     _ => {}
                 }
             }
@@ -964,36 +991,70 @@ mod tests {
         assert!((3.0..7.0).contains(&(at(0.95) - median)), "{browser:?}");
     }
 
+    /// Run the loopback for `secs` with the observer's frames `frame_ms` apart, the sender's
+    /// inputs every 60 ms (within the server's budget) and the server's ticks every 50 ms.
+    fn run_frames(net: &Net, secs: f64, frame_ms: f64) -> Loopback {
+        let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
+        let (mut tick, mut send, mut frame): (f64, f64, f64) = (0.0, 10.0, frame_ms);
+        while frame < secs * 1000.0 {
+            let now = tick.min(send).min(frame);
+            if now == send {
+                loopback.send(now, Some(state((now / 1000.0) as f32 * 2.0)), None);
+                send += 60.0;
+            } else if now == tick {
+                loopback.tick(now);
+                tick += 50.0;
+            } else {
+                loopback.deliver(now);
+                frame += frame_ms;
+            }
+        }
+        loopback
+    }
+
+    /// An observer frame at 60 frames a second, milliseconds.
+    const FRAME: f64 = 1000.0 / 60.0;
+
+    fn median(values: &mut [f64]) -> f64 {
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    }
+
+    /// With the hosts on, the observer is the live rig's web client: it takes a Pulse message in
+    /// on the frame after the one it arrived by, and stamps its receipt then. Its receipts come 1
+    /// to 2 frames after their arrival, 1.5 at the median, as the live rig's come 17.7 ms or more
+    /// after the relay released the datagram and 26 ms at the median. The frames here drift
+    /// against the server's ticks, as the live client's do, so the arrivals fall anywhere in a
+    /// frame. Without the hosts the decoder stamps each at its arrival.
+    #[test]
+    fn a_web_observer_stamps_its_receipts_a_frame_or_two_after_their_arrival() {
+        // 59 frames a second: three frames take 50.8 ms, so a frame's phase against the ticks
+        // goes round every 1.2 s
+        const DRIFTING: f64 = 1000.0 / 59.0;
+        let mut lags = run_frames(&Net::N3.with_hosts(true), 30.0, DRIFTING).receipt_lags;
+        assert!(lags.len() > 300, "{}", lags.len());
+        let median = median(&mut lags);
+        assert!(
+            lags.iter()
+                .all(|lag| (DRIFTING - 1e-6..2.0 * DRIFTING).contains(lag)),
+            "{lags:?}"
+        );
+        assert!((22.0..29.0).contains(&median), "{median} ms");
+        let native = run_frames(&Net::N3, 30.0, DRIFTING).receipt_lags;
+        assert!(native.len() > 300, "{}", native.len());
+        assert!(native.iter().all(|lag| *lag == 0.0), "{native:?}");
+    }
+
     /// With the hosts on, the observer is the live rig's web client, whose requests leave on the
-    /// frame after the one that read the delta that made them: under N3 a frame or more after
-    /// that delta arrived at the median (the live rig's, 20 to 25 ms). Each reaches the server
-    /// past the tick after the one that sent that delta and waits for the next: 35 to 50 ms at
-    /// the median (the live server's, 43 to 44 ms). Without the hosts a request leaves on the
-    /// frame that read the delta.
+    /// frame that takes in the delta that made them, a frame after the one it arrived by: under
+    /// N3 a frame or more after that delta arrived at the median (the live rig's, 20 to 25 ms).
+    /// Each reaches the server past the tick after the one that sent that delta and waits for the
+    /// next: 35 to 50 ms at the median (the live server's, 43 to 44 ms). Without the hosts a
+    /// request leaves on the frame that read the delta.
     #[test]
     fn the_web_clients_requests_leave_on_its_next_frame() {
-        const FRAME: f64 = 1000.0 / 60.0;
-        let median = |values: &mut Vec<f64>| {
-            values.sort_by(f64::total_cmp);
-            values[values.len() / 2]
-        };
         let requests = |net: &Net| {
-            let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
-            // the sender's inputs every 60 ms, within the server's budget
-            let (mut tick, mut send, mut frame): (f64, f64, f64) = (0.0, 10.0, FRAME);
-            while frame < 60_000.0 {
-                let now = tick.min(send).min(frame);
-                if now == send {
-                    loopback.send(now, Some(state((now / 1000.0) as f32 * 2.0)), None);
-                    send += 60.0;
-                } else if now == tick {
-                    loopback.tick(now);
-                    tick += 50.0;
-                } else {
-                    loopback.deliver(now);
-                    frame += FRAME;
-                }
-            }
+            let mut loopback = run_frames(net, 60.0, FRAME);
             assert!(
                 loopback.request_lags.len() > 40,
                 "{}",
