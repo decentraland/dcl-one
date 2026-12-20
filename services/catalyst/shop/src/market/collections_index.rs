@@ -1841,26 +1841,35 @@ async fn pending_heights(
     through: Option<i64>,
     max_heights: usize,
 ) -> sqlx::Result<Vec<i64>> {
-    let net = ChainNet::Matic;
-    // The heights the walk's log does not decide.
-    let heights: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT read_block FROM shop.collection_hint \
-         WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
-           AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric \
-         ORDER BY read_block",
+    // Seek on collection_hint_pending_idx. Above a nonnegative height
+    // (or -1), a non-null hash and a greater block are exactly the
+    // proof-height predicate. Legacy rows are still decided under lock.
+    // Both halves use one snapshot. A full suffix leaves a zero limit
+    // for the wrap, so we never need to sort the full set of heights.
+    let limit = i64::try_from(max_heights.saturating_add(1)).unwrap_or(i64::MAX);
+    sqlx::query_scalar(
+        "WITH suffix AS (
+             SELECT DISTINCT read_block FROM shop.collection_hint
+             WHERE network = $1 AND finalized AND NOT verified AND read_hash IS NOT NULL
+               AND read_block > GREATEST($2::bigint, $3::bigint)
+             ORDER BY read_block LIMIT $4
+         ), wrap AS (
+             SELECT DISTINCT read_block FROM shop.collection_hint
+             WHERE network = $1 AND finalized AND NOT verified AND read_hash IS NOT NULL
+               AND read_block > $2 AND read_block <= $3
+             ORDER BY read_block LIMIT ($4 - (SELECT count(*) FROM suffix))
+         )
+         SELECT read_block FROM (
+             SELECT 1 AS part, read_block FROM suffix
+             UNION ALL SELECT 2, read_block FROM wrap
+         ) page ORDER BY part, read_block",
     )
-    .bind(net.db_name())
+    .bind(ChainNet::Matic.db_name())
     .bind(walked.unwrap_or(-1).max(-1))
+    .bind(through.unwrap_or(-1))
+    .bind(limit)
     .fetch_all(pool)
-    .await?;
-    let from = through.unwrap_or(-1);
-    Ok(heights
-        .iter()
-        .filter(|h| **h > from)
-        .chain(heights.iter().filter(|h| **h <= from))
-        .take(max_heights.saturating_add(1))
-        .copied()
-        .collect())
+    .await
 }
 
 async fn revalidate_with_retry(
