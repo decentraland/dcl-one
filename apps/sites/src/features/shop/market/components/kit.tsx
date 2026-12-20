@@ -44,6 +44,20 @@ export function useShopProvider({ managed = false }: { managed?: boolean } = {})
   return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
 }
 
+/** Whether the host signs with the in-app signer (an email account's): nobody is asked to confirm, so no copy says so. */
+export function useSignsInApp(): boolean {
+  return useShopWallet().host?.walletKind === "managed";
+}
+
+/**
+ * Whether the account's writes go through the relay only (`marketplaceSession`'s web2): they never fall back to a
+ * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks.
+ */
+export function useRelaysOnly(): boolean {
+  const wallet = useShopWallet();
+  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
+}
+
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <EnsureQueryClient>
