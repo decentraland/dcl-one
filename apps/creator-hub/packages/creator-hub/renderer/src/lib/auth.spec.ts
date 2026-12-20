@@ -22,6 +22,7 @@ function fakeSocket(outcome: object | undefined) {
   const listeners = new Map<string, (message?: unknown) => void>();
   return {
     connected: true,
+    active: false,
     connect: vi.fn(),
     listeners,
     on: (event: string, listener: (msg?: unknown) => void) => {
@@ -214,22 +215,29 @@ describe('AuthServerProvider.request', () => {
 
       afterEach(() => vi.useRealTimers());
 
-      it('should reconnect if the server disconnected before the outcome listeners were attached', async () => {
-        socket.emitWithAck.mockReset().mockImplementationOnce(async () => {
-          socket.connected = false;
-          return { ...proof, expiration: new Date(Date.now() + 60_000).toISOString() };
-        });
-        const pending = sendTransaction();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(socket.connect).toHaveBeenCalledOnce();
-        socket.connected = true;
-        listeners.get('connect')!();
-        expect(socket.emitWithAck).toHaveBeenNthCalledWith(2, 'resume', proof);
-        listeners.get('outcome')!({ requestId: proof.requestId, result: 'ok' });
-        await expect(pending).resolves.toBe('ok');
-        expect(listeners.size).toBe(0);
-        expect(vi.getTimerCount()).toBe(0);
-      });
+      it.each([
+        { active: false, connectCalls: 1 },
+        { active: true, connectCalls: 0 },
+      ])(
+        'should recover a disconnect before attaching listeners when socket.active is $active',
+        async ({ active, connectCalls }) => {
+          socket.emitWithAck.mockReset().mockImplementationOnce(async () => {
+            socket.connected = false;
+            socket.active = active;
+            return { ...proof, expiration: new Date(Date.now() + 60_000).toISOString() };
+          });
+          const pending = sendTransaction();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(socket.connect).toHaveBeenCalledTimes(connectCalls);
+          socket.connected = true;
+          listeners.get('connect')!();
+          expect(socket.emitWithAck).toHaveBeenNthCalledWith(2, 'resume', proof);
+          listeners.get('outcome')!({ requestId: proof.requestId, result: 'ok' });
+          await expect(pending).resolves.toBe('ok');
+          expect(listeners.size).toBe(0);
+          expect(vi.getTimerCount()).toBe(0);
+        },
+      );
 
       it('should reconnect explicitly when the server disconnects and remove listeners after delivery', async () => {
         const pending = sendTransaction();

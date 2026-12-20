@@ -1198,17 +1198,23 @@ fn present_request_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<
 // In-memory budgets protect the pool before any SQL. A shared database
 // limiter would itself need a connection for every rejected attempt.
 pub(crate) struct ReceiptLimits {
-    http: RateLimiter,
+    http_network: RateLimiter,
+    http_replica: RateLimiter,
     socket: RateLimiter,
 }
 
 const HTTP_BURST: u32 = 120;
+// Match the 100:1 ratio of global to network pending request caps for
+// sustained HTTP polling, with only one second of burst at that rate.
+const HTTP_REPLICA_BURST: u32 = 1_200;
 const SOCKET_BURST: u32 = 30;
 
 impl Default for ReceiptLimits {
     fn default() -> Self {
         Self {
-            http: RateLimiter::new(HTTP_BURST, std::time::Duration::from_secs(10)),
+            http_network: RateLimiter::new(HTTP_BURST, std::time::Duration::from_secs(10)),
+            http_replica: RateLimiter::new(HTTP_REPLICA_BURST, std::time::Duration::from_secs(1))
+                .with_max_buckets(1),
             socket: RateLimiter::new(SOCKET_BURST, std::time::Duration::from_secs(60)),
         }
     }
@@ -1232,11 +1238,12 @@ fn http_receipt(
         peer.map(|Extension(ConnectInfo(addr))| addr),
         &state.settings.trusted_proxy_cidrs,
     );
-    if state
-        .receipt_limits
-        .http
-        .check(source.as_deref().unwrap_or("unknown"))
-        == RateLimitDecision::Deny
+    // An unlisted private gateway may represent many networks. Apply only
+    // the replica cap in that case. A network already over its limit must
+    // not be able to exhaust the replica budget with rejected requests.
+    let limits = &state.receipt_limits;
+    if source.is_some_and(|key| limits.http_network.check(&key) == RateLimitDecision::Deny)
+        || limits.http_replica.check("all") == RateLimitDecision::Deny
     {
         return Err(Box::new(
             (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")]).into_response(),
@@ -3630,7 +3637,7 @@ mod tests {
         let now = std::time::Instant::now();
         state
             .receipt_limits
-            .http
+            .http_network
             .charge_at(&network, 2 * HTTP_BURST, now);
         for action in ["resume", "acknowledge"] {
             let path = format!("/v2/requests/{}/{action}", Uuid::new_v4());
@@ -3638,6 +3645,7 @@ mod tests {
             let (status, _) = call(&app, from_peer(json_post(&path, body), "203.0.113.10:1")).await;
             assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         }
+        assert!(state.receipt_limits.http_replica.is_empty());
         state
             .receipt_limits
             .socket
@@ -3650,6 +3658,39 @@ mod tests {
             state.receipt_limits.socket.check("two"),
             RateLimitDecision::Allow
         );
+    }
+
+    #[tokio::test]
+    async fn unknown_receipt_sources_use_only_the_replica_budget() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let limits = &state.receipt_limits;
+        let private = Extension(ConnectInfo("10.0.0.5:1".parse().unwrap()));
+        let spoofed = headers(&[("x-real-ip", "198.51.100.7")]);
+        for peer in [None, Some(private)] {
+            let receipt = Receipt {
+                request_id: None,
+                resume_token: ReceiptToken([0; 32]),
+            };
+            assert!(http_receipt(&state, "id", receipt, peer, &spoofed).is_ok());
+        }
+        assert!(limits.http_network.is_empty());
+        assert!(!limits.http_replica.is_empty());
+
+        // All HTTP sources must be refused before SQL when the replica is
+        // saturated, including a known network with its own budget left.
+        limits
+            .http_replica
+            .charge_at("all", 10 * HTTP_REPLICA_BURST, std::time::Instant::now());
+        let app = routes().with_state(state.clone());
+        for action in ["resume", "acknowledge"] {
+            let path = format!("/v2/requests/{}/{action}", Uuid::new_v4());
+            let body = serde_json::to_vec(&json!({"resumeToken":"f".repeat(64)})).unwrap();
+            for peer in ["10.0.0.5:1", "203.0.113.10:1"] {
+                let req = from_peer(json_post(&path, body.clone()), peer);
+                assert_eq!(call(&app, req).await.0, StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+        assert_eq!(limits.socket.check("one"), RateLimitDecision::Allow);
     }
 
     #[tokio::test]

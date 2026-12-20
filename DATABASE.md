@@ -13182,9 +13182,15 @@ An absent token means the original one-time delivery contract applies.
   IDs and extra fields get HTTP 400 or a socket error.
 - Each replica limits both operations together before accessing PostgreSQL.
   A socket can burst to 30 calls with a refill of one every two seconds.
-  HTTP allows a burst of 120 per source network and refills 12 per second.
-  Unknown HTTP sources share a bucket. Excess calls receive a socket error
-  with `retryAfter: 2` or HTTP 429 with `Retry-After: 1` (seconds).
+  Across both HTTP routes each replica allows a burst of 1,200 calls and
+  refills 1,200 per second. A known source network also has a burst of
+  120 and refills 12 per second. Requests without a peer address or from
+  an unlisted private gateway use only the replica limit. To limit each
+  client network behind a gateway, list the gateway in the API's
+  `HTTP_TRUSTED_PROXY_CIDRS` and have it overwrite `X-Real-IP` with the
+  client address. Without that header a trusted gateway counts as one source.
+  Excess calls receive a socket error with `retryAfter: 2` or HTTP 429
+  with `Retry-After: 1` (seconds).
 - The initiating client applies the outcome once by request ID. A lost
   response can be read again. An in-flight duplicate can arrive after
   acknowledgment. The original five-minute expiry never extends. The
