@@ -371,6 +371,90 @@ mod tests {
         assert_eq!(footer["frames"], lines.len() - 2);
     }
 
+    /// The observer's holes in a run, as the live tools count them: each run of frames, 100 ms or
+    /// longer, on which its playhead extrapolates past the newest state while the source moves at
+    /// 1 m/s or more at the time the playhead plays. Each with its length and the playhead's
+    /// margin before it: how far the newest state led the playhead on the frame that state came
+    /// in, both milliseconds.
+    fn holes(recording: &Recording) -> Vec<(f64, f64)> {
+        let source = &recording.source;
+        // the source's speed over the 0.1 s up to `t`, m/s
+        let moving = |t: f64| {
+            let i = ((t / SOURCE_FRAME).round().max(6.0) as usize).min(source.len() - 1);
+            f64::from((source[i].pos - source[i - 6].pos).length()) / (6.0 * SOURCE_FRAME) >= 1.0
+        };
+        let observer = &recording.observer;
+        let mut holes = Vec::new();
+        let (mut newest, mut margin, mut start) = (None, None, None::<(f64, Option<f64>)>);
+        for sample in observer {
+            let Some(probe) = sample.playback else {
+                continue;
+            };
+            let hole = probe.extrapolating == Some(true) && sample.t_play.is_some_and(moving);
+            if hole {
+                start.get_or_insert((sample.t, margin));
+            } else if let Some((from, margin)) = start.take() {
+                let length = sample.t - from;
+                if let (true, Some(margin)) = (length >= 0.1, margin) {
+                    holes.push((length * 1000.0, margin));
+                }
+            }
+            if probe.newest_server_secs != newest {
+                newest = probe.newest_server_secs;
+                margin = newest
+                    .zip(probe.t_play)
+                    .map(|(newest, t_play)| (newest - t_play) * 1000.0);
+            }
+        }
+        holes
+    }
+
+    /// The playhead's margin before a hole in the live rig's web client under `wifi-spike`, at
+    /// the median, milliseconds: 154 ms over 23 holes of five headless sessions (10th
+    /// percentile 121 ms), measured as [`holes`] measures it.
+    const LIVE_MARGIN_MS: f64 = 154.0;
+
+    /// The observer's downlink under `wifi-spike` stalls 300 ms every 8 ± 4 s, and the playhead
+    /// runs out of states before the stall ends. The live rig's web client stamps its receipts a
+    /// frame or two after the datagrams arrive, so its receipts spread over a frame more, its
+    /// target delay takes that spread in and the states it plays toward lead its playhead
+    /// further. Over ten seeds the rig's web client keeps a margin of 126 ms or more at the
+    /// median before each hole (130 ms with its receipts stamped so, 122 ms stamped at their
+    /// arrival; the live client's 154 ms), and no hole outlasts the stall.
+    #[test]
+    fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
+        let (scenario, net) = scenario(link_cases::find("wifi-spike").unwrap(), None).unwrap();
+        let mut found = Vec::new();
+        for seed in 1..=10 {
+            let recording = run(
+                &scenario,
+                &net,
+                Frames::at(60.0),
+                seed,
+                &mut CurrentReceiver::new(SOURCE_WALLET),
+            );
+            found.extend(holes(&recording).into_iter().map(|hole| (seed, hole)));
+        }
+        let report = found
+            .iter()
+            .map(|(seed, (length, margin))| format!("s{seed} {length:.0}/{margin:.0}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(found.len() >= 30, "holes (ms/margin ms): {report}");
+        let longest = found
+            .iter()
+            .map(|(_, (length, _))| *length)
+            .fold(0.0, f64::max);
+        let mut margins: Vec<f64> = found.iter().map(|(_, (_, margin))| *margin).collect();
+        margins.sort_by(f64::total_cmp);
+        let margin = margins[margins.len() / 2];
+        assert!(
+            longest < 301.0 && margin >= 126.0,
+            "longest hole {longest:.0} ms, margin {margin:.0} ms at the median (live \
+             {LIVE_MARGIN_MS} ms); holes (ms/margin ms): {report}"
+        );
+    }
+
     fn env_list(name: &str) -> Option<Vec<String>> {
         std::env::var(name)
             .ok()
