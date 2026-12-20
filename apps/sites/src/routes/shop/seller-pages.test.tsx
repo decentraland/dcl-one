@@ -30,7 +30,7 @@ import type { StoreStats } from "@shop/market/storeStats";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import { reportShopFailure } from "@/features/shop/market/lib/failureReport";
+import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
 
 vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
@@ -1296,6 +1296,7 @@ describe("Discounts, issuance and the listing import", () => {
   });
 
   it("previews a discount in whole credits and refuses to publish on a node without its coupons index", async () => {
+    vi.mocked(reportShopFailure).mockClear();
     const { setShopClient } = await import("@shop/api/document-client");
     const { fakeShop } = await import("@/features/shop/market/testing");
     setShopClient(fakeShop([{ method: "POST", path: /^\/v1\/coupons$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "x", source: "coupons" } }) }]).client);
@@ -1313,6 +1314,9 @@ describe("Discounts, issuance and the listing import", () => {
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      // Reported as the outage it was, not as an unknown failure.
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "creator_discount", reason: "service_unavailable", error_code: "503" });
     } finally {
       setShopClient(null);
     }

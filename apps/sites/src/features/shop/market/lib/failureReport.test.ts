@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ShopApiError } from "@shop/api/client";
+import { createShopApi, ShopApiError } from "@shop/api/client";
+import { ENDPOINTS } from "@shop/api/endpoints";
 import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { ReadTimeoutError } from "@web-core/bounded";
 
@@ -22,6 +23,7 @@ vi.mock("@/core/lib/telemetry/page-view", () => ({ lookupSession: vi.fn(async ()
 const session = async () => ({ sid: "sid-example" });
 const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
 const refused = () => new MetaTransactionError("refused", "relay_disabled", 503, true, {}, true);
+const walletDecline = () => Object.assign(new Error("declined"), { code: 4001 });
 /** A wrapper whose cause can't be read: reading `original` throws. */
 const hostileWrapper = () => {
   const wrapper = new GaslessCancelFailedError(undefined);
@@ -51,6 +53,9 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the listing changed since it was opened", new OldListingChangedError(), "listing_changed"],
     ["the Shop's API is unavailable", new ShopApiError("Service Unavailable", 503, "/v1/trades"), "service_unavailable"],
     ["the Shop's API refused it", new ShopApiError("Bad Request", 400, "/v1/trades"), "api_error"],
+    ["a request that never reached the node", new ShopApiError("Shop request failed: Failed to fetch", 0, "/v1/lists", null, "network"), "network"],
+    ["a decline the page put in its own words, by its cause", new Error("You declined the offer in your wallet.", { cause: walletDecline() }), "user_rejected"],
+    ["an outage the page put in its own words, by its cause", new Error("Discounts are not available on this node yet.", { cause: new ShopApiError("Service Unavailable", 503, "/v1/coupons") }), "service_unavailable"],
     ["the browser could not reach the network", new TypeError("Failed to fetch"), "network"],
     ["Safari could not reach the network", new TypeError("Load failed"), "network"],
     ["anything else", new Error("boom"), "unknown"],
@@ -65,6 +70,18 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     Object.defineProperty(cyclic, "original", { value: cyclic });
     expect(shopFailureReason(cyclic)).toBe("unknown");
     expect(shopFailureReason(hostileWrapper())).toBe("unknown");
+    const selfCaused = new Error("x");
+    Object.defineProperty(selfCaused, "cause", { value: selfCaused });
+    expect(shopFailureReason(selfCaused)).toBe("unknown");
+    expect(failureProperties({ flow: "make_offer", error: selfCaused }).error_code).toBe("");
+    const hostileCause = new Error("x");
+    Object.defineProperty(hostileCause, "cause", {
+      get() {
+        throw new Error("no");
+      },
+    });
+    expect(shopFailureReason(hostileCause)).toBe("unknown");
+    expect(failureProperties({ flow: "make_offer", error: hostileCause }).error_code).toBe("");
     const nameless = {};
     Object.defineProperty(nameless, "name", {
       get() {
@@ -72,6 +89,22 @@ describe("when the Shop tells what kind of failure ended an action", () => {
       },
     });
     expect(shopFailureReason(nameless)).toBe("unknown");
+  });
+
+  it("should file a request the transport couldn't send under the network", async () => {
+    const api = createShopApi({
+      base: "https://node.test",
+      mode: "canonical",
+      signer: null,
+      transport: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    const error = await api.request(ENDPOINTS.catalogShop).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(failureProperties({ flow: "list_save", error })).toMatchObject({ reason: "network", error_name: "ShopApiError", error_code: "" });
   });
 });
 
@@ -88,6 +121,15 @@ describe("what a failure's event carries", () => {
     expect(failureProperties({ flow: "make_offer", error: new ShopApiError("x", 409, "/v1/bids"), chainId: 1 })).toMatchObject({ error_name: "ShopApiError", error_code: "409", chain_id: 1 });
   });
 
+  it("should send the code of the failure a reworded error holds", () => {
+    expect(failureProperties({ flow: "make_offer", error: new Error("x", { cause: walletDecline() }) })).toMatchObject({ reason: "user_rejected", error_name: "Error", error_code: "4001" });
+    expect(failureProperties({ flow: "creator_discount", error: new Error("x", { cause: new ShopApiError("x", 503, "/v1/coupons") }) })).toMatchObject({
+      reason: "service_unavailable",
+      error_name: "Error",
+      error_code: "503",
+    });
+  });
+
   it.each([
     ["a class-shaped name that isn't the Shop's", { name: "OwnerAlice", code: 4001.5 }],
     ["a name holding an address", { name: `Owner${ADDRESS}`, code: 12345 }],
@@ -97,6 +139,7 @@ describe("what a failure's event carries", () => {
     ["an API error whose status is an email", { name: "ShopApiError", status: "owner@example.com" }],
     ["an API error whose status is out of range", { name: "ShopApiError", status: 4242 }],
     ["an API error whose status is a number in text", { name: "ShopApiError", status: "503" }],
+    ["a reworded error whose cause holds an email", { name: "Error", cause: { name: "owner@example.com", code: "owner@example.com", status: "owner@example.com" } }],
   ])("should send nothing of %s, nor of a chain it doesn't know", (_case, error) => {
     const props = failureProperties({ flow: "issue_copies", error, chainId: 4242 });
     expect(props.error_code).toBe("");
@@ -160,6 +203,7 @@ describe("when a Shop action fails", () => {
     await reportShopFailure({ flow: "make_offer", error: new ReviewEndedError() }, lookups);
     await reportShopFailure({ flow: "import_listings", error: new GaslessCancelFailedError(new ReviewEndedError()), chainId: 137, account: "web2" }, lookups);
     await reportShopFailure({ flow: "store_settings", error: new StoreSaveError(new ReviewEndedError()) }, lookups);
+    await reportShopFailure({ flow: "make_offer", error: new Error("x", { cause: new ReviewEndedError() }) }, lookups);
     await reportShopFailure({ flow: "put_on_sale", error: Object.assign(new Error("x"), { name: "ApprovalNotShownHereError" }) }, lookups);
     expect(lookups).not.toHaveBeenCalled();
     expect(track).not.toHaveBeenCalled();

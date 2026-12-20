@@ -216,7 +216,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
         // One refused for another under way sent nothing, and the other isn't published yet: there is nothing new to read.
         else if (relayed && !(e instanceof OfferUnderWayError)) void qc.invalidateQueries({ queryKey: termsRead.queryKey });
         if (declined(e) && approves !== null && phases.includes("approving") && phases.at(-1) === "signing") {
-          throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`);
+          throw new Error(`You declined the offer in your wallet, so it wasn't sent. The approval for ${formatMana(approves, { group: true })} MANA stays.`, { cause: e });
         }
         throw e;
       });

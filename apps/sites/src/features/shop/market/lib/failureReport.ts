@@ -65,14 +65,17 @@ const KNOWN_CODES = new Set([4001, 4100, 4200, 4900, 4901, 4902, -32000, -32002,
 /** The chains sent: Ethereum, Polygon and their test networks. Any other is 0, as is an action without one. */
 const KNOWN_CHAINS = new Set([1, 137, 11155111, 80002]);
 
-/** The wrappers that hold their cause in `original`. This many levels are followed, so a cycle ends. */
+/**
+ * The wrappers that hold their cause in `original`. A plain `Error` that only puts a failure in the page's words holds
+ * it in the standard `cause` (`causeOf`). This many levels are followed, so a cycle ends.
+ */
 const WRAPPERS = new Set(["GaslessCancelFailedError", "RelistFailedError", "StoreSaveError"]);
 const MAX_DEPTH = 3;
 
 /**
  * Writes that stopped on purpose: the screen closed or changed before the step (`ReviewEndedError`), or the put-on-sale
  * dialog went back to show the approval its press hadn't shown (`ApprovalNotShownHereError`). Looked for through the
- * wrappers too, except `RelistFailedError`: there the old listing is already gone, a real partial failure whatever
+ * causes too, except under `RelistFailedError`: there the old listing is already gone, a real partial failure whatever
  * stopped the relist.
  */
 const STOPPED_ON_PURPOSE = new Set(["ReviewEndedError", "ApprovalNotShownHereError"]);
@@ -96,14 +99,18 @@ const httpStatus = (e: unknown): number | null => {
   return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
 };
 
+/** The failure a wrapper holds, or undefined when it holds none. */
+function causeOf(error: unknown): unknown {
+  const name = nameOf(error);
+  if (WRAPPERS.has(name)) return field(error, "original");
+  return name === "Error" ? field(error, "cause") : undefined;
+}
+
 function reasonAt(error: unknown, depth: number): ShopFailureReason {
   if (declined(error)) return "user_rejected";
-  const name = nameOf(error);
-  if (WRAPPERS.has(name) && depth < MAX_DEPTH) {
-    const original = field(error, "original");
-    if (original !== undefined) return reasonAt(original, depth + 1);
-  }
-  switch (name) {
+  const cause = depth < MAX_DEPTH ? causeOf(error) : undefined;
+  if (cause !== undefined) return reasonAt(cause, depth + 1);
+  switch (nameOf(error)) {
     case "TxRevertedError":
       return "tx_reverted";
     case "TxPendingError":
@@ -121,6 +128,8 @@ function reasonAt(error: unknown, depth: number): ShopFailureReason {
     case "OldListingChangedError":
       return "listing_changed";
     case "ShopApiError":
+      // A request that never reached the node: the client gives it no HTTP status and the code `network`.
+      if (field(error, "status") === 0 && field(error, "code") === "network") return "network";
       return httpStatus(error) === 503 ? "service_unavailable" : "api_error";
     case "TypeError": {
       const message = field(error, "message");
@@ -134,9 +143,9 @@ function reasonAt(error: unknown, depth: number): ShopFailureReason {
 function stoppedOnPurpose(error: unknown, depth = 0): boolean {
   const name = nameOf(error);
   if (STOPPED_ON_PURPOSE.has(name)) return true;
-  if (!WRAPPERS.has(name) || name === "RelistFailedError" || depth >= MAX_DEPTH) return false;
-  const original = field(error, "original");
-  return original !== undefined && stoppedOnPurpose(original, depth + 1);
+  if (name === "RelistFailedError" || depth >= MAX_DEPTH) return false;
+  const cause = causeOf(error);
+  return cause !== undefined && stoppedOnPurpose(cause, depth + 1);
 }
 
 /** The category of a failure, from its class, its flags and its status. */
@@ -148,14 +157,22 @@ export function shopFailureReason(error: unknown): ShopFailureReason {
   }
 }
 
-/** The error's code, when it is a known wallet code or, for the Shop's API, an HTTP status; otherwise empty. */
-function codeOf(error: unknown): string {
+/** The error's own code, when it is a known wallet code or, for the Shop's API, an HTTP status; otherwise empty. */
+function ownCode(error: unknown): string {
   if (nameOf(error) === "ShopApiError") {
     const status = httpStatus(error);
     return status === null ? "" : String(status);
   }
   const code = field(error, "code");
   return typeof code === "number" && KNOWN_CODES.has(code) ? String(code) : "";
+}
+
+/** The first such code on the error or the failures it holds. */
+function codeOf(error: unknown, depth = 0): string {
+  const own = ownCode(error);
+  if (own || depth >= MAX_DEPTH) return own;
+  const cause = causeOf(error);
+  return cause === undefined ? "" : codeOf(cause, depth + 1);
 }
 
 export type ShopFailure = { flow: ShopFlow; error: unknown; chainId?: number; account?: ShopAccountKind };
