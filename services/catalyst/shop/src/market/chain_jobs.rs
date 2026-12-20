@@ -2225,27 +2225,27 @@ mod tests {
                 };
                 let mut config = network_config(vec![job]);
                 config.settings.idle_backoff = enabled;
+                let config = Arc::new(config);
                 let job = &config.projections[0];
                 let mut slot = slot(job, Some(checkpoint(99)), Instant::now());
-                let idle = || {
-                    Attempt::Ran(Ok(PassOutcome {
-                        stable_tip: true,
-                        published: true,
-                        folded: true,
-                        indexed_to: 99,
-                        from_block: 100,
-                        head: 101,
-                        ..Default::default()
-                    }))
+                let idle_outcome = || PassOutcome {
+                    stable_tip: true,
+                    published: true,
+                    folded: true,
+                    indexed_to: 99,
+                    from_block: 100,
+                    head: 101,
+                    ..Default::default()
                 };
-                let mut poll = async |done: Done| {
+                let idle = || Attempt::Ran(Ok(idle_outcome()));
+                let poll = async |slot: &mut Slot, done: Done| {
                     slot.phase = Phase::Running;
                     let now = Instant::now();
                     settle_one(
                         &ctx,
                         &config,
                         std::slice::from_ref(&job.cfg),
-                        &mut slot,
+                        slot,
                         0,
                         done,
                         &None,
@@ -2263,12 +2263,30 @@ mod tests {
                 };
                 let mut series = Vec::new();
                 for _ in 0..4 {
-                    series.push(poll(finish(idle(), Some(checkpoint(99)), alone)).await);
+                    series.push(poll(&mut slot, finish(idle(), Some(checkpoint(99)), alone)).await);
                 }
                 if enabled && !grouped && !alone && !registry {
                     // Start each interruption at the cap. Check the next idle passes
                     // too: the interruption alone can set due without clearing cadence.
+                    // Real hints are paused today. Dispatch an otherwise idle
+                    // outcome so only shared scheduling prevents backoff.
+                    let out = idle_outcome();
+                    assert!(idle_publication(&out));
+                    let mut tasks = JoinSet::new();
+                    dispatch_hint(
+                        &CancellationToken::new(),
+                        &config,
+                        0,
+                        &mut slot,
+                        out,
+                        Some(checkpoint(99)),
+                        &mut tasks,
+                        &mut HashMap::new(),
+                    );
+                    let hint = tasks.join_next().await.unwrap().unwrap();
+                    assert!(matches!(hint, Done::SharedMember(_, _, false)));
                     for interruption in [
+                        hint,
                         Done::Attempted(
                             Attempt::Ran(Err(anyhow::anyhow!("RPC failed"))),
                             None,
@@ -2277,10 +2295,14 @@ mod tests {
                         Done::Attempted(Attempt::Waiting("gate".into()), None, false),
                         Done::SharedMember(idle(), Some(checkpoint(99)), false),
                     ] {
-                        assert_eq!(poll(interruption).await, 5);
+                        assert_eq!(poll(&mut slot, interruption).await, 5);
                         for expected in [5, 5, 10, 15] {
                             assert_eq!(
-                                poll(Done::Attempted(idle(), Some(checkpoint(99)), false)).await,
+                                poll(
+                                    &mut slot,
+                                    Done::Attempted(idle(), Some(checkpoint(99)), false)
+                                )
+                                .await,
                                 expected
                             );
                         }

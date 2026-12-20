@@ -258,8 +258,9 @@ orders events before applying provider changes and repairs reviews after
 publication. Neither slows its polling.
 
 Idle scheduling is disabled by default. With `MARKETPLACE_INDEX_IDLE_BACKOFF=true`,
-Committee can slow its polling after independent passes. A shared close
-keeps the base interval. On a moving Polygon chain the head usually changes
+Committee can slow polling after a solo pass only if its final hint says
+no further solo walk is needed. A shared close or pause hint keeps the
+base interval. On a moving Polygon chain the head usually changes
 between polls, so expect savings mainly during chain or provider stalls.
 With the default five-second interval this can add ten seconds to detection
 of a membership change after a stall.

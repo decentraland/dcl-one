@@ -168,8 +168,8 @@ process runs all its configured projections and still checks cursor ownership.
 - In-flight lease requests can finish during shutdown so the driver
   can release any lock they acquire.
 - Even at the tip, a pass can check freshness or perform time-dependent
-  work. With idle backoff enabled, only Committee passes that are neither
-  grouped nor forced to walk alone can slow their polling. The 15-second
+  work. With idle backoff enabled, only a solo Committee pass whose
+  final hint permits a shared walk can slow polling. The 15-second
   cap leaves longer intervals unchanged, including the 30-second mirror
   default. See the [cadence and reset rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
 - A lagging projection resumes from its own durable progress. A pass can
