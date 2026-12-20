@@ -68,10 +68,13 @@ pub(super) struct UpgradeProbe {
 }
 
 impl AppStateInner {
+    fn broker_ready(&self) -> bool {
+        !self.gatekeeper.bus.is_enabled() || self.gatekeeper.bus.is_ready()
+    }
+
     /// Probe handlers check candidacy and listener readiness separately.
     pub async fn connector_ready(&self) -> bool {
-        self.can_upgrade().await
-            && (!self.gatekeeper.bus.is_enabled() || self.gatekeeper.bus.is_ready())
+        self.can_upgrade().await && self.broker_ready()
     }
 
     /// Coalesce unauthenticated requests and probes per term. An idle connection
@@ -87,6 +90,14 @@ impl AppStateInner {
         let Some(role) = self.gatekeeper.connector_term.get() else {
             return true;
         };
+        // Direct upgrades can race a gateway withdrawal. A leased owner
+        // requires the same broker readiness as its admission probe.
+        if !self.broker_ready() {
+            return false;
+        }
+        // Either wait below can outlive a broker connection. Only the SQL
+        // generation check is cached.
+        let still_ready = || !self.restart.is_cancelled() && self.broker_ready();
         let mut cached = self.upgrade_probe.lock().await;
         let Some(fence) = role.lock().clone() else {
             return false;
@@ -96,7 +107,7 @@ impl AppStateInner {
             && probe.generation == generation
             && (probe.stale || probe.checked.elapsed() < Duration::from_millis(200))
         {
-            return !probe.stale && !self.restart.is_cancelled();
+            return !probe.stale && still_ready();
         }
         let stale = if let Some(mut conn) = self.gatekeeper.pool.try_acquire() {
             matches!(
@@ -111,7 +122,7 @@ impl AppStateInner {
             stale,
             checked: Instant::now(),
         });
-        !stale && !self.restart.is_cancelled()
+        !stale && still_ready()
     }
 
     /// Keep the shared generation lock through synchronous registry insertion.

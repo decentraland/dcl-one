@@ -502,10 +502,19 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .unwrap()
         }
     };
+    // The connector can still be waiting on broker readiness when the
+    // general leases are held. Start the standby only after both are held.
+    let connector_key: i64 = sqlx::query_scalar("SELECT hashtext($1)::oid::bigint")
+        .bind(catalyst_comms::gatekeeper::CONNECTOR_ROLE_JOB)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     let (mut primary, primary_url, primary_log) = start("primary").await;
     let (original, generations) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if let Some(held) = holder().await {
+            if let Some(held) = holder().await
+                && leases(held.0).await.contains(&connector_key)
+            {
                 break held;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -514,7 +523,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "the primary holds the general leases: {}",
+            "the primary holds the general and connector leases: {}",
             crate::serve::tail(&primary_log)
         )
     });
@@ -542,11 +551,6 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     assert_eq!(holder().await, Some((original, generations.clone())));
     // The default primary also owns the connector. A fleet-only standby
     // must take every other lease without becoming a connector candidate.
-    let connector_key: i64 = sqlx::query_scalar("SELECT hashtext($1)::oid::bigint")
-        .bind(catalyst_comms::gatekeeper::CONNECTOR_ROLE_JOB)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
     let mut fleet_leases = leases(original).await;
     assert!(fleet_leases.contains(&connector_key));
     fleet_leases.retain(|key| *key != connector_key);
