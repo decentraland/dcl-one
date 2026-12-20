@@ -28,6 +28,15 @@ START_GATEWAY = """
 import gateway, sys
 from pathlib import Path
 folder, port = Path(sys.argv.pop(1)), sys.argv.pop(1)
+if (folder / "pods").exists():
+    import socket
+    original = socket.getaddrinfo
+    def addresses(host, port, *args, **kwargs):
+        if host == "api-peers":
+            return [item for ip in (folder / "pods").read_text().split()
+                    for item in original(ip, port, *args, **kwargs)]
+        return original(host, port, *args, **kwargs)
+    socket.getaddrinfo = addresses
 render = gateway.render
 def isolated(*args, **kwargs):
     return (render(*args, **kwargs)
@@ -45,6 +54,8 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, body=b""):
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
+        if self.path == "/health":
+            self.send_header("X-Catalyst-Revision", self.server.revision)
         self.end_headers()
         self.wfile.write(body)
 
@@ -55,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/health/connector":
             self.reply(200 if peer.connector else 503)
         elif self.path == "/health":
-            report = {"details": {"postgres": {"status": peer.postgres, "required": False}}}
+            report = {"apiProcesses": 2, "details": {"postgres": {"status": peer.postgres, "required": False}}}
             self.reply(200 if peer.ready else 503, json.dumps(report).encode())
         elif self.path.startswith("/contents/"):
             self.send_response(200)
@@ -110,11 +121,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @unittest.skipUnless(os.getenv("GATEWAY_TEST_NGINX"), "set GATEWAY_TEST_NGINX to run real nginx")
-class ReadyNginxTest(unittest.TestCase):
-    def replica(self, name):
-        peer = ThreadingHTTPServer((LOOPBACK, 0), Handler)
+class GatewayFixture(unittest.TestCase):
+    headless = False
+
+    def replica(self, name, address=(LOOPBACK, 0)):
+        peer = ThreadingHTTPServer(address, Handler)
         self.addCleanup(peer.server_close)
         peer.name = name
+        peer.revision = "a" * 40
         peer.ready = True
         peer.connector = name == b"A"
         peer.postgres = "pass"
@@ -137,10 +151,21 @@ class ReadyNginxTest(unittest.TestCase):
         table.write_text(json.dumps(TABLE))
         mime = folder / "mime.types"
         mime.touch()
-        self.a, self.b = self.replica(b"A"), self.replica(b"B")
-        primary = f"{LOOPBACK}:{self.a.server_port}"
-        peers = f"{primary},{LOOPBACK}:{self.b.server_port}"
         env = {k: v for k, v in os.environ.items() if not k.startswith("GATEWAY_")}
+        self.a = self.replica(b"A")
+        primary = f"{LOOPBACK}:{self.a.server_port}"
+        if self.headless:
+            self.b = self.replica(b"B", ("127.0.0.2", self.a.server_port))
+            self.c = self.replica(b"C", ("127.0.0.3", self.a.server_port))
+            self.c.revision = "b" * 40
+            self.pods = folder / "pods"
+            self.pods.write_text("127.0.0.2 127.0.0.1")
+            env["GATEWAY_HEADLESS_APIS"] = "true"
+            peers = f"api-peers:{self.a.server_port}"
+            primary = f"{LOOPBACK}:{self.replica(b'Cast').server_port}"
+        else:
+            self.b = self.replica(b"B")
+            peers = f"{primary},{LOOPBACK}:{self.b.server_port}"
         env.update(GATEWAY_RESOLVERS=LOOPBACK, GATEWAY_ACTIVE_READINESS="true",
                    GATEWAY_APIS_UPSTREAMS=peers, GATEWAY_CONNECTOR_UPSTREAMS=peers,
                    GATEWAY_PRIMARY_UPSTREAMS=primary, GATEWAY_SITES_UPSTREAMS=primary,
@@ -237,6 +262,50 @@ class ReadyNginxTest(unittest.TestCase):
                 return response.status, response.read()
         return finish
 
+
+@unittest.skipUnless(sys.platform == "linux", "requires the Linux loopback subnet")
+class RollingDeploymentTest(GatewayFixture):
+    headless = True
+
+    def test_surge_and_replacement_keep_http_available_during_connector_handoff(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.expect_pool("/ws", b"A")
+        self.expect_pool("/cast-presenter-service", b"Cast")
+        self.assertEqual(json.loads(self.request("/_gateway/rollout")[1]), {"replicas": 2, "commitHash": "a" * 40})
+        finish = self.begin_upload("/worlds-content-server/entities", b"in-flight")
+        pending = self.pods.with_suffix(".next")
+        pending.write_text("127.0.0.3 127.0.0.1 127.0.0.2")
+        pending.replace(self.pods)
+        writes = []
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            self.assertEqual(self.request("/ping")[0], 200)
+            writes.append(str(len(writes)).encode())
+            status, peer = self.request("/write", writes[-1])
+            self.assertEqual(status, 200)
+            if peer == b"C":
+                break
+            time.sleep(0.15)
+        else:
+            self.fail("surge pod never received a write")
+        self.assertEqual(self.request("/_gateway/rollout")[0], 503)
+        self.a.ready = False
+        self.expect_pool("/ping", b"B", b"C")
+        self.expect_pool("/ws", b"A")
+        self.a.connector = False
+        self.c.connector = True
+        pending.write_text("127.0.0.2 127.0.0.3")
+        pending.replace(self.pods)
+        self.expect_pool("/ws", b"C")
+        self.expect_pool("/cast-presenter-service", b"Cast")
+        self.assertEqual(self.request("/_gateway/rollout")[0], 503)
+        self.assertIn(finish(), [(200, b"B"), (200, b"C")])
+        self.assertCountEqual(self.a.writes + self.b.writes + self.c.writes, writes + [b"in-flight"])
+        self.b.revision = self.c.revision
+        self.expect_pool("/_gateway/rollout", json.dumps({"commitHash": "b" * 40, "replicas": 2}).encode())
+
+
+class ReadyNginxTest(GatewayFixture):
     def test_quit_keeps_memory_and_disk_uploads_dispatchable(self):
         self.expect_pool("/ping", b"A", b"B")
         bodies = [b"small", b"d" * 131072]

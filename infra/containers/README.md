@@ -293,7 +293,13 @@ the grace period, the connector can remain unowned and upgrades return 503.
    with session-affine connections. Even the default primary now takes the lease.
    If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
    exactly one connector is ready and the other refuses upgrades with 503.
-4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
+4. Probe each process directly. Before admitting a replacement, wait for
+   `/health/rollout` to return 200. It uses the one-second health snapshot,
+   requires all HTTP checks plus PostgreSQL and configured NATS connectivity,
+   and rechecks listener shutdown. A standby can pass without owning the
+   connector. Use this gate at startup. Health responses carry
+   `X-Catalyst-Revision` when the build reports a full Git SHA.
+   Use `/health/live` for liveness, `/health/ready`
    for HTTP selection and `/health/connector` for connector selection. Inspect
    `/health` for dependency diagnostics. Keep connector selection independent
    of HTTP readiness. A failed required storage check withdraws the replica
@@ -303,6 +309,9 @@ the grace period, the connector can remain unowned and upgrades return 503.
    the old one.
    When using individual process addresses, the full gateway can
    [probe API and connector readiness independently](../gateway/README.md#active-readiness).
+   With dynamic pod addresses, configure
+   [headless discovery](../gateway/README.md#rolling-pods-with-a-headless-service)
+   and check all serving revisions before declaring the rollout complete.
    Include [cross-replica publication and failover](../../services/catalyst/docs/storage.md)
    in the rollout checks.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
@@ -341,6 +350,12 @@ Set `FLEET_API_SURGE` to the maximum extra processes during a rolling replacemen
 checks without changing the denominator for client limits. Declare the same
 surge on maintenance commands. If the peak exceeds one, every API must use
 `NATS_URL`, even with `SERVE_STANDALONE=true`.
+
+Include draining processes that can still hold database connections. For
+example, when replacing two replicas one at a time, both old processes may
+still be shutting down as the second replacement starts. In that case use
+`FLEET_API_PROCESSES=2` and `FLEET_API_SURGE=2`. Budget separately for a
+dedicated Cast presenter outside the ordinary API pool.
 
 Set `FLEET_JOBS_PROCESSES` to the peak count of general job contenders among
 these processes, including standbys. Set `FLEET_SYNC_PROCESSES` to the peak

@@ -330,6 +330,77 @@ class ReadinessTest(unittest.TestCase):
             lookup.return_value += records("2001:db8::2")
             self.assertIs(health.resolve("api:5210"), health.ResolutionError.AMBIGUOUS)
 
+    def test_headless_expansion_requires_one_explicit_pool_and_a_separate_presenter(self):
+        settings = dict(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                        GATEWAY_CONNECTOR_UPSTREAMS="pods:5210", GATEWAY_PRIMARY_UPSTREAMS="cast:5210")
+        for key, value in (("GATEWAY_ACTIVE_READINESS", "false"),
+                           ("GATEWAY_HEADLESS_APIS", "yes"),
+                           ("GATEWAY_APIS_UPSTREAMS", "pods:5210,extra:5210"),
+                           ("GATEWAY_CONNECTOR_UPSTREAMS", "other:5210"),
+                           ("GATEWAY_PRIMARY_UPSTREAMS", "pods:5210")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                config(**{**settings, key: value})
+        self.assertTrue(config(**settings)["headless"])
+
+    def test_headless_answers_are_deduplicated_ordered_and_bounded(self):
+        with patch.object(socket, "getaddrinfo") as lookup:
+            lookup.return_value = records("192.0.2.2", "2001:db8::2", "192.0.2.1", "192.0.2.1")
+            for _ in range(2):
+                self.assertEqual(health.resolve("pods:5210", True), (A, B))
+                lookup.return_value.reverse()
+            lookup.return_value = records("2001:db8::2", "2001:db8::1")
+            self.assertEqual(health.resolve("pods:5210", True), ("[2001:db8::1]:5210", "[2001:db8::2]:5210"))
+            lookup.return_value = records(*(f"192.0.2.{i}" for i in range(health.MAX_PODS + 1)))
+            self.assertIs(health.resolve("pods:5210", True), health.ResolutionError.TOO_MANY)
+
+    def test_headless_pool_expires_independently_of_cast_and_rechecks_reused_addresses(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                                             GATEWAY_CONNECTOR_UPSTREAMS="pods:5210"))
+        cast = "192.0.2.9:1"
+        answer = (A, B)
+        with ThreadPoolExecutor(max_workers=8) as executor, \
+                patch.object(health, "resolve", side_effect=lambda name, *_: cast if name == "a:1" else answer), \
+                patch.object(health, "probe", side_effect=lambda ip, path: path != health.CONNECTOR or ip == A):
+            samples = health.Samples(executor)
+            membership.sample(samples)
+            expected = {"apis": [A, B], "primary": [cast], "connector": [A], "rollout": []}
+            self.assertEqual(membership.sample(samples), expected)
+            answer = health.ResolutionError.TEMPORARY
+            self.assertEqual(membership.sample(samples), expected)
+            membership.pods_expire = 0
+            empty = {"apis": [], "primary": [cast], "connector": [], "rollout": []}
+            self.assertEqual(membership.sample(samples), empty)
+            answer = (A, B)
+            self.assertEqual(membership.sample(samples), empty)
+            self.assertEqual(membership.sample(samples), expected)
+            answer = health.ResolutionError.MISSING
+            self.assertEqual(membership.sample(samples), empty)
+
+    def test_rollout_needs_one_connector_and_two_matching_reports_from_every_expected_pod(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="pods:5210", GATEWAY_HEADLESS_APIS="true",
+                                             GATEWAY_CONNECTOR_UPSTREAMS="pods:5210"))
+        old, new = health.Deployment("a" * 40, 2), health.Deployment("b" * 40, 2)
+
+        def sample(a, b, owners=(A,)):
+            pods = {pod: report for pod, report in ((A, a), (B, b)) if report is not None}
+            return membership.select({"pods:5210": tuple(pods)}, {
+                **{(ip, health.READY): True for ip in pods},
+                **{(ip, health.REPORT): report for ip, report in pods.items()},
+                **{(ip, health.CONNECTOR): ip in owners for ip in pods},
+            })["rollout"]
+
+        self.assertEqual(sample(old, old), [])
+        self.assertEqual(sample(old, old), [old.revision])
+        self.assertEqual(sample(old, new), [])
+        self.assertEqual(sample(new, new), [])
+        self.assertEqual(sample(new, new), [new.revision])
+        self.assertEqual(sample(new, None), [])
+        self.assertEqual(sample(new, new, ()), [])
+        self.assertEqual(sample(new, new, ()), [])
+        self.assertEqual(sample(new, new, (A, B)), [])
+        self.assertEqual(sample(new, new, (A, B)), [])
+        self.assertEqual(sample(new, False), [])
+
     def test_temporary_dns_failures_keep_probing_but_missing_or_ambiguous_names_withdraw(self):
         membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="a:5210", GATEWAY_PRIMARY_UPSTREAMS="a:5210"))
         with ThreadPoolExecutor(max_workers=4) as executor, patch.object(health, "probe", return_value=True) as probe, \

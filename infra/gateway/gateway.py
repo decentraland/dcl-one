@@ -218,6 +218,15 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     active = env.get("GATEWAY_ACTIVE_READINESS", "false").strip().lower()
     if active not in ("true", "false"):
         raise ValueError("GATEWAY_ACTIVE_READINESS must be true or false")
+    headless = env.get("GATEWAY_HEADLESS_APIS", "false").strip().lower()
+    if headless not in ("true", "false"):
+        raise ValueError("GATEWAY_HEADLESS_APIS must be true or false")
+    if headless == "true":
+        if active != "true" or len(apis) != 1 or connector != apis:
+            raise ValueError("GATEWAY_HEADLESS_APIS requires active readiness and the same single "
+                             "headless service for API and connector upstreams")
+        if not primary or primary == apis:
+            raise ValueError("GATEWAY_HEADLESS_APIS requires a separate Cast primary")
     if active == "true":
         if mode == SCENE_STORAGE_MODE:
             raise ValueError("GATEWAY_ACTIVE_READINESS requires the full gateway")
@@ -229,6 +238,7 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
         primary = primary or apis
     return {
         "active": active == "true",
+        "headless": headless == "true",
         "worker_drain": count(env.get("GATEWAY_WORKER_DRAIN_SECONDS", "600"), "GATEWAY_WORKER_DRAIN_SECONDS"),
         "mode": mode,
         "connector": connector, "dns_valid": dns_valid,
@@ -449,6 +459,18 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         status = 200 if members["apis"] else 503
         readiness = location("= /_gateway/ready",
                              f'access_log off; add_header Cache-Control no-store always; return {status} "{status}\\n";')
+        if cfg.get("headless"):
+            complete = members.get("rollout")
+            if complete:
+                commit, = complete
+                if not re.fullmatch("[0-9a-f]{40}", commit):
+                    raise ValueError("invalid rollout revision")
+                result = json.dumps({"commitHash": commit, "replicas": len(members["apis"])})
+                response = f"return 200 '{result}';"
+            else:
+                response = "return 503;"
+            readiness += location("= /_gateway/rollout", "access_log off; add_header Cache-Control no-store always; "
+                                  "default_type application/json; " + response)
         locations += readiness
         # A draining worker can spend minutes receiving a body. Open a fresh
         # connection after buffering so a current worker selects the backend.

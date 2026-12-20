@@ -170,29 +170,57 @@ impl Checks {
                 }),
             );
         }
+        // The rollout gate and diagnostics share one bounded fetch. A failed
+        // dependency stalls a new pod without evicting all serving replicas.
+        let snapshot = move || {
+            let checks = checks.clone();
+            let snapshots = snapshots.clone();
+            let listener = listener.clone();
+            async move {
+                let Ok(mut report) = snapshots
+                    .get_or_fetch((), || async {
+                        Ok::<_, Infallible>(checks.report(Probe::Snapshot).await)
+                    })
+                    .await;
+                // A cached pass must never outlive the listener.
+                if !listener() {
+                    report.status = Status::Fail;
+                    report.details.insert(
+                        "server",
+                        CheckResult {
+                            required: true,
+                            status: Status::Fail,
+                        },
+                    );
+                }
+                report
+            }
+        };
+        let rollout = snapshot.clone();
         app.route(
+            "/health/rollout",
+            get(move || {
+                let report = rollout();
+                async move {
+                    let report = report.await;
+                    let dependencies = report.details.iter().all(|(&name, check)| {
+                        !matches!(name, "postgres" | "nats") || check.status == Status::Pass
+                    });
+                    let code = if dependencies && report.status == Status::Pass {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    };
+                    (code, [(header::CACHE_CONTROL, "no-store")])
+                }
+            }),
+        )
+        .route(
             "/health",
             get(move || {
-                let checks = checks.clone();
-                let snapshots = snapshots.clone();
-                let listener = listener.clone();
+                let report = snapshot();
                 async move {
-                    let Ok(mut report) = snapshots
-                        .get_or_fetch((), || async {
-                            Ok::<_, Infallible>(checks.report(Probe::Snapshot).await)
-                        })
-                        .await;
-                    // A cached pass must never outlive the listener.
-                    if !listener() {
-                        report.status = Status::Fail;
-                        report.details.insert(
-                            "server",
-                            CheckResult {
-                                required: true,
-                                status: Status::Fail,
-                            },
-                        );
-                    }
+                    let report = report.await;
                     let code = match report.status {
                         Status::Pass => StatusCode::OK,
                         Status::Fail => StatusCode::SERVICE_UNAVAILABLE,
@@ -291,13 +319,29 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     let listener = routes.archipelago_state.clone();
     let connector = listener.clone();
     let candidate = config.node.connector_primary();
-    checks.router(
+    let router = checks.router(
         move || listener.listener_ready(),
         move || {
             let connector = connector.clone();
             async move { candidate && connector.connector_ready().await }
         },
-    )
+    );
+    // Reuse the revision published by /content/status without another poll per pod.
+    let Some(revision) = config
+        .commit_hash()
+        .filter(|hash| hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return router;
+    };
+    let revision = axum::http::HeaderValue::from_str(&revision).expect("hex is a header value");
+    router.layer(axum::middleware::map_response(
+        move |mut response: axum::response::Response| {
+            response
+                .headers_mut()
+                .insert("x-catalyst-revision", revision.clone());
+            std::future::ready(response)
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -393,6 +437,36 @@ mod tests {
             assert_eq!(status(&app, path).await, StatusCode::SERVICE_UNAVAILABLE);
         }
         assert_eq!(status(&app, "/health/live").await, StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rollout_requires_dependencies_but_neither_sync_nor_connector_ownership() {
+        for dependency in ["postgres", "nats"] {
+            let mut checks = Checks::default();
+            let healthy = Arc::new(AtomicBool::new(false));
+            let connected = healthy.clone();
+            checks.register(dependency, Diagnostic, move || {
+                ready(connected.load(Ordering::Acquire))
+            });
+            checks.register("content", Diagnostic, || ready(false));
+            let started = Arc::new(AtomicBool::new(true));
+            let listening = started.clone();
+            let app = checks.router(move || listening.load(Ordering::Acquire), || ready(false));
+            assert_eq!(status(&app, "/health/ready").await, StatusCode::OK);
+            assert_eq!(status(&app, "/health").await, StatusCode::OK);
+            assert_eq!(
+                status(&app, "/health/rollout").await,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            healthy.store(true, Ordering::Release);
+            tokio::time::advance(SNAPSHOT_TTL + Duration::from_millis(1)).await;
+            assert_eq!(status(&app, "/health/rollout").await, StatusCode::OK);
+            started.store(false, Ordering::Release);
+            assert_eq!(
+                status(&app, "/health/rollout").await,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
