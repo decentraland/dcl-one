@@ -786,9 +786,9 @@ pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
 }
 
 /// Wait until a network is due, then run [`drain_due`]. The lease acquisition
-/// (`owner`, zero without a lease) may check both journals in one statement
-/// after an idle pass. This avoids an extra query on takeover, during busy
-/// periods and on retries. Even an expired retry must run a locked drain.
+/// (`owner`, zero without a lease) can check the journals of networks without
+/// pending retries in one read after an idle pass. Skip that read on takeover,
+/// while busy or when a retry is due. A retry always runs a locked drain.
 /// A failed check falls back to all due drains. The pass fails when all due
 /// drains fail or cancellation interrupts the wait or check. The dispatcher
 /// returns to standby on lease loss.
