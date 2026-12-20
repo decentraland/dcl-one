@@ -712,12 +712,6 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         true,
         std::time::Duration::from_secs(3600),
     );
-    assert!(
-        !jobs
-            .report()
-            .iter()
-            .any(|job| job.name == super::settlement::JOB_NAME)
-    );
     assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
     jobs.start_expiry_dispatcher();
     wait_for(&handle, "credits_pledges_live", 1.0).await;

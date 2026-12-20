@@ -2229,6 +2229,11 @@ clear on lease loss or release. The `credits-settlement` operation in
 `transaction-reconciliation` sends revocations on writers with a configured
 revoker. Its lease and retries are independent of the report and NAME recovery.
 
+Monitor `broker-reconcile` and `credits-settlement` by operation name.
+Grouped operations log their first completed pass. Replace alerts that
+depend on the standalone `lease acquired` or `periodic job armed` messages
+with checks on each operation's progress, errors and pending work.
+
 The report has a 60 s deadline for the snapshot and the daily count of
 stale processing orders together. A timeout can defer the count to the
 next pass. Check the report handler for `expiry pass timed out` if its
