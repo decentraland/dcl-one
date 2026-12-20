@@ -19,7 +19,7 @@ import { ActivityLink } from "../../detail/components/ItemActivity";
 import { useEthereumByEmail } from "../ethereum/capability";
 import { bidPrice, isBidExpired, isBidTrade } from "../purchase/bids";
 import { archiveBid, unarchiveBid } from "../store/archivedBids";
-import { offerKey, useCancelledOffers } from "../store/cancelledOffers";
+import { offerKey, useCancelledOffers, useCancelLockedOffers } from "../store/cancelledOffers";
 import { CancelEthereumOffer } from "./CancelEthereumOffer";
 import { CancelOfferDialog } from "./CancelOfferDialog";
 import { distanceToNow } from "../pages/tokenActionUi";
@@ -45,8 +45,12 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
   const provider = useShopProvider({ managed: relayed });
   // On Ethereum a cancel is a transaction: an email account pays it from its own address, in a dialog that says its fee.
   const pays = useEthereumByEmail() && !web3 && isBidTrade(bid) && !!bid.tokenId && bid.chainId === landChainId();
-  const [cancelling, setCancelling] = useState(false);
+  // The bid its cancellation opened with: a refresh may put another bid in this row (the same row id, another bid on the
+  // chain), which the open dialog never takes up.
+  const [cancelling, setCancelling] = useState<Bid | null>(null);
   const gone = useCancelledOffers().has(offerKey(bid));
+  // A cancellation on its way, or that went out or may have, isn't offered again.
+  const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const mine = sameAddress(bid.bidder, viewer);
   const price = bidPrice(bid);
   const target = bid.tokenId
@@ -74,8 +78,10 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
         actions={
           mine && gone ? (
             <span>Cancelled</span>
+          ) : mine && cancelSent ? (
+            <span>Cancel pending</span>
           ) : mine ? (
-            <Button size="sm" variant="secondary" disabled={!pays && !provider} onClick={() => setCancelling(true)}>
+            <Button size="sm" variant="secondary" disabled={!pays && !provider} onClick={() => setCancelling(bid)}>
               Cancel bid
             </Button>
           ) : (
@@ -89,9 +95,9 @@ export default function BidRow({ bid, asset, viewer, archived = false }: { bid: 
           )
         }
       />
-      {cancelling && pays ? <CancelEthereumOffer bid={bid} item={{ name, kind: "Offer" }} onClose={() => setCancelling(false)} /> : null}
+      {cancelling && pays ? <CancelEthereumOffer bid={cancelling} item={{ name, kind: "Offer" }} onClose={() => setCancelling(null)} /> : null}
       {cancelling && !pays ? (
-        <CancelOfferDialog bid={bid} asset={asset?.name ? asset : { category: "", name: id, image: "", rarity: null, issuedId: null }} managed={relayed} onClose={() => setCancelling(false)} />
+        <CancelOfferDialog bid={cancelling} asset={asset?.name ? asset : { category: "", name: id, image: "", rarity: null, issuedId: null }} managed={relayed} onClose={() => setCancelling(null)} />
       ) : null}
     </>
   );
