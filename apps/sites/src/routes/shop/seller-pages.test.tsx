@@ -1116,6 +1116,123 @@ describe("Discounts, issuance and the listing import", () => {
     expect(screen.getByRole("button", { name: "Put on sale" })).toBeInTheDocument();
   });
 
+  it("publishes nothing on Enter or a submit while the collection is unread, and only on a press once it is read", async () => {
+    let fails = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: {
+          abi: COLLECTION_V2_ABI,
+          answer: (fn) => {
+            if (fn !== "globalMinters") return 0n;
+            if (fails) throw new Error("rpc down");
+            return false;
+          },
+        },
+      },
+    });
+    const wallet = fakeWallet();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t check whether this collection is ready to sell. Try again.");
+    // The chain answers again, with the approval missing, but the dialog hasn't read it yet.
+    fails = false;
+    const price = screen.getByLabelText("Price");
+    fireEvent.change(price, { target: { value: "15" } });
+    fireEvent.keyDown(price, { key: "Enter", code: "Enter" });
+    fireEvent.submit(price.closest("form")!);
+    await act(async () => {});
+    expect(wallet.signed).toHaveLength(0);
+    expect(wallet.sent).toHaveLength(0);
+    // Read again: a missing approval is shown, and asked for only on its own press.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeEnabled();
+    expect(wallet.signed).toHaveLength(0);
+  });
+
+  it("asks for no approval on a press that showed the collection ready, shows the approval instead, and asks for it only on its own press", async () => {
+    let ready = true;
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? ready : 0n) },
+        [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const asked: string[] = [];
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_signTypedData_v4") asked.push(String(JSON.parse(String(args.params?.[1])).primaryType));
+        return args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never);
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("This collection is ready — publishing is a single confirmation.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Price"), { target: { value: "15" } });
+    // The approval goes away between what the dialog showed and the press.
+    ready = false;
+    fireEvent.click(screen.getByRole("button", { name: "Put on sale" }));
+    expect(await screen.findByRole("button", { name: "Enable & put on sale" })).toBeEnabled();
+    expect(screen.getByText(/^First time selling from “Neon Nights”\? It needs a one-time approval/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(asked).toEqual([]);
+    expect(wallet.sent).toHaveLength(0);
+    // Its own press: the approval, then the listing.
+    fireEvent.click(screen.getByRole("button", { name: "Enable & put on sale" }));
+    await waitFor(() => expect(asked).toEqual(["MetaTransaction", "Trade"]));
+  });
+
+  it("asks for the listing alone when the collection is still ready at the press", async () => {
+    restoreChain?.();
+    restoreChain = fakeChain({
+      contracts: {
+        [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? true : 0n) },
+        [latestOffChainMarketplace(CHAIN.POLYGON).address]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+      },
+    });
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected"), { code: 4001 });
+    const asked: string[] = [];
+    const provider = {
+      request: (args: { method: string; params?: unknown[] }) => {
+        if (args.method === "eth_signTypedData_v4") asked.push(String(JSON.parse(String(args.params?.[1])).primaryType));
+        return args.method === "eth_signTypedData_v4" && String(args.params?.[1]).includes('"primaryType":"Trade"') ? Promise.reject(declined) : wallet.request(args as never);
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <PrimaryListModal item={publishable} onClose={() => {}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await screen.findByLabelText("Price"), { target: { value: "15" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Put on sale" }));
+    await waitFor(() => expect(asked).toEqual(["Trade"]));
+  });
+
   it("keeps the collection ready when a read that started before its approval answers after it", async () => {
     restoreChain?.();
     restoreChain = fakeChain({ contracts: { [BOOK.collection]: { abi: COLLECTION_V2_ABI, answer: (fn) => (fn === "globalMinters" ? false : 0n) } } });
