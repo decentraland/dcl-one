@@ -2224,8 +2224,14 @@ expiry dispatcher. The lease holder reads `shop::credits::metrics::SNAPSHOT_SQL`
 every `CHECKOUT_WORKER_INTERVAL_SECS` (30 s by default). That statement sets
 `credits_pledges_live`, `credits_pledged_usd_cents`, `credits_usages_unpaid`
 and `credits_revocations_pending`. The gauges persist between passes and
-clear on lease loss or release. The separate `credits-settlement` job sends
-revocations and requires a configured revoker.
+clear on lease loss or release. The `credits-settlement` operation in
+`transaction-reconciliation` sends revocations on writers with a configured
+revoker. Its lease and retries are independent of the report and NAME recovery.
+
+Monitor `broker-reconcile` and `credits-settlement` by operation name.
+Grouped operations log `first pass done` even if the pass failed or panicked.
+Use each operation's successful passes, progress, errors and pending work
+for alerts. A startup log alone cannot establish success.
 
 The report has a 60 s deadline for the snapshot and the daily count of
 stale processing orders together. A timeout can defer the count to the
