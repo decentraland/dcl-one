@@ -637,18 +637,9 @@ impl Credits {
         if let Some(hash) = key_hash {
             detail["idempotencyKeyHash"] = hex::encode(hash).into();
         }
-        for address in targets {
-            Self::audit(
-                &mut *tx,
-                AuditEntry {
-                    action,
-                    actor,
-                    target: Some(address),
-                    detail: &detail,
-                },
-            )
-            .await?;
-        }
+        let audit = crate::shared::audit::Entry::new(actor, super::store::AUDIT_DOMAIN, action)
+            .detail(detail);
+        crate::shared::audit::record_targets(&mut *tx, audit, targets).await?;
         tx.commit().await?;
         Ok(WalletDecisionResult {
             deleted,

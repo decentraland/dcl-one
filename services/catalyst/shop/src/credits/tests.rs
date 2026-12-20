@@ -6662,6 +6662,21 @@ async fn wallet_decision_replay_preserves_later_changes_across_replicas() {
     );
     assert_eq!(flag_count(pool, &who).await, 1);
     assert_eq!(flag_count(pool, &other).await, 1);
+    let audit: Vec<(String, String, Value)> = sqlx::query_as(
+        "SELECT target, actor, detail FROM ops.admin_audit
+         WHERE domain = 'credits' AND action = 'user.flag' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].0, left.2["flagged"][0]);
+    assert_eq!(audit[1].0, left.2["flagged"][1]);
+    assert_eq!(audit[0].1, audit[1].1);
+    assert_eq!(audit[0].2, audit[1].2);
+    assert_eq!(audit[0].2["addresses"], left.2["flagged"]);
+    assert_eq!(audit[0].2["source"], "detector");
+    assert_eq!(audit[0].2["idempotencyKeyHash"].as_str().unwrap().len(), 64);
     let changed = json!({"addresses":[who,other],"source":"different"});
     assert_eq!(
         send(&a, "POST", flags, first.clone(), Some(changed))
@@ -6737,7 +6752,8 @@ async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
         },
     ));
     let who = scratch_wallet().address;
-    let body = json!({"addresses":[who],"source":"detector"});
+    let other = scratch_wallet().address;
+    let body = json!({"addresses":[who,other],"source":"detector"});
     let flags = "/credits/admin/flags";
     let headers = flag_headers(&"a".repeat(200));
     let mut unauthenticated = headers.clone();
@@ -6770,7 +6786,9 @@ async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
         );
     }
     sqlx::query(
-        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_flag CHECK (action <> 'user.flag')",
+        "ALTER TABLE ops.admin_audit ADD CONSTRAINT reject_flag CHECK (
+           action <> 'user.flag' OR target <> detail->'addresses'->>1
+         )",
     )
     .execute(pool)
     .await
@@ -6782,13 +6800,23 @@ async fn wallet_decision_refuses_invalid_keys_and_rolls_back_with_the_audit() {
         StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(flag_count(pool, &who).await, 0);
+    assert_eq!(flag_count(pool, &other).await, 0);
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops.admin_audit WHERE action = 'user.flag'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, 0);
     sqlx::query("ALTER TABLE ops.admin_audit DROP CONSTRAINT reject_flag")
         .execute(pool)
         .await
         .unwrap();
     let (status, _, result) = send(&app, "POST", flags, headers, Some(body)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(result, json!({"flagged":[who],"replayed":false}));
+    let mut expected = [who.clone(), other.clone()];
+    expected.sort();
+    assert_eq!(result, json!({"flagged":expected,"replayed":false}));
+    assert_eq!(flag_count(pool, &other).await, 1);
     assert_eq!(flag_count(pool, &who).await, 1);
 
     // The audit is written after the receipt's deleted field changes.

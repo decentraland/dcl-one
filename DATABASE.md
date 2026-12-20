@@ -6968,7 +6968,9 @@ With the setting off, a writer without a bearer warns at startup and
 cannot accept wallet flag changes through the admin API.
 
 `POST /credits/admin/flags` upserts the flags and writes one
-`ops.admin_audit` row per wallet in the same transaction. A flag is removed
+`ops.admin_audit` row per wallet in the same transaction. A linked set
+uses one audit insert in normalized address order. The request detail
+is sent once and retained on every row. A flag is removed
 by `DELETE /credits/admin/flags/{address}` or the credits operator's unblock
 (`admin_store.rs` `admin_set_blocked`), which deletes the wallet's flag in the
 transaction that clears its block. Readers are the credits claim (`EXISTS` by
