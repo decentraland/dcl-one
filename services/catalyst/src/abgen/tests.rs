@@ -464,6 +464,16 @@ async fn a_future_retry_does_not_hide_a_due_verification_even_during_a_pause() {
     assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
 }
 
+#[test]
+fn a_missing_denylist_can_warn_again_after_five_minutes_without_pausing_sends() {
+    let mut pause = Pause::default();
+    let first = Instant::now();
+    assert!(pause.should_warn_missing_denylist(first));
+    assert!(!pause.should_warn_missing_denylist(first + Duration::from_secs(299)));
+    assert!(pause.should_warn_missing_denylist(first + Duration::from_secs(300)));
+    assert!(pause.until.is_none());
+}
+
 #[tokio::test]
 async fn a_missing_remote_list_defers_claims_until_the_first_successful_load() {
     let Some(pool) = scratch_pool(2).await else {
@@ -477,6 +487,7 @@ async fn a_missing_remote_list_defers_claims_until_the_first_successful_load() {
     queue_active(&pool, &denied).await;
     let cancel = CancellationToken::new();
     assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert!(worker.pause.lock().last_denylist_warning.is_some());
     assert_eq!(row(&pool, &denied).await, ("queued".into(), 0, None));
     sent(&pool, &id("bafychecking"), 1, 10).await;
     assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);

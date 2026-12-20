@@ -454,6 +454,20 @@ struct Pause {
     /// The last pause's length; zero after a send succeeded.
     delay: Duration,
     last_send: Option<Instant>,
+    last_denylist_warning: Option<Instant>,
+}
+
+impl Pause {
+    fn should_warn_missing_denylist(&mut self, now: Instant) -> bool {
+        if self
+            .last_denylist_warning
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(300))
+        {
+            return false;
+        }
+        self.last_denylist_warning = Some(now);
+        true
+    }
 }
 
 struct Claimed {
@@ -621,10 +635,21 @@ impl Worker {
         .bind(now())
         .fetch_one(&self.pool)
         .await?;
-        if !due
-            || awaiting >= MAX_AWAITING
-            || !self.denylist.has_remote_sources(&self.denylist_urls)
+        let blocked = due
+            && awaiting < MAX_AWAITING
+            && !self.denylist.has_remote_sources(&self.denylist_urls);
+        if blocked
+            && self
+                .pause
+                .lock()
+                .should_warn_missing_denylist(Instant::now())
         {
+            tracing::warn!(
+                job = JOB,
+                "due conversions are waiting for the first successful load of all configured remote denylists"
+            );
+        }
+        if !due || awaiting >= MAX_AWAITING || blocked {
             return Ok(if verify_due {
                 VerifyPass::Run
             } else {
