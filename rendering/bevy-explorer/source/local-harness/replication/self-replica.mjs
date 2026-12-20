@@ -23,9 +23,11 @@ import { fileURLToPath } from 'node:url'
 import { launch } from '../web-driver/driver.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-// /net_impair's names (crates/avatar/src/self_replica/impair.rs); `custom` takes parameters
-export const PROFILES = ['clean', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5-livekit-late', 'n5-pulse-late', 'n6', 'n7', 'n8',
-  'n9', 'n10', 'weak-sender', 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr']
+// /net_impair's names (crates/avatar/src/self_replica/impair.rs), then the cases of cases.json,
+// which it takes by name too; `custom` takes parameters
+const CASES = JSON.parse(fs.readFileSync(path.join(HERE, 'cases.json'), 'utf8')).cases.map((c) => c.name)
+export const PROFILES = [...new Set(['clean', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5-livekit-late', 'n5-pulse-late', 'n6', 'n7', 'n8',
+  'n9', 'n10', 'weak-sender', 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr', ...CASES])]
 // the flags of the web client's benchmark runs, muted; no vsync or frame cap (the engine's cap is
 // /session_graphics fps)
 const CHROME_FLAGS = ['--disable-search-engine-choice-screen', '--disable-session-crashed-bubble',

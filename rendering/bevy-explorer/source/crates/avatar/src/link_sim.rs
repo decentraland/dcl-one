@@ -30,7 +30,8 @@ use common::seeded_draws::SeededDraws;
 pub(crate) const TRUNCATION_STD: f64 = 3.0;
 
 /// How each send's delay varies around [`LinkSpec::one_way_ms`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Jitter {
     /// Off by up to [`LinkSpec::jitter_ms`] either way, drawn uniformly and independently: a send
     /// can overtake the one before it.
@@ -40,6 +41,7 @@ pub enum Jitter {
     /// [`LinkSpec::jitter_ms`], cut at three of them, and no send arrives before the one sent
     /// before it on the link. A send held back holds back the ones behind it, which then arrive
     /// together. Only [`LinkSpec::reorder`] reorders.
+    #[serde(rename = "nr")]
     NonReordering,
 }
 

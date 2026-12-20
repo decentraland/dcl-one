@@ -1604,3 +1604,44 @@ fn a_clip_offset_one_frame_off_holds() {
         [Miss::ClipOffset]
     );
 }
+
+/// Every network a cell runs under is the case of the shared spec
+/// (`local-harness/replication/cases.json`) that names it, so the rig, the self replica and the
+/// live tools run one set of conditions, and a cell's conditions cannot move away from the spec
+/// without this failing.
+#[test]
+fn every_network_of_the_cells_is_its_case_in_the_spec() {
+    for (case, net) in [
+        ("clean", Net::CLEAN),
+        ("n0", Net::N0),
+        ("n1", Net::N1),
+        ("n2", Net::N2),
+        ("n3", Net::N3),
+        ("n4", Net::N4),
+        ("n5-livekit-late", Net::N5_LIVEKIT_LATE),
+        ("n5-pulse-late", Net::N5_PULSE_LATE),
+        ("n6", Net::N6),
+        ("n7", Net::N7),
+        ("n8", Net::N8),
+        ("n9", Net::N9),
+        ("n10", Net::N10),
+        ("weak-sender", Net::WEAK_SENDER),
+        ("drifting-sender", DRIFTING_SENDER),
+        ("uplink-jitter", UPLINK_JITTER),
+        ("gap-2s", GAP_2S),
+    ] {
+        let spec = crate::link_cases::find(case)
+            .unwrap_or_else(|| panic!("no case `{case}` in the spec"))
+            .net()
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            Net {
+                name: net.name,
+                ..spec
+            },
+            net,
+            "the cells' `{}` is not the spec's `{case}`",
+            net.name
+        );
+    }
+}

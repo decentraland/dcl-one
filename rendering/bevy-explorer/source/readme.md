@@ -459,7 +459,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
   (`n5-livekit-late`, `n5-pulse-late`), its bad networks `n7` to `n10` and `weak-sender`, the
   non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
-  `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`) or `custom`, with any parameter changed.
+  `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`), `custom`, or a case of
+  `local-harness/replication/cases.json` by name, which sets the sender's and the observer's Pulse
+  hops apart, with any parameter changed (a Pulse change applies to both hops).
   `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
   it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
   keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the

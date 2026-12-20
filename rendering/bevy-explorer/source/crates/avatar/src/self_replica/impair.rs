@@ -154,19 +154,23 @@ pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
     }
 }
 
-/// The conditions `profile` names with `changes` made to them, checked.
+/// The conditions `profile` names with `changes` made to them, checked: a profile, or else a case
+/// of the shared case spec (`crate::link_cases`).
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
     let name = profile.to_ascii_lowercase();
-    let net = profiles()
-        .find(|(known, _)| *known == name)
-        .map(|(_, net)| net)
-        .ok_or_else(|| {
-            let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
-            format!(
-                "profile `{profile}`: use one of {}, or current",
-                names.join(", ")
-            )
-        })?;
+    let net = match profiles().find(|(known, _)| *known == name) {
+        Some((_, net)) => net,
+        None => match crate::link_cases::find(&name) {
+            Some(case) => case.net()?,
+            None => {
+                let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
+                return Err(format!(
+                    "profile `{profile}`: use one of {}, a case of cases.json, or current",
+                    names.join(", ")
+                ));
+            }
+        },
+    };
     Ok(Impairment {
         label: name,
         net: changed_net(net, changes)?,
@@ -252,11 +256,18 @@ fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     };
     if pulse {
         change(&mut net.pulse);
+        if let Some(sender) = net.sender_pulse.as_mut() {
+            change(sender);
+        }
     }
     if livekit {
         change(&mut net.livekit);
     }
-    for (path, spec) in [("pulse", &net.pulse), ("livekit", &net.livekit)] {
+    for (path, spec) in [
+        ("pulse", &net.pulse),
+        ("sender's pulse", &net.sender_hop()),
+        ("livekit", &net.livekit),
+    ] {
         check_non_reordering(path, spec)?;
     }
     if *changes != Changes::default() {
@@ -279,13 +290,17 @@ fn check_non_reordering(path: &str, spec: &LinkSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// `net` with its observer stall moved to start that long after `now_ms`, when the conditions
-/// take effect; a repeating stall repeats from there.
+/// `net` with its stalls, the observer's and the sender's, moved to start that long after
+/// `now_ms`, when the conditions take effect; a repeating stall repeats from there.
 pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
+    let shift =
+        |stall: Option<(f64, f64)>| stall.map(|(start, end)| (now_ms + start, now_ms + end));
     Net {
-        observer_stall: net
-            .observer_stall
-            .map(|(start, end)| (now_ms + start, now_ms + end)),
+        observer_stall: shift(net.observer_stall),
+        sender_pulse: net.sender_pulse.map(|spec| LinkSpec {
+            stall: shift(spec.stall),
+            ..spec
+        }),
         ..*net
     }
 }
@@ -336,7 +351,8 @@ fn preset(impairment: &Impairment) -> &str {
 }
 
 /// The conditions as `/net_impair` and the recording report them: `profile` (the profile and the
-/// options that set them), `preset` ([`preset`]), `name` (what the conditions are). `stall` is the
+/// options that set them), `preset` ([`preset`]), `name` (what the conditions are). `pulse` is the
+/// observer's Pulse hop and `senderPulse` the sender's when it differs (else null). `stall` is the
 /// observer's stall in milliseconds after the conditions took effect, `stallEveryMs` how often it
 /// comes back and `senderFps` a weak sender's frame rates.
 pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
@@ -346,6 +362,7 @@ pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
         "preset": preset(impairment),
         "name": net.name,
         "pulse": spec_json(&net.pulse),
+        "senderPulse": net.sender_pulse.as_ref().map(spec_json),
         "livekit": spec_json(&net.livekit),
         "stall": net.observer_stall.map(|(start, end)| [start, end]),
         "stallEveryMs": net.observer_stall_every_ms,
@@ -553,5 +570,27 @@ mod tests {
         let net = from_now(&Net::N4, 10_000.0);
         assert_eq!(net.observer_stall, Some((12_000.0, 12_500.0)));
         assert_eq!(from_now(&Net::N1, 10_000.0), Net::N1);
+        // a hold on the sender's hop too
+        let none = Changes::default();
+        let pause = impairment("pause-1.0", &none).unwrap().net;
+        let net = from_now(&pause, 10_000.0);
+        assert_eq!(net.sender_hop().stall, Some((13_500.0, 14_500.0)));
+    }
+
+    /// a name no profile has is a case of the shared spec, its hops set on their own; a case the
+    /// link model cannot run says why
+    #[test]
+    fn the_cases_of_the_spec_are_conditions_by_name() {
+        let none = Changes::default();
+        let net = impairment("mobile-4g-both", &none).unwrap().net;
+        assert_eq!(net.name, "mobile-4g-both");
+        assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
+        assert_eq!(net.livekit, LinkSpec::delay(0.0));
+        let net = impairment("bloat-up", &none).unwrap().net;
+        assert_eq!(net.pulse, LinkSpec::delay(5.0));
+        assert_eq!(net.sender_hop().one_way_ms, 250.0);
+        assert!(impairment("wifi-spike", &none)
+            .unwrap_err()
+            .contains("stall"));
     }
 }

@@ -1,0 +1,524 @@
+{
+  "scripts": {
+    "s62": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "jog-out", "keys": ["KeyW"], "ms": 4000 },
+      { "mark": "stop1", "ms": 2000 },
+      { "mark": "jog-back", "keys": ["KeyS"], "ms": 4000 },
+      { "mark": "stop2", "ms": 2000 },
+      { "mark": "run-out", "keys": ["ShiftLeft", "KeyW"], "ms": 3000 },
+      { "mark": "stop3", "ms": 2000 },
+      { "mark": "run-back", "keys": ["ShiftLeft", "KeyS"], "ms": 3000 },
+      { "mark": "stop4", "ms": 2000 },
+      { "mark": "walk-on", "tap": "ControlLeft" },
+      { "mark": "walk-out", "keys": ["KeyW"], "ms": 5000 },
+      { "mark": "stop5", "ms": 1500 },
+      { "mark": "walk-back", "keys": ["KeyS"], "ms": 5000 },
+      { "mark": "walk-off", "tap": "ControlLeft" },
+      { "mark": "stop6", "ms": 2000 },
+      { "mark": "reverse", "keys": ["KeyW"], "ms": 2500 },
+      { "keys": ["KeyS"], "ms": 2500 },
+      { "mark": "stop7", "ms": 2000 },
+      {
+        "mark": "zigzag",
+        "keys": ["KeyW"],
+        "during": [
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 }
+        ]
+      },
+      { "mark": "stop8", "ms": 1500 },
+      {
+        "mark": "zigzag-back",
+        "keys": ["KeyS"],
+        "during": [
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 },
+          { "keys": ["KeyA"], "ms": 600 },
+          { "keys": ["KeyD"], "ms": 600 }
+        ]
+      },
+      { "mark": "end", "ms": 3000 }
+    ],
+    "j4p": [
+      { "mark": "stand", "ms": 2500 },
+      {
+        "mark": "jog",
+        "keys": ["KeyW"],
+        "during": [{ "ms": 1000 }, { "mark": "hold", "hold": true }, { "ms": 3000 }]
+      },
+      { "mark": "stop", "ms": 700 }
+    ],
+    "aoi-exit": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "out", "keys": ["ShiftLeft", "KeyS"], "until_farther_m": 225, "max_ms": 60000 },
+      { "mark": "outside", "ms": 10000 },
+      { "mark": "back", "keys": ["ShiftLeft", "KeyW"], "until_closer_m": 12, "max_ms": 60000 },
+      { "mark": "stop-back", "ms": 1000 },
+      { "mark": "run-out", "keys": ["ShiftLeft", "KeyW"], "ms": 3000 },
+      { "mark": "stop1", "ms": 2000 },
+      { "mark": "run-back", "keys": ["ShiftLeft", "KeyS"], "ms": 3000 },
+      { "mark": "stop2", "ms": 2000 },
+      { "mark": "jog-out", "keys": ["KeyW"], "ms": 3000 },
+      { "mark": "stop3", "ms": 2000 },
+      { "mark": "jog-back", "keys": ["KeyS"], "ms": 3000 },
+      { "mark": "end", "ms": 3000 }
+    ]
+  },
+  "cases": [
+    {
+      "name": "clean",
+      "about": "No impairment on any hop: the floor of every measure",
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "clean-far",
+      "about": "No impairment, the observer in the far tier",
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "far",
+      "distance_m": 158,
+      "script": "s62"
+    },
+    {
+      "name": "u100-up",
+      "about": "Uniform jitter on the sender's uplink alone, reordering sends within the send interval",
+      "up": { "delay_ms": 100, "jitter_ms": 20 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "u150-up",
+      "about": "150 ± 30 ms on the sender's uplink alone: the server stamps each state on arrival",
+      "up": { "delay_ms": 150, "jitter_ms": 30 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "j30-up",
+      "about": "30 ± 30 ms on the sender's uplink alone",
+      "up": { "delay_ms": 30, "jitter_ms": 30 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "j30-up-far",
+      "about": "30 ± 30 ms on the sender's uplink alone, the observer in the far tier",
+      "up": { "delay_ms": 30, "jitter_ms": 30 },
+      "down": {},
+      "livekit": {},
+      "tier": "far",
+      "distance_m": 158,
+      "script": "s62",
+      "model_gap": "the models hold the tier fixed for a run; the server switches it by distance"
+    },
+    {
+      "name": "j30-both",
+      "about": "30 ± 30 ms on both hops of both paths",
+      "up": { "delay_ms": 30, "jitter_ms": 30 },
+      "down": { "delay_ms": 30, "jitter_ms": 30 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "loss10-up",
+      "about": "10 % independent loss on the sender's uplink alone: lost inputs are skipped by the server, the observer's decoder never resyncs",
+      "up": { "delay_ms": 30, "loss_pct": 10 },
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "wifi-spike",
+      "about": "A Wi-Fi scan or power-save spike: the observer's downlink stalls 300 ms every 8 ± 4 s",
+      "up": { "delay_ms": 20, "jitter_ms": 5, "jitter": "nr" },
+      "down": {
+        "delay_ms": 20,
+        "jitter_ms": 5,
+        "jitter": "nr",
+        "stall": { "ms": 300, "every_ms": 8000, "spread_ms": 4000 }
+      },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+    },
+    {
+      "name": "dl-burst",
+      "about": "5 % loss in bursts of three on the observer's downlink: the decoder resyncs",
+      "up": { "delay_ms": 30 },
+      "down": { "delay_ms": 30, "loss_pct": 5, "burst": 3 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "mobile-4g-both",
+      "about": "A mobile 4G connection on both clients",
+      "up": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
+      "down": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "home-wifi-both",
+      "about": "Home Wi-Fi on both clients",
+      "up": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
+      "down": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "handover-obs",
+      "about": "A mobile handover: the observer's downlink is out 1.5 s every 15 ± 3 s",
+      "up": { "delay_ms": 40, "jitter_ms": 5, "jitter": "nr" },
+      "down": {
+        "delay_ms": 40,
+        "jitter_ms": 5,
+        "jitter": "nr",
+        "stall": { "ms": 1500, "every_ms": 15000, "spread_ms": 3000 }
+      },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+    },
+    {
+      "name": "bloat-up",
+      "about": "Bufferbloat on the sender's uplink: a filling queue and a long delay tail",
+      "up": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 }
+      },
+      "down": { "delay_ms": 5 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62"
+    },
+    {
+      "name": "sender-stall-2s",
+      "about": "The sender's uplink is out 2 s every 15 ± 3 s, then releases what it held at once",
+      "up": { "delay_ms": 40, "stall": { "ms": 2000, "every_ms": 15000, "spread_ms": 3000 } },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the link model repeats a stall at a fixed period from a set start, and the model server has no input rate bucket"
+    },
+    {
+      "name": "pause-0.5",
+      "about": "The sender's uplink held 0.5 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 500 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.0",
+      "about": "The sender's uplink held 1 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1000 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.3",
+      "about": "The sender's uplink held 1.3 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1300 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.5",
+      "about": "The sender's uplink held 1.5 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1500 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.7",
+      "about": "The sender's uplink held 1.7 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1700 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-1.8",
+      "about": "The sender's uplink held 1.8 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 1800 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-2.0",
+      "about": "The sender's uplink held 2 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 2000 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "pause-3.0",
+      "about": "The sender's uplink held 3 s, 1 s into a jog, then released at once",
+      "up": { "delay_ms": 40 },
+      "down": { "delay_ms": 40 },
+      "livekit": {},
+      "hold": { "hop": "up", "ms": 3000 },
+      "tier": "near",
+      "distance_m": 17,
+      "script": "j4p",
+      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+    },
+    {
+      "name": "aoi-exit",
+      "about": "The sender runs out past the server's 200 m area of interest, waits, and comes back",
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "far",
+      "distance_m": 158,
+      "script": "aoi-exit",
+      "model_gap": "the models hold the tier fixed for a run and have no area of interest"
+    },
+    {
+      "name": "real-realm",
+      "about": "Both clients on a deployed realm's own Pulse server and network path",
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "real_realm": true,
+      "tier": "near",
+      "distance_m": 17,
+      "script": "s62",
+      "model_gap": "the network and server are the deployment's own"
+    },
+    {
+      "name": "n0",
+      "about": "A clean path, 5 ms on each hop",
+      "up": { "delay_ms": 5 },
+      "down": { "delay_ms": 5 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n1",
+      "about": "40 ± 10 ms on each hop",
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n2",
+      "about": "Poor Wi-Fi: 80 ± 40 ms on each hop, some reordering, 2 % lost in bursts",
+      "up": { "delay_ms": 80, "jitter_ms": 40, "loss_pct": 2, "burst": 3, "reorder_pct": 5 },
+      "down": { "delay_ms": 80, "jitter_ms": 40, "loss_pct": 2, "burst": 3, "reorder_pct": 5 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n3",
+      "about": "30 ms on each hop, 10 % of unreliable sends lost on each",
+      "up": { "delay_ms": 30, "loss_pct": 10 },
+      "down": { "delay_ms": 30, "loss_pct": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n4",
+      "about": "N1 with the observer's hop stalled once for 500 ms, 2 s in",
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10, "stall": { "ms": 500, "at_ms": 2000 } },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n5-livekit-late",
+      "about": "N1 with LiveKit 150 ms slower than Pulse over both hops",
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10 },
+      "livekit": { "delay_ms": 115, "jitter_ms": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n5-pulse-late",
+      "about": "N1 with Pulse 150 ms slower than LiveKit over both hops",
+      "up": { "delay_ms": 115, "jitter_ms": 10 },
+      "down": { "delay_ms": 115, "jitter_ms": 10 },
+      "livekit": { "delay_ms": 40, "jitter_ms": 10 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n6",
+      "about": "150 ± 30 ms on each hop",
+      "up": { "delay_ms": 150, "jitter_ms": 30 },
+      "down": { "delay_ms": 150, "jitter_ms": 30 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n7",
+      "about": "Bufferbloat on each hop: a filling queue and a long delay tail",
+      "up": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 }
+      },
+      "down": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 }
+      },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n8",
+      "about": "Congested Wi-Fi: 60 ± 20 ms on each hop and a fifth of the unreliable sends lost in bursts of four",
+      "up": { "delay_ms": 60, "jitter_ms": 20, "loss_pct": 20, "burst": 4 },
+      "down": { "delay_ms": 60, "jitter_ms": 20, "loss_pct": 20, "burst": 4 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n9",
+      "about": "A mobile handover: N1 with the observer's hop out 2 s every 10 s, from 2 s in",
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": {
+        "delay_ms": 40,
+        "jitter_ms": 10,
+        "stall": { "ms": 2000, "at_ms": 2000, "every_ms": 10000 }
+      },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "n10",
+      "about": "Everything bad at once: N7's queue, N8's losses, N9's outages and a weak sender",
+      "up": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 },
+        "loss_pct": 20,
+        "burst": 4
+      },
+      "down": {
+        "delay_ms": 250,
+        "jitter_ms": 50,
+        "jitter": "nr",
+        "tail": { "pct": 10, "mean_ms": 200, "max_ms": 1000 },
+        "loss_pct": 20,
+        "burst": 4,
+        "stall": { "ms": 2000, "at_ms": 2000, "every_ms": 10000 }
+      },
+      "sender_fps": [10, 20],
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "weak-sender",
+      "about": "N1's network from a sender that renders 10 to 20 frames a second",
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10 },
+      "sender_fps": [10, 20],
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "drifting-sender",
+      "about": "N0's clean path from a sender that sends every 133 ms, meeting the server's tick at three phases in turn",
+      "up": { "delay_ms": 5 },
+      "down": { "delay_ms": 5 },
+      "sender_fps": [17, 17],
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "uplink-jitter",
+      "about": "150 ± 30 ms on the sender's Pulse hop and 5 ms on the observer's and on LiveKit",
+      "up": { "delay_ms": 150, "jitter_ms": 30 },
+      "down": { "delay_ms": 5 },
+      "tier": "near",
+      "script": "scenarios"
+    },
+    {
+      "name": "gap-2s",
+      "about": "N1 with the observer's hop out once for 2 s, from 1.5 s in",
+      "up": { "delay_ms": 40, "jitter_ms": 10 },
+      "down": { "delay_ms": 40, "jitter_ms": 10, "stall": { "ms": 2000, "at_ms": 1500 } },
+      "tier": "near",
+      "script": "scenarios"
+    }
+  ]
+}

@@ -610,13 +610,14 @@ impl Run {
     }
 }
 
-/// `net` without its losses, on both paths.
+/// `net` without its losses, on both paths and the sender's own Pulse hop.
 fn lossless(net: &Net) -> Net {
     Net {
         pulse: LinkSpec {
             loss: 0.0,
             ..net.pulse
         },
+        sender_pulse: net.sender_pulse.map(|spec| LinkSpec { loss: 0.0, ..spec }),
         livekit: LinkSpec {
             loss: 0.0,
             ..net.livekit

@@ -1,0 +1,374 @@
+//! The hard cases of remote avatar playback, each described once for every layer that measures
+//! it: the replication rig's cells and the self replica here, and the live two-client tools, which
+//! read the same file (`local-harness/replication/cases.json`). A case names the conditions of
+//! each hop of the Pulse path on its own (the sender's uplink and the observer's downlink), of
+//! LiveKit, a deterministic hold, the sender's frame rate, the movement script, and the
+//! observer's tier and distance. [`Case::net`] turns them into the [`Net`] the link model runs,
+//! or names what the model lacks.
+//!
+//! The file's fields are closed: a field this module does not know fails the parse, so a case
+//! cannot ask a layer for conditions it would silently ignore.
+
+use std::{collections::BTreeMap, sync::LazyLock};
+
+use serde::Deserialize;
+
+use crate::link_sim::{Jitter, LinkSpec, Net, Tail};
+
+const SOURCE: &str = include_str!(concat!(
+    env!("DCL_ONE_ROOT"),
+    "/rendering/bevy-explorer/source/local-harness/replication/cases.json"
+));
+
+/// The `script` of a case the replication rig plays with its own scenarios and the self replica
+/// with its recorder's, rather than one of the file's key scripts.
+#[cfg(test)]
+pub(crate) const SCENARIOS: &str = "scenarios";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Spec {
+    /// Movement scripts by name, as the keys the sender presses.
+    pub scripts: BTreeMap<String, Vec<Step>>,
+    pub cases: Vec<Case>,
+}
+
+/// One step of a script: press `keys`, then wait `ms`, play `during` or move until the distance
+/// to the observer crosses `until_*_m` (giving up after `max_ms`), and release them; or `tap` a
+/// key; or apply the case's [`Hold`] (`hold`). `mark` labels the step's start in the recording.
+// the keys, marks and the give-up time are the live tools' and the tests' to play, so outside the
+// tests the parse only holds them to the schema (`_`)
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Step {
+    #[serde(rename = "mark")]
+    pub _mark: Option<String>,
+    #[serde(default, rename = "keys")]
+    pub _keys: Vec<String>,
+    pub ms: Option<f64>,
+    #[serde(default)]
+    pub during: Vec<Step>,
+    #[serde(rename = "tap")]
+    pub _tap: Option<String>,
+    #[serde(default)]
+    pub hold: bool,
+    pub until_farther_m: Option<f64>,
+    pub until_closer_m: Option<f64>,
+    #[serde(rename = "max_ms")]
+    pub _max_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Tier {
+    Near,
+    Far,
+}
+
+// the description, tier, distance, realm and gap are the layers' and the tests' to read, so outside
+// the tests the parse only holds them to the schema (`_`)
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Case {
+    pub name: String,
+    #[serde(rename = "about")]
+    pub _about: String,
+    /// The sender's Pulse hop, up to the server.
+    pub up: Hop,
+    /// The observer's Pulse hop, down from the server.
+    pub down: Hop,
+    /// Both LiveKit hops; absent, they take the observer's Pulse hop without its stall, as the
+    /// rig's conditions do. `{}` leaves LiveKit unimpaired, as the live tools do.
+    pub livekit: Option<Hop>,
+    /// A sender that renders only between these frame rates and sends only on those frames.
+    pub sender_fps: Option<[f64; 2]>,
+    pub hold: Option<Hold>,
+    #[serde(rename = "tier")]
+    pub _tier: Tier,
+    /// How far the observer stands from the sender's start, metres; absent for the scenarios'.
+    #[serde(rename = "distance_m")]
+    pub _distance_m: Option<f64>,
+    /// A key of [`Spec::scripts`], or [`SCENARIOS`].
+    pub script: String,
+    /// Both clients on a deployed realm's own server and network rather than a local one.
+    #[serde(default, rename = "real_realm")]
+    pub _real_realm: bool,
+    /// What the rig and the self replica cannot model of the case; absent when they model it all.
+    #[serde(rename = "model_gap")]
+    pub _model_gap: Option<String>,
+}
+
+/// One hop's conditions, each absent for none.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hop {
+    #[serde(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    pub jitter_ms: f64,
+    #[serde(default)]
+    pub jitter: Jitter,
+    #[serde(default)]
+    pub loss_pct: f64,
+    /// The mean length of a run of losses; absent or 1 for independent losses.
+    pub burst: Option<f64>,
+    #[serde(default)]
+    pub reorder_pct: f64,
+    pub reorder_ms: Option<f64>,
+    pub tail: Option<TailSpec>,
+    pub stall: Option<Stall>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TailSpec {
+    pub pct: f64,
+    pub mean_ms: f64,
+    pub max_ms: f64,
+}
+
+/// The hop blocked for `ms`, from `at_ms` after the conditions take effect (a random point of
+/// the first period when absent), again every `every_ms` (once when absent), each repeat off by up
+/// to `spread_ms` either way.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stall {
+    pub ms: f64,
+    pub at_ms: Option<f64>,
+    pub every_ms: Option<f64>,
+    #[serde(default)]
+    pub spread_ms: f64,
+}
+
+/// A hop blocked once for `ms` from the script's `hold` step, then released at once.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hold {
+    pub hop: HoldHop,
+    pub ms: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HoldHop {
+    Up,
+    Down,
+}
+
+static SPEC: LazyLock<Spec> =
+    LazyLock::new(|| serde_json::from_str(SOURCE).expect("cases.json is a case spec"));
+
+#[cfg(test)]
+pub(crate) fn spec() -> &'static Spec {
+    &SPEC
+}
+
+/// The case named `name`, in any case.
+pub(crate) fn find(name: &str) -> Option<&'static Case> {
+    SPEC.cases
+        .iter()
+        .find(|case| case.name.eq_ignore_ascii_case(name))
+}
+
+type StallWindow = Option<((f64, f64), Option<f64>)>;
+
+impl Hop {
+    fn spec(&self) -> Result<LinkSpec, String> {
+        let share = |name: &str, pct: f64| {
+            if (0.0..100.0).contains(&pct) {
+                Ok(pct / 100.0)
+            } else {
+                Err(format!("{name} {pct} is not a percentage below 100"))
+            }
+        };
+        let tail = self
+            .tail
+            .as_ref()
+            .map(|tail| {
+                Ok::<_, String>(Tail {
+                    share: share("tail pct", tail.pct)?,
+                    mean_ms: tail.mean_ms,
+                    max_ms: tail.max_ms,
+                })
+            })
+            .transpose()?;
+        Ok(LinkSpec {
+            one_way_ms: self.delay_ms,
+            jitter_ms: self.jitter_ms,
+            jitter_shape: self.jitter,
+            tail,
+            loss: share("loss_pct", self.loss_pct)?,
+            burst_len: self.burst.unwrap_or(1.0),
+            reorder: share("reorder_pct", self.reorder_pct)?,
+            reorder_ms: self.reorder_ms,
+            stall: None,
+            stall_every_ms: None,
+        })
+    }
+
+    /// The stall as the link model sets it: a window from the start of the run and its period.
+    fn stall(&self) -> Result<StallWindow, String> {
+        let Some(stall) = &self.stall else {
+            return Ok(None);
+        };
+        if stall.spread_ms != 0.0 {
+            return Err("a stall whose period varies: the link model repeats it exactly".into());
+        }
+        let Some(at) = stall.at_ms else {
+            return Err(
+                "a stall from a random point: the link model starts it at a set time".into(),
+            );
+        };
+        Ok(Some(((at, at + stall.ms), stall.every_ms)))
+    }
+}
+
+/// When `steps` from `start` reach their `hold` step, milliseconds; an error past a step whose
+/// length depends on where the sender is.
+fn hold_at(steps: &[Step], start: f64) -> Result<Option<f64>, f64> {
+    let mut t = start;
+    for step in steps {
+        if step.hold {
+            return Ok(Some(t));
+        }
+        if step.until_farther_m.is_some() || step.until_closer_m.is_some() {
+            return Err(t);
+        }
+        if let Some(at) = hold_at(&step.during, t)? {
+            return Ok(Some(at));
+        }
+        t += step.length();
+    }
+    Ok(None)
+}
+
+impl Step {
+    /// How long the step lasts, milliseconds, as its waits add up.
+    pub fn length(&self) -> f64 {
+        self.ms.unwrap_or(0.0) + self.during.iter().map(Step::length).sum::<f64>()
+    }
+}
+
+impl Case {
+    /// The case's conditions as the link model runs them, or what the model lacks to.
+    pub(crate) fn net(&'static self) -> Result<Net, String> {
+        let fail = |what: String| format!("case `{}`: {what}", self.name);
+        let mut up = self.up.spec().map_err(fail)?;
+        if let Some(((start, end), every)) = self.up.stall().map_err(fail)? {
+            up.stall = Some((start, end));
+            up.stall_every_ms = every;
+        }
+        let down = self.down.spec().map_err(fail)?;
+        let mut observer = self.down.stall().map_err(fail)?;
+        if let Some(hold) = &self.hold {
+            let steps = SPEC
+                .scripts
+                .get(&self.script)
+                .ok_or_else(|| fail(format!("a hold in the script `{}`", self.script)))?;
+            let at = match hold_at(steps, 0.0) {
+                Ok(Some(at)) => at,
+                Ok(None) => return Err(fail("a hold its script has no step for".into())),
+                Err(_) => return Err(fail("a hold after a step of no set length".into())),
+            };
+            let window = Some((at, at + hold.ms));
+            match hold.hop {
+                HoldHop::Up if up.stall.is_none() => up.stall = window,
+                HoldHop::Down if observer.is_none() => observer = window.map(|w| (w, None)),
+                _ => return Err(fail("a hold on a hop that stalls already".into())),
+            }
+        }
+        let livekit = match &self.livekit {
+            Some(hop) if hop.stall.is_some() => {
+                return Err(fail(
+                    "a LiveKit stall: the observer's stall holds LiveKit with Pulse".into(),
+                ))
+            }
+            Some(hop) => hop.spec().map_err(fail)?,
+            None => down,
+        };
+        Ok(Net {
+            name: self.name.as_str(),
+            pulse: down,
+            livekit,
+            observer_stall: observer.map(|(window, _)| window),
+            observer_stall_every_ms: observer.and_then(|(_, every)| every),
+            sender_fps: self.sender_fps.map(|[low, high]| (low, high)),
+            sender_pulse: (up != down).then_some(up),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// every case parses, has a name of its own and a script there is, and runs in the link model
+    /// unless it says what the models lack
+    #[test]
+    fn every_case_maps_to_the_link_model_or_names_its_gap() {
+        let spec = spec();
+        let mut names = BTreeSet::new();
+        for case in &spec.cases {
+            assert!(
+                names.insert(case.name.to_ascii_lowercase()),
+                "two cases named `{}`",
+                case.name
+            );
+            assert!(!case._about.is_empty(), "{}", case.name);
+            assert!(
+                case.script == SCENARIOS || spec.scripts.contains_key(&case.script),
+                "case `{}`: no script `{}`",
+                case.name,
+                case.script
+            );
+            match case.net() {
+                Ok(net) => {
+                    assert_eq!(net.name, case.name);
+                    // the self replica's loopback refuses a non-reordering jitter cut below zero
+                    for hop in [net.pulse, net.sender_hop(), net.livekit] {
+                        assert!(
+                            hop.jitter_shape == Jitter::Uniform
+                                || 3.0 * hop.jitter_ms <= hop.one_way_ms,
+                            "{}",
+                            case.name
+                        );
+                    }
+                }
+                Err(error) => assert!(
+                    case._model_gap.is_some(),
+                    "{error}, and the case names no model gap"
+                ),
+            }
+        }
+        for (name, steps) in &spec.scripts {
+            let length: f64 = steps.iter().map(Step::length).sum();
+            assert!(length > 0.0, "script `{name}` waits for nothing");
+        }
+    }
+
+    /// the cases set each hop on its own: a case that impairs only the sender's uplink leaves
+    /// the observer's hop clean, and a hold lands on the script's hold step
+    #[test]
+    fn a_case_sets_each_hop_on_its_own() {
+        let net = find("u150-up").unwrap().net().unwrap();
+        assert_eq!(net.pulse, LinkSpec::delay(0.0));
+        assert_eq!(net.livekit, LinkSpec::delay(0.0));
+        assert_eq!(
+            net.sender_hop(),
+            LinkSpec {
+                jitter_ms: 30.0,
+                ..LinkSpec::delay(150.0)
+            }
+        );
+        let net = find("pause-2.0").unwrap().net().unwrap();
+        assert_eq!(net.sender_hop().stall, Some((3500.0, 5500.0)));
+        assert_eq!(net.observer_stall, None);
+        let net = find("dl-burst").unwrap().net().unwrap();
+        assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
+        assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
+        assert!(find("wifi-spike").unwrap().net().is_err());
+        assert!(find("N9").is_some());
+    }
+}

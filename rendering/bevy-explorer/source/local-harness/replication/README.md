@@ -6,6 +6,7 @@ web client) and two live sessions through a deployed Pulse server.
 
 | File | What it does |
 | --- | --- |
+| `cases.json` | The hard cases every layer runs: each hop's network, the movement script, the tier |
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings into the self-replica table |
@@ -13,6 +14,27 @@ web client) and two live sessions through a deployed Pulse server.
 Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
 `../web-driver/driver.mjs`. Commands below run from `rendering/bevy-explorer/source`.
+
+## The cases
+
+`cases.json` describes each hard case once, for the rig, the self replica and the live tools
+alike. A case sets the Pulse path hop by hop: `up` is the sender's hop to the server, `down` the
+observer's hop from it. `livekit` sets both LiveKit hops; absent, they take `down` without its
+stall, as the rig's conditions do, and `{}` leaves LiveKit unimpaired. Each hop takes
+`delay_ms`, `jitter_ms` with `jitter` `uniform` (±, reorders) or `nr` (a σ that never reorders),
+`loss_pct` with `burst` (the mean run of a loss), `reorder_pct` with `reorder_ms`, `tail` (`pct`,
+`mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
+`spread_ms`). `hold` blocks one hop for `ms` from the script's `hold` step. `sender_fps` is a weak
+sender's frame rates, `tier` and `distance_m` the observer's, and `script` a key script of the
+file's `scripts` or `scenarios` (the rig's and the recorder's own). `model_gap` says what the rig
+and the self replica cannot model; every other case runs in both. A field the file does not
+define fails the parse.
+
+Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
+`drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
+link_cases every_network_of_the_cells` fails when the two differ or a case the models should run
+does not map to the link model. `/net_impair <case>` sets a case's network in the self replica,
+so `self-replica.mjs --profiles` takes case names too.
 
 ## Reproducing the measurements
 
