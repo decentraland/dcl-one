@@ -6629,9 +6629,13 @@ schedule still supplies its revision.
 Every active host runs `scene-host-authority`, including fleet-disabled replicas
 and `SCENE_HOST_SWEEP_INTERVAL_SECS=0`. A pass snapshots local clients and checks
 at most 64, with eight concurrent decisions and a two-second budget per decision.
-It advances a stable room/connection cursor even after a failure. The normal wake
-is one second; hints coalesce into one permit, and passes are spaced by at least
-250 ms after completion. Each World decision adds two indexed revision reads to
+It advances a stable room/connection cursor even after a failure. The host wakes
+every second while it has clients. With no local clients it waits up to 30 seconds.
+The first join interrupts that wait. Scene hints and hints for hosted worlds
+wake either schedule and coalesce into one permit. A valid hint for a world
+absent from the host's room map skips the local snapshot and wake. Passes are
+spaced by at least 250 ms after completion.
+Each World decision adds two indexed revision reads to
 its existing policy reads. The host keeps existing clients when authority is
 unknown and removes a denied client only by its exact local connection ID.
 Complete-pass latency grows with connected clients and authority latency; the

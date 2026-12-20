@@ -469,7 +469,8 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_AUTOLOAD", default_value_t = true, action = clap::ArgAction::Set)]
     pub scene_host_autoload: bool,
 
-    /// The re-admission and redeploy sweep interval; 0 disables it.
+    /// Seconds between redeploy and idle unload checks. Set to 0 to disable
+    /// these checks. Admission recovery remains active.
     #[arg(long, env = "SCENE_HOST_SWEEP_INTERVAL_SECS", default_value_t = 30)]
     pub scene_host_sweep_interval_secs: u64,
 
