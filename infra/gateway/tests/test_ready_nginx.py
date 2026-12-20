@@ -29,7 +29,7 @@ from pathlib import Path
 folder, port = Path(sys.argv.pop(1)), sys.argv.pop(1)
 render = gateway.render
 def isolated(*args, **kwargs):
-    return (render(*args, **kwargs).replace("/tmp/gateway", str(folder))
+    return (render(*args, **kwargs)
             .replace("listen 8080", "listen 127.0.0.1:" + port)
             .replace("worker_processes auto", "worker_processes 2"))
 gateway.render = isolated
@@ -84,12 +84,25 @@ class Handler(BaseHTTPRequestHandler):
         self.server.paths.append(self.path)
         self.server.last_headers = self.headers
         self.server.writes.append(body)
+        if self.path == "/world-storage/values/disconnect":
+            self.server.dispatched.set()
+            self.server.release.wait(4)
+            self.close_connection = True
+            return
+        if self.path == "/large-header":
+            self.send_response(200)
+            self.send_header("X-Acknowledgment", "a" * 7900)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path.startswith("/contents/"):
             # Send the same redirect through the buffered write path.
             return self.do_GET()
         self.reply(503 if body == b"reject" else 200, self.server.name)
 
     def do_PUT(self):
+        if self.path.startswith("/world-storage/"):
+            return self.do_POST()
         # Apply the write and disconnect before sending a status.
         self.server.writes.append(self.rfile.read(int(self.headers["Content-Length"])))
         self.close_connection = True
@@ -195,10 +208,10 @@ class ReadyNginxTest(unittest.TestCase):
             self.assertEqual(response.getheader("X-Replica"), "A")
         return sock
 
-    def begin_upload(self, path, body, host="localhost"):
+    def begin_upload(self, path, body, host="localhost", method="POST"):
         conn = HTTPConnection(*self.address, timeout=8)
         self.addCleanup(conn.close)
-        conn.putrequest("POST", path, skip_host=True)
+        conn.putrequest(method, path, skip_host=True)
         conn.putheader("Host", host)
         conn.putheader("Content-Length", str(len(body)))
         conn.putheader("Expect", "100-continue")
@@ -222,6 +235,51 @@ class ReadyNginxTest(unittest.TestCase):
                 return response.status, response.read()
         return finish
 
+    def test_quit_keeps_memory_and_disk_uploads_dispatchable(self):
+        self.expect_pool("/ping", b"A", b"B")
+        bodies = [b"small", b"d" * 131072]
+        uploads = [self.begin_upload("/worlds-content-server/entities", body) for body in bodies]
+        self.gateway.send_signal(signal.SIGQUIT)
+        deadline = time.monotonic() + 8
+        while self.gateway.poll() is None and time.monotonic() < deadline:
+            try:
+                self.request("/ping")
+            except ConnectionError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"public listener did not retire\n{self.log.read_text()[-2000:]}")
+        for finish in uploads:
+            self.assertEqual(finish()[0], 200)
+        self.assertCountEqual(self.a.writes + self.b.writes, bodies)
+        self.assertEqual(self.gateway.wait(timeout=8), 0)
+
+    def test_dispatch_accepts_large_response_headers_and_absolute_requests_without_host(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.assertEqual(self.request("/large-header", b"ok")[0], 200)
+        self.assertEqual(self.headers["X-Acknowledgment"], "a" * 7900)
+        with socket.create_connection(self.address, timeout=4) as conn:
+            conn.sendall(b"POST http://localhost/write HTTP/1.0\r\nContent-Length: 4\r\n\r\nbody")
+            with HTTPResponse(conn) as response:
+                response.begin()
+                self.assertEqual(response.status, 200)
+                peer = self.a if response.read() == b"A" else self.b
+                self.assertEqual(peer.last_headers["Host"], "localhost")
+
+    def test_client_disconnect_after_dispatch_does_not_replay_the_write(self):
+        self.expect_pool("/ping", b"A", b"B")
+        dispatched = self.a.dispatched = self.b.dispatched = threading.Event()
+        release = self.a.release = self.b.release = threading.Event()
+        conn = HTTPConnection(*self.address, timeout=4)
+        try:
+            conn.request("PUT", "/world-storage/values/disconnect", b"once", {"Host": "localhost"})
+            self.assertTrue(dispatched.wait(4))
+        finally:
+            conn.close()
+            release.set()
+        self.expect_pool("/ping", b"A", b"B")
+        self.assertEqual(self.a.writes + self.b.writes, [b"once"])
+
     def test_buffered_writes_select_the_current_pool_after_a_reload(self):
         # A alone could have been chosen when each request started.
         self.b.ready = False
@@ -230,7 +288,8 @@ class ReadyNginxTest(unittest.TestCase):
         writes = [
             self.begin_upload("/worlds-content-server/entities", b"world"),
             self.begin_upload("/camera-reel/api/images?q=raw", photo),
-            self.begin_upload("/values/key%2Fpart?x=a%3Fb", b"storage", "storage.localhost"),
+            self.begin_upload("/content", b"non-apex", "peer.localhost"),
+            self.begin_upload("/values/key%2Fpart?x=a%3Fb", b"storage", "storage.localhost", method="PUT"),
         ]
         self.a.ready, self.b.ready = False, True
         self.expect_pool("/ping", b"B")
@@ -239,9 +298,10 @@ class ReadyNginxTest(unittest.TestCase):
         for finish in writes:
             self.assertEqual(finish(), (200, b"B"))
         self.assertEqual(self.a.writes, [])
-        self.assertEqual(self.b.writes, [b"world", photo, b"storage"])
+        self.assertEqual(self.b.writes, [b"world", photo, b"non-apex", b"storage"])
         self.assertEqual(self.b.paths, ["/worlds-content-server/entities",
                                         "/camera-reel-service/api/images?q=raw",
+                                        "/content",
                                         "/world-storage/values/key%2Fpart?x=a%3Fb"])
         self.assertEqual(self.b.last_headers["Host"], "storage.localhost")
         self.assertEqual(self.b.last_headers["Authorization"], "Bearer sample")
@@ -249,11 +309,12 @@ class ReadyNginxTest(unittest.TestCase):
         self.assertEqual(self.b.last_headers["X-Real-IP"], LOOPBACK)
         self.assertEqual(self.b.last_headers["X-Forwarded-For"], LOOPBACK)
         self.assertNotIn("X-Catalyst-Admin-Gate", self.b.last_headers)
-        finish = self.begin_upload("/world/demo/settings", b"blocked")
+        blocked = b"x" * (1024 * 1024)
+        finish = self.begin_upload("/world/demo/settings", blocked)
         self.b.ready = False
         self.expect_pool("/ping")
         self.assertEqual(finish()[0], 503)
-        self.assertNotIn(b"blocked", self.b.writes)
+        self.assertNotIn(blocked, self.b.writes)
 
     def test_missing_handoff_is_retryable(self):
         self.expect_pool("/ping", b"A", b"B")

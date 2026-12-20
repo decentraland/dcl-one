@@ -162,11 +162,18 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   receiving worker applies the public route, limits and trusted headers.
   It then opens a fresh connection to a private nginx Unix socket. A
   serving worker forwards the body directly to an admitted replica, or
-  returns 503 when the API pool is empty. This adds two local socket ends
-  per concurrent dispatch and uses a single request buffer. Keep
+  returns 503 when the API pool is empty. Keep
   `/tmp/gateway` private to the gateway user (mode 0700). Content
   deployments and Builder videos stream directly to the original replica.
   Connector, Cast and client-affinity routes retain their own selection.
+- Budget four connection slots per dispatched write across the workers
+  (client, both ends of the Unix connection and upstream). A worker has
+  1,024 slots. At perfect balance, 256 writes per worker is a theoretical
+  ceiling before listeners, idle connections and other requests. Leave
+  headroom in the file descriptor limit for upload files and logs. A full
+  socket backlog can return 502. Each private dispatch logs the HTTP method,
+  upstream address, status and upstream response time to stdout under
+  `gateway dispatch`. Only the outer hop applies public limits and headers.
 - Existing upgraded connections can finish on the old workers. The
   supervisor verifies each revision over a private socket and stops a
   gateway that cannot apply the revision. On SIGQUIT it waits for nginx
@@ -197,9 +204,14 @@ can retry reads and should reconnect and re-establish
 their subscriptions. Reconcile a write whose result is unknown before
 resubmitting it.
 
-When replacing a gateway itself, withdraw it from the external load balancer
-and let pending uploads finish before SIGQUIT. SIGQUIT closes all listeners,
-including the socket needed to dispatch a body still being buffered.
+When replacing an active gateway, withdraw it from the external load balancer
+and send SIGQUIT to the supervisor. It reloads nginx without public listeners.
+Workers receiving bodies can still dispatch writes through the private socket
+while the supervisor continues checking replica readiness. After the public
+workers have exited, the supervisor sends SIGQUIT to nginx. Without Linux
+procfs the supervisor allows the full `GATEWAY_WORKER_DRAIN_SECONDS` interval.
+The same deadline bounds slow clients. Allow extra time for outstanding probe
+rounds, reload confirmation and process exit. SIGTERM interrupts the drain.
 Allow the destination API time to finish requests it has already received.
 
 ### Connector handoff

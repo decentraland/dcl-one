@@ -218,13 +218,18 @@ def reload_interval(current, members):
     return RECOVERY_INTERVAL
 
 
-def worker_count(pid):
+def worker_ids(pid):
     """The nginx master owns its serving and draining workers on Linux."""
     try:
         with open(f"/proc/{pid}/task/{pid}/children", "rb") as children:
-            return len(children.read().split())
+            return set(children.read().split())
     except OSError:
         return None
+
+
+def worker_count(pid):
+    workers = worker_ids(pid)
+    return None if workers is None else len(workers)
 
 
 class WorkerWatch:
@@ -255,11 +260,19 @@ def supervise(cfg, command, conf, render):
     executor = ThreadPoolExecutor(max_workers=4 * len(membership.endpoints))
     samples = Samples(executor)
     stopped = threading.Event()
+    quitting = threading.Event()
+    deadline = None
     nginx = subprocess.Popen([*command, "-g", "daemon off;"])
 
     def stop(signum, _frame):
-        stopped.set()
-        nginx.send_signal(signum)
+        nonlocal deadline
+        if signum == signal.SIGQUIT:
+            if deadline is None:
+                deadline = time.monotonic() + cfg["worker_drain"]
+        else:
+            stopped.set()
+            nginx.send_signal(signum)
+        quitting.set()
 
     for sig in (signal.SIGTERM, signal.SIGQUIT, signal.SIGINT):
         signal.signal(sig, stop)
@@ -271,21 +284,35 @@ def supervise(cfg, command, conf, render):
         sock = conf.parent / "status.sock"
         confirm(sock, revision, nginx, stopped)
         workers = None
+        draining = False
+        public_workers = None
         while not stopped.is_set() and nginx.poll() is None:
             started = time.monotonic()
-            members = membership.sample(samples)
+            if draining:
+                # Includes every previous generation, even requests that fit
+                # entirely in memory. Without procfs use the full drain budget.
+                live = worker_ids(nginx.pid)
+                if started >= deadline or (public_workers and live and public_workers.isdisjoint(live)):
+                    break
+            begin_drain = deadline is not None and not draining
+            # Remove the public listener first. Continue refreshing API
+            # membership while the old workers finish receiving requests.
+            members = current if begin_drain else membership.sample(samples)
             # The first worker can answer confirm() while nginx is still
             # forking the rest. Sample the baseline after the first probe round.
             if workers is None:
                 workers = WorkerWatch(nginx.pid)
             else:
                 workers.sample()
-            if members != current and not stopped.is_set() and (
-                last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members)
-            ):
+            changed = members != current and (
+                last_reload is None or time.monotonic() - last_reload >= reload_interval(current, members))
+            if (begin_drain or changed) and not stopped.is_set():
+                if begin_drain:
+                    public_workers = worker_ids(nginx.pid)
+                    draining = True
                 revision += 1
                 candidate = conf.with_suffix(".next")
-                candidate.write_text(render(members, revision))
+                candidate.write_text(render(members, revision, draining))
                 candidate.replace(conf)
                 if stopped.is_set():
                     break
@@ -298,7 +325,19 @@ def supervise(cfg, command, conf, render):
                 print(f"gateway revision {revision}: " +
                       ", ".join(f"{name}={len(peers)}" for name, peers in members.items()),
                       file=sys.stderr, flush=True)
-            stopped.wait(max(0, INTERVAL - (time.monotonic() - started)))
+            delay = started + INTERVAL - time.monotonic()
+            if draining:
+                stopped.wait(max(0, min(delay, deadline - time.monotonic())))
+            else:
+                quitting.wait(max(0, delay))
+        if draining and not stopped.is_set() and nginx.poll() is None:
+            nginx.send_signal(signal.SIGQUIT)
+            # Give the master time to reap workers without starting a second
+            # full drain window if a client never completes its upload.
+            try:
+                return nginx.wait(timeout=max(0, deadline - time.monotonic()) + 1)
+            except subprocess.TimeoutExpired:
+                nginx.terminate()
         return nginx.wait()
     finally:
         executor.shutdown(wait=False, cancel_futures=True)

@@ -5,6 +5,7 @@ import io
 from pathlib import Path
 import signal
 import socket
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -49,22 +50,30 @@ class ReadinessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
                 patch.object(signal, "signal", side_effect=handlers.__setitem__), patch.object(socket, "socket"), \
                 patch.object(health.Membership, "sample", return_value={"apis": [A]}), \
+                patch.object(health, "worker_ids", side_effect=[{1, 2}, {3, 4}]), \
                 patch.object(health, "worker_count", return_value=2), patch.object(health, "HTTPConnection") as client:
             nginx = popen.return_value
             nginx.poll.return_value = None
-            nginx.wait.return_value = 0
+            def finish(timeout):
+                self.assertGreater(timeout, 0)
+                nginx.poll.return_value = 0
+                return 0
+
+            nginx.wait.side_effect = finish
 
             def revision(_):
                 if not nginx.send_signal.called:
                     return "0"
-                handlers[signal.SIGQUIT](signal.SIGQUIT, None)
-                raise ConnectionResetError
+                if nginx.send_signal.call_count == 1:
+                    handlers[signal.SIGQUIT](signal.SIGQUIT, None)
+                return str(nginx.send_signal.call_count)
 
             client.return_value.getresponse.return_value.getheader.side_effect = revision
             self.assertEqual(health.supervise(config(), ["nginx"], Path(folder) / "nginx.conf",
                                               lambda *_: "config"), 0)
-            self.assertEqual(nginx.send_signal.call_args_list, [call(signal.SIGHUP), call(signal.SIGQUIT)])
-            nginx.wait.assert_called_once_with()
+            self.assertEqual(nginx.send_signal.call_args_list, [call(signal.SIGHUP), call(signal.SIGHUP),
+                                                               call(signal.SIGQUIT)])
+            nginx.wait.assert_called_once()
             nginx.terminate.assert_not_called()
 
     def test_reload_batches_recoveries_and_uses_latest_members_during_cooldown(self):
@@ -84,7 +93,8 @@ class ReadinessTest(unittest.TestCase):
                 clock.monotonic.return_value, peers = next(checks)
                 return {"apis": peers, "primary": [], "connector": []}
 
-            def render(members, _):
+            def render(members, _, draining):
+                self.assertFalse(draining)
                 published.append((clock.monotonic(), members["apis"]))
                 return "config"
 
@@ -94,6 +104,36 @@ class ReadinessTest(unittest.TestCase):
         children.assert_called_once_with(popen.return_value.pid)
         self.assertEqual(log.getvalue().count("worker monitoring disabled"), 1)
         self.assertEqual(published, [(0, [A, B]), (2, [B]), (12, [A, B]), (14, []), (16, [A])])
+
+    def test_quit_without_procfs_honors_the_first_deadline_and_reaps_stalled_workers(self):
+        handlers = {}
+        with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
+                patch.object(signal, "signal", side_effect=handlers.__setitem__), patch.object(health, "confirm"), \
+                patch.object(health.Membership, "sample") as sample, patch.object(health, "time") as clock, \
+                patch.object(health, "worker_ids", return_value=None), patch.object(health, "threading") as events:
+            nginx = popen.return_value
+            nginx.poll.return_value = None
+            nginx.wait.side_effect = [subprocess.TimeoutExpired("nginx", 1), 0]
+            nginx.terminate.side_effect = lambda: setattr(nginx.poll, "return_value", 0)
+            events.Event.return_value.is_set.return_value = False
+            clock.monotonic.return_value = 0
+
+            def advance(seconds):
+                clock.monotonic.return_value += seconds
+
+            def quit_again(_):
+                self.assertLess(clock.monotonic.return_value, 4)
+                handlers[signal.SIGQUIT](signal.SIGQUIT, None)
+                return {"apis": [], "primary": [], "connector": []}
+
+            events.Event.return_value.wait.side_effect = advance
+            sample.side_effect = quit_again
+            cfg = config(GATEWAY_WORKER_DRAIN_SECONDS="3")
+            health.supervise(cfg, ["nginx"], Path(folder) / "nginx.conf", lambda *_: "config")
+            self.assertEqual(clock.monotonic.return_value, 3)
+            self.assertEqual(nginx.send_signal.call_args_list, [call(signal.SIGHUP), call(signal.SIGQUIT)])
+            self.assertEqual(nginx.wait.call_args_list, [call(timeout=1), call()])
+            nginx.terminate.assert_called_once_with()
 
     def test_invalid_modes_and_ambiguous_cast(self):
         for overrides in [{"GATEWAY_ACTIVE_READINESS": "1"}, {"GATEWAY_MODE": "scene-storage"},
@@ -131,6 +171,9 @@ class ReadinessTest(unittest.TestCase):
         self.assertIn("proxy_pass http://apis;", dispatch)
         self.assertIn("proxy_next_upstream off;", dispatch)
         self.assertIn("proxy_request_buffering off;", dispatch)
+        self.assertIn("proxy_buffer_size 8k;", dispatch)
+        self.assertIn("proxy_buffer_size 16k;", text)
+        self.assertIn("gateway dispatch $request_method $upstream_addr $status", text)
         for path in ("/entities)", "/videos/*$"):
             route = text.split(path, 1)[1].split("\n}", 1)[0]
             self.assertIn("proxy_pass http://apis;", route)
@@ -141,6 +184,16 @@ class ReadinessTest(unittest.TestCase):
         for path, target in [("/ws", "connector"), ("/auth-api/socket.io", "apis_by_client"),
                              ("/cast-presenter-service", "primary")]:
             self.assertIn(f"location = {path} {{\nproxy_pass http://{target};", text)
+
+    def test_draining_uses_only_the_private_gateway_directory_and_listeners(self):
+        rendered = gateway.render(TABLE, config(), "/mime", folder=Path("/run/isolated"), draining=True)
+        self.assertNotIn("/tmp/gateway", rendered)
+        self.assertNotIn("listen 8080", rendered)
+        self.assertIn("listen unix:/run/isolated/dispatch.sock;", rendered)
+        self.assertIn("listen unix:/run/isolated/status.sock;", rendered)
+        self.assertIn("client_body_temp_path /run/isolated/client;", rendered)
+        with self.assertRaises(ValueError):
+            gateway.render(TABLE, config(), "/mime", folder=Path("/run/invalid;"))
 
     def test_refusal_and_recovery_are_independent_of_connector_and_dns(self):
         membership = health.Membership(config())
