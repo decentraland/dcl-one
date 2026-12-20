@@ -24,17 +24,29 @@ stall, as the rig's conditions do, and `{}` leaves LiveKit unimpaired. Each hop 
 `delay_ms`, `jitter_ms` with `jitter` `uniform` (±, reorders) or `nr` (a σ that never reorders),
 `loss_pct` with `burst` (the mean run of a loss), `reorder_pct` with `reorder_ms`, `tail` (`pct`,
 `mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
-`spread_ms`). `hold` blocks one hop for `ms` from the script's `hold` step. `sender_fps` is a weak
-sender's frame rates, `tier` and `distance_m` the observer's, and `script` a key script of the
-file's `scripts` or `scenarios` (the rig's and the recorder's own). `model_gap` says what the rig
-and the self replica cannot model; every other case runs in both. A field the file does not
-define fails the parse.
+`spread_ms`). A stall without `at_ms` starts at a random point of its first period, and each
+repeat comes up to `spread_ms` either way from a period after the one before, never within 100 ms
+of the stall before, as the live relay places them; the models draw those points from the run's
+seed, so a seed stalls at the same times on every run. `hold` blocks one hop for `ms` from the
+script's `hold` step. `sender_fps` is a weak sender's frame rates, `tier` and `distance_m` the
+observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
+recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
+case runs in both. A field the file does not define fails the parse.
+
+`hosts` runs the timing of the live rig's own hosts under a case's network in the models, as the
+live tools meet it under every case: a browser client hands each Pulse input to its network some
+milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of the inputs held a
+further 6 ms on average), and the local Pulse server sends each tick's messages when its system
+timer wakes, up to 15.625 ms late. Both are measured from the relays' logs of five clean headed
+sessions (`crates/avatar/src/link_sim.rs`, `HostPath`). It is on for the cases the live tools
+play and off for the models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it
+in the self replica, where `clean` names the rig's profile, so the live case is `clean --hosts on`.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
-link_cases every_network_of_the_cells` fails when the two differ or a case the models should run
-does not map to the link model. `/net_impair <case>` sets a case's network in the self replica,
-so `self-replica.mjs --profiles` takes case names too.
+link_cases every_network_of_the_cells` fails when the two differ (the cells run no hosts) or a
+case the models should run does not map to the link model. `/net_impair <case>` sets a case's
+network in the self replica, so `self-replica.mjs --profiles` takes case names too.
 
 ## Reproducing the measurements
 

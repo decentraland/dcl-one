@@ -19,7 +19,7 @@ use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
 use super::server::{InputBudget, Server, Tier};
-use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
+use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net, Stall};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
 /// decoding (the Pulse decoder has rebuilt the state from its deltas); nothing of the avatar's
@@ -53,12 +53,43 @@ pub struct LoopbackStats {
     pub livekit_down: LinkStats,
 }
 
-/// `spec` as the observer's own connection has it: with its stall, and the stall's repeats.
-fn observer_hop(net: &Net, spec: LinkSpec) -> LinkSpec {
-    LinkSpec {
-        stall: net.observer_stall,
-        stall_every_ms: net.observer_stall_every_ms,
+/// The conditions of each link of a loopback ([`hops`]).
+struct Hops {
+    inputs: LinkSpec,
+    down: LinkSpec,
+    resyncs: LinkSpec,
+    livekit_up: LinkSpec,
+    livekit_down: LinkSpec,
+}
+
+/// The conditions of each link of `net`, their stalls placed by the draws of the run's `seed`:
+/// the links of the observer's connection stall together, with the observer's stall, and the
+/// sender's connection stalls apart from them. A resync request leaves the observer's client by
+/// the host path the sender's inputs leave the sender's by.
+fn hops(net: &Net, seed: u64) -> Hops {
+    let placed = |stall: Option<Stall>, hop: u64| {
+        stall.map(|stall| Stall {
+            seed: stall.seed ^ seed.wrapping_mul(2).wrapping_add(hop),
+            ..stall
+        })
+    };
+    let observer = |spec: LinkSpec| LinkSpec {
+        stall: placed(net.observer_stall, 1),
         ..spec
+    };
+    let sender = net.sender_hop();
+    Hops {
+        inputs: LinkSpec {
+            stall: placed(sender.stall, 0),
+            ..sender
+        },
+        down: observer(net.pulse),
+        resyncs: LinkSpec {
+            host: sender.host,
+            ..observer(net.pulse)
+        },
+        livekit_up: net.livekit,
+        livekit_down: observer(net.livekit),
     }
 }
 
@@ -93,6 +124,8 @@ pub struct Loopback {
     resyncs: Link<pulse::ResyncRequest>,
     livekit_up: Link<rfc4::SceneDrivenAnimation>,
     livekit_down: Link<rfc4::SceneDrivenAnimation>,
+    /// The run's seed, which places the stalls of the conditions ([`hops`]).
+    seed: u64,
     server: Server,
     /// The subject's wallet.
     wallet: Address,
@@ -122,12 +155,14 @@ impl Loopback {
     /// different ticks.
     pub fn new(net: &Net, tier: Tier, seed: u64, wallet: Address, clock: Instant) -> Self {
         let draws = seed.wrapping_mul(16);
+        let hops = hops(net, seed);
         Self {
-            inputs: Link::new(net.sender_hop(), draws + 1),
-            down: Link::new(observer_hop(net, net.pulse), draws + 2),
-            resyncs: Link::new(observer_hop(net, net.pulse), draws + 4),
-            livekit_up: Link::new(net.livekit, draws + 5),
-            livekit_down: Link::new(observer_hop(net, net.livekit), (draws + 5) ^ 0x5555),
+            inputs: Link::new(hops.inputs, draws + 1),
+            down: Link::new(hops.down, draws + 2),
+            resyncs: Link::new(hops.resyncs, draws + 4),
+            livekit_up: Link::new(hops.livekit_up, draws + 5),
+            livekit_down: Link::new(hops.livekit_down, (draws + 5) ^ 0x5555),
+            seed,
             server: Server::new(wallet).at_tier(tier, seed as u32),
             wallet,
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
@@ -193,11 +228,12 @@ impl Loopback {
 
     /// Change the network from the next transmission on; sends on their way keep their arrival.
     pub fn set_net(&mut self, net: &Net) {
-        self.inputs.set_spec(net.sender_hop());
-        self.down.set_spec(observer_hop(net, net.pulse));
-        self.resyncs.set_spec(observer_hop(net, net.pulse));
-        self.livekit_up.set_spec(net.livekit);
-        self.livekit_down.set_spec(observer_hop(net, net.livekit));
+        let hops = hops(net, self.seed);
+        self.inputs.set_spec(hops.inputs);
+        self.down.set_spec(hops.down);
+        self.resyncs.set_spec(hops.resyncs);
+        self.livekit_up.set_spec(hops.livekit_up);
+        self.livekit_down.set_spec(hops.livekit_down);
     }
 
     /// What the sender sends at `now_ms`: its Pulse input (`None` off the Pulse grid, where the
@@ -777,7 +813,8 @@ mod tests {
     #[test]
     fn the_observers_stall_holds_its_resync_requests() {
         let net = Net::N4;
-        let (stall_start, stall_end) = net.observer_stall.expect("N4 stalls");
+        let stall = net.observer_stall.expect("N4 stalls");
+        let (stall_start, stall_end) = (stall.at_ms, stall.at_ms + stall.ms);
         let mut loopback = Loopback::new(&net, Tier::Near, 0, WALLET, Instant::now());
         loopback.resyncs.send(
             stall_start + 100.0,
@@ -808,5 +845,39 @@ mod tests {
             assert!(at.iter().any(|t| (end..end + resync).contains(t)), "{at:?}");
         }
         assert!(at.iter().any(|t| (5000.0..11_000.0).contains(t)));
+    }
+
+    /// A stall of random times holds every link of the observer's connection at the same times,
+    /// placed by the run's seed, and the sender's connection at times of its own
+    #[test]
+    fn the_links_of_a_connection_stall_together_where_the_run_places_them() {
+        let wifi = crate::link_cases::find("wifi-spike")
+            .unwrap()
+            .net()
+            .unwrap();
+        let outage = crate::link_cases::find("sender-stall-2s")
+            .unwrap()
+            .net()
+            .unwrap();
+        let stalls = |net: &Net, seed| {
+            let mut loopback = Loopback::new(net, Tier::Near, seed, WALLET, Instant::now());
+            [
+                loopback.down.stalls_before(60_000.0),
+                loopback.resyncs.stalls_before(60_000.0),
+                loopback.livekit_down.stalls_before(60_000.0),
+                loopback.inputs.stalls_before(60_000.0),
+            ]
+        };
+        let [down, resyncs, livekit, inputs] = stalls(&wifi, 3);
+        assert!(down.len() >= 4, "{down:?}");
+        assert_eq!(down, resyncs);
+        assert_eq!(down, livekit);
+        assert!(inputs.is_empty());
+        assert_eq!(stalls(&wifi, 3)[0], down);
+        assert_ne!(stalls(&wifi, 4)[0], down);
+        let [down, _, _, inputs] = stalls(&outage, 3);
+        assert!(down.is_empty());
+        assert!(!inputs.is_empty());
+        assert_ne!(inputs, stalls(&wifi, 3)[0]);
     }
 }

@@ -38,7 +38,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::{
     foreign_dynamics::{remote_playback::edges_name, PlaybackProbe},
-    link_sim::LinkSpec,
+    link_sim::{LinkSpec, Stall},
     remote_timeline::curve::EdgeMode,
     self_replica::server::{Tier, CLOCK_START_MS},
 };
@@ -838,7 +838,7 @@ const UPLINK_JITTER: Net = Net {
 /// leaves together at the end.
 const GAP_2S: Net = Net {
     name: "N1 with the observer's hop out 2 s",
-    observer_stall: Some((1500.0, 3500.0)),
+    observer_stall: Some(Stall::once(1500.0, 3500.0)),
     ..Net::N1
 };
 
@@ -849,9 +849,10 @@ const LOOPS: usize = 10;
 /// nothing. A stall the conditions set once comes again in every play.
 fn print_looped(name: &str, scenario: Scenario, net: Net) {
     let net = Net {
-        observer_stall_every_ms: net
-            .observer_stall_every_ms
-            .or(net.observer_stall.map(|_| scenario.duration * 1000.0)),
+        observer_stall: net.observer_stall.map(|stall| Stall {
+            every_ms: stall.every_ms.or(Some(scenario.duration * 1000.0)),
+            ..stall
+        }),
         ..net
     };
     print_cell(
@@ -1634,10 +1635,11 @@ fn every_network_of_the_cells_is_its_case_in_the_spec() {
             .unwrap_or_else(|| panic!("no case `{case}` in the spec"))
             .net()
             .unwrap_or_else(|error| panic!("{error}"));
+        // the cells run no host path under their network
         assert_eq!(
             Net {
                 name: net.name,
-                ..spec
+                ..spec.with_hosts(false)
             },
             net,
             "the cells' `{}` is not the spec's `{case}`",

@@ -1,9 +1,10 @@
 //! A seeded model of one network path, for replaying the movement and animation of another player
-//! under chosen network conditions: delay, jitter, rare long delays, loss in bursts, reordering and
-//! a stall. It knows nothing of Bevy or of what it carries, and draws from a seeded generator
-//! ([`SeededDraws`]), so the same seed gives the same deliveries on every run and platform. The
-//! replication rig's tests replay scripted players through it, and the self replica
-//! (`crate::self_replica`) sends this client's own player through it.
+//! under chosen network conditions: delay, jitter, rare long delays, loss in bursts, reordering,
+//! stalls, and the timing the end host itself gives its sends ([`HostPath`]). It knows nothing of
+//! Bevy or of what it carries, and draws from a seeded generator ([`SeededDraws`]), so the same
+//! seed gives the same deliveries on every run and platform. The replication rig's tests replay
+//! scripted players through it, and the self replica (`crate::self_replica`) sends this client's
+//! own player through it.
 //!
 //! A [`Link`] is one direction of one connection, and each send names the delivery of its channel:
 //! Pulse inputs and deltas go unreliable and sequenced, Pulse joins, full states, emotes and
@@ -76,12 +77,121 @@ pub struct LinkSpec {
     pub reorder: f64,
     /// How long a reordered send is held back; `None` for [`Self::reorder_delay_ms`]'s default.
     pub reorder_ms: Option<f64>,
-    /// The path is blocked from the first time to the second: sends made then, and sends on their
-    /// way that would arrive then, wait in it and leave together at its end.
-    pub stall: Option<(f64, f64)>,
-    /// The stall comes back this often from its start, milliseconds, as a mobile link's handovers
-    /// do; `None` stalls once.
-    pub stall_every_ms: Option<f64>,
+    /// The path is blocked for a while: sends made then, and sends on their way that would arrive
+    /// then, wait in it and leave together at its end.
+    pub stall: Option<Stall>,
+    /// The end host's own timing under the network: when a send leaves it for the path.
+    pub host: Option<HostPath>,
+}
+
+/// When a path is blocked: from [`Self::at_ms`] for [`Self::ms`], and again every
+/// [`Self::every_ms`] as a mobile link's handovers or a Wi-Fi scan's power-save spikes come. With
+/// a spread, a seeded draw places the first stall and each repeat, so the same seed stalls at the
+/// same times; without one they fall at set times.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stall {
+    /// When the first stall starts, milliseconds; with [`Self::start_spread_ms`], the earliest it
+    /// can.
+    pub at_ms: f64,
+    /// How long each stall lasts.
+    pub ms: f64,
+    /// The time from one stall's start to the next one's; `None` stalls once, as does a period no
+    /// longer than the stall.
+    pub every_ms: Option<f64>,
+    /// The first stall starts at a uniform draw up to this long after [`Self::at_ms`].
+    pub start_spread_ms: f64,
+    /// Each repeat starts up to this long earlier or later than [`Self::every_ms`] after the one
+    /// before, drawn uniformly, and never sooner than [`STALL_MIN_GAP_MS`] after that one ends, as
+    /// the live tools' relay places them.
+    pub spread_ms: f64,
+    /// The seed of the draws that place the stalls. The links of one connection share it, so
+    /// they stall together.
+    pub seed: u64,
+}
+
+/// The shortest time between the end of one stall and the start of the next when a spread places
+/// them.
+pub const STALL_MIN_GAP_MS: f64 = 100.0;
+
+impl Stall {
+    /// The path blocked once, from `at_ms` to `end_ms`.
+    pub const fn once(at_ms: f64, end_ms: f64) -> Self {
+        Self {
+            at_ms,
+            ms: end_ms - at_ms,
+            every_ms: None,
+            start_spread_ms: 0.0,
+            spread_ms: 0.0,
+            seed: 0,
+        }
+    }
+
+    /// The path blocked from `at_ms` to `end_ms`, and again every `every_ms` from then.
+    pub const fn every(at_ms: f64, end_ms: f64, every_ms: f64) -> Self {
+        Self {
+            every_ms: Some(every_ms),
+            ..Self::once(at_ms, end_ms)
+        }
+    }
+
+    /// The stall moved `by_ms` later.
+    pub fn shifted(self, by_ms: f64) -> Self {
+        Self {
+            at_ms: self.at_ms + by_ms,
+            ..self
+        }
+    }
+
+    /// Whether it comes back.
+    fn repeats(&self) -> bool {
+        self.every_ms.is_some_and(|every| every > self.ms)
+    }
+}
+
+/// When an end host lets a send go, under the network: a browser client hands a datagram to its
+/// network stack some milliseconds after the frame that made it, and a server sends a tick's
+/// messages when its timer wakes. Each delay is a seeded draw of its own stream, and the host keeps
+/// its sends in order. Measured on the live two-client rig with no impairment, where a relay beside
+/// each client logs every datagram (see the constants).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostPath {
+    /// A Gaussian of this standard deviation, cut at [`TRUNCATION_STD`] of them, on a floor of as
+    /// many, so that no draw is negative: this part of the delay averages
+    /// `TRUNCATION_STD × jitter_ms`.
+    pub jitter_ms: f64,
+    /// Rare longer holds on top, as a network's [`Tail`].
+    pub tail: Option<Tail>,
+    /// The host sends only when its timer wakes, this often: each send waits a uniform draw up to
+    /// one period.
+    pub timer_ms: f64,
+}
+
+impl HostPath {
+    /// A browser client's send path for its Pulse inputs. On the live rig the inputs reach the
+    /// relay with a spread against the frames that made them of 1.1 ms below and 1.3 ms above the
+    /// median at the quartiles, 2.7 below and 4.5 above at the 5th and 95th percentiles, and 14.5
+    /// above at the 99th (4255 inputs of steady movement in five headed sessions of three
+    /// builds): a Gaussian of σ 1.6 ms, with 11 % of the sends held a further 6 ms on average,
+    /// matches each of those within 0.3 ms.
+    pub const BROWSER: HostPath = HostPath {
+        jitter_ms: 1.6,
+        tail: Some(Tail {
+            share: 0.11,
+            mean_ms: 6.0,
+            max_ms: 40.0,
+        }),
+        timer_ms: 0.0,
+    };
+    /// The live rig's local Pulse server, on a system timer of 15.625 ms: its 50 ms ticks come 46.9
+    /// or 62.5 ms apart, and 86 % of the messages to the observer reach its relay spread evenly
+    /// over one timer period around the 50 ms grid (11013 in the same sessions; the rest, the
+    /// transport's acknowledgements, fall anywhere). Each send here draws its wait on its own,
+    /// which keeps that spread but not the ticks' pattern of intervals.
+    pub const SERVER_TIMER: HostPath = HostPath {
+        jitter_ms: 0.0,
+        tail: None,
+        timer_ms: 15.625,
+    };
 }
 
 impl LinkSpec {
@@ -97,7 +207,7 @@ impl LinkSpec {
             reorder: 0.0,
             reorder_ms: None,
             stall: None,
-            stall_every_ms: None,
+            host: None,
         }
     }
 
@@ -174,8 +284,48 @@ pub struct Link<T> {
     /// The latest arrival so far, which no later send may come before under
     /// [`Jitter::NonReordering`].
     clump_floor_ms: f64,
+    /// The host's draws ([`HostPath`]), a stream apart from the path's, so a host leaves the
+    /// path's own draws as they were.
+    host_draws: SeededDraws,
+    /// When the host let the last send go, which no later send may go before.
+    host_floor_ms: f64,
+    /// The stalls a spread placed so far, in order, the stall they were placed for and the draws
+    /// that place the next ([`Self::stall_end`]).
+    stalls: Vec<(f64, f64)>,
+    stalls_of: Option<Stall>,
+    stall_draws: SeededDraws,
     in_flight: Vec<InFlight<T>>,
     stats: LinkStats,
+}
+
+/// The mix of a link's host stream ([`SeededDraws::mixed`]).
+const HOST_STREAM: u64 = 0x2545_F491_4F6C_DD1D;
+/// The mix of the stream that places a stall with a spread.
+const STALL_STREAM: u64 = 0x9FB2_1C65_1E98_DF25;
+
+/// A standard normal draw of `draws` cut at [`TRUNCATION_STD`]: a draw past it is drawn again.
+fn truncated_gaussian(draws: &mut SeededDraws) -> f64 {
+    loop {
+        // Box-Muller; `1 - draw` is in (0, 1], so its logarithm is finite
+        let radius = (-2.0 * (1.0 - draws.draw()).ln()).sqrt();
+        let z = radius * (std::f64::consts::TAU * draws.draw()).cos();
+        if z.abs() <= TRUNCATION_STD {
+            return z;
+        }
+    }
+}
+
+/// The extra delay `tail` gives one send, from `draws`: none for most.
+fn tail_delay(tail: Option<Tail>, draws: &mut SeededDraws) -> f64 {
+    let Some(tail) = tail.filter(|tail| tail.share > 0.0) else {
+        return 0.0;
+    };
+    if draws.draw() < tail.share {
+        let extra = -tail.mean_ms * (1.0 - draws.draw()).ln();
+        extra.clamp(0.0, tail.max_ms.max(0.0))
+    } else {
+        0.0
+    }
 }
 
 impl<T> Link<T> {
@@ -189,6 +339,11 @@ impl<T> Link<T> {
             reliable: VecDeque::new(),
             newest_sequenced: None,
             clump_floor_ms: f64::NEG_INFINITY,
+            host_draws: SeededDraws::mixed(seed, HOST_STREAM),
+            host_floor_ms: f64::NEG_INFINITY,
+            stalls: Vec::new(),
+            stalls_of: None,
+            stall_draws: SeededDraws::mixed(0, STALL_STREAM),
             in_flight: Vec::new(),
             stats: LinkStats::default(),
         }
@@ -208,6 +363,24 @@ impl<T> Link<T> {
     #[cfg(test)]
     pub fn in_flight(&self) -> usize {
         self.in_flight.len() + self.reliable.len()
+    }
+
+    /// The stalls of the path that start before `until_ms`, as (start, end), from a millisecond
+    /// scan.
+    #[cfg(test)]
+    pub fn stalls_before(&mut self, until_ms: f64) -> Vec<(f64, f64)> {
+        let mut stalls = Vec::new();
+        let mut t = 0.0;
+        while t < until_ms {
+            match self.stall_end(t) {
+                Some(end) => {
+                    stalls.push((t, end));
+                    t = end;
+                }
+                None => t += 1.0,
+            }
+        }
+        stalls
     }
 
     /// A uniform draw in `[0, 1)`.
@@ -237,35 +410,39 @@ impl<T> Link<T> {
         self.losing
     }
 
-    /// A standard normal draw cut at [`TRUNCATION_STD`]: a draw past it is drawn again.
-    fn truncated_gaussian(&mut self) -> f64 {
-        loop {
-            // Box-Muller; `1 - draw` is in (0, 1], so its logarithm is finite
-            let radius = (-2.0 * (1.0 - self.draw()).ln()).sqrt();
-            let z = radius * (std::f64::consts::TAU * self.draw()).cos();
-            if z.abs() <= TRUNCATION_STD {
-                return z;
-            }
+    /// When the host lets a transmission made at `made_ms` go ([`HostPath`]): at once without
+    /// one.
+    fn depart(&mut self, made_ms: f64) -> f64 {
+        let Some(host) = self.spec.host else {
+            return made_ms;
+        };
+        let draws = &mut self.host_draws;
+        let mut hold = 0.0;
+        if host.jitter_ms > 0.0 {
+            hold += (TRUNCATION_STD + truncated_gaussian(draws)) * host.jitter_ms;
         }
+        hold += tail_delay(host.tail, draws);
+        if host.timer_ms > 0.0 {
+            hold += draws.draw() * host.timer_ms;
+        }
+        let departure = (made_ms + hold).max(self.host_floor_ms);
+        self.host_floor_ms = departure;
+        departure
     }
 
-    /// When a transmission at `sent_ms` that the path does not lose arrives. Transmissions come
-    /// in time order.
-    fn arrival(&mut self, sent_ms: f64) -> f64 {
+    /// When a transmission made at `made_ms` that the path does not lose arrives. Transmissions
+    /// come in time order.
+    fn arrival(&mut self, made_ms: f64) -> f64 {
+        let sent_ms = self.depart(made_ms);
         let jitter = match self.spec.jitter_shape {
             Jitter::Uniform => (self.draw() * 2.0 - 1.0) * self.spec.jitter_ms,
-            Jitter::NonReordering => self.truncated_gaussian() * self.spec.jitter_ms,
+            Jitter::NonReordering => truncated_gaussian(&mut self.draws) * self.spec.jitter_ms,
         };
         // A draw below a zero delay is held at zero, which lengthens the mean once the jitter
         // reaches that far (`/net_impair` refuses a non-reordering jitter past a third of the
         // delay for it).
         let mut delay = (self.spec.one_way_ms + jitter).max(0.0);
-        if let Some(tail) = self.spec.tail.filter(|tail| tail.share > 0.0) {
-            if self.draw() < tail.share {
-                let extra = -tail.mean_ms * (1.0 - self.draw()).ln();
-                delay += extra.clamp(0.0, tail.max_ms.max(0.0));
-            }
-        }
+        delay += tail_delay(self.spec.tail, &mut self.draws);
         let reordered = self.spec.reorder > 0.0 && self.draw() < self.spec.reorder;
         if reordered {
             delay += self.spec.reorder_delay_ms();
@@ -288,19 +465,46 @@ impl<T> Link<T> {
         }
     }
 
-    /// The end of the stall that blocks the path at `at_ms`, if one does: the stall, or the
-    /// repeat of it ([`LinkSpec::stall_every_ms`]) that `at_ms` falls in.
-    fn stall_end(&self, at_ms: f64) -> Option<f64> {
-        let (start, end) = self.spec.stall?;
-        let shift = match self.spec.stall_every_ms {
-            Some(every) if every > end - start && at_ms >= start => {
-                ((at_ms - start) / every).floor() * every
-            }
-            _ => 0.0,
-        };
-        (start + shift..end + shift)
-            .contains(&at_ms)
-            .then_some(end + shift)
+    /// The end of the stall that blocks the path at `at_ms`, if one does.
+    fn stall_end(&mut self, at_ms: f64) -> Option<f64> {
+        let stall = self.spec.stall?;
+        if stall.spread_ms <= 0.0 && stall.start_spread_ms <= 0.0 {
+            // set times: the repeat that `at_ms` falls in, if any
+            let shift = match stall.every_ms {
+                Some(every) if stall.repeats() && at_ms >= stall.at_ms => {
+                    ((at_ms - stall.at_ms) / every).floor() * every
+                }
+                _ => 0.0,
+            };
+            let (start, end) = (stall.at_ms + shift, stall.at_ms + stall.ms + shift);
+            return (start..end).contains(&at_ms).then_some(end);
+        }
+        self.place_stalls(stall, at_ms);
+        let after = self.stalls.partition_point(|(start, _)| *start <= at_ms);
+        let (_, end) = *self.stalls.get(after.checked_sub(1)?)?;
+        (at_ms < end).then_some(end)
+    }
+
+    /// Place the stalls of `stall` until one starts past `at_ms`, or the only one: the first a
+    /// draw into its start spread, each repeat a draw off its period after the one before. A
+    /// stall of other times starts over.
+    fn place_stalls(&mut self, stall: Stall, at_ms: f64) {
+        if self.stalls_of != Some(stall) {
+            self.stalls.clear();
+            self.stalls_of = Some(stall);
+            self.stall_draws = SeededDraws::mixed(stall.seed, STALL_STREAM);
+            let start = stall.at_ms + self.stall_draws.draw() * stall.start_spread_ms;
+            self.stalls.push((start, start + stall.ms));
+        }
+        if !stall.repeats() {
+            return;
+        }
+        let every = stall.every_ms.unwrap_or_default();
+        while let Some(&(start, _)) = self.stalls.last().filter(|(start, _)| *start <= at_ms) {
+            let gap = (every + (self.stall_draws.draw() * 2.0 - 1.0) * stall.spread_ms)
+                .max(stall.ms + STALL_MIN_GAP_MS);
+            self.stalls.push((start + gap, start + gap + stall.ms));
+        }
     }
 
     /// Make every reliable transmission due by `now_ms`, earliest first, and hand the reliable
@@ -433,13 +637,10 @@ pub struct Net {
     pub name: &'static str,
     pub pulse: LinkSpec,
     pub livekit: LinkSpec,
-    /// Only the observer's hop stalls: everything sent to it from the first time to the second, in
-    /// milliseconds of the run, and everything on its way that would arrive then, leaves together
-    /// at its end (see [`LinkSpec::stall`]).
-    pub observer_stall: Option<(f64, f64)>,
-    /// The observer's stall comes back this often from its start, milliseconds
-    /// ([`LinkSpec::stall_every_ms`]).
-    pub observer_stall_every_ms: Option<f64>,
+    /// Only the observer's hop stalls: everything sent to it while it stalls, in milliseconds of
+    /// the run, and everything on its way that would arrive then, leaves together at the stall's
+    /// end (see [`LinkSpec::stall`]).
+    pub observer_stall: Option<Stall>,
     /// Not the network's but the sender's: a client that renders only this many frames a second,
     /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
     /// sends on every frame.
@@ -456,7 +657,6 @@ impl Net {
             pulse: spec,
             livekit: spec,
             observer_stall: None,
-            observer_stall_every_ms: None,
             sender_fps: None,
             sender_pulse: None,
         }
@@ -465,6 +665,30 @@ impl Net {
     /// The sender's Pulse hop, up to the server.
     pub fn sender_hop(&self) -> LinkSpec {
         self.sender_pulse.unwrap_or(self.pulse)
+    }
+
+    /// The network with the live rig's hosts under its Pulse hops, or without any: a browser's
+    /// send path on the sender's ([`HostPath::BROWSER`]) and the server's timer on the
+    /// observer's ([`HostPath::SERVER_TIMER`]). LiveKit's hops are left as they are.
+    pub fn with_hosts(self, on: bool) -> Net {
+        let (sender, server) = if on {
+            (Some(HostPath::BROWSER), Some(HostPath::SERVER_TIMER))
+        } else {
+            (None, None)
+        };
+        let up = LinkSpec {
+            host: sender,
+            ..self.sender_hop()
+        };
+        let pulse = LinkSpec {
+            host: server,
+            ..self.pulse
+        };
+        Net {
+            pulse,
+            sender_pulse: (up != pulse).then_some(up),
+            ..self
+        }
     }
 
     /// Whether the conditions are clean enough for the stricter thresholds.
@@ -517,7 +741,7 @@ impl Net {
     );
     /// N4: N1 with the observer's hop stalled for 500 ms mid-run.
     pub const N4: Net = Net {
-        observer_stall: Some((2000.0, 2500.0)),
+        observer_stall: Some(Stall::once(2000.0, 2500.0)),
         ..Net::both(
             "N4 500 ms stall",
             LinkSpec {
@@ -538,7 +762,6 @@ impl Net {
             ..LinkSpec::delay(115.0)
         },
         observer_stall: None,
-        observer_stall_every_ms: None,
         sender_fps: None,
         sender_pulse: None,
     };
@@ -554,7 +777,6 @@ impl Net {
             ..LinkSpec::delay(40.0)
         },
         observer_stall: None,
-        observer_stall_every_ms: None,
         sender_fps: None,
         sender_pulse: None,
     };
@@ -577,8 +799,7 @@ impl Net {
     /// N9, a mobile handover: N1's good link with the observer's hop out for 2 s every 10 s, from
     /// 2 s in; what it holds leaves together at the end of each outage.
     pub const N9: Net = Net {
-        observer_stall: Some((2000.0, 4000.0)),
-        observer_stall_every_ms: Some(10_000.0),
+        observer_stall: Some(Stall::every(2000.0, 4000.0, 10_000.0)),
         ..Net::both(
             "N9 mobile handover, 2 s out every 10 s",
             LinkSpec {
@@ -591,7 +812,6 @@ impl Net {
     pub const N10: Net = Net {
         name: "N10 bufferbloat, burst loss, handovers, weak sender",
         observer_stall: Self::N9.observer_stall,
-        observer_stall_every_ms: Self::N9.observer_stall_every_ms,
         sender_fps: WEAK_SENDER_FPS,
         ..Net::both(
             "",
@@ -815,7 +1035,7 @@ mod tests {
     #[test]
     fn a_stall_holds_its_sends_and_releases_them_together() {
         let spec = LinkSpec {
-            stall: Some((100.0, 600.0)),
+            stall: Some(Stall::once(100.0, 600.0)),
             ..LinkSpec::delay(20.0)
         };
         let mut link = Link::new(spec, 2);
@@ -835,7 +1055,7 @@ mod tests {
     #[test]
     fn a_stall_also_holds_what_is_on_its_way() {
         let spec = LinkSpec {
-            stall: Some((100.0, 600.0)),
+            stall: Some(Stall::once(100.0, 600.0)),
             ..LinkSpec::delay(20.0)
         };
         let mut link = Link::new(spec, 2);
@@ -1143,8 +1363,7 @@ mod tests {
     #[test]
     fn a_repeating_stall_holds_each_repeat_apart() {
         let spec = LinkSpec {
-            stall: Some((100.0, 300.0)),
-            stall_every_ms: Some(1000.0),
+            stall: Some(Stall::every(100.0, 300.0, 1000.0)),
             ..LinkSpec::delay(20.0)
         };
         let mut link = Link::new(spec, 2);
@@ -1170,10 +1389,6 @@ mod tests {
         assert_eq!(Net::N10.pulse.tail, Net::N7.pulse.tail);
         assert_eq!(Net::N10.pulse.loss, Net::N8.pulse.loss);
         assert_eq!(Net::N10.observer_stall, Net::N9.observer_stall);
-        assert_eq!(
-            Net::N10.observer_stall_every_ms,
-            Net::N9.observer_stall_every_ms
-        );
         assert_eq!(Net::N10.sender_fps, Net::WEAK_SENDER.sender_fps);
         for net in [Net::N7, Net::N8, Net::N9, Net::N10, Net::WEAK_SENDER] {
             assert!(!net.clean(), "{}", net.name);
@@ -1212,5 +1427,245 @@ mod tests {
             gaps.iter().all(|gap| (49.0..=117.0).contains(gap)),
             "{gaps:?}"
         );
+    }
+
+    /// A stall of random times as the live tools' relay places it: the first at a seeded point of
+    /// its first period, each repeat a seeded draw off its period after the one before.
+    const WIFI_SPIKE: Stall = Stall {
+        at_ms: 0.0,
+        ms: 300.0,
+        every_ms: Some(8000.0),
+        start_spread_ms: 8000.0,
+        spread_ms: 4000.0,
+        seed: 7,
+    };
+
+    fn stalls_of(stall: Stall, link_seed: u64, until_ms: f64) -> Vec<(f64, f64)> {
+        Link::<u32>::new(
+            LinkSpec {
+                stall: Some(stall),
+                ..LinkSpec::delay(20.0)
+            },
+            link_seed,
+        )
+        .stalls_before(until_ms)
+    }
+
+    /// a stall of random times falls where its seed places it, the same for every link of that
+    /// seed whatever the link's own, and elsewhere for another seed; the first inside its first
+    /// period, each repeat its period apart up to its spread either way, each as long as asked
+    #[test]
+    fn a_stall_of_random_times_is_placed_by_its_seed() {
+        let stalls = stalls_of(WIFI_SPIKE, 1, 600_000.0);
+        assert_eq!(stalls, stalls_of(WIFI_SPIKE, 2, 600_000.0));
+        let other = stalls_of(
+            Stall {
+                seed: 8,
+                ..WIFI_SPIKE
+            },
+            1,
+            600_000.0,
+        );
+        assert_ne!(stalls[0], other[0]);
+        // the scan finds each start within a millisecond after it
+        assert!(stalls[0].0 < 8001.0, "{stalls:?}");
+        for &(start, end) in &stalls {
+            assert!((end - start - 300.0).abs() < 1.0, "{start} {end}");
+        }
+        let gaps: Vec<f64> = stalls.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        assert!(
+            gaps.iter().all(|gap| (3999.0..=12_001.0).contains(gap)),
+            "{gaps:?}"
+        );
+        // spread both ways, about once a period: 75 in ten minutes
+        assert!(gaps.iter().any(|gap| *gap < 6000.0), "{gaps:?}");
+        assert!(gaps.iter().any(|gap| *gap > 10_000.0), "{gaps:?}");
+        assert!((65..=85).contains(&stalls.len()), "{}", stalls.len());
+        // the first stall's point is spread over its period across seeds
+        let firsts: Vec<f64> = (0..40)
+            .map(|seed| stalls_of(Stall { seed, ..WIFI_SPIKE }, 1, 9000.0)[0].0)
+            .collect();
+        assert!(firsts.iter().any(|at| *at < 2000.0), "{firsts:?}");
+        assert!(firsts.iter().any(|at| *at > 6000.0), "{firsts:?}");
+    }
+
+    /// a spread never brings a repeat within the shortest gap of the stall before, and the stall
+    /// moved later starts over from its own draws
+    #[test]
+    fn a_spread_keeps_its_stalls_apart() {
+        let tight = Stall {
+            ms: 1500.0,
+            every_ms: Some(2000.0),
+            spread_ms: 2000.0,
+            ..WIFI_SPIKE
+        };
+        let stalls = stalls_of(tight, 1, 120_000.0);
+        for pair in stalls.windows(2) {
+            assert!(pair[1].0 - pair[0].1 >= STALL_MIN_GAP_MS - 1.0, "{pair:?}");
+        }
+        let later = stalls_of(tight.shifted(10_000.0), 1, 130_000.0);
+        assert!((later[0].0 - stalls[0].0 - 10_000.0).abs() < 1.0);
+    }
+
+    /// The percentile of `values` as the rig takes it: the value at `n · p / 100` in order.
+    fn percentile(values: &[f64], p: f64) -> f64 {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        sorted[((sorted.len() as f64 * p / 100.0) as usize).min(sorted.len() - 1)]
+    }
+
+    /// `values` less their median.
+    fn centred(values: &[f64]) -> Vec<f64> {
+        let median = percentile(values, 50.0);
+        values.iter().map(|v| v - median).collect()
+    }
+
+    /// Each pair of percentile and live value is met within the larger of `floor_ms` and
+    /// `share` of the value.
+    fn assert_quantiles(
+        what: &str,
+        values: &[f64],
+        live: &[(f64, f64)],
+        floor_ms: f64,
+        share: f64,
+    ) {
+        for &(p, expected) in live {
+            let got = percentile(values, p);
+            let tolerance = floor_ms.max(share * expected.abs());
+            assert!(
+                (got - expected).abs() <= tolerance,
+                "{what} P{p}: {got:.2} ms, live {expected} ± {tolerance:.2}"
+            );
+        }
+    }
+
+    /// The live rig's clean path, its client inputs: the time each input of steady movement
+    /// reached the sender's relay less the frame that made it, less their median, ms, at these
+    /// percentiles (4255 inputs, five headed sessions of three builds).
+    const LIVE_SEND_PATH: [(f64, f64); 7] = [
+        (5.0, -2.70),
+        (10.0, -2.07),
+        (25.0, -1.09),
+        (75.0, 1.33),
+        (90.0, 2.84),
+        (95.0, 4.54),
+        (99.0, 14.5),
+    ];
+    /// The same inputs' arrivals at the relay, each one's interval to the one before less the
+    /// interval between the frames that made them, ms.
+    const LIVE_INTER_ARRIVAL: [(f64, f64); 6] = [
+        (5.0, -5.46),
+        (10.0, -3.55),
+        (25.0, -1.69),
+        (75.0, 1.71),
+        (90.0, 3.50),
+        (95.0, 5.41),
+    ];
+    /// The server's messages to the observer reaching its relay against the 50 ms tick grid, less
+    /// their median, ms, within one timer period of it (86 % of 11013 bursts; the rest, the
+    /// transport's own acknowledgements, fall anywhere).
+    const LIVE_TICK_DEPARTURE: [(f64, f64); 4] =
+        [(5.0, -7.10), (25.0, -3.85), (75.0, 4.31), (95.0, 7.10)];
+
+    /// Sends every `every_ms` for `count` sends through a clean path under `host`, and their
+    /// arrivals less their sends and the delay, and the intervals between arrivals less
+    /// `every_ms`.
+    fn host_delays(host: HostPath, every_ms: f64, count: u32) -> (Vec<f64>, Vec<f64>) {
+        let mut link = Link::new(
+            LinkSpec {
+                host: Some(host),
+                ..LinkSpec::delay(20.0)
+            },
+            11,
+        );
+        let arrivals = run(
+            &mut link,
+            Delivery::UnreliableSequenced,
+            every_ms,
+            every_ms * f64::from(count),
+        );
+        assert_eq!(arrivals.len(), count as usize, "the host loses nothing");
+        assert!(
+            arrivals.windows(2).all(|w| w[0].1 < w[1].1),
+            "the host keeps the order"
+        );
+        let delays: Vec<f64> = arrivals
+            .iter()
+            .map(|(at, n)| at - f64::from(*n) * every_ms - 20.0)
+            .collect();
+        let intervals: Vec<f64> = arrivals
+            .windows(2)
+            .map(|w| w[1].0 - w[0].0 - every_ms)
+            .collect();
+        (delays, intervals)
+    }
+
+    /// a browser's send path spreads its inputs against their frames, and their arrivals against
+    /// one another, as the live rig's clean path does; never before the frame, and on top of the
+    /// network's own delay
+    #[test]
+    fn a_browsers_send_path_spreads_its_inputs_as_the_live_rigs() {
+        let (delays, intervals) = host_delays(HostPath::BROWSER, 100.0, 6000);
+        assert!(
+            delays.iter().all(|d| *d >= 0.0),
+            "no input leaves before its frame"
+        );
+        let mean = delays.iter().sum::<f64>() / delays.len() as f64;
+        assert!((4.5..7.0).contains(&mean), "{mean}");
+        assert_quantiles("send path", &centred(&delays), &LIVE_SEND_PATH, 0.5, 0.15);
+        assert_quantiles("inter-arrival", &intervals, &LIVE_INTER_ARRIVAL, 0.5, 0.15);
+    }
+
+    /// the server's timer sends each tick's messages up to one period late, spread evenly over
+    /// it, as the live rig's server does
+    #[test]
+    fn a_servers_timer_spreads_its_ticks_as_the_live_rigs() {
+        let (delays, _) = host_delays(HostPath::SERVER_TIMER, 50.0, 6000);
+        assert!(
+            delays.iter().all(|d| (0.0..15.625).contains(d)),
+            "within one period"
+        );
+        assert_quantiles(
+            "tick departure",
+            &centred(&delays),
+            &LIVE_TICK_DEPARTURE,
+            0.6,
+            0.0,
+        );
+    }
+
+    /// a host draws from a stream of its own: the network's draws, and so its losses and
+    /// jitter, are those of the same seed without the host
+    #[test]
+    fn a_host_leaves_the_networks_draws_as_they_were() {
+        let spec = LinkSpec {
+            jitter_ms: 10.0,
+            loss: 0.1,
+            ..LinkSpec::delay(40.0)
+        };
+        let plain = run(
+            &mut Link::new(spec, 5),
+            Delivery::Unreliable,
+            100.0,
+            10_000.0,
+        );
+        let hosted = run(
+            &mut Link::new(
+                LinkSpec {
+                    host: Some(HostPath::SERVER_TIMER),
+                    ..spec
+                },
+                5,
+            ),
+            Delivery::Unreliable,
+            100.0,
+            10_000.0,
+        );
+        let mut sent: Vec<u32> = plain.iter().map(|(_, n)| *n).collect();
+        let mut sent_hosted: Vec<u32> = hosted.iter().map(|(_, n)| *n).collect();
+        sent.sort_unstable();
+        sent_hosted.sort_unstable();
+        assert_eq!(sent, sent_hosted, "the same sends lost");
+        assert_ne!(plain, hosted);
     }
 }

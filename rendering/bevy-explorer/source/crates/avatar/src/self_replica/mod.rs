@@ -1190,6 +1190,11 @@ struct NetImpairCommand {
     /// The path the options change: `both` (the default), `pulse` or `livekit`
     #[arg(long)]
     path: Option<String>,
+    /// The live rig's hosts under the Pulse hops, `on` or `off`: a browser's send path on the
+    /// sender's and the server's timer on the observer's (on by default for a case the live tools
+    /// play)
+    #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
+    hosts: Option<bool>,
 }
 
 fn net_impair_command(
@@ -1235,6 +1240,7 @@ fn net_changes(command: &NetImpairCommand) -> Changes {
         reorder: command.reorder.or(percent(command.reorder_pct)),
         reorder_ms: command.reorder_ms,
         path: command.path.clone(),
+        hosts: command.hosts,
     }
 }
 
@@ -1301,6 +1307,12 @@ fn label(base: &str, changes: &Changes) -> String {
         ("reorder-ms", number(changes.reorder_ms)),
         ("jitter-shape", changes.jitter_shape.clone()),
         ("path", changes.path.clone()),
+        (
+            "hosts",
+            changes
+                .hosts
+                .map(|on| if on { "on" } else { "off" }.to_owned()),
+        ),
     ];
     for (name, value) in given {
         let Some(value) = value else { continue };

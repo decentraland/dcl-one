@@ -459,13 +459,17 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; it changes neither input
   nor movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
-  [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
+  [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit] [--hosts on|off]` sets that
+  model's conditions,
   and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
   (`n5-livekit-late`, `n5-pulse-late`), its bad networks `n7` to `n10` and `weak-sender`, the
   non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
   `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`), `custom`, or a case of
   `local-harness/replication/cases.json` by name, which sets the sender's and the observer's Pulse
-  hops apart, with any parameter changed (a Pulse change applies to both hops).
+  hops apart, with any parameter changed (a Pulse change applies to both hops). `--hosts` puts
+  the live rig's own timing under the Pulse hops, or takes it away: a browser's send path on the
+  sender's and the server's timer on the observer's, on by default for a case the live tools play
+  (`local-harness/replication/README.md`, "The cases").
   `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
   it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
   keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the

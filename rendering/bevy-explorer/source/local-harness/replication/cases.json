@@ -164,8 +164,7 @@
       "livekit": {},
       "tier": "near",
       "distance_m": 17,
-      "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+      "script": "s62"
     },
     {
       "name": "dl-burst",
@@ -210,8 +209,7 @@
       "livekit": {},
       "tier": "near",
       "distance_m": 17,
-      "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start"
+      "script": "s62"
     },
     {
       "name": "bloat-up",
@@ -237,7 +235,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start; the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
+      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
     },
     {
       "name": "pause-0.5",
