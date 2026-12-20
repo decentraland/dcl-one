@@ -492,8 +492,14 @@ export async function isMarketplaceMinter(opts: { contractAddress: string; chain
   })) as boolean;
 }
 
-export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions }): Promise<string | null> {
+/**
+ * Lets the marketplace mint the collection, unless it already can. `beforeEnable` runs once the write's own read finds
+ * that it can't, before anything is signed: a screen that told the user no approval was needed throws there, so the
+ * approval is never asked for on a confirmation that didn't show it.
+ */
+export async function ensureMinter(opts: { provider: Eip1193Provider; review: ReviewToken; contractAddress: string; chainId: ChainId; wait?: WaitOptions; beforeEnable?: () => void }): Promise<string | null> {
   if (await isMarketplaceMinter(opts)) return null;
+  opts.beforeEnable?.();
   const marketplace = latestOffChainMarketplace(opts.chainId);
   const data = encodeFunctionData({ abi: COLLECTION_V2_ABI, functionName: "setMinters", args: [[marketplace.address], [true]] });
   const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data });
