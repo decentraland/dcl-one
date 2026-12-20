@@ -53,8 +53,8 @@ pub struct FleetTopology {
     /// Additional serve processes that can overlap during replacement.
     /// Used for the peak connection budget without changing per-client quotas.
     #[arg(long = "fleet-api-surge", env = "FLEET_API_SURGE", default_value_t = 0,
-        value_parser = clap::value_parser!(u32).range(0..=1024))]
-    pub api_surge: u32,
+        value_parser = clap::value_parser!(u16).range(0..=1024))]
+    pub api_surge: u16,
 }
 
 impl FleetTopology {
@@ -442,7 +442,7 @@ impl NodeConfig {
     }
 
     pub fn peak_api_processes(&self) -> u32 {
-        self.fleet.api_processes + self.fleet.api_surge
+        self.fleet.api_processes + u32::from(self.fleet.api_surge)
     }
 
     /// Validate declared peak counts independently of the steady-state
