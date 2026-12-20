@@ -10836,25 +10836,28 @@ shared outage completes no pass and polls nothing until a network may run
 the lease returns the handler to standby without claiming a completed pass. It runs where the index jobs run
 (`spawn_index_jobs`), and that process installs the same served chains as
 the readers (`catalog::install_served_chains`), so the legs record the
-chain the readers require; a deployment without that role has no consumer,
-which the journal-depth metric below shows.
+chain the readers require. A deployment without that role has no consumer.
+Check the journal directly if the index role is absent.
 
-After an idle pass with both depths zero, the same lease holder checks both
-networks in one read-only statement on the next tick. It matches the stored
-predicate version and served chain, requires `drained_at` within the minute
-ending at the start of the statement, and looks up the first journal entry
+After all healthy drains are idle with zero depth, the same lease holder
+checks their journals in one read-only statement on the next tick. A network
+in backoff takes no part in the check or the depth read. The check matches
+the predicate version and served chain, requires `drained_at` within the
+minute ending at statement start and looks up the first journal entry
 in `trade_listing_dirty_network` order (`network`, `kind`). For each network
 that meets these conditions and has no entry, it skips the drain and reports
 zero depth. The check consumes nothing. A later commit stays journaled for
 readers and the next tick. Each tick takes a fresh snapshot. A new lease,
-a busy pass, a pending retry (even when due) or an explicit drain bypasses
-this check.
+a busy pass, a due retry or an explicit drain bypasses this check. A retry
+that comes due during the check also takes its lock.
 
-The check and each depth read have separate five-second deadlines including
+Healthy drains precede retries. Once all due drains have run, one statement
+samples each successful drain's depth with a separate bounded count.
+The check and the depth read have separate five-second deadlines including
 pool checkout. Each read sets a four-second lock timeout and a 4.5-second
 statement timeout in the same round trip. The limits apply only to that
 implicit transaction. If the client deadline expires first, the worker
-closes the connection. A failed check falls back to both locked drains.
+closes the connection. A failed check falls back to all due locked drains.
 A failed depth read leaves the last gauge value in place and prevents the
 next tick from skipping drains.
 
@@ -10893,11 +10896,14 @@ The worker drains each remaining due network independently.
    failed `ANALYZE` is logged and leaves the rebuild counted.
 
 The index process reports `catalyst_trade_listing_idle_check_seconds` once
-per check across both networks, including failures. It counts checks that
-fall back to both drains in `catalyst_trade_listing_idle_check_failures_total`.
+per check across eligible networks, including failures. It counts checks that
+fall back to locked drains in `catalyst_trade_listing_idle_check_failures_total`.
 It reports the following metrics per network.
 
 - `catalyst_trade_listing_owed_entries` gauges journal depth up to 10,001.
+- `catalyst_trade_listing_depth_observed_timestamp_seconds` records the last
+  successful sample or idle confirmation. Subtract it from `time()` to see
+  the age of the value while a network backs off.
 - `catalyst_trade_listing_drains_skipped_total` counts drains the check skipped.
 - `catalyst_trade_listing_drain_seconds` times locked drains that found
   nothing owed, recomputed trades or rebuilt the network.
@@ -10937,11 +10943,10 @@ Upgrade and rollback:
   live. Recover by deploying a binary with the drain, or by dropping the
   triggers in a reviewed release.
 - The metrics come from the drain itself. An absent
-  `catalyst_trade_listing_owed_entries` means no process runs the drain
-  (no index role, or a binary without it); a value that stops changing
-  while the journal grows means the drain is failing or stuck (its errors
-  are logged and counted in `catalyst_trade_listing_drain_failures_total`).
-  Either way the direct check above is the authority.
+  `catalyst_trade_listing_owed_entries` can also mean the drain has yet to
+  sample that network. Failures and cooldowns retain the last sample. Check
+  its age and `catalyst_trade_listing_drain_failures_total` before relying on
+  it. The direct check above is the authority.
 - A rollback past a predicate-version bump: the older drain stands down while
   the newer one passes, and takes the networks over ten minutes after its
   last pass.

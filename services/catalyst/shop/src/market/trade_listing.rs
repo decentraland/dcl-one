@@ -197,6 +197,13 @@ const OWED_ENTRIES: dcl_metrics::GaugeFamily<1> = dcl_metrics::GaugeFamily::new(
     &["network"],
 );
 
+const DEPTH_OBSERVED: dcl_metrics::GaugeFamily<1> = dcl_metrics::GaugeFamily::new(
+    "catalyst_trade_listing_depth_observed_timestamp_seconds",
+    "Unix time of the last successful journal depth observation per network.",
+    Some(dcl_metrics::Unit::Seconds),
+    &["network"],
+);
+
 /// The duration of a drain pass that committed or found nothing owed.
 const DRAIN_SECONDS: dcl_metrics::HistogramFamily<1> = dcl_metrics::HistogramFamily::new(
     "catalyst_trade_listing_drain_seconds",
@@ -218,7 +225,7 @@ const IDLE_CHECK_SECONDS: dcl_metrics::HistogramFamily<0> = dcl_metrics::Histogr
 
 const IDLE_CHECK_FAILURES: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
     "catalyst_trade_listing_idle_check_failures_total",
-    "Failed trade listing idle checks that fell back to both drains.",
+    "Failed trade listing idle checks that fell back to the due drains.",
     Some(dcl_metrics::Unit::Count),
     &[],
 );
@@ -254,6 +261,7 @@ const DRAIN_FAILURES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily
 /// The drain's metric families, declared in the index process's registry.
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     OWED_ENTRIES.descriptor,
+    DEPTH_OBSERVED.descriptor,
     DRAIN_SECONDS.descriptor,
     IDLE_CHECK_SECONDS.descriptor,
     IDLE_CHECK_FAILURES.descriptor,
@@ -583,20 +591,44 @@ async fn journal_read(
     }
 }
 
-/// The journal entries owed on each network, up to [`REBUILD_PAST`] + 1 (a
-/// network past it reads live and rebuilds): the depth the drain exports.
-async fn owed_depth(pool: &PgPool, net: ChainNet) -> anyhow::Result<i64> {
-    // The network is a fixed enum label and the limit is an integer.
-    let select = sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_dirty WHERE network = '{}' LIMIT {}) d",
-        net.db_name(),
-        REBUILD_PAST + 1
-    ));
-    Ok(journal_read(pool, select).await?.try_get(0)?)
+fn report_depth(network: &'static str, depth: i64) {
+    #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
+    OWED_ENTRIES.handle([network]).set(depth as f64);
+    DEPTH_OBSERVED.handle([network]).set(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64(),
+    );
 }
 
-/// Scheduler state. Only a completely idle pass under the same acquisition
-/// lets the next tick try a fresh read. A new owner still respects retries.
+/// Sample successful drains together only after all due writes have had
+/// their turn. Count each network up to the same live-read cutoff as before.
+/// Return the number of idle drains still empty at the time of this read.
+async fn sample_depths(pool: &PgPool, drained: &[(ChainNet, Drained)]) -> anyhow::Result<usize> {
+    if drained.is_empty() {
+        return Ok(0);
+    }
+    // Only fixed network labels and the integer cutoff enter the statement.
+    let columns = drained.iter().map(|(net, _)| format!(
+        "(SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_dirty WHERE network = '{}' LIMIT {}) d)",
+        net.db_name(),
+        REBUILD_PAST + 1
+    )).collect::<Vec<_>>().join(", ");
+    let row = journal_read(pool, sqlx::AssertSqlSafe(format!("SELECT {columns}"))).await?;
+    let mut idle = 0;
+    for (index, (net, outcome)) in drained.iter().enumerate() {
+        let depth = row.try_get(index)?;
+        report_depth(net.db_name(), depth);
+        if *outcome == Drained::Idle && depth == 0 {
+            idle += 1;
+        }
+    }
+    Ok(idle)
+}
+
+/// Only an idle pass on every healthy network under this acquisition
+/// allows a fresh check. Retrying networks always take their own lock.
 struct Schedule {
     quiet_owner: Option<u64>,
     wait: Duration,
@@ -640,19 +672,22 @@ struct IdleCheck {
     matic: bool,
 }
 
-/// One snapshot for both networks. The ordered lookup can stop at the first
+/// One snapshot for the networks outside backoff. The ordered lookup can stop at the first
 /// (network, kind) key even when the other network has a large backlog.
 /// A later commit stays journaled for readers and the next pass.
-async fn can_skip(pool: &PgPool) -> anyhow::Result<IdleCheck> {
+async fn can_skip(pool: &PgPool, schedule: &Schedule) -> anyhow::Result<IdleCheck> {
     let (ethereum, matic) = super::catalog::served_chains();
-    // Simple queries have no bind parameters. Only integer IDs, the version
-    // and a fixed heartbeat duration enter this statement.
+    // Simple queries have no bind parameters. Use only integer IDs, fixed
+    // constants and flags for the networks with no outstanding retry.
+    let check_ethereum = !schedule.until.contains_key("ethereum");
+    let check_matic = !schedule.until.contains_key("matic");
     let select = sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FILTER (WHERE n.network = 'ethereum') > 0 AS ethereum,
                 count(*) FILTER (WHERE n.network = 'matic') > 0 AS matic
          FROM (VALUES ('ethereum', {ethereum}::bigint), ('matic', {matic}::bigint)) AS n(network, chain)
          JOIN shop.trade_listing_state s USING (network)
-         WHERE s.predicate_version = {PREDICATE_VERSION} AND s.served_chain_id = n.chain
+         WHERE ((n.network = 'ethereum' AND {check_ethereum}) OR (n.network = 'matic' AND {check_matic}))
+           AND s.predicate_version = {PREDICATE_VERSION} AND s.served_chain_id = n.chain
            AND s.drained_at > timezone('UTC', statement_timestamp()) - make_interval(secs => {})
            AND s.drained_at <= timezone('UTC', statement_timestamp())
            AND NOT EXISTS (SELECT FROM (SELECT kind FROM shop.trade_listing_dirty d
@@ -673,60 +708,60 @@ struct Pass {
 }
 
 /// Run [`drain`] for every due network except those just confirmed idle.
-/// A failure backs off only that network. Report every network's depth.
+/// Back off only failed networks and keep their last successful samples.
 async fn drain_due(pool: &PgPool, schedule: &mut Schedule, checked: IdleCheck) -> Pass {
     let mut pass = Pass {
         ran: 0,
         idle: 0,
         failed: Vec::new(),
     };
-    for net in ChainNet::ALL {
+    let mut drained = Vec::new();
+    // A retry can wait for its advisory lock. Let healthy networks go first.
+    let mut order = ChainNet::ALL;
+    order.sort_by_key(|net| schedule.until.contains_key(net.db_name()));
+    for net in order {
         let network = net.db_name();
-        let mut idle = false;
-        if !schedule.waiting(network, std::time::Instant::now()) {
-            pass.ran += 1;
-            let skip = match net {
-                ChainNet::Ethereum => checked.ethereum,
-                ChainNet::Matic => checked.matic,
-            };
-            if skip {
-                pass.idle += 1;
-                DRAINS_SKIPPED.handle([network]).increment(1);
-                OWED_ENTRIES.handle([network]).set(0.0);
-                continue;
-            }
-            match drain(pool, net).await {
-                Ok(outcome) => {
-                    schedule.until.remove(network);
-                    match outcome {
-                        Drained::Idle => idle = true,
-                        Drained::Rebuilt { entries, legs } => {
-                            tracing::info!(network, entries, legs, "trade listing legs rebuilt");
-                        }
-                        Drained::Deferred => tracing::info!(
-                            network,
-                            "trade listing legs: a rebuild is owed again within the rebuild interval; reading live meanwhile"
-                        ),
-                        _ => {}
+        if schedule.waiting(network, std::time::Instant::now()) {
+            continue;
+        }
+        pass.ran += 1;
+        let skip = match net {
+            ChainNet::Ethereum => checked.ethereum,
+            ChainNet::Matic => checked.matic,
+        };
+        if skip && !schedule.until.contains_key(network) {
+            pass.idle += 1;
+            DRAINS_SKIPPED.handle([network]).increment(1);
+            report_depth(network, 0);
+            continue;
+        }
+        match drain(pool, net).await {
+            Ok(outcome) => {
+                schedule.until.remove(network);
+                drained.push((net, outcome));
+                match outcome {
+                    Drained::Rebuilt { entries, legs } => {
+                        tracing::info!(network, entries, legs, "trade listing legs rebuilt");
                     }
-                }
-                Err(e) => {
-                    tracing::warn!(network, error = %format!("{e:#}"), "trade listing legs: the drain failed");
-                    DRAIN_FAILURES.handle([network]).increment(1);
-                    schedule
-                        .until
-                        .insert(network, std::time::Instant::now() + schedule.wait);
-                    pass.failed.push(network);
+                    Drained::Deferred => tracing::info!(
+                        network,
+                        "trade listing legs: a rebuild is owed again within the rebuild interval; reading live meanwhile"
+                    ),
+                    _ => {}
                 }
             }
-        }
-        if let Ok(depth) = owed_depth(pool, net).await {
-            if idle && depth == 0 {
-                pass.idle += 1;
+            Err(e) => {
+                tracing::warn!(network, error = %format!("{e:#}"), "trade listing legs: the drain failed");
+                DRAIN_FAILURES.handle([network]).increment(1);
+                schedule
+                    .until
+                    .insert(network, std::time::Instant::now() + schedule.wait);
+                pass.failed.push(network);
             }
-            #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
-            OWED_ENTRIES.handle([network]).set(depth as f64);
         }
+    }
+    if let Ok(idle) = sample_depths(pool, &drained).await {
+        pass.idle += idle;
     }
     pass
 }
@@ -754,7 +789,7 @@ pub async fn drain_all(pool: &PgPool) -> anyhow::Result<()> {
 /// (`owner`, zero without a lease) may check both journals in one statement
 /// after an idle pass. This avoids an extra query on takeover, during busy
 /// periods and on retries. Even an expired retry must run a locked drain.
-/// A failed check falls back to both drains. The pass fails when all due
+/// A failed check falls back to all due drains. The pass fails when all due
 /// drains fail or cancellation interrupts the wait or check. The dispatcher
 /// returns to standby on lease loss.
 async fn job_pass(
@@ -773,10 +808,12 @@ async fn job_pass(
             }
         }
     }
-    let checked = if schedule.quiet_owner.take() == Some(owner) && schedule.until.is_empty() {
+    let now = std::time::Instant::now();
+    let retry_due = schedule.until.values().any(|until| *until <= now);
+    let checked = if schedule.quiet_owner.take() == Some(owner) && !retry_due {
         let started = std::time::Instant::now();
         let result = cancel
-            .run_until_cancelled(can_skip(pool))
+            .run_until_cancelled(can_skip(pool, schedule))
             .await
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Interrupted))?;
         IDLE_CHECK_SECONDS
@@ -791,7 +828,7 @@ async fn job_pass(
         IdleCheck::default()
     };
     let pass = drain_due(pool, schedule, checked).await;
-    if pass.idle == ChainNet::ALL.len() && !cancel.is_cancelled() {
+    if pass.idle > 0 && pass.idle + pass.failed.len() == pass.ran && !cancel.is_cancelled() {
         schedule.quiet_owner = Some(owner);
     }
     if pass.ran > 0 && pass.failed.len() == pass.ran {
@@ -1403,6 +1440,125 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn network_backoff_preserves_its_depth_and_the_healthy_networks_idle_check() {
+        let Some(db) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        drain_all(&db).await.unwrap();
+        let (pool, count) = counting_pool(&db).await;
+        let checkouts = || count.swap(0, Ordering::Relaxed);
+        let mut schedule = Schedule::new(NETWORK_BACKOFF);
+        let cancel = CancellationToken::new();
+        let recorder = recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
+        report_depth("ethereum", 7);
+        let prior_sample = || {
+            recorder.handle().render().lines()
+                .find(|line| line.starts_with("catalyst_trade_listing_depth_observed_timestamp_seconds{network=\"ethereum\"}"))
+                .unwrap().to_owned()
+        };
+        let observed = prior_sample();
+        schedule
+            .until
+            .insert("ethereum", std::time::Instant::now() + NETWORK_BACKOFF);
+        job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
+        assert_eq!(checkouts(), 2, "only Polygon drains and reports its depth");
+        job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
+        assert_eq!(checkouts(), 1, "Polygon keeps its idle check");
+        sqlx::query("INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
+                     VALUES ('ethereum', 'trade', gen_random_uuid()), ('matic', 'trade', gen_random_uuid())")
+            .execute(&db).await.unwrap();
+        job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
+        assert_eq!(checkouts(), 3, "one probe, Polygon drain and depth");
+        assert_eq!(owed_on(&db, "matic").await, 0);
+        assert_eq!(owed_on(&db, "ethereum").await, 1);
+        assert_eq!(prior_sample(), observed);
+        assert!(
+            recorder
+                .handle()
+                .render()
+                .contains("catalyst_trade_listing_owed_entries{network=\"ethereum\"} 7\n")
+        );
+
+        // Even if the retry becomes due while the idle check runs, the next
+        // attempt must acquire its lock, regardless of any earlier hint.
+        schedule.until.insert("ethereum", std::time::Instant::now());
+        let pass = drain_due(
+            &pool,
+            &mut schedule,
+            IdleCheck {
+                ethereum: true,
+                matic: true,
+            },
+        )
+        .await;
+        assert!(pass.failed.is_empty());
+        assert_eq!(checkouts(), 2);
+        assert_eq!(owed_on(&db, "ethereum").await, 0);
+        assert!(schedule.until.is_empty());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_slow_depth_checkout_cannot_delay_the_second_networks_drain() {
+        use tokio::sync::Notify;
+
+        let Some(db) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        drain_all(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
+                     VALUES ('matic', 'trade', gen_random_uuid())",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let checkouts = Arc::new(AtomicUsize::new(0));
+        let blocked = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire({
+                let calls = checkouts.clone();
+                let blocked = blocked.clone();
+                let release = release.clone();
+                move |_, _| {
+                    let third = calls.fetch_add(1, Ordering::Relaxed) == 2;
+                    let blocked = blocked.clone();
+                    let release = release.clone();
+                    Box::pin(async move {
+                        if third {
+                            blocked.notify_one();
+                            release.notified().await;
+                        }
+                        Ok(true)
+                    })
+                }
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        checkouts.store(0, Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(drain_all(&pool), async {
+                blocked.notified().await;
+                assert_eq!(
+                    owed_on(&db, "matic").await,
+                    0,
+                    "both writes precede the combined sample"
+                );
+                release.notify_one();
+            });
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(checkouts.load(Ordering::Relaxed), 3);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn scheduled_idle_passes_check_both_networks_once_and_pick_up_late_commits() {
         let Some(db) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -1415,8 +1571,8 @@ mod tests {
         job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
         assert_eq!(
             checkouts(),
-            4,
-            "first pass takes both locks and reads both depths"
+            3,
+            "first pass takes both locks and reads both depths together"
         );
         let recorder = recorder();
         let _local = dcl_metrics::set_default_local_recorder(&recorder);
@@ -1443,12 +1599,12 @@ mod tests {
         job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
         assert_eq!(
             checkouts(),
-            4,
+            3,
             "an expired retry still needs a locked drain"
         );
         assert!(schedule.until.is_empty());
         job_pass(&pool, &mut schedule, 2, &cancel).await.unwrap();
-        assert_eq!(checkouts(), 4, "takeover");
+        assert_eq!(checkouts(), 3, "takeover");
         let mut writer = db.begin().await.unwrap();
         let trade: Uuid = sqlx::query_scalar(
             "INSERT INTO shop.trade_listing_dirty (network, kind, trade_id)
@@ -1462,6 +1618,10 @@ mod tests {
         writer.commit().await.unwrap();
         job_pass(&pool, &mut schedule, 2, &cancel).await.unwrap();
         assert_eq!(checkouts(), 3, "check, Ethereum transaction and depth");
+        assert_eq!(
+            schedule.quiet_owner, None,
+            "the busy pass requires both locked drains next"
+        );
         assert_eq!(owed_on(&db, "ethereum").await, 0);
         let copied: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM shop.land_listing_dirty WHERE trade_id = $1)
@@ -1473,14 +1633,14 @@ mod tests {
         .unwrap();
         assert!(copied);
         job_pass(&pool, &mut schedule, 2, &cancel).await.unwrap();
-        assert_eq!(checkouts(), 4, "no check after a busy pass");
+        assert_eq!(checkouts(), 3, "no check after a busy pass");
         age_heartbeat(&db, "matic", HEARTBEAT_EVERY.as_secs_f64() + 5.0).await;
         let stale = heartbeat(&db, "matic").await;
         job_pass(&pool, &mut schedule, 2, &cancel).await.unwrap();
         assert_eq!(checkouts(), 3, "only Polygon owes a heartbeat");
         assert!(heartbeat(&db, "matic").await.0 > stale.0);
         drain_all(&pool).await.unwrap();
-        assert_eq!(checkouts(), 4, "explicit drains always take both locks");
+        assert_eq!(checkouts(), 3, "explicit drains always take both locks");
         pool.close().await;
     }
 
@@ -1489,7 +1649,12 @@ mod tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        assert_eq!(can_skip(&pool).await.unwrap(), IdleCheck::default());
+        assert_eq!(
+            can_skip(&pool, &Schedule::new(NETWORK_BACKOFF))
+                .await
+                .unwrap(),
+            IdleCheck::default()
+        );
         drain_all(&pool).await.unwrap();
         let version = PREDICATE_VERSION;
         let chain = served_chain(ChainNet::Matic);
@@ -1512,7 +1677,9 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                can_skip(&pool).await.unwrap(),
+                can_skip(&pool, &Schedule::new(NETWORK_BACKOFF))
+                    .await
+                    .unwrap(),
                 IdleCheck {
                     ethereum: true,
                     matic: false
@@ -1527,7 +1694,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            can_skip(&pool).await.unwrap(),
+            can_skip(&pool, &Schedule::new(NETWORK_BACKOFF))
+                .await
+                .unwrap(),
             IdleCheck {
                 ethereum: false,
                 matic: true
@@ -1546,7 +1715,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let mut schedule = Schedule::new(NETWORK_BACKOFF);
         job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
-        assert_eq!(checkouts(), 4);
+        assert_eq!(checkouts(), 3);
 
         sqlx::query(
             "UPDATE shop.trade_listing_state SET predicate_version = $1 WHERE network = 'matic'",
@@ -1569,7 +1738,7 @@ mod tests {
         .await
         .unwrap();
         job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
-        assert_eq!(checkouts(), 4, "full pass after standing down");
+        assert_eq!(checkouts(), 3, "full pass after standing down");
         sqlx::query(
             "INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('matic', 'rebuild')",
         )
@@ -1584,7 +1753,7 @@ mod tests {
         assert!(heartbeat(&db, "matic").await.0 > stale.0);
         assert_eq!(schedule.quiet_owner, None);
         job_pass(&pool, &mut schedule, 1, &cancel).await.unwrap();
-        assert_eq!(checkouts(), 4, "full pass after deferring");
+        assert_eq!(checkouts(), 3, "full pass after deferring");
         pool.close().await;
     }
 
@@ -1600,14 +1769,20 @@ mod tests {
         ).fetch_one(&db)
         };
         let before = session().await.unwrap();
-        can_skip(&db).await.unwrap();
-        owed_depth(&db, ChainNet::Matic).await.unwrap();
+        can_skip(&db, &Schedule::new(NETWORK_BACKOFF))
+            .await
+            .unwrap();
+        sample_depths(&db, &[(ChainNet::Matic, Drained::Idle)])
+            .await
+            .unwrap();
         assert_eq!(session().await.unwrap(), before);
         sqlx::query("LOCK TABLE shop.trade_listing_dirty IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *migration)
             .await
             .unwrap();
-        let error = owed_depth(&db, ChainNet::Matic).await.unwrap_err();
+        let error = sample_depths(&db, &[(ChainNet::Matic, Drained::Idle)])
+            .await
+            .unwrap_err();
         let database_error = error
             .downcast_ref::<sqlx::Error>()
             .unwrap()
