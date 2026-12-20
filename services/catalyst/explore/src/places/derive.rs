@@ -603,8 +603,9 @@ async fn refresh_queued_worlds(
     content_public_url: &str,
     notices: Option<&Notices>,
 ) -> sqlx::Result<usize> {
-    // SKIP LOCKED only skips row locks. Bound table and projection lock
-    // waits too, including when a failed joint poll falls back to this path.
+    // SKIP LOCKED applies only to the queue claim. Limit each lock wait in
+    // this transaction, including table, projection and later row locks.
+    // A timeout rolls back the marks so the next attempt can retry them.
     let mut tx = pool
         .begin_with("BEGIN; SET LOCAL lock_timeout = '1s'")
         .await?;
