@@ -6559,7 +6559,8 @@ It advances a stable room/connection cursor even after a failure. The host wakes
 every second while it has clients. With no local clients it waits up to 30 seconds.
 The first join interrupts that wait. Scene hints and hints for hosted worlds
 wake either schedule and coalesce into one permit. A valid hint for a world
-absent from the host's room map skips the local snapshot and wake. Passes are spaced by at least 250 ms after completion.
+absent from the host's room map skips the local snapshot and wake. Passes are
+spaced by at least 250 ms after completion.
 Each World decision adds two indexed revision reads to
 its existing policy reads. The host keeps existing clients when authority is
 unknown and removes a denied client only by its exact local connection ID.
