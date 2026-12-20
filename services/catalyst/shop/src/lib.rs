@@ -90,18 +90,15 @@ pub use types::{
     TokenRef, UsdCents,
 };
 
-/// Schedule execution receipts, NAME recovery, credit usage and revocations.
-/// Each operation keeps its own provider requirements, lease and retry delay.
+/// Schedule NAME receipt recovery and credit revocations independently.
+/// Each operation keeps its own signer requirement, lease and retry delay.
 pub fn spawn_transaction_reconciliation(
     jobs: &jobs::Jobs,
     economy: &evm::SharedState,
     credits: &credits::State,
-    mana: &mana::SharedState,
 ) {
     jobs.spawn_leased_group("transaction-reconciliation", |group| {
-        mana::tracker::register(mana, jobs, group);
         checkout::register_broker(group, economy);
-        credits.register_usage_index(jobs, group);
         credits::settlement::register_revocations(group, credits);
     });
 }

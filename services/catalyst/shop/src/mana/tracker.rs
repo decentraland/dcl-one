@@ -865,11 +865,7 @@ async fn run_pass(state: &State, ctx: &JobContext) -> anyhow::Result<Duration> {
 
 /// Attaches `executions-track` when at least one chain of the book has a
 /// JSON-RPC endpoint to read receipts from.
-pub(crate) fn register(
-    state: &Arc<State>,
-    jobs: &Jobs,
-    group: &mut crate::jobs::PeriodicGroup<'_>,
-) {
+pub fn spawn(state: &Arc<State>, jobs: &Jobs) {
     if !state.settings.idle_interval.is_zero()
         && state.settings.idle_interval <= state.settings.track_interval
     {
@@ -899,7 +895,7 @@ pub(crate) fn register(
     if state.settings.idle_interval > state.settings.track_interval {
         cfg = cfg.with_idle_wake(WAKE);
     }
-    group.register_with_delay("executions-track", cfg, move |ctx| {
+    jobs.spawn_periodic_leased_with_delay("executions-track", cfg, move |ctx| {
         let state = state.clone();
         async move { run_pass(&state, &ctx).await }
     });
@@ -942,33 +938,8 @@ pub fn topic_word(v: U256) -> String {
 pub type Shared = SharedState;
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-
-    pub(crate) fn tracker_state(pool: &sqlx::PgPool, rpc: bool) -> crate::mana::SharedState {
-        let http = crate::http::Outbound::for_tests();
-        let market = Arc::new(crate::market::MarketplaceState::new(
-            pool.clone(),
-            http.clone(),
-            crate::market::Settings::for_tests(),
-        ));
-        let rentals = Arc::new(crate::rentals::State::new(
-            pool.clone(),
-            None,
-            crate::rentals::Settings {
-                writes_enabled: false,
-            },
-            None,
-        ));
-        Arc::new(crate::mana::State::with_venues(
-            pool.clone(),
-            http,
-            market,
-            rentals,
-            crate::mana::Settings::default(),
-            crate::mana::venues::Book::production(|_| rpc.then(|| "http://127.0.0.1:1".into())),
-        ))
-    }
 
     #[test]
     fn idle_delay_respects_receipt_deadlines_and_the_recovery_timer() {
@@ -987,41 +958,36 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_writer_without_rpc_still_forwards_execution_wakes() {
-        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
-            return;
-        };
-        let mut state = tracker_state(&pool, false);
-        let settings = &mut Arc::get_mut(&mut state).unwrap().settings;
-        settings.idle_interval = Duration::from_secs(60);
-        settings.track_interval = Duration::from_millis(100);
-        settings.writes_enabled = true;
-        let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
-            .await
-            .unwrap();
-        listener.listen("catalyst_jobs").await.unwrap();
-        let jobs = Jobs::new().with_fleet_jobs(false);
-        jobs.spawn_leased_group("transaction-reconciliation", |group| {
-            register(&state, &jobs, group);
-        });
-        assert!(jobs.group_reports().is_empty());
-        state.execution_hint.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while listener.recv().await.unwrap().payload() != WAKE {}
-        })
-        .await
-        .unwrap();
-        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
-    }
-
-    #[tokio::test]
     async fn execution_pass_uses_idle_delay_until_a_new_claim_then_resumes_the_active_interval() {
+        use crate::mana::Settings;
         use crate::mana::executions::{Expectation, record};
         let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
             return;
         };
-        let mut state = tracker_state(&pool, false);
-        Arc::get_mut(&mut state).unwrap().settings.idle_interval = Duration::from_secs(60);
+        let market = Arc::new(crate::market::MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::market::Settings::for_tests(),
+        ));
+        let rentals = Arc::new(crate::rentals::State::new(
+            pool.clone(),
+            None,
+            crate::rentals::Settings {
+                writes_enabled: false,
+            },
+            None,
+        ));
+        let state = State::with_venues(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            market,
+            rentals,
+            Settings {
+                idle_interval: Duration::from_secs(60),
+                ..Settings::default()
+            },
+            crate::mana::venues::Book::production(|_| None),
+        );
         let (tx, rx) = tokio::sync::oneshot::channel();
         let jobs = Jobs::new();
         jobs.spawn("check-execution-cadence", move |ctx| async move {

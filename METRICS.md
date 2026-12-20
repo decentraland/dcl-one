@@ -2228,11 +2228,7 @@ clear on lease loss or release. The `credits-settlement` operation in
 `transaction-reconciliation` sends revocations on writers with a configured
 revoker. Its lease and retries are independent of the report and NAME recovery.
 
-Monitor `broker-reconcile`, `credits-settlement`, `executions-track` and
-`credits-usage-index` by operation name. Execution tracking can run with
-a venue RPC and no signer. Usage readiness and lag belong to the usage
-lease, or to the lifetime of the process when leases are disabled. They
-survive individual passes. A healthy sibling cannot establish readiness.
+Monitor `broker-reconcile` and `credits-settlement` by operation name.
 Grouped operations log `first pass done` even if the pass failed or panicked.
 Use each operation's successful passes, progress, errors and pending work
 for alerts. A startup log alone cannot establish success.
@@ -2861,8 +2857,7 @@ cache, or a node with many local tombstones.
 
 ## Item neighbours rebuild schedule
 
-The `item-neighbours` operation in `market-listings`
-(`shop/src/market/neighbours.rs`) rebuilds
+`item-neighbours` (`shop/src/market/neighbours.rs`) rebuilds
 `shop.item_neighbors` whole. It reads the holdings of every published network
 from `shop.nft`, computes the neighbours off the runtime, then deletes the
 table and inserts it again in one transaction.

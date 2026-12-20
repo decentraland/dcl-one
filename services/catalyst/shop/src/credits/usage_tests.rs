@@ -1377,8 +1377,8 @@ async fn a_used_credit_another_pledge_leaves_uncovered_keeps_its_authorization()
     db.drop().await;
 }
 
-/// A collection-only replica can own the usage lease without a signer.
-/// `catalyst index` builds no credits state.
+/// `serve` runs the CreditUsed index through `State::spawn_jobs`, beside the other credits
+/// writers; `catalyst index` builds no credits state.
 #[tokio::test]
 async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
     let Some(db) = OwnDatabase::create("usage_jobs").await else {
@@ -1398,7 +1398,7 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
                 )
             };
             let state: SharedState = Arc::new(State::with_sources(
-                pool.clone(),
+                pool,
                 Outbound::for_tests(),
                 settings,
                 Arc::new(super::tests::FakeMarket::default()),
@@ -1406,19 +1406,8 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
                 None,
             ));
             let jobs = crate::jobs::Jobs::new();
-            crate::spawn_transaction_reconciliation(
-                &jobs,
-                &super::revocation_tests::economy(&pool, false),
-                &state,
-                &crate::mana::tracker::tests::tracker_state(&pool, false),
-            );
-            jobs.root_token().cancel();
-            let parents = jobs.report();
-            assert_eq!(parents.len(), usize::from(enabled));
-            if enabled {
-                assert_eq!(parents[0].name, "transaction-reconciliation");
-            }
-            let names: Vec<String> = jobs.group_reports().into_iter().map(|j| j.name).collect();
+            state.spawn_jobs(&jobs).await;
+            let names: Vec<String> = jobs.report().into_iter().map(|j| j.name).collect();
             jobs.shutdown(std::time::Duration::from_secs(5)).await;
             names
         }

@@ -16,7 +16,6 @@ use super::settlement::{RevocationRow, RevocationStep, Revoker, release_dead_rev
 use super::store::Credits;
 use super::tests::OwnDatabase;
 use crate::evm::chain::ChainComponent;
-use crate::mana::tracker::tests::tracker_state;
 
 const CHAIN: i64 = 137;
 const MANAGER: &str = "0x0000000000000000000000000000000000000001";
@@ -138,7 +137,7 @@ fn random_key() -> String {
     format!("0x{}", hex::encode(PrivateKeySigner::random().to_bytes()))
 }
 
-pub(super) fn economy(pool: &sqlx::PgPool, names_enabled: bool) -> crate::evm::SharedState {
+fn economy(pool: &sqlx::PgPool, names_enabled: bool) -> crate::evm::SharedState {
     let url = "http://127.0.0.1:1";
     Arc::new(
         crate::evm::State::new(
@@ -183,37 +182,20 @@ async fn transaction_reconciliation_keeps_independent_signer_and_writer_gates() 
                 let sender =
                     signed.then(|| Arc::new(revoker(&pool, "http://127.0.0.1:1", &random_key())));
                 let state = writer(&pool, writes, sender);
-                for (fleet, tracking) in
-                    [(false, false), (false, true), (true, false), (true, true)]
-                {
+                for fleet in [false, true] {
                     let jobs = crate::jobs::Jobs::new().with_fleet_jobs(fleet);
-                    crate::spawn_transaction_reconciliation(
-                        &jobs,
-                        &economy,
-                        &state,
-                        &tracker_state(&pool, tracking),
-                    );
+                    crate::spawn_transaction_reconciliation(&jobs, &economy, &state);
                     // Registration is synchronous. Stop before any network or database access.
                     jobs.root_token().cancel();
                     let parents = jobs.report();
                     let revocations = writes && signed;
-                    assert_eq!(
-                        parents.len(),
-                        usize::from(fleet && (names || revocations || tracking))
-                    );
+                    assert_eq!(parents.len(), usize::from(fleet && (names || revocations)));
                     if let Some(parent) = parents.first() {
                         assert_eq!(parent.name, "transaction-reconciliation");
                         assert!(!parent.fleet_wide);
                     }
                     let group = jobs.group_reports();
-                    assert_eq!(
-                        group.len(),
-                        usize::from(names) + usize::from(revocations) + usize::from(tracking)
-                    );
-                    assert_eq!(
-                        group.iter().any(|op| op.name == "executions-track"),
-                        tracking
-                    );
+                    assert_eq!(group.len(), usize::from(names) + usize::from(revocations));
                     assert!(group.iter().all(|op| op.fleet_wide));
                     if !fleet {
                         assert!(
@@ -264,12 +246,7 @@ async fn a_configured_sender_reports_its_error_without_stopping_the_report() {
         .unwrap();
     let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
     let state = writer(&db.pool, true, Some(sender));
-    crate::spawn_transaction_reconciliation(
-        &jobs,
-        &economy(&db.pool, true),
-        &state,
-        &tracker_state(&db.pool, false),
-    );
+    crate::spawn_transaction_reconciliation(&jobs, &economy(&db.pool, true), &state);
     register_report(
         &jobs,
         state.credits.clone(),

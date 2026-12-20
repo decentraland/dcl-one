@@ -5,7 +5,7 @@
 //! a cross-chain order detail), so a pledge minted by `POST
 //! /credits/authorize` was never debited; that is why the lane stayed off.
 //!
-//! One `credits-usage-index` pass in `transaction-reconciliation` follows the
+//! One `jobs::spawn_periodic` pass (`credits-usage-index`), the
 //! `land_authz` pattern:
 //! - `eth_getLogs` over `CREDITS_MANAGER_CONTRACT` and the CreditUsed topic
 //!   on the collections chain (`RPC_ENDPOINT_POLYGON`, `COLLECTIONS_CHAIN_ID`)
@@ -966,8 +966,8 @@ impl UsageIndex {
         Ok(())
     }
 
-    /// The `credits-usage-index` pass in [`crate::spawn_transaction_reconciliation`]
-    /// calls [`Self::run_pass`], folding only when `gate` lets this pass write
+    /// The `credits-usage-index` job's pass ([`super::State::spawn_jobs`]):
+    /// [`Self::run_pass`], folding only when `gate` lets this pass write
     /// (`OPS_WRITES_ENABLED`); a skipped fold says so in the job's progress.
     pub(super) async fn gated_pass(
         &self,

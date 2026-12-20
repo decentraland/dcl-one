@@ -998,6 +998,7 @@ impl MarketplaceState {
         trades_count::spawn(jobs, self.pool.clone());
         chain_jobs::spawn_jobs(self, jobs, rentals);
         crate::mana::history::spawn(self, jobs);
+        neighbours::spawn_job(self, jobs);
         account_listing::spawn_prune(self, jobs);
     }
 

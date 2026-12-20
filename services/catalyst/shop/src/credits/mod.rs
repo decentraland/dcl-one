@@ -1190,7 +1190,7 @@ impl State {
     }
 
     /// Register credit maintenance and reporting. The node registers the
-    /// usage index and revoker in [`crate::spawn_transaction_reconciliation`].
+    /// revoker separately in [`crate::spawn_transaction_reconciliation`].
     pub async fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let mut delivery = self.alerts.clone();
         if self.settings.writes_enabled {
@@ -1230,6 +1230,7 @@ impl State {
             self.daily_summary.clone(),
             self.settings.writes_enabled,
         );
+        self.spawn_usage_index(jobs);
         if self.settings.writes_enabled {
             tracing::warn!(
                 "OPS_WRITES_ENABLED=true: this node is the authority for the credits ledger and authorizations"
@@ -1247,12 +1248,8 @@ impl State {
     /// (the authorize lane closes once the fold is 10 minutes old). The fold
     /// debits wallets, so with `OPS_WRITES_ENABLED` off the job indexes the
     /// log (regenerable from the chain) and publishes nothing: the lane stays
-    /// closed. Collection does not require a signer or a revoker.
-    pub(crate) fn register_usage_index(
-        &self,
-        jobs: &Jobs,
-        group: &mut crate::jobs::PeriodicGroup<'_>,
-    ) {
+    /// closed. Private: only [`Self::spawn_jobs`] starts it.
+    fn spawn_usage_index(self: &Arc<Self>, jobs: &Jobs) {
         let settings = &self.settings.usage;
         if !settings.enabled {
             tracing::info!(
@@ -1270,8 +1267,7 @@ impl State {
         let gauges = Arc::new(metrics::LeaseGauges::usage_index());
         let interval = settings.interval;
         tracing::info!(chain_id = settings.chain_id, contract = ?settings.contract, start_block = settings.start_block, "credits usage index started");
-        let shutdown = jobs.root_token();
-        group.register(
+        jobs.spawn_periodic_leased(
             usage::JOB_NAME,
             PeriodicCfg::every(interval)
                 .with_jitter(Duration::from_secs(5))
@@ -1279,12 +1275,7 @@ impl State {
             move |ctx| {
                 let index = index.clone();
                 let gate = gate.clone();
-                // The dispatcher cancels each pass after completion. Readiness
-                // belongs to the entire lease, or to the unleased process.
-                gauges.arm(
-                    ctx.lease()
-                        .map_or(&shutdown, crate::jobs::LeaseControl::lost),
-                );
+                gauges.arm(&ctx.cancel);
                 async move {
                     index
                         .gated_pass(Some(&ctx), &gate, writes_enabled)

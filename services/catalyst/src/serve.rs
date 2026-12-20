@@ -1442,7 +1442,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )
         .context("the Shop's MANA settlement venues")?,
     );
-    shop::spawn_transaction_reconciliation(&jobs, &economy_state, credits, &mana);
+    shop::mana::spawn_jobs(&mana, &jobs);
     // The Shop prices at the settlement chain's newest marketplace's own feed
     // (`shop::mana::feed_rate`), read in the background; without an endpoint or a
     // marketplace on that chain it keeps the spot.

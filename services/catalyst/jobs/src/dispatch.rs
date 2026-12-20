@@ -3,7 +3,7 @@
 //! Queues keep their own lease names for upgrades and unequal replica capabilities.
 //! A periodic group runs locally or takes separate fleet leases for its operations.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
@@ -72,7 +72,10 @@ struct Route {
     operations: Option<Arc<[Handler]>>,
     fleet_wide: bool,
     trace: Arc<parking_lot::Mutex<super::Trace>>,
-    name: String,
+    name: Arc<str>,
+    // Resolve handles on the first real pass, after recorder setup and
+    // only on a replica that actually owns this operation.
+    metrics: OnceLock<PeriodicJob>,
     cfg: PeriodicCfg,
     body: JobBody<Duration>,
     wake: Option<Arc<Notify>>,
@@ -100,17 +103,6 @@ impl PeriodicGroup<'_> {
         let pass = fixed_periodic_body(cfg.interval, body);
         self.jobs
             .register_route(&self.routes, self.scope, name.into(), cfg, pass);
-    }
-
-    /// A successful pass chooses its next delay. Errors still follow the
-    /// configured retry policy and wakes respect the operation's minimum gap.
-    pub fn register_with_delay<F, Fut>(&mut self, name: &'static str, cfg: PeriodicCfg, body: F)
-    where
-        F: FnMut(JobContext) -> Fut + Send + 'static,
-        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
-    {
-        self.jobs
-            .register_route(&self.routes, self.scope, name.into(), cfg, boxed_body(body));
     }
 }
 
@@ -409,7 +401,8 @@ impl Jobs {
                 },
             earliest_wake: None,
             failures: 0,
-            name,
+            name: name.into(),
+            metrics: OnceLock::new(),
             cfg,
             body,
         });
@@ -603,7 +596,7 @@ impl Route {
         matches!(
             error.downcast_ref::<super::FenceError>(),
             Some(super::FenceError::Fenced { name, held, .. })
-                if name == &self.name && *held == guard.fence().generation()
+                if name == self.name.as_ref() && *held == guard.fence().generation()
         )
     }
 
@@ -640,7 +633,9 @@ impl Route {
             && let Some(leases) = &leases
             && self.guard.is_none()
         {
-            match leases.try_acquire(&self.name).await {
+            // The SQL future is much larger than a normal pass. Only a
+            // contender should allocate space for it in the active set.
+            match Box::pin(leases.try_acquire(&self.name)).await {
                 Ok(guard) => {
                     self.trace.lock().lease_error = None;
                     self.guard = guard;
@@ -671,9 +666,9 @@ impl Route {
         pass.cancel = ctx.cancel.child_token();
         pass.trace = self.trace.clone();
         let version = pass.trace.lock().progress_version;
-        pass.name = Arc::from(self.name.as_str());
+        pass.name = self.name.clone();
         pass.lease = self.guard.as_ref().map(LeaseGuard::control);
-        let metrics = PeriodicJob::new(&self.name);
+        let metrics = self.metrics.get_or_init(|| PeriodicJob::new(&self.name));
         let measure = metrics.begin();
         let started = Instant::now();
         let cancel = pass.cancel.clone();
@@ -719,7 +714,7 @@ impl Route {
             if let Some(guard) = self.guard.take()
                 && !guard.lost().is_cancelled()
             {
-                guard.release().await;
+                Box::pin(guard.release()).await;
             }
             return self;
         }
@@ -742,7 +737,7 @@ impl Route {
                 && let Some(leases) = &leases
                 && let Some(guard) = self.guard.take()
             {
-                guard.release().await;
+                Box::pin(guard.release()).await;
                 self.due = Instant::now() + leases.settings.handoff_wait(self.failures);
                 self.trace.lock().state = Some(super::JobState::Standby);
             } else {
@@ -793,6 +788,28 @@ mod tests {
     use super::*;
     use crate::LeaseSettings;
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_passes_share_the_name_but_cancel_only_the_completed_pass() {
+        let jobs = Jobs::new();
+        let (tx, mut passes) = unbounded_channel();
+        jobs.spawn_local_group("dispatch", |group| {
+            group.register(
+                "probe",
+                PeriodicCfg::every(Duration::from_secs(1)),
+                move |ctx| {
+                    tx.send((ctx.name, ctx.cancel)).unwrap();
+                    async { Ok(()) }
+                },
+            );
+        });
+        let (name, cancel) = passes.recv().await.unwrap();
+        let (again, _) = passes.recv().await.unwrap();
+        assert!(Arc::ptr_eq(&name, &again));
+        assert!(cancel.is_cancelled());
+        assert!(!jobs.root_token().is_cancelled());
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn media_routes_keep_separate_budgets_and_skip_ineligible_nodes() {
@@ -1618,47 +1635,6 @@ mod tests {
         for report in reports {
             assert_eq!(report.state, crate::JobState::StoodDown);
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn adaptive_group_honours_idle_wakes_retry_backoff_and_sibling_progress() {
-        let jobs = Jobs::new();
-        let (tx, mut events) = unbounded_channel();
-        let start = Instant::now();
-        let wake = jobs.local_waker("committed");
-        let cfg = PeriodicCfg::every(Duration::from_secs(5))
-            .with_idle_wake("committed")
-            .with_error_backoff(Duration::from_secs(60));
-        jobs.spawn_leased_group("work", |group| {
-            let mut pass = 0;
-            group.register_with_delay("adaptive", cfg, move |_| {
-                pass += 1;
-                tx.send(start.elapsed().as_secs()).unwrap();
-                let failed = matches!(pass, 2 | 3);
-                async move {
-                    anyhow::ensure!(!failed, "retry");
-                    Ok(Duration::from_secs(30))
-                }
-            });
-            group.register(
-                "sibling",
-                PeriodicCfg::every(Duration::from_secs(2)),
-                |_| async { Ok(()) },
-            );
-        });
-        assert_eq!(events.recv().await, Some(0));
-        for _ in 0..100 {
-            wake();
-        }
-        assert_eq!(events.recv().await, Some(5));
-        assert_eq!(events.recv().await, Some(10));
-        wake();
-        assert_eq!(events.recv().await, Some(20));
-        assert_eq!(events.recv().await, Some(50));
-        let reports = jobs.group_reports();
-        let sibling = reports.iter().find(|r| r.name == "sibling").unwrap();
-        assert!(sibling.passes >= 25);
-        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
