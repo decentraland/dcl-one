@@ -1770,12 +1770,12 @@ fn register_sales(
                     ChainNet::Matic => "sales-accounting-matic",
                 },
                 cfg,
-                move |_| {
+                move |ctx| {
                     let (state, url) = (state.clone(), url.clone());
                     async move {
                         let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
                         let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
-                        match super::sale_fold::pass(&state.pool, &rpc, net).await {
+                        match super::sale_fold::scheduled_pass(&state.pool, &rpc, net, &ctx.cancel, ctx.fence()).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
                                 Ok(())

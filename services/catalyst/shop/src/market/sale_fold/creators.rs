@@ -9,7 +9,7 @@ use anyhow::{Context, ensure};
 use futures::StreamExt;
 use futures::stream::FuturesOrdered;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgPool};
 
 use super::{ChainNet, Rpc, chain_walk};
 use crate::chain_index::rpc::{BlockHeader, RpcLog, hex_to_i64};
@@ -73,43 +73,60 @@ async fn read<'g>(
     Ok((batch, answers))
 }
 
-pub(super) async fn write(
-    c: &mut PgConnection,
+#[derive(Default)]
+pub(super) struct Prepared {
+    attempted: Vec<i64>,
+    sellers: Vec<(Mint, String)>,
+}
+
+pub(super) async fn prepare(
+    pool: &PgPool,
     fold: &mut super::FoldReads<'_>,
     net: ChainNet,
     from: i64,
     to: i64,
-) -> anyhow::Result<(Vec<i64>, bool)> {
+) -> anyhow::Result<Prepared> {
     if net != ChainNet::Matic {
-        return Ok((Vec::new(), false));
+        return Ok(Prepared::default());
     }
-    let mints: Vec<Mint> = sqlx::query_as(MINTS)
+    // Only the retained prefix exists before publication. Never take
+    // candidates from an old suffix that the transaction will replace.
+    let mut mints: Vec<Mint> = sqlx::query_as(MINTS)
+        .bind(net.db_name())
+        .bind(from)
+        .bind(from)
+        .fetch_all(pool)
+        .await?;
+    if to > from {
+        // The new store assets in legs.sql are verified lines with an
+        // identified Issue token. Preserve the same order across both ranges.
+        let window: Vec<Mint> = sqlx::query_as(
+            "SELECT l.block_number,l.bought_log,l.ordinal,l.contract_address,l.issue_log
+             FROM shop.verified_store_sale_line l JOIN shop.sale_event s
+               ON s.network=$1 AND s.block_number=l.block_number AND s.log_index=l.issue_log
+              AND s.tx_hash=l.tx_hash AND s.kind='mint'
+             WHERE l.block_number>$2 AND l.block_number<=$3 AND s.token_id IS NOT NULL
+             ORDER BY l.block_number,l.contract_address,l.issue_log",
+        )
         .bind(net.db_name())
         .bind(from)
         .bind(to)
-        .fetch_all(&mut *c)
+        .fetch_all(pool)
         .await?;
-    let mut days = BTreeSet::new();
+        mints.extend(window);
+    }
+    let mut sellers = Vec::new();
     let stored: BTreeSet<i64> = mints.iter().map(|x| x.0).collect();
     let heights = stored
         .iter()
         .map(|&h| casts::to_u64(h))
         .collect::<Result<BTreeSet<u64>, _>>()?;
-    sqlx::query(
-        "UPDATE shop.sale_execution SET creator_attempted_at=timezone('UTC',now())
-        WHERE network=$1 AND kind='store' AND block_number=ANY($2)",
-    )
-    .bind(net.db_name())
-    .bind(stored.into_iter().collect::<Vec<_>>())
-    .execute(&mut *c)
-    .await?;
     let missing = fold.missing_headers(heights).await?;
     fold.headers.extend(missing);
     let headers = &fold.headers;
     let selector = format!("0x{}", hex::encode(&keccak256("creator()")[..4]));
     let groups: Vec<_> = mints.chunk_by(|a, b| a.0 == b.0 && a.3 == b.3).collect();
-    // Up to `RPC_READS_IN_FLIGHT` batches are read at once; each is applied
-    // in batch order once its own answers are in.
+    // Keep only the seller assignments once each batch has been checked.
     let mut batches = groups.chunks(16);
     let mut reads = FuturesOrdered::new();
     loop {
@@ -118,8 +135,6 @@ pub(super) async fn write(
         {
             reads.push_back(read(fold.rpc, headers, &selector, batch));
         }
-        // Only next() polls the queued reads. Applying this result can wait
-        // on SQL locks while the next response's 60 s deadline keeps running.
         let Some(answered) = reads.next().await else {
             break;
         };
@@ -177,21 +192,60 @@ pub(super) async fn write(
             {
                 continue;
             }
-            for &(block, index, ordinal, _, issue) in g.iter().rev() {
+            for mint in g.iter().rev() {
+                let issue = mint.4;
                 while let Some((_, prev, _)) = history.pop_if(|(at, _, _)| *at > i64::from(issue)) {
                     creator = prev;
                 }
-                days.insert(block);
-                sqlx::query("UPDATE shop.sale_asset SET seller=$5 WHERE (network,block_number,log_index,ordinal)=($1,$2,$3,$4)")
-                    .bind(net.db_name()).bind(block).bind(index).bind(ordinal).bind(&creator).execute(&mut *c).await?;
+                sellers.push((mint.clone(), creator.clone()));
             }
         }
+    }
+    Ok(Prepared {
+        attempted: stored.into_iter().collect(),
+        sellers,
+    })
+}
+
+pub(super) async fn write(
+    c: &mut PgConnection,
+    prepared: Prepared,
+    net: ChainNet,
+    from: i64,
+    to: i64,
+) -> anyhow::Result<(Vec<i64>, bool)> {
+    if net != ChainNet::Matic {
+        return Ok((Vec::new(), false));
+    }
+    let Prepared { attempted, sellers } = prepared;
+    sqlx::query(
+        "UPDATE shop.sale_execution SET creator_attempted_at=timezone('UTC',now())
+        WHERE network=$1 AND kind='store' AND block_number=ANY($2)",
+    )
+    .bind(net.db_name())
+    .bind(&attempted)
+    .execute(&mut *c)
+    .await?;
+    let mut days = BTreeSet::new();
+    for ((block, index, ordinal, contract, issue), creator) in sellers {
+        let updated = sqlx::query(
+            "UPDATE shop.sale_asset a SET seller=$5
+             FROM shop.verified_store_sale_line l
+             WHERE (a.network,a.block_number,a.log_index,a.ordinal)=($1,$2,$3,$4)
+               AND a.seller IS NULL AND a.contract_address=$6
+               AND (l.block_number,l.bought_log,l.ordinal,l.contract_address,l.issue_log)=($2,$3,$4,$6,$7)",
+        )
+        .bind(net.db_name()).bind(block).bind(index).bind(ordinal)
+        .bind(creator).bind(contract).bind(issue)
+        .execute(&mut *c).await?;
+        ensure!(updated.rows_affected() == 1, "sales creator input changed");
+        days.insert(block);
     }
     sqlx::query("UPDATE shop.sale_execution e SET creator_checked=true WHERE network=$1 AND kind='store'
            AND NOT creator_checked AND (block_number=ANY($2) OR (block_number>$3 AND block_number<=$4))
            AND NOT EXISTS (SELECT FROM shop.sale_asset a WHERE (a.network,a.block_number,a.log_index)=
                (e.network,e.block_number,e.log_index) AND a.seller IS NULL)")
-        .bind(net.db_name()).bind(mints.iter().map(|m| m.0).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>())
+        .bind(net.db_name()).bind(attempted)
         .bind(from).bind(to).execute(&mut *c).await?;
     let corrected_prefix = days.first().is_some_and(|block| *block <= from);
     let days = sqlx::query_scalar("SELECT DISTINCT block_time/86400*86400 FROM shop.sale_execution WHERE network=$1 AND block_number=ANY($2)")
