@@ -89,14 +89,13 @@
 //! The schedule is kept in the database, not in one process: a pass that
 //! saw windows raises the `content.system_properties` key
 //! `snapshot_pass_completed_at` to the database clock's now (epoch ms, never
-//! lowered). A process that has run no pass reads it once, at its first tick
-//! ready to generate. When the last completed pass is younger than the
-//! interval and every saved window's file is in the store, its first pass
+//! lowered). A process checks it on its first ready tick unless a request
+//! already requires rebuilding every window. When the last completed pass is
+//! younger than the interval and every saved file is visible, its first pass
 //! waits out the rest of the interval instead of running at once, so a deploy,
 //! or a takeover by a process that has not read the mark yet, does not repeat the pass
-//! another process just ran. A process reads the mark once: one that loses the
-//! lease and later takes it back keeps its own schedule, and may pass sooner
-//! than an interval after another process's pass, as before the mark.
+//! another process just ran. A cancelled startup check is retried on takeover.
+//! Once the check finishes, the process keeps its own schedule across lease changes.
 //! A marked window and a requested pass still run at the next tick. A window
 //! boundary crossed between the last pass and a restart waits for the next
 //! interval, as it does without the restart: a day's window is written by the
@@ -220,8 +219,10 @@ struct LastPass {
     /// With no attempt yet: when the first pass is due, the rest of the interval after the
     /// last pass another process completed ([`SnapshotGenerator::defer_to_the_last_pass`]).
     resume_at: Option<Instant>,
-    /// Whether this process read [`PASS_COMPLETED_KEY`]; it does once.
-    mark_read: bool,
+    /// A startup check or a pass already established this process's schedule.
+    startup_checked: bool,
+    #[cfg(test)]
+    startup_file_checks: usize,
     succeeded: bool,
     started_ms: Option<i64>,
     finished_ms: Option<i64>,
@@ -343,7 +344,13 @@ impl SnapshotGenerator {
         if ctx.is_cancelled() || !self.ready() {
             return Ok(());
         }
-        self.defer_to_the_last_pass().await;
+        // A forced pass rebuilds every window, so it cannot use the old files.
+        if !forced {
+            self.defer_to_the_last_pass(&ctx.cancel).await;
+            if ctx.is_cancelled() {
+                return Ok(());
+            }
+        }
         // A window a deleter chunk marked is regenerated at the next tick, not the next
         // interval; a failed pass keeps its backoff.
         if !self.due() && (!self.last.lock().succeeded || (!forced && !marked)) {
@@ -431,6 +438,8 @@ impl SnapshotGenerator {
         let _running = self.running.lock().await;
         {
             let mut last = self.last.lock();
+            // Even an empty forced pass must leave the next tick due.
+            last.startup_checked = true;
             last.attempt = Some(Instant::now());
             last.resume_at = None;
             last.started_ms = Some(chrono::Utc::now().timestamp_millis());
@@ -496,12 +505,9 @@ impl SnapshotGenerator {
     /// a deadline ahead of now, never an `Instant` moved back by the age: the monotonic clock
     /// of a freshly booted host may not reach that far back. A failed read leaves the pass due
     /// now, as before the mark existed.
-    async fn defer_to_the_last_pass(&self) {
-        {
-            let last = self.last.lock();
-            if last.mark_read || last.attempt.is_some() {
-                return;
-            }
+    async fn defer_to_the_last_pass(&self, cancel: &CancellationToken) {
+        if cancel.is_cancelled() || self.last.lock().startup_checked {
+            return;
         }
         let age: Option<i64> = match sqlx::query_scalar(PASS_COMPLETED_AGE_SQL)
             .bind(PASS_COMPLETED_KEY)
@@ -516,11 +522,14 @@ impl SnapshotGenerator {
         };
         let wait = age.and_then(|age| first_pass_wait(age, self.settings.interval));
         let deadline = match wait {
-            Some(wait) if self.can_defer().await => Instant::now().checked_add(wait),
+            Some(wait) if self.can_defer(cancel).await => Instant::now().checked_add(wait),
             _ => None,
         };
+        if cancel.is_cancelled() {
+            return;
+        }
         let mut last = self.last.lock();
-        last.mark_read = true;
+        last.startup_checked = true;
         if let Some(deadline) = deadline
             && last.attempt.is_none()
         {
@@ -536,7 +545,10 @@ impl SnapshotGenerator {
     /// The first tick reads intent alone. Before deferring, check the saved
     /// windows for stale marks and verify every file on all read views.
     /// Missing rows, missing hashes and storage errors trigger a pass now.
-    async fn can_defer(&self) -> bool {
+    async fn can_defer(&self, cancel: &CancellationToken) -> bool {
+        if cancel.is_cancelled() {
+            return false;
+        }
         let saved = match saved_rows(&self.content.pool).await {
             Ok(saved) => saved,
             Err(e) => {
@@ -552,9 +564,16 @@ impl SnapshotGenerator {
             return false;
         }
         for row in &saved {
+            if cancel.is_cancelled() {
+                return false;
+            }
             let Some(hash) = row.hash.as_deref() else {
                 return false;
             };
+            #[cfg(test)]
+            {
+                self.last.lock().startup_file_checks += 1;
+            }
             match self.content.storage.published(hash).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -1537,6 +1556,66 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_requested_first_pass_skips_old_file_checks_and_rebuilds_every_window() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-restart-forced").await else {
+            return;
+        };
+        let request = operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let restarted = generator(&node);
+        one_tick(restarted.clone()).await.unwrap();
+        assert_eq!(restarted.last.lock().startup_file_checks, 0);
+        let summary = restarted.report().last_summary.unwrap();
+        assert!(summary.windows > 0);
+        assert_eq!(summary.generated, summary.windows);
+        assert_eq!(summary.reused, 0);
+        assert_eq!(
+            operator_control::read_snapshot(&pool)
+                .await
+                .unwrap()
+                .completed_generation,
+            request.requested_generation
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_startup_check_is_retried_on_takeover() {
+        let Some((db, node)) = a_node_after_one_pass("snapshot-restart-cancel").await else {
+            return;
+        };
+        let cancel = CancellationToken::new();
+        let interrupt = cancel.clone();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .before_acquire(move |_, _| {
+                // The first checkout reads the mark, the second fetches the windows.
+                if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                    interrupt.cancel();
+                }
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*db.connect_options()).clone())
+            .await
+            .unwrap();
+        let content = Arc::new(ContentState::new(
+            pool,
+            crate::Settings::for_tests(),
+            node.state.storage.clone(),
+        ));
+        let restarted = SnapshotGenerator::new(content, false, Settings::from_hours(6).unwrap());
+        restarted.defer_to_the_last_pass(&cancel).await;
+        assert!(cancel.is_cancelled());
+        assert!(!restarted.last.lock().startup_checked);
+        assert_eq!(restarted.last.lock().startup_file_checks, 0);
+        one_tick(restarted.clone()).await.unwrap();
+        assert!(restarted.last.lock().startup_file_checks > 0);
+        assert!(!restarted.due());
+        assert!(restarted.report().last_started_ms.is_none());
+    }
+
     /// The mark is only ever raised: a pass that completes while the mark holds a later
     /// value leaves it there.
     #[tokio::test]
@@ -1767,10 +1846,14 @@ mod tests {
         let (_, summary) = generator.generate(end).await.unwrap();
         assert!(summary.reused > 0);
         let completed = mark(&pool).await;
-        assert!(generator.can_defer().await, "all read views are current");
+        let cancel = CancellationToken::new();
+        assert!(
+            generator.can_defer(&cancel).await,
+            "all read views are current"
+        );
         let file = crate::storage::resolve_file_path(&view, &windows[0].hash).unwrap();
         std::fs::write(file, b"stale").unwrap();
-        assert!(!generator.can_defer().await);
+        assert!(!generator.can_defer(&cancel).await);
         assert!(matches!(
             generator.generate(end).await,
             Err(GenerationError::Storage(

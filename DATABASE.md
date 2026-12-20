@@ -3441,11 +3441,12 @@ default). Measurements are in METRICS.md, "Snapshot outdated probe".
 The generator's schedule is kept in `content.system_properties`, key
 `snapshot_pass_completed_at`: epoch ms on the database clock, raised with
 `GREATEST` at the end of each pass that saw windows and never lowered. A process
-that has run no pass reads it once, by primary key. When it is under one interval
-old and every saved window's file is in the store (one stat per window), that
-process's first pass waits out the rest of the interval. A process reads the
-mark only once: one that loses the lease and later takes it back keeps its own
-schedule, and may pass sooner than an interval after another process's pass.
+without a pending rebuild reads the key on its first ready tick. A recent
+pass lets it wait out the remaining interval only if all saved windows are
+current and visible on every configured reader. A forced first pass skips
+this check and verifies publication of the newly generated windows. A process
+that loses the lease during the startup check retries it on takeover. Once
+the schedule is established, the process retains it across lease changes.
 During a rolling deploy an older binary ignores the key and passes at its
 start, as before; it never writes the key. Measurements are in METRICS.md,
 "Snapshot pass at a restart".
