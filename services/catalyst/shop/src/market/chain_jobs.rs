@@ -164,7 +164,7 @@ impl PortalSettings {
 /// waits for the next interval, an error fails the attempt.
 pub type Gate = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 
-pub(super) mod gate;
+pub(super) use crate::chain_index::runtime::admission as gate;
 mod registration;
 
 /// A fresh index for each lease acquisition.

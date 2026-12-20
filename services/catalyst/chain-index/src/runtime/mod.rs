@@ -1,6 +1,7 @@
 //! Chain indexing policies shared by writers. Callers own the lease,
 //! transactional cursor, reorg rules and freshness requirements.
 
+pub mod admission;
 mod coverage;
 mod ordered;
 mod range;
