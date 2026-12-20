@@ -3726,7 +3726,13 @@ Before, the snapshot generator's schedule lived in one process's memory, so ever
 
 None of those passes found a late arrival: 0 in all 19 windows. A high-water mark (`max(local_timestamp)` against a generation) cannot answer instead, because rows land every hour; one combined read of every window cost 1.8 s and 70 k buffers, no real saving.
 
-Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), and a new process whose last completed pass is under one interval old, with every saved window's file in the store, waits out the rest of the interval. What a start costs instead: one primary key read and one stat per saved window. A window marked outdated, a requested pass, a missing file or an aged mark still runs a pass at the first tick. A process reads the mark once, before its first pass: one that held the lease before and takes it back keeps its own schedule.
+A pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md).
+A new process can wait out the rest of the interval after checking the key,
+the saved windows and their files. Local storage checks existence. With
+reader views each window requires comparing the writer and reader bytes.
+A pending rebuild skips that startup scan and verifies the new files at
+publication. A stale mark, an outdated window or a missing file still
+triggers a pass at the first tick.
 
 **After the deploy:**
 
