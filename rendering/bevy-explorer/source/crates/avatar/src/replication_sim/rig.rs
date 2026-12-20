@@ -293,8 +293,7 @@ mod tests {
             let off = recording
                 .observer
                 .iter()
-                .filter(|sample| sample.t > stop && (sample.pos - rest).length() > 0.05)
-                .next_back()
+                .rfind(|sample| sample.t > stop && (sample.pos - rest).length() > 0.05)
                 .map_or(stop, |sample| sample.t);
             assert!(
                 off - stop <= 0.4,
