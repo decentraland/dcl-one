@@ -5,10 +5,12 @@ mod debug_panel;
 mod runtime_filter;
 
 #[cfg(not(target_arch = "wasm32"))]
-use bevy::log::tracing_subscriber::{fmt::writer::BoxMakeWriter, Layer};
+use bevy::log::tracing_subscriber::fmt::writer::BoxMakeWriter;
+#[cfg(target_arch = "wasm32")]
+use bevy::log::tracing_subscriber::{layer::Context, registry::LookupSpan};
 use bevy::{
     log::{
-        tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry},
+        tracing_subscriber::{layer::SubscriberExt, EnvFilter, Layer, Registry},
         BoxedLayer,
     },
     prelude::*,
@@ -71,16 +73,10 @@ impl Logging {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            use bevy::log::tracing_subscriber::{filter::filter_fn, Layer};
-
-            // User Timing entries live for the lifetime of each worker. The
-            // config controls events only, so exclude spans from this output too.
             let config = tracing_wasm::WASMLayerConfigBuilder::new()
                 .set_report_logs_in_timings(false)
                 .build();
-            let console = tracing_wasm::WASMLayer::new(config)
-                .with_filter(filter_fn(|metadata| metadata.is_event()));
-            set_global(subscriber.with(console));
+            set_global(subscriber.with(WebConsole(tracing_wasm::WASMLayer::new(config))));
         }
 
         app.insert_resource(LogFilter {
@@ -88,6 +84,22 @@ impl Logging {
             startup: startup_directives,
             filter,
         });
+    }
+}
+
+// User Timing entries live for the lifetime of the page and each worker.
+// The event setting leaves span timings enabled, so forward only events.
+// This also preserves cached span interest for the other layers.
+#[cfg(target_arch = "wasm32")]
+struct WebConsole(tracing_wasm::WASMLayer);
+
+#[cfg(target_arch = "wasm32")]
+impl<S> Layer<S> for WebConsole
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+        self.0.on_event(event, ctx);
     }
 }
 

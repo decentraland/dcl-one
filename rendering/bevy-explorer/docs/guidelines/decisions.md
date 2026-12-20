@@ -2755,12 +2755,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   inputs cost every frame even while nothing records (process CPU per frame +2.1% with recording
   off, +9.8% with it on, native release on an Apple M4 Max), and a macOS build with the feature
   renders incorrectly, recording or not ([profiling](profiling.md)). Tracy covers native
-  profiling. A build with the feature, native or web, profiles Bevy's systems. The web console
-  layer forwards log events without writing User Timing entries. Those entries accumulate
-  for the lifetime of each worker, even in builds without the profiler. The console layer
-  skips spans because `tracing-wasm` always marks and measures spans it receives.
+  profiling. A build with the feature, native or web, profiles Bevy's systems.
   Recording stays a runtime switch within a `performance-profiler` build. See
   [profiling](profiling.md#profiler-profile_top-count---sort-metric-profile_enable-onoffreset).
+- **The web console layer writes no User Timing entries.** The browser retains these entries
+  for the lifetime of the page and each worker. In every web build, the layer disables event
+  timings and forwards only log events to `tracing-wasm`, which always marks and measures
+  spans it receives. Other layers can still record spans.
 - **The analytics performance event reads the sampler's snapshot.** `PerformanceMetrics` counts
   hiccups against the sampler's threshold (the larger of 50 ms and two target frames, so 66.7 ms
   at a 30 FPS cap), takes real frame times with no 250 ms cap, and is sent once per 15 s sample,
