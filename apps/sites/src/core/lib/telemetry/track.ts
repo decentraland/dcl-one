@@ -658,7 +658,10 @@ function devValidate(event: string, props: Record<string, unknown>): void {
     .catch(() => {});
 }
 
-/** The Sites event contract does not cover the Shop's event names, so only Sites events are validated. */
+/**
+ * Only Sites-source events are validated here, in development. The contract lists the Shop-source events Sites sends too
+ * (`mk_action_failed`); their tests check them against it.
+ */
 function sendEvent(event: string, props: Record<string, unknown>, ctx: TrackContext): void {
   try {
     if ((ctx.source ?? "sites") === "sites") devValidate(event, props);

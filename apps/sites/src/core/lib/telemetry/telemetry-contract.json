@@ -3548,11 +3548,11 @@
             "relay_failed",
             "relay_refused",
             "service_unavailable",
+            "timeout",
             "tx_pending",
             "tx_reverted",
             "unknown",
             "user_rejected",
-            "wallet_timeout",
             "wrong_network"
           ],
           "optional": false

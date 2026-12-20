@@ -8,7 +8,9 @@ import generatedContract from "@/core/lib/telemetry/telemetry-contract.json";
 import { track } from "@/core/lib/telemetry/track";
 import { validateEventAgainst, type TelemetryContract } from "@/core/lib/telemetry/validate";
 
-import { RelistFailedError } from "../../seller/lib/import";
+import { OldListingChangedError, RelistFailedError } from "../../seller/lib/import";
+import { StoreSaveError } from "../../seller/lib/store";
+import { ReviewEndedError } from "@shop/model/review";
 import { failureProperties, reportShopFailure, shopFailureReason } from "./failureReport";
 import { MetaTransactionError } from "./metaTx";
 import { GaslessCancelFailedError } from "./trades";
@@ -18,7 +20,6 @@ vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn() }));
 vi.mock("@/core/lib/telemetry/page-view", () => ({ lookupSession: vi.fn(async () => ({ sid: "sid-example" })) }));
 
 const session = async () => ({ sid: "sid-example" });
-const named = (name: string, message = "x") => Object.assign(new Error(message), { name });
 const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
 const refused = () => new MetaTransactionError("refused", "relay_disabled", 503, true, {}, true);
 /** A wrapper whose cause can't be read: reading `original` throws. */
@@ -40,14 +41,18 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the wallet is on another network", new WrongNetworkError(137, 1), "wrong_network"],
     ["the relay refused it before sending", refused(), "relay_refused"],
     ["the relay failed without saying whether it sent", new MetaTransactionError("bad gateway", "http_502", 502), "relay_failed"],
+    ["the relay refused it without saying nothing was sent", new MetaTransactionError("refused", "relay_error", 500, true), "relay_failed"],
     ["a gasless cancellation the relay refused", new GaslessCancelFailedError(refused()), "relay_refused"],
-    ["a relist that failed after the cancellation, by its cause", new RelistFailedError(new ReadTimeoutError()), "wallet_timeout"],
-    ["the wallet took too long to answer", new ReadTimeoutError(), "wallet_timeout"],
+    ["a relist that failed after the cancellation, by its cause", new RelistFailedError(new ReadTimeoutError()), "timeout"],
+    ["a store save the creator declined in the wallet, by its cause", new StoreSaveError(Object.assign(new Error("User rejected the request."), { code: 4001 })), "user_rejected"],
+    ["a store save the network didn't answer, by its cause", new StoreSaveError(new ReadTimeoutError()), "timeout"],
+    ["the wallet or the chain took too long to answer", new ReadTimeoutError(), "timeout"],
     ["the wallet moved to another account", new WalletAccountChangedError(), "account_changed"],
-    ["the listing changed since it was opened", named("OldListingChangedError"), "listing_changed"],
+    ["the listing changed since it was opened", new OldListingChangedError(), "listing_changed"],
     ["the Shop's API is unavailable", new ShopApiError("Service Unavailable", 503, "/v1/trades"), "service_unavailable"],
     ["the Shop's API refused it", new ShopApiError("Bad Request", 400, "/v1/trades"), "api_error"],
     ["the browser could not reach the network", new TypeError("Failed to fetch"), "network"],
+    ["Safari could not reach the network", new TypeError("Load failed"), "network"],
     ["anything else", new Error("boom"), "unknown"],
     ["a thrown string", "boom", "unknown"],
     ["nothing at all", undefined, "unknown"],
@@ -148,6 +153,16 @@ describe("when a Shop action fails", () => {
       throw new Error("track broke");
     });
     await expect(reportShopFailure({ flow: "import_listings", error: new Error("x") }, session)).resolves.toBeUndefined();
+  });
+
+  it("should report nothing for a write stopped because its screen closed or changed", async () => {
+    await reportShopFailure({ flow: "make_offer", error: new ReviewEndedError() }, session);
+    expect(track).not.toHaveBeenCalled();
+  });
+
+  it("should name a store save failure by its class, and file it by its cause", async () => {
+    await reportShopFailure({ flow: "store_settings", error: new StoreSaveError(Object.assign(new Error("x"), { code: 4001 })) }, session);
+    expect(vi.mocked(track).mock.calls[0]?.[1]).toMatchObject({ flow: "store_settings", reason: "user_rejected", error_name: "StoreSaveError" });
   });
 
   it("should send values the telemetry contract accepts", async () => {

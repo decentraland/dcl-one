@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
-import { act, renderHook } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useWrite } from "@/features/shop/market/components/kit";
 import { reportShopFailure } from "@/features/shop/market/lib/failureReport";
+import CreatorSales from "@/features/shop/seller/components/CreatorSales";
+import { fakeWallet } from "@/features/shop/market/testing";
+import { COUPON_MANAGERS } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
+import { BOOK } from "@shop/payment/fixtures";
 
 import { StoryShell } from "./market-test-harness";
 
@@ -85,5 +91,47 @@ describe("when a screen's write fails", () => {
       });
     });
     expect(reportShopFailure).not.toHaveBeenCalled();
+  });
+});
+describe("when ending a discount from its row fails", () => {
+  afterEach(() => {
+    vi.mocked(reportShopFailure).mockClear();
+  });
+
+  it("should report one end_sale failure with the row's own chain", async () => {
+    const wallet = fakeWallet();
+    const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
+    const provider = { request: async () => Promise.reject(declined) };
+    const sale = {
+      id: "row-1",
+      signer: wallet.address,
+      chainId: CHAIN.POLYGON,
+      network: "MATIC",
+      checks: { uses: 10, expiration: Date.now() + 86_400_000, effective: Date.now() - 4000, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+      couponManager: COUPON_MANAGERS.v2[CHAIN.POLYGON]!.address,
+      couponAddress: "0xc914507fe297b2dddd1232ac3a8903f1c125e794",
+      discountType: 1,
+      discount: 200_000,
+      root: "0x" + "11".repeat(32),
+      collections: [BOOK.collection],
+      signature: "0x" + "22".repeat(65),
+      createdAt: Date.now(),
+      state: null,
+      status: "active",
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["creator-sales", wallet.address.toLowerCase()], [sale]);
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web3" wallet={wallet} host={{ provider: () => provider as never }}>
+            <CreatorSales address={wallet.address} saleable={[]} names={{}} />
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "End now" }));
+    await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+    expect(reportShopFailure).toHaveBeenCalledWith({ flow: "end_sale", chainId: CHAIN.POLYGON, error: declined, account: "web3" });
   });
 });

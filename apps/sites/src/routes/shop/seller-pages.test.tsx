@@ -30,6 +30,12 @@ import type { StoreStats } from "@shop/market/storeStats";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { reportShopFailure } from "@/features/shop/market/lib/failureReport";
+
+vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
+  reportShopFailure: vi.fn(async () => {}),
+}));
 
 const MY_STORE_FLAG = "dapps-shop-my-store";
 
@@ -766,6 +772,20 @@ describe("My store", () => {
       await waitFor(() => expect(paused).toBe(true));
       return { wallet, release };
     }
+
+    it("counts an End the creator declines as one end_sale failure, on the discount's chain", async () => {
+      vi.mocked(reportShopFailure).mockClear();
+      const wallet = fakeWallet();
+      const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
+      const request = wallet.request.bind(wallet);
+      wallet.request = (async (args: { method: string }) => (args.method === "eth_sendTransaction" ? Promise.reject(declined) : request(args as never))) as typeof wallet.request;
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "end_sale", chainId: CHAIN.POLYGON, account: "web3" }));
+      expect(wallet.sent).toHaveLength(0);
+    });
 
     it("sends the cancellation while the creator stays on the confirmation", async () => {
       const { wallet, release } = await confirmWithAPausedWallet();
