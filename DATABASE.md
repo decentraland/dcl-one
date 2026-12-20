@@ -2307,7 +2307,8 @@ batch the next world check runs in two seconds, or sooner if it can share
 an upcoming operator poll. A poll that fell due during the refresh stays due.
 When both checks are due, the bounded read of `explore.place_derive_control`
 normally includes `EXISTS (SELECT 1 FROM explore.world_place_updates)`.
-An empty queue skips the refresh transaction. A mark committed later
+The timeout settings and query travel in one PostgreSQL message and use
+the same implicit transaction. An empty queue skips the refresh transaction. A mark committed later
 waits for the next check. A visible mark still goes through the locking
 transaction, even if another edit holds it.
 
@@ -2319,8 +2320,11 @@ World refresh retries also run independently.
 
 The worker reads world and scene rows without taking row locks. It commits
 the aggregate update or removal together with the deletion of its queue
-entry. A failed refresh rolls back both effects. Consecutive refresh
-failures back off to at most 30 seconds.
+entry. Each lock wait in this transaction, including the queue table and
+the projection advisory lock, is limited to one second. This applies to
+the fallback after a shared read failure as well. A failed refresh rolls
+back both effects. Consecutive refresh failures back off to at most
+30 seconds.
 A full reconciliation runs at its configured interval, or sooner on an
 operator's request ("Place rebuild requests"), and can
 delay processing queued edits while it runs. The local projection and mirror

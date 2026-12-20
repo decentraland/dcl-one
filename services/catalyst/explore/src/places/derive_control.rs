@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use chrono::NaiveDateTime;
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, QueryBuilder, Row, postgres::PgRow};
 
 use crate::jobs::{Fence, JobContext};
 
@@ -71,38 +71,40 @@ impl RebuildIntent {
     }
 }
 
-/// SQL bounds also release the server if the client deadline drops the future.
-async fn read_bounded<T: Send>(
-    pool: &PgPool,
-    read: impl for<'a> FnOnce(&'a mut PgConnection) -> futures::future::BoxFuture<'a, sqlx::Result<T>>,
-) -> sqlx::Result<T> {
-    tokio::time::timeout(TIMEOUT, async {
-        let mut tx = pool.begin().await?;
-        sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
-            .execute(&mut *tx)
-            .await?;
-        let value = read(&mut tx).await?;
-        tx.commit().await?;
-        Ok(value)
-    })
-    .await
-    .unwrap_or(Err(sqlx::Error::PoolTimedOut))
+const READ_LIMITS: &str = "SET LOCAL statement_timeout = '2000ms';
+    SET LOCAL lock_timeout = '1000ms';
+    SET LOCAL idle_in_transaction_session_timeout = '3000ms'; ";
+
+/// Only static, single-row reads. One simple-query message gives the limits and
+/// SELECT the same implicit transaction. Drain through commit before pool reuse.
+async fn read_bounded(pool: &PgPool, select: &'static str) -> sqlx::Result<PgRow> {
+    let mut query = QueryBuilder::<Postgres>::new(READ_LIMITS);
+    query.push(select);
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let mut conn = tokio::time::timeout_at(deadline, pool.acquire())
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+    let read = sqlx::raw_sql(query.into_sql()).fetch_all(&mut *conn);
+    match tokio::time::timeout_at(deadline, read).await {
+        Ok(result) => result?.pop().ok_or(sqlx::Error::RowNotFound),
+        Err(_) => {
+            conn.close_on_drop();
+            Err(sqlx::Error::PoolTimedOut)
+        }
+    }
 }
 
 pub async fn read(pool: &PgPool) -> sqlx::Result<RebuildIntent> {
-    read_bounded(pool, |conn| {
-        Box::pin(
-            sqlx::query_as(
-                "SELECT requested_generation, completed_generation, requested_at, completed_at
-                 FROM explore.place_derive_control WHERE singleton",
-            )
-            .fetch_one(conn),
-        )
-    })
-    .await
+    let row = read_bounded(
+        pool,
+        "SELECT requested_generation, completed_generation, requested_at, completed_at
+         FROM explore.place_derive_control WHERE singleton",
+    )
+    .await?;
+    RebuildIntent::from_row(&row)
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Debug, sqlx::FromRow)]
 pub(super) struct Poll {
     #[sqlx(flatten)]
     pub intent: RebuildIntent,
@@ -111,49 +113,46 @@ pub(super) struct Poll {
 
 /// Only when both checks are due. A missing singleton fails the whole read.
 pub(super) async fn read_with_queue(pool: &PgPool) -> sqlx::Result<Poll> {
-    read_bounded(pool, |conn| {
-        Box::pin(
-            sqlx::query_as(
-                "SELECT requested_generation, completed_generation, requested_at, completed_at,
-                        EXISTS (SELECT 1 FROM explore.world_place_updates) AS queued
-                 FROM explore.place_derive_control WHERE singleton",
-            )
-            .fetch_one(conn),
-        )
-    })
-    .await
+    let row = read_bounded(
+        pool,
+        "SELECT requested_generation, completed_generation, requested_at, completed_at,
+                EXISTS (SELECT 1 FROM explore.world_place_updates) AS queued
+         FROM explore.place_derive_control WHERE singleton",
+    )
+    .await?;
+    Poll::from_row(&row)
 }
 
 /// The worlds whose listing waits for its refresh, single-world requests
 /// included.
 pub async fn queued_worlds(pool: &PgPool) -> sqlx::Result<i64> {
-    read_bounded(pool, |conn| {
-        Box::pin(
-            sqlx::query_scalar("SELECT count(*) FROM explore.world_place_updates").fetch_one(conn),
-        )
-    })
-    .await
+    read_bounded(pool, "SELECT count(*) FROM explore.world_place_updates")
+        .await?
+        .try_get(0)
 }
 
 /// Whether a session of this database holds the derive job's lease in
 /// `namespace` now, that is whether some process runs the job: a point-in-time
 /// observation of `pg_locks`, not a grant.
 pub async fn lease_held(pool: &PgPool, namespace: &str) -> sqlx::Result<bool> {
-    let namespace = namespace.to_string();
-    read_bounded(pool, move |conn| {
-        Box::pin(async move {
-            sqlx::query_scalar(concat!(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE ",
-                catalyst_jobs::lease_lock_held!("$1", "$2"),
-                ")"
-            ))
-            .bind(namespace)
-            .bind(super::derive::JOB_NAME)
-            .fetch_one(conn)
-            .await
-        })
+    // This read has bound parameters, so apply the same limits in an explicit transaction.
+    tokio::time::timeout(TIMEOUT, async {
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(READ_LIMITS).execute(&mut *tx).await?;
+        let held = sqlx::query_scalar(concat!(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE ",
+            catalyst_jobs::lease_lock_held!("$1", "$2"),
+            ")"
+        ))
+        .bind(namespace)
+        .bind(super::derive::JOB_NAME)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(held)
     })
     .await
+    .unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
 
 /// Asks for a full pass. Borrows the caller's transaction, so the console
@@ -465,6 +464,49 @@ mod tests {
         })
         .await
         .unwrap_or_else(|_| panic!("progress {:?}, expected {line:?}", report(jobs).progress));
+    }
+
+    #[tokio::test]
+    async fn bounded_polls_restore_the_same_session_after_success_and_lock_timeout() {
+        let Some(db) = owned("derive_poll_limits").await else {
+            return;
+        };
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        const SETTINGS: &str = "SELECT pg_backend_pid(), current_setting('statement_timeout'),
+            current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout')";
+        type Settings = (i32, String, String, String);
+        let settings = || sqlx::query_as::<_, Settings>(SETTINGS).fetch_one(&pool);
+        let original = settings().await.unwrap();
+        let row = read_bounded(&pool, SETTINGS).await.unwrap();
+        assert_eq!(
+            Settings::from_row(&row).unwrap(),
+            (original.0, "2s".into(), "1s".into(), "3s".into())
+        );
+        let request = ask(&db.pool).await;
+        let poll = read_with_queue(&pool).await.unwrap();
+        assert_eq!(poll.intent, request);
+        assert!(!poll.queued);
+        assert_eq!(settings().await.unwrap(), original);
+
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE explore.world_place_updates IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let err = read_with_queue(&pool).await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+        assert_eq!(read(&pool).await.unwrap(), request);
+        assert_eq!(settings().await.unwrap(), original);
+        lock.rollback().await.unwrap();
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test]

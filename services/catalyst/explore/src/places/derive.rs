@@ -603,7 +603,11 @@ async fn refresh_queued_worlds(
     content_public_url: &str,
     notices: Option<&Notices>,
 ) -> sqlx::Result<usize> {
-    let mut tx = pool.begin().await?;
+    // SKIP LOCKED only skips row locks. Bound table and projection lock
+    // waits too, including when a failed joint poll falls back to this path.
+    let mut tx = pool
+        .begin_with("BEGIN; SET LOCAL lock_timeout = '1s'")
+        .await?;
     let worlds: Vec<String> = sqlx::query_scalar(
         "DELETE FROM explore.world_place_updates WHERE world_name IN (
              SELECT world_name FROM explore.world_place_updates
@@ -1564,6 +1568,56 @@ mod tests {
         assert!(schedule.next_update > Instant::now());
         assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 0);
         assert_eq!(derive_control::read(pool).await.unwrap(), asked);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn queue_and_projection_lock_waits_leave_requests_visible_and_marks_retryable() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_locks",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let asked = derive_control::request(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        for projection in [false, true] {
+            mark_world_dirty(&mut pool.acquire().await.unwrap(), "queued.dcl.eth")
+                .await
+                .unwrap();
+            let mut held = pool.begin().await.unwrap();
+            if projection {
+                lock_world_projection(&mut held).await.unwrap();
+            } else {
+                sqlx::query("LOCK TABLE explore.world_place_updates IN ACCESS EXCLUSIVE MODE")
+                    .execute(&mut *held)
+                    .await
+                    .unwrap();
+            }
+            let mut schedule = PollSchedule::new();
+            let result =
+                tokio::time::timeout(Duration::from_secs(8), poll_both(&mut schedule, pool))
+                    .await
+                    .expect("the pending request is visible before the lock is released");
+            let error = result.refreshed.unwrap().unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("55P03")
+            );
+            assert_eq!(result.request.unwrap().unwrap(), asked);
+            assert_eq!(schedule.update_delay, 2 * POLL_INTERVAL);
+            held.rollback().await.unwrap();
+            assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 1);
+            let retry = poll_both(&mut schedule, pool).await;
+            assert_eq!(retry.refreshed.unwrap().unwrap(), 1);
+            assert_eq!(retry.request.unwrap().unwrap(), asked);
+            assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 0);
+        }
         db.drop().await;
     }
 
