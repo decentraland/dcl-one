@@ -19,7 +19,7 @@ import {
 import { unwrapRentalResponse } from "@shop/land/rentalListings";
 import { sameAddress } from "@shop/model/address";
 import { mulMana, parseManaWei, parseTypedMana, typedManaProblem, type ManaWei } from "@shop/model/money";
-import { assertReviewLive, type ReviewToken } from "@shop/model/review";
+import { assertReviewLive, liveWhile, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { parseAbi, parseUnits, type Hex } from "viem";
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
@@ -306,6 +306,8 @@ export type AcceptRentalInput = TxInput & {
   agreedWei: bigint;
   /** An Estate's parcels as the page shows them: it is rented only while it holds these. */
   parcels?: readonly { x: number; y: number }[];
+  /** The clock the listing's expiry is read against; tests set it. */
+  now?: () => number;
 };
 
 /** The tuple `acceptListing` takes, from a listing as the signatures server stores it. */
@@ -326,6 +328,9 @@ export function listingTuple(rental: RentalListing) {
 
 /** What a LAND says that the Rentals contract can't take: its owner never let it, took it back, or isn't the lessor any more. */
 export const NOT_TAKEN = "The Rentals contract can't take this LAND from its owner, so it can't be rented right now.";
+
+/** What a listing that expired before a wallet step says. */
+export const LISTING_EXPIRED = "This listing expired, so it can't be rented any more.";
 
 /**
  * Whether the Rentals contract can take the listing's LAND: it holds it already, or the lessor still owns it and lets the
@@ -349,7 +354,8 @@ export async function rentalsCanTake(reader: ChainReader, rental: RentalListing,
  * binds an estate rental to the registry's fingerprint of the parcels the page shows, and waits for the
  * index to show the rental as executed. A listing for another LAND is refused first of all. One whose LAND the Rentals
  * contract can't take, or an Estate with other parcels, or none, is refused before the allowance is asked for, and again
- * after it, as it can take minutes.
+ * after it, as it can take minutes. The listing must not have expired at any wallet step: it can while this waits, behind
+ * another approval for instance, and then nothing more is asked for.
  */
 export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
   const { provider, asset, rental } = input;
@@ -376,6 +382,11 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     if (!held.asShown) throw new RentalUnavailableError(`This Estate's parcels changed, so it isn't the one this page shows. Reload the page to see it as it is now. ${unsent}`);
     return held.fingerprint;
   };
+  const now = input.now ?? Date.now;
+  const listed = () => now() < rental.expiration;
+  // Read right before each wallet prompt, as the review is.
+  const review = liveWhile(input.review, listed);
+  const expired = (e: unknown, unsent: string) => (e instanceof ReviewEndedError && input.review.live() && !listed() ? new RentalUnavailableError(`${LISTING_EXPIRED} ${unsent}`) : e);
   await rentable("Nothing was sent.");
   const approval = await ensureAllowance(provider, {
     chainId: asset.chainId,
@@ -386,11 +397,17 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     reader: input.reader,
     onStage: input.onStage,
     wait: input.wait,
-    review: input.review,
+    review,
+  }).catch((e: unknown) => {
+    // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).
+    throw expired(e, "Nothing was sent.");
   });
-  const fingerprint = await rentable(approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.");
+  const unsent = approval ? "The rental wasn't sent, and your MANA authorization stays." : "The rental wasn't sent.";
+  const fingerprint = await rentable(unsent);
   const data = encodeCall(rentalsAbi, "acceptListing", [listingTuple(rental), input.operator, BigInt(input.periodIndex), BigInt(period.maxDays), fingerprint]);
-  const hash = await send(input, data);
+  const hash = await send({ ...input, review }, data).catch((e: unknown) => {
+    throw expired(e, unsent);
+  });
   input.onStage?.("indexing", hash);
   const updated = await waitUntilRentalChangesStatus(asset.openRentalId, "executed", { client: input.client, ...input.poll });
   return { txHash: hash, rental: updated };
