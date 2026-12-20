@@ -212,7 +212,9 @@ checks whether the projections can share this window.
    topic set. One window can still require several `eth_getLogs` calls.
 2. Shop passes the combined filters and common checkpoint to
    `walker::read_window`. The reader checks the returned prefix and the
-   headers around the read. If the checkpoint hash has changed, Shop
+   headers around the read. After coverage validation the checkpoint
+   header can overlap timestamp resolution and the shortened prefix header.
+   The closing header is read after both operations finish. If the checkpoint hash has changed, Shop
    withdraws each affected publication and schedules independent recovery.
 3. On a matching branch, `routing::route` tests each log against the
    original filters in the same member order. A transfer matching both
