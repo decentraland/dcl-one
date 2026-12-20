@@ -3049,6 +3049,12 @@ mod tests {
         let writer = jobs(true);
         room_metadata::spawn_recovery(&state, &writer);
         writer.start_expiry_dispatcher();
+        assert!(
+            !writer
+                .report()
+                .iter()
+                .any(|job| job.name == WEBHOOK_COMPACTION_JOB)
+        );
         wait_for(|| ran(writer.expiry_reports(), WEBHOOK_COMPACTION_JOB)).await;
         let reader = jobs(false);
         room_metadata::spawn_recovery(&state, &reader);
@@ -3056,7 +3062,7 @@ mod tests {
         wait_for(|| {
             reader.expiry_reports().iter().any(|r| {
                 r.name == WEBHOOK_COMPACTION_JOB && r.state == JobState::Standby && r.passes == 0
-            }) && ran(reader.local_group_reports(), "comms-webhook-recovery")
+            }) && ran(reader.report(), "comms-webhook-recovery")
         })
         .await;
         assert!(writer.shutdown(Duration::from_secs(5)).await.is_empty());
@@ -3082,8 +3088,8 @@ mod tests {
         let unleased = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
         room_metadata::spawn_recovery(&state, &unleased);
         wait_for(|| {
-            ran(unleased.local_group_reports(), WEBHOOK_COMPACTION_JOB)
-                && ran(unleased.local_group_reports(), "comms-webhook-recovery")
+            ran(unleased.report(), WEBHOOK_COMPACTION_JOB)
+                && ran(unleased.report(), "comms-webhook-recovery")
         })
         .await;
         assert!(claim(&pool, &finish.id).await.unwrap().unwrap().completed);

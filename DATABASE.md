@@ -6039,10 +6039,17 @@ pass. The index scan uses the statement start time as the due cutoff. Each
 worker locks and claims one due receipt immediately before processing it,
 checking ownership against the current clock. The `expiry-dispatch` handler
 `comms-webhook-compaction` runs on one serving replica per job lease namespace,
-including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
+including in reader-only fleets. With job leases disabled, each replica runs
+compaction as a standalone task, independently of room and webhook recovery.
+The compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
 stopping when a batch is partial. A nonempty batch commits its deletion and budget
-release together. An empty batch leaves the admission budget row untouched. After four full batches, the lease holder waits 50 ms before trying again. Each full pass can therefore reclaim 1,024 receipts per (pass duration + 50 ms). Partial passes, unleased local compaction, budget sampling and recovery wait five seconds. Each leased replica needs a session-affine PostgreSQL connection. Slow effects cannot hold up the cleanup callback;
+release together. An empty batch leaves the admission budget row untouched.
+After four full batches, the lease holder waits 50 ms before trying again.
+Each full pass can therefore reclaim 1,024 receipts per (pass duration + 50 ms).
+Partial passes, unleased local compaction and recovery wait five seconds.
+Metrics scrapes sample the budget at most once every five seconds.
+Each leased replica needs a session-affine PostgreSQL connection. Slow effects cannot hold up the cleanup callback;
 continuous expiry cannot make one callback drain indefinitely. These are work
 bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
 for at most 40 seconds. `attempts` increments durably on an owned claim, including
@@ -17643,16 +17650,13 @@ and a thirty-second cooperative claim. Claim expiry permits recovery but cannot
 cancel an already executing LiveKit request. Conditional acknowledgement cannot
 clear a newer edit; every apparently successful room remains due for readback.
 
-Every `serve` runs one local `comms-room-recovery` dispatcher. It runs webhook
-recovery on every replica and webhook compaction when job leases are disabled.
-Each waits five seconds after its own pass finishes. With leases enabled,
-only the lease holder compacts receipts through `expiry-dispatch`.
-
-Only LiveKit-configured replicas add room repairs and inventory to the group.
-They drain up to sixteen due rooms five seconds after the previous repair
-pass finishes. The rotating inventory starts after up to fifteen seconds of
-jitter and runs sixty seconds after its own previous pass. Waiting for
-inventory I/O leaves the other operations free to run.
+Each LiveKit-configured `serve` runs one local `comms-room-recovery` dispatcher.
+It drains up to sixteen due rooms five seconds after the previous repair
+pass finishes. The rotating inventory starts with up to fifteen seconds of
+jitter and runs sixty seconds after its own previous pass. The dispatcher
+also runs webhook recovery on its own five-second schedule. Waiting for
+inventory I/O leaves both recovery paths free to run. Replicas without
+LiveKit run webhook recovery as a standalone task.
 Inventory allows two simultaneous projections.
 Due repairs can run four at once, so a slow inventory pass leaves enough room
 for a full repair pass. They share six slots per serve including the listing. Neither takes a fleet lease. Complete inventory
