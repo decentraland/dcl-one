@@ -40,7 +40,12 @@ the inputs held a further 6 ms on average), measured from the relays' logs of fi
 sessions (`crates/avatar/src/link_sim.rs`, `HostPath`), and the clients' WebTransport connection
 probes on both Pulse hops: when no other datagram follows a lost one within the probe timeout (the
 round trip and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the
-relay's loss chain meets every datagram. It is on for the cases the live tools play and off for
+relay's loss chain meets every datagram; a lost reliable message goes again once the probes are
+acknowledged, a hop past the probe timeout (on the live relay a lost full state goes again 91 ms
+after it at the median under a 30 ms hop). The observer's client runs on one thread, so a resync
+request it makes on a frame leaves on its next: on the live relay a request leaves 20 to 25 ms
+after the delta that made it at the median, and the server's next tick answers it 43 to 44 ms
+later. It is on for the cases the live tools play and off for
 the models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it in the self
 replica, where `clean` names the rig's profile, so the live case is `clean --hosts on`.
 A local Pulse server on the default Windows timer also sends each tick's messages when that
@@ -48,9 +53,10 @@ timer wakes, up to 15.625 ms late; the live rig's server raises its timer resolu
 models leave this out unless `--server-timer on` (`Net::with_server_timer`) puts it back to
 compare with recordings of such a server.
 
-The live tools' relay impairs only the way down to the observer, so in a case they play the
-models send the observer's resync requests up clean and unstalled; the models' own cases send
-them up a hop of the downlink's conditions, as the rig's cells do.
+The live tools' relay impairs only the way down to the observer, so in a case they play, and
+under the hosts in any case (`--hosts on`), the models send the observer's resync requests up
+clean and unstalled; the models' own cases without the hosts send them up a hop of the
+downlink's conditions, as the rig's cells do.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --

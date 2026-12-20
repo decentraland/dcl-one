@@ -489,4 +489,23 @@ mod tests {
         assert_eq!(wifi.observer_up, Some(LinkSpec::delay(0.0)));
         assert_eq!(find("n9").unwrap().net().unwrap().observer_up, None);
     }
+
+    /// under the live rig's hosts the observer's resync requests go up the live rig's clean
+    /// uplink too, whatever the case's downlink; without the hosts the rig's conditions are left
+    /// as they are
+    #[test]
+    fn the_hosts_leave_the_observers_uplink_clean() {
+        for name in ["n3", "j30-both"] {
+            let net = find(name).unwrap().net().unwrap();
+            assert_eq!(net.observer_up, None, "{name}");
+            assert_eq!(
+                net.with_hosts(true).observer_up,
+                Some(LinkSpec::delay(0.0)),
+                "{name}"
+            );
+        }
+        for net in [Net::CLEAN, Net::N3, Net::N9] {
+            assert_eq!(net.with_hosts(false), net, "{}", net.name);
+        }
+    }
 }

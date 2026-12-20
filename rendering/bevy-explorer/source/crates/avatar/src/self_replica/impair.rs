@@ -669,6 +669,19 @@ mod tests {
         assert_eq!(browser.pulse.host, None);
         assert_eq!(browser.sender_hop().host, Some(HostPath::BROWSER));
         assert!(browser.pulse.webtransport && browser.sender_hop().webtransport);
+        // the rig's own cases played as the live tools play them send their resync requests up
+        // the live rig's clean uplink, whatever their downlink
+        for name in ["n3", "j30-both"] {
+            let rig = impairment(name, &Changes::default()).unwrap().net;
+            assert_eq!(rig.observer_up, None, "{name}");
+            let hosts = Changes {
+                hosts: Some(true),
+                ..Default::default()
+            };
+            let live = impairment(name, &hosts).unwrap().net;
+            assert_eq!(live.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
+            assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
+        }
         let reported = impairment_json(&Impairment {
             label: "clean --hosts true".into(),
             net,
@@ -686,5 +699,7 @@ mod tests {
         assert_eq!(case.sender_hop().host, None);
         assert!(!case.pulse.webtransport && !case.sender_hop().webtransport);
         assert_eq!(case.sender_hop().one_way_ms, 150.0);
+        // off takes the hosts' timing away, not the live rig's clean uplink
+        assert_eq!(case.observer_up, Some(LinkSpec::delay(0.0)));
     }
 }

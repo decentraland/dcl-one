@@ -16,7 +16,8 @@
 //! reliable channel does. A retry is a transmission of its own when its timeout runs out, so it
 //! meets the chain as the transmissions made meanwhile left it, not still inside the burst that
 //! lost the first try. Over WebTransport ([`LinkSpec::webtransport`]) the transport's own probes
-//! after a lost transmission are transmissions too, and step the chain as they go.
+//! after a lost transmission are transmissions too, and step the chain as they go, and a lost
+//! reliable send goes again once they are acknowledged.
 //!
 //! It models each channel's delivery rather than running ENet's own wire, as the Pulse transport's
 //! seeded tests in `comms` do: a model is fast enough to replay many runs in a unit test, and it
@@ -225,9 +226,16 @@ impl LinkSpec {
     }
 
     /// How long a reliable channel waits before sending a lost send again the first time: the
-    /// round trip plus four times its spread, as ENet estimates it, and no less than 30 ms. Each
-    /// further retry waits twice as long as the one before, as ENet's backoff does.
+    /// round trip plus four times its spread, as ENet estimates it, and no less than 30 ms. Over
+    /// WebTransport ([`Self::webtransport`]) QUIC sends it again once it learns of the loss: its
+    /// probes go at the probe timeout ([`Self::probe_timeout_ms`]) and their acknowledgement
+    /// comes back a hop later, so the probe timeout and the one way. On the live rig a lost full
+    /// state goes again 91 ms after it at the median under a 30 ms hop. Each further retry waits
+    /// twice as long as the one before, as ENet's and QUIC's backoffs do.
     pub fn retransmit_timeout_ms(&self) -> f64 {
+        if self.webtransport {
+            return self.probe_timeout_ms() + self.one_way_ms;
+        }
         (2.0 * self.one_way_ms + 4.0 * self.jitter_ms).max(30.0)
     }
 
@@ -736,8 +744,11 @@ impl Net {
 
     /// The network with the live rig's sending browser under its Pulse hops, or without it: the
     /// browser's send path on the sender's ([`HostPath::BROWSER`]) and the WebTransport connection
-    /// of the live clients on both ([`LinkSpec::webtransport`]). LiveKit's hops and the server's
-    /// timer ([`Self::with_server_timer`]) are left as they are.
+    /// of the live clients on both ([`LinkSpec::webtransport`]). On the live rig the relay impairs
+    /// only the way down to the observer, so with the hosts on the observer's resync requests go up
+    /// a clean hop ([`Self::observer_up`]) unless the network sets one; off leaves that hop as it
+    /// is. LiveKit's hops and the server's timer ([`Self::with_server_timer`]) are left as they
+    /// are.
     pub fn with_hosts(self, on: bool) -> Net {
         let up = LinkSpec {
             host: on.then_some(HostPath::BROWSER),
@@ -748,9 +759,11 @@ impl Net {
             webtransport: on,
             ..self.pulse
         };
+        let live_up = on.then_some(LinkSpec::delay(0.0));
         Net {
             pulse,
             sender_pulse: (up != pulse).then_some(up),
+            observer_up: self.observer_up.or(live_up),
             ..self
         }
     }
@@ -1799,5 +1812,29 @@ mod tests {
         assert_eq!(probes, 0);
         assert!((0.036..0.044).contains(&share), "{share}");
         assert!((1.8..2.2).contains(&run), "{run}");
+    }
+
+    /// Over WebTransport a lost reliable send goes again once the probes after it are
+    /// acknowledged: under N3's 30 ms hop no sooner than 90 ms after the first try, as a lost
+    /// full state goes again on the live rig (91 ms at the median). ENet's timeout alone would
+    /// send it again at 60 ms.
+    #[test]
+    fn a_lost_reliable_send_over_webtransport_waits_for_the_probes() {
+        let spec = Net::N3.with_hosts(true).pulse;
+        assert!(spec.webtransport);
+        let mut retried = 0;
+        for seed in 0..400 {
+            let mut link = Link::new(spec, seed);
+            link.send(0.0, Delivery::ReliableOrdered, ());
+            let arrived = link.deliver(10_000.0);
+            if link.stats().retransmits != 1 {
+                continue;
+            }
+            retried += 1;
+            let resent = arrived[0].0 - spec.one_way_ms;
+            assert!(resent >= 90.0, "seed {seed}: sent again at {resent} ms");
+            assert!(link.stats().probes > 0, "seed {seed}");
+        }
+        assert!(retried >= 10, "{retried}");
     }
 }
