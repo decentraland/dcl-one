@@ -1531,8 +1531,9 @@ impl LeaseGuard {
     }
 
     pub async fn release(mut self) {
-        self.released = true;
+        // While waiting for the session, Drop must still queue this release.
         self.leases.release(&self.name, self.acquisition).await;
+        self.released = true;
     }
 }
 
@@ -1543,6 +1544,25 @@ impl Drop for LeaseGuard {
                 .pending_release
                 .lock()
                 .push((self.name.clone(), self.acquisition));
+        }
+    }
+}
+
+/// A dropped lock-changing future may have sent SQL without seeing its result.
+/// Session locks survive rollback and can stack on reacquisition. Discard an
+/// uncertain connection under the mutex, before another job can reuse it.
+struct LockChange<'a> {
+    leases: &'a Leases,
+    slot: &'a mut Option<PgConnection>,
+    finished: bool,
+}
+
+impl Drop for LockChange<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.slot.take();
+            self.leases.lose_all("a lease change was interrupted");
+            instrumentation::session_fault("change_interrupted");
         }
     }
 }
@@ -1751,6 +1771,21 @@ impl Leases {
         if slot.is_none() {
             *slot = Some(self.connect().await?);
         }
+        let mut change = LockChange {
+            leases: self,
+            slot: &mut slot,
+            finished: false,
+        };
+        let result = self.acquire_on_session(change.slot, name).await;
+        change.finished = true;
+        result
+    }
+
+    async fn acquire_on_session(
+        self: &Arc<Self>,
+        slot: &mut Option<PgConnection>,
+        name: &str,
+    ) -> sqlx::Result<Option<LeaseGuard>> {
         let conn = slot.as_mut().expect("connected above");
         let taken: Result<(bool, i32, Option<String>, i32, i32), sqlx::Error> = self
             .bounded(
@@ -1954,10 +1989,24 @@ impl Leases {
 
     async fn release(&self, name: &str, acquisition: u64) {
         let mut slot = self.session().await;
+        self.release_on_session(&mut slot, name, acquisition).await;
+    }
+
+    async fn release_on_session(
+        &self,
+        slot: &mut Option<PgConnection>,
+        name: &str,
+        acquisition: u64,
+    ) {
         if !self.forget(name, acquisition) {
             return;
         }
-        if let Some(conn) = slot.as_mut() {
+        let mut change = LockChange {
+            leases: self,
+            slot,
+            finished: false,
+        };
+        if let Some(conn) = change.slot.as_mut() {
             let unlocked = self
                 .bounded(
                     sqlx::query("SELECT pg_advisory_unlock(hashtext($1), hashtext($2))")
@@ -1968,10 +2017,11 @@ impl Leases {
                 .await;
             if let Err(err) = unlocked {
                 tracing::warn!(lease = %name, error = %err, "releasing the lease failed; dropping the lease connection");
-                *slot = None;
+                *change.slot = None;
                 self.lose_all("the lease connection failed while releasing");
             }
         }
+        change.finished = true;
     }
 
     /// Cancels and forgets every held lease; `true` when there was one.
@@ -2013,32 +2063,18 @@ impl Leases {
             }
             return;
         };
+        // Interrupted unlocks invalidate the whole session, including the
+        // rest of this batch. New releases wait for the next keeper pass.
+        let pending = std::mem::take(&mut *self.pending_release.lock());
+        for (name, acquisition) in pending {
+            self.release_on_session(&mut slot, &name, acquisition).await;
+        }
         let Some(conn) = slot.as_mut() else {
             if self.held_count() > 0 {
                 self.lose_all("no lease connection");
             }
             return;
         };
-        let pending: Vec<(String, u64)> = std::mem::take(&mut *self.pending_release.lock());
-        for (name, acquisition) in pending {
-            if !self.forget(&name, acquisition) {
-                continue;
-            }
-            let unlocked = self
-                .bounded(
-                    sqlx::query("SELECT pg_advisory_unlock(hashtext($1), hashtext($2))")
-                        .bind(&self.settings.namespace)
-                        .bind(&name)
-                        .execute(&mut *conn),
-                )
-                .await;
-            if let Err(err) = unlocked {
-                tracing::warn!(lease = %name, error = %err, "releasing a dropped lease failed");
-                *slot = None;
-                self.lose_all("the lease connection failed while releasing");
-                return;
-            }
-        }
         // Read under the session mutex, as every change of the locks is made.
         let (names, pids): (Vec<String>, Vec<i32>) = {
             let held = self.held.lock();
@@ -4158,6 +4194,109 @@ mod lease_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the lease {name} stayed held");
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_acquisition_during_the_fence_claim_releases_the_session() {
+        let Some(pool) = catalyst_db::scratch::isolated_pool(8).await else {
+            return;
+        };
+        let settings = unhurried("cancel-claim");
+        let owner = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let peer = Arc::new(Leases::new(pool.clone(), settings));
+        let sibling = owner.try_acquire("sibling").await.unwrap().unwrap();
+        let pid = owner.held.lock()["sibling"].backend_pid;
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE ops.job_lease_fence IN SHARE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let worker = owner.clone();
+        let task = tokio::spawn(async move { worker.try_acquire("trial").await });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted
+                        AND relation = 'ops.job_lease_fence'::regclass)
+                       AND (SELECT count(*) FROM pg_locks WHERE pid = $1
+                           AND locktype = 'advisory' AND granted) = 2",
+                )
+                .bind(pid)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the server must grant the lock before we cancel its claim");
+        task.abort();
+        assert!(matches!(task.await, Err(e) if e.is_cancelled()));
+        blocker.rollback().await.unwrap();
+        assert!(sibling.lost().is_cancelled());
+        assert!(owner.held().is_empty());
+        // A normal acquisition and release must not leave a stacked lock.
+        acquire_soon(&owner, "trial").await.release().await;
+        owner.keepalive_once().await;
+        acquire_soon(&peer, "trial").await.release().await;
+        acquire_soon(&peer, "sibling").await.release().await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_release_before_the_session_is_available_preserves_siblings() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = unhurried("cancel-release");
+        let owner = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let peer = Arc::new(Leases::new(pool, settings));
+        let first = owner.try_acquire("trial").await.unwrap().unwrap();
+        let sibling = owner.try_acquire("sibling").await.unwrap().unwrap();
+        {
+            let _busy = owner.conn.lock().await;
+            let mut release = Box::pin(first.release());
+            assert!(futures::poll!(&mut release).is_pending());
+        }
+        owner.keepalive_once().await;
+        assert_eq!(owner.held(), ["sibling"]);
+        assert!(!sibling.lost().is_cancelled());
+        assert!(peer.try_acquire("sibling").await.unwrap().is_none());
+        acquire_soon(&peer, "trial").await.release().await;
+        sibling.release().await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_keeper_during_unlock_does_not_strand_the_remaining_batch() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = unhurried("cancel-keeper");
+        let owner = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let peer = Arc::new(Leases::new(pool, settings));
+        let sibling = owner.try_acquire("sibling").await.unwrap().unwrap();
+        for name in ["one", "two"] {
+            drop(owner.try_acquire(name).await.unwrap().unwrap());
+        }
+        // Leave a response in flight. The first unlock cannot finish in this poll.
+        {
+            let mut slot = owner.conn.lock().await;
+            let mut delay =
+                Box::pin(sqlx::query("SELECT pg_sleep(0.5)").execute(slot.as_mut().unwrap()));
+            assert!(futures::poll!(&mut delay).is_pending());
+        }
+        {
+            let mut pass = Box::pin(owner.keepalive_once());
+            assert!(futures::poll!(&mut pass).is_pending());
+            assert_eq!(owner.held_count(), 2);
+        }
+        assert!(sibling.lost().is_cancelled());
+        assert!(owner.held().is_empty());
+        for name in ["one", "two", "sibling"] {
+            acquire_soon(&peer, name).await.release().await;
+        }
     }
 
     /// The first acceptance criterion of the fence: once another process
