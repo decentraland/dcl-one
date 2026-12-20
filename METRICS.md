@@ -133,10 +133,11 @@ The partial receipt index occupied 872 KiB for 10,000 receipts. A separate singl
 
 ## Chain RPC attempts and refusals
 
-The index and serve processes expose two counters for `catalyst-chain-index` RPC reads.
+The index and serve processes register three counters for RPC reads and observation quality.
 
 - `catalyst_chain_rpc_sends_total{method}` counts each HTTP attempt when handed to the guarded client, including local refusals, retries, errors and cancellations. Methods are `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getLogs`, `eth_getTransactionReceipt`, `eth_call`, `batch` (one attempt for the whole batch) and `other`. The same request can appear in the portal attribution metrics. Use this counter alone for the total. Provider billing units and individual operations inside a batch are outside its scope.
 - `catalyst_chain_rpc_refusals_total{reason}` counts classified transport and single-call failures (`credentials`, `rate_limit`, `unavailable`, `log_transport`) and rejected log filters (`range`, `address`, `unknown`). The `land_log_coverage` reason counts rejected LAND windows or logs outside the accepted block range. Repeated increases warrant checking the provider before the cursor falls behind. Individual responses in a batch, malformed payloads and dropped futures can end without a classified refusal. The counters carry no endpoint or upstream message.
+- `catalyst_index_rpc_observation_drops_total{reason}` counts omitted [RPC observations](services/catalyst/docs/index-rpc-duplicates.md). `queue` and `filtered` count individual records. `unsupported` and `oversized` count rejected inputs, once per bounded read or window. One read can issue several requests. Treat intervals with drops as incomplete. Only the index process emits observations. The counter stays at zero in serve.
 
 For `eth_getLogs`, transport errors and unclassified HTTP 504 or 524 gateway timeouts count as `log_transport` without holding the URL. The reader checks JSON error bodies for endpoint failures and filter hints before treating a gateway timeout as opaque. Credential and throttling codes retain priority. An explicit range hint can mention plan rate limits without causing a hold.
 
