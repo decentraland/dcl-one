@@ -445,10 +445,10 @@ fn storage_settings_of(argv: &[&str]) -> Option<crate::OperatorStorage> {
         }
         | crate::Command::CameraReel {
             command: crate::CameraReelCommand::Import { storage, .. },
-        }
-        | crate::Command::Content {
-            command: crate::ContentCommand::RepairProfileSnapshots { storage, .. },
         } => Some(storage),
+        crate::Command::Content {
+            command: crate::ContentCommand::RepairProfileSnapshots { storage, .. },
+        } => Some(*storage),
         _ => None,
     }
 }
@@ -501,6 +501,8 @@ fn every_command_opening_the_store_binds_the_same_directories() {
             "/shared/item-files",
             "--storage-report-evidence-dir",
             "/shared/report-evidence",
+            "--storage-read-view-min-bytes-per-second",
+            "4194304",
             "--storage-scratch-dir",
             "/local/scratch",
         ];
@@ -521,7 +523,10 @@ fn every_command_opening_the_store_binds_the_same_directories() {
                     )
                     .with_report_evidence(Some(catalyst::storage::TreeBinding::any(
                         "/shared/report-evidence",
-                    ))),
+                    )))
+                    .with_read_view_min_bytes_per_second(std::num::NonZeroU64::new(
+                        4 * 1024 * 1024,
+                    )),
             ),
         ] {
             for argv in storage_commands(extra) {
@@ -543,10 +548,17 @@ fn every_command_opening_the_store_reads_the_same_variables() {
             "STORAGE_ROOT_FOLDER",
             "STORAGE_REQUIRE_AVAILABLE",
             "FLEET_API_PROCESSES",
+            "FLEET_API_SURGE",
+            "FLEET_JOBS_PROCESSES",
+            "FLEET_SYNC_PROCESSES",
             "FLEET_JOBS_STANDBY",
             "STORAGE_CONTENT_DIR",
             "STORAGE_ITEM_FILES_DIR",
             "STORAGE_REPORT_EVIDENCE_DIR",
+            "STORAGE_CONTENT_READ_VIEWS",
+            "STORAGE_ITEM_FILES_READ_VIEWS",
+            "STORAGE_REPORT_EVIDENCE_READ_VIEWS",
+            "STORAGE_READ_VIEW_MIN_BYTES_PER_SECOND",
             "STORAGE_SCRATCH_DIR",
         ];
         for path in [
@@ -578,6 +590,7 @@ fn every_store_command_defaults_to_guarded_storage_for_fleets_and_honors_overrid
         for (extra, expected) in [
             (&[][..], false),
             (&["--fleet-api-processes", "2"][..], true),
+            (&["--fleet-api-surge", "1"][..], true),
             (&["--fleet-jobs-standby", "true"][..], true),
             (&["--storage-require-available", "true"][..], true),
             (

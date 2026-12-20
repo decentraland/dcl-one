@@ -1744,7 +1744,7 @@ fn visit_projections(
     }
 }
 
-/// Register accounting in the sales group and the corresponding category
+/// Schedule accounting alongside listings. Register the matching category
 /// cleanup in expiry dispatch. Both require the same enabled network and RPC.
 fn register_sales(
     state: &Arc<MarketplaceState>,
@@ -1768,12 +1768,12 @@ fn register_sales(
                     ChainNet::Matic => "sales-accounting-matic",
                 },
                 cfg,
-                move |_| {
+                move |ctx| {
                     let (state, url) = (state.clone(), url.clone());
                     async move {
                         let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
                         let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
-                        match super::sale_fold::pass(&state.pool, &rpc, net).await {
+                        match super::sale_fold::scheduled_pass(&state.pool, &rpc, net, &ctx).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
                                 Ok(())
@@ -1794,9 +1794,8 @@ pub(super) fn register_listings(group: &mut crate::jobs::PeriodicGroup<'_>, pool
     super::item_offer::register(group, pool);
 }
 
-/// Start `market-listings` and `sales-accounting` alongside the independent
-/// `chain-walk-ethereum` and `chain-walk-matic` supervisors. Report enabled
-/// projections that lack an endpoint.
+/// Schedule listings and per-network sales accounting under `market-listings`.
+/// The chain supervisors ingest blocks independently of accounting RPCs.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
     log_switches(state, rentals);
     // The open-trade listing legs the catalogue reads serve from (#2852):
@@ -1806,8 +1805,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
     jobs.spawn_leased_group("market-listings", |group| {
         register_listings(group, state.pool.clone());
         super::account_listing::register_build(state, group);
-    });
-    jobs.spawn_leased_group("sales-accounting", |group| {
         register_sales(state, jobs, group);
     });
     for net in ChainNet::ALL {
