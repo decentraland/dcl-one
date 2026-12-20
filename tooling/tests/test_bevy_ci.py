@@ -918,6 +918,15 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if selected[lane]},
                          {'test', 'clippy', 'web'})
 
+    def test_the_pulse_servers_recording_selects_the_test_suite(self):
+        # The self replica's model server is held to the bytes the Pulse server's tests record, so a
+        # server change that rewrites them runs the model's tests.
+        before = self.git('rev-parse', 'HEAD')
+        self.write(ci.MODEL_CONFORMANCE, '{}')
+        selected = ci.select(before, self.commit())
+        self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes') if selected[lane]},
+                         {'test'})
+
     def test_cargo_lock_selects_native_matrix_only_when_the_locked_packages_change(self):
         def lock(*packages, dependencies=()):
             entries = ''.join(f'[[package]]\nname = "{name}"\nversion = "{version}"\n' for name, version in packages)

@@ -18,7 +18,7 @@ use bevy::platform::time::Instant;
 use comms::pulse::{PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
-use super::server::{Server, Tier};
+use super::server::{InputBudget, Server, Tier};
 use crate::link_sim::{Delivery, Link, LinkSpec, LinkStats, Net};
 
 /// What reaches the observer's avatar from the network. The transports have done their own
@@ -110,6 +110,9 @@ pub struct Loopback {
     stops_lost: u64,
     /// The probes sent up the observer's hop ([`Self::probe`]).
     probes_sent: u64,
+    /// How far east of the sender's first state the observer stands, until the server places it
+    /// there ([`Self::observe_east`]).
+    observer_east: Option<f32>,
 }
 
 impl Loopback {
@@ -135,7 +138,23 @@ impl Loopback {
             #[cfg(test)]
             stops_lost: 0,
             probes_sent: 0,
+            observer_east: None,
         }
+    }
+
+    /// This network, its server holding the sender's inputs to `budget`.
+    pub fn with_input_budget(self, budget: InputBudget) -> Self {
+        Self {
+            server: self.server.with_input_budget(budget),
+            ..self
+        }
+    }
+
+    /// Place the observer `east` metres east of the sender's first state, on the server's ground,
+    /// once the server has that state: from then on the server picks the tier by their distance
+    /// ([`Server::observe_from`]). `None` keeps the tier the network was made with.
+    pub fn observe_east(&mut self, east: Option<f32>) {
+        self.observer_east = east;
     }
 
     /// From now on, lose every delta that stops the subject on its way down to the observer, as
@@ -240,7 +259,7 @@ impl Loopback {
         for (at, (sent_ms, input)) in self.inputs.deliver(now_ms) {
             let published = match input {
                 Input::State(state) => self.server.input(at, state),
-                Input::Teleport(request) => Some(self.server.teleport(at, request)),
+                Input::Teleport(request) => self.server.teleport(at, request),
                 Input::Registration(registration) => self.server.register(at, registration),
             };
             if let Some(server_secs) = published {
@@ -252,6 +271,13 @@ impl Loopback {
         }
         for (_, request) in self.resyncs.deliver(now_ms) {
             self.server.resync(request);
+        }
+        if let Some(east) = self.observer_east {
+            if let Some(first) = self.server.subject_ground() {
+                self.server
+                    .observe_from(Some(first + bevy::math::Vec2::X * east));
+                self.observer_east = None;
+            }
         }
         #[cfg(test)]
         let stop = self.lose_stops && self.server.stops();
@@ -668,10 +694,10 @@ mod tests {
     #[test]
     fn the_deliveries_of_a_seed_are_as_recorded() {
         let recorded: [(&Net, u64, usize, u64); 4] = [
-            (&Net::N1, 1, 200, 8060780293596321232),
-            (&Net::N2, 7, 181, 16892605241087558035),
-            (&Net::N3, 2, 153, 7155731098186326524),
-            (&Net::N4, 3, 197, 13981445260359750671),
+            (&Net::N1, 1, 200, 16251655952047974411),
+            (&Net::N2, 7, 181, 9875121982408798376),
+            (&Net::N3, 2, 153, 15908799120732407616),
+            (&Net::N4, 3, 197, 7031771501435600295),
         ];
         let mut got = Vec::new();
         for (net, seed, _, _) in recorded {

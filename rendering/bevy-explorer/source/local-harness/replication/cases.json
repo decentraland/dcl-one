@@ -237,7 +237,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "s62",
-      "model_gap": "the link model repeats a stall at a fixed period from a set start, and the model server has no input rate bucket"
+      "model_gap": "the link model repeats a stall at a fixed period from a set start; the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
     },
     {
       "name": "pause-0.5",
@@ -248,8 +248,7 @@
       "hold": { "hop": "up", "ms": 500 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.0",
@@ -260,8 +259,7 @@
       "hold": { "hop": "up", "ms": 1000 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.3",
@@ -272,8 +270,7 @@
       "hold": { "hop": "up", "ms": 1300 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.5",
@@ -284,8 +281,7 @@
       "hold": { "hop": "up", "ms": 1500 },
       "tier": "near",
       "distance_m": 17,
-      "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "script": "j4p"
     },
     {
       "name": "pause-1.7",
@@ -297,7 +293,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
     },
     {
       "name": "pause-1.8",
@@ -309,7 +305,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
     },
     {
       "name": "pause-2.0",
@@ -321,7 +317,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
     },
     {
       "name": "pause-3.0",
@@ -333,7 +329,7 @@
       "tier": "near",
       "distance_m": 17,
       "script": "j4p",
-      "model_gap": "the model server has no input rate bucket, which decides what a held burst does"
+      "model_gap": "the server refuses the sender for the held burst, and the models do not reconnect it as a live client does"
     },
     {
       "name": "aoi-exit",

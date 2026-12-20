@@ -437,11 +437,15 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   out of its range is refused, changing nothing. The debug panel's
   "Multiplayer snapshot interpolation" section sets the same keys.
 - What other players see of the player (preview only, as `/noclip`): `/self_replica start
-  [--offset <m>] [--seed <n>] [--tier near|mid|far]` shows a ghost of the player, drawn `--offset`
-  metres east of where it plays (0 by default: on the player). It plays what this client sends
-  other players, sent back through a model of the network between two clients (the Pulse
-  server's ticks and teleports included, at the distance tier `--tier` names: `near` every 50 ms,
-  the default, `mid` every 100 ms, `far` every 200 ms) and the receive path of remote avatars, on
+  [--offset <m>] [--seed <n>] [--tier near|mid|far] [--observer-east <m>] [--input-budget
+  refuse|drop]` shows a ghost of the player, drawn `--offset` metres east of where it plays (0 by
+  default: on the player). It plays what this client sends other players, sent back through a
+  model of the network between two clients (the Pulse server's ticks and teleports included, at
+  the distance tier `--tier` names: `near` every 50 ms, the default, `mid` every 100 ms, `far`
+  every 200 ms; or, with `--observer-east`, at the tier the Pulse server picks for an observer
+  standing that many metres east of the player's first position: 30, 60 and 200 m, nothing past
+  that; inputs past the server's budget of 20 a second, 16 at once, disconnect the player,
+  `refuse` by default, or are dropped, `drop`) and the receive path of remote avatars, on
   a clock of its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
   `self_replica start` as the holder. It records the player and the ghost frame by frame on one
   clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at

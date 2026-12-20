@@ -77,7 +77,7 @@ use crate::{
 use impair::{from_now, impairment_json, Changes, Impairment};
 use loopback::{Arrival, Loopback};
 use record::{FrameIo, PlayingClip, Selection, Side};
-use server::{Tier, TICK_SECS};
+use server::{InputBudget, Tier, TICK_SECS};
 
 /// Lines kept for `drain` at most, about ten minutes of frames at 60 per second; past it the
 /// oldest go. The header is kept apart and never goes.
@@ -694,6 +694,11 @@ struct StartOptions {
     seed: u64,
     /// How often the server model sends the ghost the player.
     tier: Tier,
+    /// What the server model does with the player's inputs past its budget.
+    input_budget: InputBudget,
+    /// How far east of the player's first state the ghost's observer stands, when the server model
+    /// picks the tier by its distance.
+    observer_east: Option<f32>,
 }
 
 /// Hide the player's avatar (`hide-avatar`) or draw the ghost's trajectory (`gizmos`), or stop.
@@ -796,7 +801,7 @@ fn start(
     let clock = real.first_update().unwrap_or(real.startup())
         + Duration::from_secs_f64(start_real.max(0.0));
     let wallet = wallet.unwrap_or(Address::ZERO);
-    let header = header_json(
+    let mut header = header_json(
         options.seed,
         options.tier,
         options.offset_east,
@@ -804,6 +809,8 @@ fn start(
         impairment,
         playback,
     );
+    header["inputBudget"] = json!(options.input_budget.name());
+    header["observerEast"] = json!(options.observer_east);
     recording.begin(header.to_string());
     let reply = json!({
         "started": true,
@@ -811,6 +818,8 @@ fn start(
         "net": impairment_json(impairment),
         "seed": options.seed,
         "tier": options.tier.name(),
+        "inputBudget": options.input_budget.name(),
+        "observerEast": options.observer_east,
         "offsetEast": options.offset_east,
         "tuning": settings.json(),
         "playback": playback.json(),
@@ -819,7 +828,12 @@ fn start(
     let net = from_now(&impairment.net, 0.0);
     replica.run = Some(Run {
         ghost,
-        loopback: Loopback::new(&net, options.tier, options.seed, wallet, clock),
+        loopback: {
+            let mut loopback = Loopback::new(&net, options.tier, options.seed, wallet, clock)
+                .with_input_budget(options.input_budget);
+            loopback.observe_east(options.observer_east);
+            loopback
+        },
         start_real,
         // the server's first tick comes a tick after the start
         next_tick_ms: TICK_SECS * 1000.0,
@@ -941,6 +955,15 @@ struct SelfReplicaCommand {
     /// distance: `near` every 50 ms (the default), `mid` every 100 ms, `far` every 200 ms
     #[arg(long, value_enum)]
     tier: Option<Tier>,
+    /// start: what the server model does with an input past the Pulse server's budget (20 a
+    /// second, 16 at once): `refuse` disconnects the player (the default), `drop` drops the input
+    #[arg(long, value_enum)]
+    input_budget: Option<InputBudget>,
+    /// start: metres east of the player's first state the ghost's observer stands, for the server
+    /// model to pick the tier by their distance as the Pulse server does (30, 60 and 200 m) in
+    /// place of `--tier`
+    #[arg(long, allow_hyphen_values = true)]
+    observer_east: Option<f32>,
     /// drain: the most lines one reply carries (500 by default, 5000 at most)
     #[arg(long)]
     max_lines: Option<usize>,
@@ -976,6 +999,8 @@ fn self_replica_command(
                     offset_east,
                     seed: command.seed.unwrap_or(1),
                     tier: command.tier.unwrap_or_default(),
+                    input_budget: command.input_budget.unwrap_or_default(),
+                    observer_east: command.observer_east.filter(|east| east.is_finite()),
                 })
             })();
             let result = options.and_then(|options| {
@@ -1838,6 +1863,8 @@ mod tests {
             offset_east,
             seed: 1,
             tier: Tier::Near,
+            input_budget: InputBudget::Refuse,
+            observer_east: None,
         }
     }
 

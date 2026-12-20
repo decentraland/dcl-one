@@ -5,26 +5,42 @@
 //! observer is sent what changed since the state last sent to it, as a delta against that state,
 //! unreliable and sequenced. The first state goes out as the join, a resync is answered with the
 //! full state and a teleport goes out as one, all reliable. Several inputs between two ticks leave
-//! only the last. It serves the subject at the observer's [`Tier`]: by default the near tier, every
-//! [`TICK_SECS`] with every field of a delta; at a further tier, every second or fourth tick with
-//! fewer.
+//! only the last. It serves the subject at the observer's [`Tier`]: the one the observer's
+//! distance picks when the caller places the observer ([`Server::observe_from`]), the caller's
+//! fixed one otherwise (the near tier by default): every [`TICK_SECS`] with every field of a delta
+//! near, every second or fourth tick with fewer further out, nothing past the far tier's radius.
+//! The sender's inputs are held to the server's budget ([`InputBudget`]).
 //!
-//! The server lives in another workspace, so this model restates what it needs of it. A change to
+//! The server lives in another workspace, so this model restates what it needs of it. Its test
+//! `model_conformance` (`services/catalyst/comms/src/pulse/server/tests/model_conformance.rs`)
+//! plays scripted inputs through the server and keeps what the observer is sent in
+//! `model_conformance.json` beside it; `the_model_sends_what_the_pulse_server_sends` below plays
+//! the same inputs through this model and expects the same messages, byte for byte. A change to
 //! the server in any of these places needs the same change here:
-//! - `services/catalyst/comms/src/pulse/snapshot.rs`, `PeerSnapshot::matches_player_state` and
-//!   `PeerSnapshot::publish_teleport`, with `PlayerState::point_at_raw` in
-//!   `services/catalyst/comms/src/pulse/messages.rs`: the teleport test and the fields that
-//!   `matches_player_state` below compares, the state [`Server::teleport`] leaves and the pointing
-//!   target a state keeps ([`kept`]);
+//! - `services/catalyst/comms/src/pulse/snapshot.rs`, `PeerSnapshot::matches_player_state`,
+//!   `PeerSnapshotPublisher::publish_teleport` and `SnapshotBoard::publish`, with
+//!   `PlayerState::point_at_raw` in `services/catalyst/comms/src/pulse/messages.rs`: the teleport
+//!   test and the fields that `matches_player_state` below compares, the state [`Server::teleport`]
+//!   leaves, the pointing target a state keeps ([`kept`]) and the first sequence (0);
 //! - `services/catalyst/comms/src/pulse/server/mod.rs`, `DEFAULT_SIMULATION_STEPS`, with the tier
 //!   pacing of `process_visible_subjects` and the fields of `create_delta_message` in
 //!   `services/catalyst/comms/src/pulse/simulation/mod.rs`: [`TICK_SECS`] is the first step and
 //!   [`Tier`] the three, each with the fields its delta carries; a resync is answered at the next
-//!   tick whatever the tier. The server picks the tier by the observer's distance
-//!   (`services/catalyst/comms/src/pulse/interest.rs`); here the caller picks it, for the whole run;
+//!   tick whatever the tier;
+//! - `services/catalyst/comms/src/pulse/interest.rs`, `SpatialAreaOfInterest::classify` and its
+//!   radii: [`Tier::at_distance`]; `services/catalyst/comms/src/pulse/simulation/mod.rs`,
+//!   `process_existing_subject` and `handle_resync_or_delta`: a subject brought to a nearer tier is
+//!   sent the full state; `sweep_stale_views`: one out of sight for [`VIEW_STALE_TICKS`] is left;
 //! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `handle_resync_or_delta`: a resync is
 //!   answered with the full state, as the server answers it with `resync_with_delta` off, its
 //!   default (`PULSE_RESYNC_WITH_DELTA` in `services/catalyst/comms/src/pulse/env.rs`);
+//!   `process_existing_subject`: a teleport goes out as the teleport's own state, and the inputs
+//!   after it in the next delta;
+//! - `services/catalyst/comms/src/pulse/hardening.rs`, `GameplayRateLimiter::try_accept_input` and
+//!   `DEFAULT_INPUT_MAX_HZ` / `DEFAULT_INPUT_BURST`, with `apply_gameplay` in
+//!   `services/catalyst/comms/src/pulse/server/mod.rs`: [`InputBudget`]. The first state is the
+//!   handshake's, which the budget does not charge; the teleport's and the registrations' budgets
+//!   are not modelled;
 //! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `send_delta` and `flush_delta_batch`:
 //!   the server batches deltas, with a sample age per subject, only for an observer whose
 //!   handshake asks for a batch feature. This client asks only for the scene-driven animation
@@ -49,8 +65,8 @@
 use std::collections::{HashMap, HashSet};
 
 use alloy_core::primitives::Address;
-#[cfg(test)]
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
+use comms::pulse::PulseParcelGrid;
 use dcl_component::proto_components::pulse;
 
 /// The subject's id on the observer's connection.
@@ -62,11 +78,32 @@ const REALM: &str = "rig";
 /// The server's tick for the near tier, seconds.
 pub(crate) const TICK_SECS: f64 = 0.05;
 
+/// How far the observer sees the subject at the near and mid tiers, and at all, metres: the
+/// server's `DEFAULT_AOI_TIER0_RADIUS`, `DEFAULT_AOI_TIER1_RADIUS` and `DEFAULT_AOI_MAX_RADIUS`.
+const NEAR_RADIUS: f32 = 30.0;
+const MID_RADIUS: f32 = 60.0;
+const MAX_RADIUS: f32 = 200.0;
+
+/// Every this many ticks the server leaves the subjects the observer has not seen for more than
+/// [`VIEW_STALE_TICKS`]: its `SWEEP_CHECK_INTERVAL` and `VIEW_STALE_TICKS`.
+const SWEEP_CHECK_INTERVAL: u32 = 20;
+const VIEW_STALE_TICKS: u32 = 60;
+
+/// The sender's movement inputs a second the server's budget refills, and how many it holds: its
+/// `DEFAULT_INPUT_MAX_HZ` and `DEFAULT_INPUT_BURST`.
+const INPUT_MAX_HZ: u32 = 20;
+const INPUT_BURST: u8 = 16;
+/// With [`InputBudget::Drop`], the inputs dropped one within this of the last, milliseconds, for
+/// [`INPUT_SUSTAINED_OVERFLOW_MS`], disconnect the sender.
+const INPUT_OVERFLOW_GAP_MS: u32 = 1_000;
+const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
+
 /// How often the server sends an observer a subject, which it picks by their distance: the steps
 /// of `DEFAULT_SIMULATION_STEPS`, 50, 100 and 200 ms, over its [`TICK_SECS`] tick. The self
-/// replica serves at the tier `/self_replica start --tier` names, the near one by default, and
-/// the replication rig's cells at their scenario's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+/// replica serves at the tier `/self_replica start --tier` names, the near one by default, or at
+/// the one its observer's distance picks (`--observer-east`), and the replication rig's cells at
+/// their scenario's. A nearer tier orders first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, clap::ValueEnum)]
 pub enum Tier {
     /// Every tick, with every field.
     #[default]
@@ -87,12 +124,100 @@ impl Tier {
             .to_owned()
     }
 
+    /// The tier the server serves a subject at `distance` metres from the observer, on the
+    /// ground: `None` past the far tier's radius, where the observer is not sent it.
+    pub fn at_distance(distance: f32) -> Option<Self> {
+        // squared, as the server compares them
+        let squared = distance * distance;
+        if squared > MAX_RADIUS * MAX_RADIUS {
+            None
+        } else if squared <= NEAR_RADIUS * NEAR_RADIUS {
+            Some(Tier::Near)
+        } else if squared <= MID_RADIUS * MID_RADIUS {
+            Some(Tier::Mid)
+        } else {
+            Some(Tier::Far)
+        }
+    }
+
     /// How many ticks apart the observer is sent the subject.
     fn every(self) -> u32 {
         match self {
             Tier::Near => 1,
             Tier::Mid => 2,
             Tier::Far => 4,
+        }
+    }
+}
+
+/// What the server does with a movement input past its budget, which refills [`INPUT_MAX_HZ`]
+/// inputs a second up to [`INPUT_BURST`]: a sender whose uplink stalls and then delivers what it
+/// held at once overflows it. The server refuses the sender, by default; the other way drops the
+/// input. A sender refused, or disconnected, leaves the observer and sends nothing more: its
+/// reconnection is not modelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum InputBudget {
+    /// Disconnect the sender at the first input past the budget.
+    #[default]
+    Refuse,
+    /// Drop each input past the budget, and disconnect the sender only once its inputs have kept
+    /// overflowing for [`INPUT_SUSTAINED_OVERFLOW_MS`], each within [`INPUT_OVERFLOW_GAP_MS`] of
+    /// the one before.
+    Drop,
+}
+
+impl InputBudget {
+    /// The budget's name, as `/self_replica start --input-budget` takes it.
+    pub fn name(self) -> String {
+        use clap::ValueEnum;
+        self.to_possible_value()
+            .expect("no budget is skipped")
+            .get_name()
+            .to_owned()
+    }
+}
+
+/// The sender's input budget as the server keeps it, refilled one input every
+/// `1000 / INPUT_MAX_HZ` ms from the time of the first, which finds it full.
+#[derive(Default)]
+struct Bucket {
+    tokens: u8,
+    /// 0 before the first input.
+    last_refill_ms: u32,
+    /// When the inputs that keep overflowing began to, and when the last of them did.
+    overflow: Option<(u32, u32)>,
+}
+
+impl Bucket {
+    /// Whether an input that arrived at server time `now` passes `budget`: `None` when it
+    /// disconnects the sender.
+    fn admit(&mut self, budget: InputBudget, now: u32) -> Option<bool> {
+        let interval = 1000 / INPUT_MAX_HZ;
+        if self.last_refill_ms == 0 {
+            self.tokens = INPUT_BURST;
+            self.last_refill_ms = now.max(1);
+        } else {
+            let refills = now.wrapping_sub(self.last_refill_ms) / interval;
+            if refills > 0 {
+                self.tokens = u8::try_from(u32::from(self.tokens).saturating_add(refills))
+                    .map_or(INPUT_BURST, |tokens| tokens.min(INPUT_BURST));
+                self.last_refill_ms = self.last_refill_ms.wrapping_add(refills * interval);
+            }
+        }
+        if self.tokens > 0 {
+            self.tokens -= 1;
+            return Some(true);
+        }
+        match budget {
+            InputBudget::Refuse => None,
+            InputBudget::Drop => {
+                let since = match self.overflow {
+                    Some((since, last)) if now.wrapping_sub(last) <= INPUT_OVERFLOW_GAP_MS => since,
+                    _ => now,
+                };
+                self.overflow = Some((since, now));
+                (now.wrapping_sub(since) < INPUT_SUSTAINED_OVERFLOW_MS).then_some(false)
+            }
         }
     }
 }
@@ -119,6 +244,7 @@ struct Animation {
     sounds: Vec<u32>,
 }
 
+#[derive(Clone)]
 struct Snapshot {
     seq: u32,
     tick: u32,
@@ -144,16 +270,29 @@ struct Awaited {
 
 pub struct Server {
     wallet: Address,
+    /// The tier the subject is served at while the observer has no place.
     tier: Tier,
+    /// Where the observer stands, on the ground of the server's world (x and z, metres), which
+    /// picks the tier by its distance from the subject's newest state.
+    observer: Option<Vec2>,
+    /// The tier the subject was last sent at: a nearer one brings the full state.
+    sent_tier: Tier,
+    /// The tick the observer last saw the subject at, while it holds it.
+    seen: u32,
+    budget: InputBudget,
+    bucket: Bucket,
+    /// The sender was refused or disconnected, and whether the observer is still to be told.
+    gone: Option<bool>,
     /// The server's count of its ticks: the observer is sent the subject on each tick it counts
     /// at a multiple of the tier's step.
     ticks: u32,
     latest: Option<Snapshot>,
-    /// The sequence, state and animation last sent to the observer.
+    /// The sequence, state and animation last sent to the observer: none while it does not hold
+    /// the subject.
     sent: Option<(u32, pulse::PlayerState, Animation)>,
     resync_requested: bool,
-    /// A teleport arrived that the observer has not been sent yet.
-    teleported: bool,
+    /// The newest teleport, while the observer has not been sent it.
+    teleported: Option<Snapshot>,
     /// The scene files the subject registered, by its index: each as the id it has here.
     registered: HashMap<u32, u32>,
     /// The scene files with an id, as scene and content hash: a file's id is its place, from 1.
@@ -172,11 +311,17 @@ impl Server {
         Self {
             wallet,
             tier: Tier::Near,
+            observer: None,
+            sent_tier: Tier::Near,
+            seen: 0,
+            budget: InputBudget::default(),
+            bucket: Bucket::default(),
+            gone: None,
             ticks: 0,
             latest: None,
             sent: None,
             resync_requested: false,
-            teleported: false,
+            teleported: None,
             registered: HashMap::new(),
             files: Vec::new(),
             told: HashSet::new(),
@@ -195,6 +340,41 @@ impl Server {
         }
     }
 
+    /// This server, holding the sender's inputs to `budget`.
+    pub fn with_input_budget(self, budget: InputBudget) -> Self {
+        Self { budget, ..self }
+    }
+
+    /// Place the observer at `at`, on the ground of the server's world (x and z, metres, on the
+    /// server's axes): from the next tick on, the subject is served at the tier their distance
+    /// picks, and not at all past the far tier's radius. `None` serves it at the fixed tier.
+    pub fn observe_from(&mut self, at: Option<Vec2>) {
+        self.observer = at;
+    }
+
+    /// Where the subject's newest state stands on the ground of the server's world, as the
+    /// server places it from its parcel and position.
+    pub fn subject_ground(&self) -> Option<Vec2> {
+        let state = &self.latest.as_ref()?.state;
+        let local = Vec3::new(
+            state.position_x_dequantized(),
+            state.position_y_dequantized(),
+            state.position_z_dequantized(),
+        );
+        let world = PulseParcelGrid::default().decode_to_world(state.parcel_index, local);
+        Some(Vec2::new(world.x, world.z))
+    }
+
+    /// The tier the observer is sent the subject at now, or `None` when it is out of its sight:
+    /// the subject has no state yet, or stands past the far tier's radius.
+    fn tier_now(&self) -> Option<Tier> {
+        let ground = self.subject_ground()?;
+        match self.observer {
+            None => Some(self.tier),
+            Some(observer) => Tier::at_distance(ground.distance(observer)),
+        }
+    }
+
     /// A scene file the subject registered, which arrived at `at_ms`, for its inputs to name by
     /// `index`. An animation that waited for it plays from now, as a change the subject made when
     /// its input first asked for it; a teleport is left to its first input. Returns the server
@@ -204,6 +384,9 @@ impl Server {
         at_ms: f64,
         registration: pulse::SceneContentRegistration,
     ) -> Option<f64> {
+        if self.gone.is_some() {
+            return None;
+        }
         let file = (registration.scene_hash, registration.content_hash);
         let id = match self.files.iter().position(|held| *held == file) {
             Some(at) => at as u32 + 1,
@@ -233,8 +416,24 @@ impl Server {
     }
 
     /// An input from the subject that arrived at `at_ms`. Returns the server time of the state it
-    /// makes the newest, seconds, or `None` when the newest state already matches it.
+    /// makes the newest, seconds, or `None` when the newest state already matches it, or the
+    /// budget drops it or refuses the sender ([`InputBudget`]). The first state stands for the
+    /// handshake's, which the budget does not charge.
     pub fn input(&mut self, at_ms: f64, state: pulse::PlayerState) -> Option<f64> {
+        if self.gone.is_some() {
+            return None;
+        }
+        if self.latest.is_some() {
+            match self.bucket.admit(self.budget, tick_at(at_ms)) {
+                Some(true) => {}
+                Some(false) => return None,
+                None => {
+                    // an observer that holds the subject is told it left
+                    self.gone = Some(self.sent.is_some());
+                    return None;
+                }
+            }
+        }
         self.note_input(at_ms, &state);
         let mut state = kept(state);
         let held = self.latest.as_ref().map(|latest| &latest.animation);
@@ -294,8 +493,12 @@ impl Server {
 
     /// A teleport from the subject that arrived at `at_ms`, as the server's `publish_teleport`
     /// takes it: the new position, standing and still, facing, looking and pointing as before.
-    /// Returns the server time of the state it makes the newest, seconds.
-    pub fn teleport(&mut self, at_ms: f64, request: pulse::TeleportRequest) -> f64 {
+    /// Returns the server time of the state it makes the newest, seconds, or `None` once the
+    /// sender is gone.
+    pub fn teleport(&mut self, at_ms: f64, request: pulse::TeleportRequest) -> Option<f64> {
+        if self.gone.is_some() {
+            return None;
+        }
         let previous = self.latest.as_ref().map(|latest| &latest.state);
         let state = pulse::PlayerState {
             parcel_index: request.parcel_index,
@@ -316,12 +519,13 @@ impl Server {
             glide_state: pulse::GlideState::PropClosed as i32,
             ..Default::default()
         };
-        self.teleported = true;
         // a teleport ends a wait: the input after it names the clip from the new place
         self.awaited = None;
         // a teleport keeps the clip the subject plays
         let animation = self.latest.as_ref().map(|latest| latest.animation.clone());
-        self.publish(at_ms, state, animation.unwrap_or_default(), None, true)
+        let at = self.publish(at_ms, state, animation.unwrap_or_default(), None, true);
+        self.teleported = self.latest.clone();
+        Some(at)
     }
 
     fn publish(
@@ -332,7 +536,11 @@ impl Server {
         made: Option<(u32, pulse::PlayerState)>,
         teleport: bool,
     ) -> f64 {
-        let seq = self.latest.as_ref().map_or(1, |latest| latest.seq + 1);
+        // the server's first sequence is 0
+        let seq = self
+            .latest
+            .as_ref()
+            .map_or(0, |latest| latest.seq.wrapping_add(1));
         let tick = tick_at(at_ms);
         let held = self.latest.as_ref().map(|latest| &latest.animation);
         if held.is_some_and(|held| *held != animation) {
@@ -372,45 +580,81 @@ impl Server {
             .length()
         };
         *seq != latest.seq
-            && !self.teleported
+            && self.teleported.is_none()
             && !self.resync_requested
             && speed(from) > STANDING_SPEED
             && speed(&latest.state) <= STANDING_SPEED
     }
 
-    /// A resync request from the observer.
+    /// A resync request from the observer, which the next tick answers.
     pub fn resync(&mut self, _request: pulse::ResyncRequest) {
         self.resync_requested = true;
     }
 
     /// What one tick sends the observer, in order: the keys of the scene files its state names
-    /// that the observer has not been sent, reliable, then the state.
+    /// that the observer has not been sent, reliable, then the state; or that the subject left,
+    /// when its sender is gone or the observer has not seen it for [`VIEW_STALE_TICKS`].
     pub fn tick(&mut self) -> Vec<Outgoing> {
-        use pulse::server_message::Message;
-
         let tick = self.ticks;
         self.ticks = self.ticks.wrapping_add(1);
-        // a resync is answered whatever the tier, once the observer has the subject
-        let resync = self.sent.is_some() && self.resync_requested;
-        if !resync && !tick.is_multiple_of(self.tier.every()) {
-            return Vec::new();
+        // a resync request lasts the tick that reads it, as the server's does
+        let resync = std::mem::take(&mut self.resync_requested);
+        let mut out = Vec::new();
+        if let Some(tell) = self.gone {
+            if tell {
+                out.push(left());
+                self.gone = Some(false);
+                self.sent = None;
+            }
+            return out;
         }
+        if let Some(tier) = self.tier_now() {
+            if self.sent.is_some() {
+                self.seen = tick;
+            }
+            // a resync is answered whatever the tier, once the observer holds the subject
+            let resync = resync && self.sent.is_some();
+            if resync || tick.is_multiple_of(tier.every()) {
+                self.send(tick, tier, resync, &mut out);
+            }
+        }
+        if tick.is_multiple_of(SWEEP_CHECK_INTERVAL)
+            && self.sent.is_some()
+            && tick.wrapping_sub(self.seen) > VIEW_STALE_TICKS
+        {
+            out.push(left());
+            self.sent = None;
+        }
+        out
+    }
+
+    /// What the observer is sent of the subject on a tick that serves it at `tier`: the join, a
+    /// teleport not sent yet, the full state for a resync or a nearer tier than the last, or the
+    /// delta from the state last sent.
+    fn send(&mut self, tick: u32, tier: Tier, resync: bool, out: &mut Vec<Outgoing>) {
+        use pulse::server_message::Message;
+
         let Some(latest) = self.latest.as_ref() else {
-            return Vec::new();
+            return;
         };
+        let promoted = self.sent.is_some() && tier < self.sent_tier;
+        self.sent_tier = tier;
+        // a teleport goes out as its own state, and the inputs after it in the next delta
+        let teleport = self.sent.as_ref().and(self.teleported.as_ref());
+        let shown = teleport.unwrap_or(latest);
         // a full state carries the clip without a seek or sounds: one a delta has not brought
         // is late
         let state = || pulse::PlayerState {
-            scene_animation: full_animation(&latest.animation),
-            ..latest.state.clone()
+            scene_animation: full_animation(&shown.animation),
+            ..shown.state.clone()
         };
         let full = || pulse::PlayerStateFull {
             subject_id: SUBJECT,
-            sequence: latest.seq,
-            server_tick: latest.tick,
+            sequence: shown.seq,
+            server_tick: shown.tick,
             state: Some(state()),
         };
-        let clip = latest.animation.clip.iter().filter_map(|clip| clip.clip);
+        let clip = shown.animation.clip.iter().filter_map(|clip| clip.clip);
         let (message, reliable, named): (_, _, Vec<u32>) = match &self.sent {
             None => (
                 Message::PlayerJoined(pulse::PlayerJoined {
@@ -422,21 +666,21 @@ impl Server {
                 true,
                 clip.collect(),
             ),
-            Some(_) if self.teleported => (
+            Some(_) if teleport.is_some() => (
                 Message::Teleported(pulse::TeleportPerformed {
                     subject_id: SUBJECT,
-                    sequence: latest.seq,
-                    server_tick: latest.tick,
+                    sequence: shown.seq,
+                    server_tick: shown.tick,
                     state: Some(state()),
                     realm: REALM.to_owned(),
                 }),
                 true,
                 clip.collect(),
             ),
-            Some(_) if self.resync_requested => {
+            Some(_) if resync || promoted => {
                 (Message::PlayerStateFull(full()), true, clip.collect())
             }
-            Some((seq, ..)) if *seq == latest.seq => return Vec::new(),
+            Some((seq, ..)) if *seq == latest.seq => return,
             Some((seq, from, from_animation)) => {
                 let listed =
                     &self.moments[self.moments.len().saturating_sub(MAX_ANIMATION_CHANGES)..];
@@ -447,12 +691,11 @@ impl Server {
                         clip.chain(moment.animation.sounds.iter().copied())
                     })
                     .collect();
-                let mut delta = delta(*seq, from, latest, self.tier);
+                let mut delta = delta(*seq, from, latest, tier);
                 delta.scene_animation_changes = animation_changes(from_animation, listed, latest);
                 (Message::PlayerStateDelta(delta), false, named)
             }
         };
-        let mut out = Vec::new();
         for id in named {
             if !self.told.insert(id) {
                 continue;
@@ -475,12 +718,29 @@ impl Server {
             },
             reliable,
         ));
-        self.resync_requested = false;
-        self.teleported = false;
-        self.sent = Some((latest.seq, latest.state.clone(), latest.animation.clone()));
-        self.moments.clear();
-        out
+        if self.sent.is_none() {
+            self.seen = tick;
+        }
+        let sent = (shown.seq, shown.state.clone(), shown.animation.clone());
+        // the changes after a teleport sent go in the next delta
+        self.moments.retain(|moment| moment.seq > sent.0);
+        self.sent = Some(sent);
+        self.teleported = None;
     }
+}
+
+/// That the subject left the observer's sight, reliable.
+fn left() -> Outgoing {
+    (
+        pulse::ServerMessage {
+            message: Some(pulse::server_message::Message::PlayerLeft(
+                pulse::PlayerLeft {
+                    subject_id: SUBJECT,
+                },
+            )),
+        },
+        true,
+    )
 }
 
 /// The server tick of an arrival at `at_ms`.
@@ -923,5 +1183,171 @@ mod tests {
         assert!(far.slide_blend.is_none() && far.head_yaw.is_none());
         assert!(far.velocity_x.is_none() && far.movement_blend.is_none());
         assert_eq!(far.position_x, Some(2));
+    }
+
+    /// What `model_conformance` in the Pulse server's tests plays through the server, and what the
+    /// server sends the observer at each tick.
+    const CONFORMANCE: &str = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/services/catalyst/comms/src/pulse/server/tests/model_conformance.json"
+    ));
+
+    fn from_hex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn to_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// the model sends the observer what the Pulse server sends it, message for message and byte
+    /// for byte, on the inputs the server's own test plays: moving, repeating itself and
+    /// standing, a resync, a teleport with an input behind it, an observer that walks away
+    /// through the tiers and back, out of sight and back, and an uplink that delivers more than
+    /// the input budget at once
+    #[test]
+    fn the_model_sends_what_the_pulse_server_sends() {
+        use prost::Message as _;
+
+        let fixture: serde_json::Value = serde_json::from_str(CONFORMANCE).expect("json");
+        assert_eq!(fixture["wallet"], format!("{WALLET:#x}"));
+        assert_eq!(fixture["subject"], SUBJECT);
+        assert_eq!(fixture["realm"], REALM);
+        assert_eq!(fixture["profile_version"], 1);
+        assert_eq!(fixture["clock_start_ms"], CLOCK_START_MS);
+        let decoded = |sent: &[(bool, String)]| -> Vec<(bool, pulse::ServerMessage)> {
+            sent.iter()
+                .map(|(reliable, hex)| {
+                    let message = pulse::ServerMessage::decode(&*from_hex(hex)).expect("a message");
+                    (*reliable, message)
+                })
+                .collect()
+        };
+        let cases = fixture["cases"].as_array().expect("cases");
+        assert!(cases.len() >= 3, "{}", cases.len());
+        for case in cases {
+            let name = case["name"].as_str().expect("a name");
+            let first_tick = u32::try_from(case["first_tick"].as_u64().expect("a tick")).unwrap();
+            let mut server = Server::new(WALLET).at_tier(Tier::Near, first_tick);
+            let mut ticks = 0;
+            for (at, step) in case["steps"].as_array().expect("steps").iter().enumerate() {
+                let now = || step["now"].as_f64().expect("a time") - CLOCK_START_MS;
+                let message = |field: &str| from_hex(step[field].as_str().expect("hex"));
+                match step["kind"].as_str().expect("a kind") {
+                    "observer" => {
+                        let coordinate = |axis: &str| step[axis].as_f64().expect("metres") as f32;
+                        server.observe_from(Some(Vec2::new(coordinate("x"), coordinate("z"))));
+                    }
+                    "input" => {
+                        let state = pulse::PlayerState::decode(&*message("state")).expect("state");
+                        server.input(now(), state);
+                    }
+                    "teleport" => {
+                        let request =
+                            pulse::TeleportRequest::decode(&*message("request")).expect("request");
+                        server.teleport(now(), request);
+                    }
+                    "resync" => server.resync(pulse::ResyncRequest::default()),
+                    "tick" => {
+                        ticks += 1;
+                        let sent: Vec<(bool, String)> = server
+                            .tick()
+                            .iter()
+                            .map(|(message, reliable)| {
+                                (*reliable, to_hex(&message.encode_to_vec()))
+                            })
+                            .collect();
+                        let expected: Vec<(bool, String)> = step["sent"]
+                            .as_array()
+                            .expect("sent")
+                            .iter()
+                            .map(|sent| {
+                                let reliable = sent["reliable"].as_bool().expect("reliable");
+                                (reliable, sent["message"].as_str().expect("hex").to_owned())
+                            })
+                            .collect();
+                        assert!(
+                            sent == expected,
+                            "{name}, step {at} at {} ms: the model sent\n{:#?}\nwhere the server \
+                             sent\n{:#?}",
+                            step["now"],
+                            decoded(&sent),
+                            decoded(&expected),
+                        );
+                    }
+                    kind => panic!("{name}: a step of kind {kind}"),
+                }
+            }
+            assert!(ticks > 0, "{name}");
+        }
+    }
+
+    /// the inputs a stalled uplink delivers at once past the budget refuse the sender, which
+    /// leaves the observer, or are dropped while the sender keeps being sent
+    #[test]
+    fn inputs_past_the_budget_refuse_the_sender_or_are_dropped() {
+        for budget in [InputBudget::Refuse, InputBudget::Drop] {
+            let mut server = Server::new(WALLET).with_input_budget(budget);
+            // ten inputs a second for a second, each sent on
+            for step in 0..10u32 {
+                server.input(f64::from(step) * 100.0, moving(step + 1));
+                server.tick();
+            }
+            // the uplink stalls for two seconds and then delivers its twenty inputs at once
+            let published = (0..20u32)
+                .filter(|step| server.input(3000.0, moving(100 + step)).is_some())
+                .count();
+            assert_eq!(published, 16, "{budget:?}");
+            let sent = server.tick();
+            let left = sent.iter().any(|(message, reliable)| {
+                *reliable && matches!(message.message, Some(Message::PlayerLeft(_)))
+            });
+            assert_eq!(left, budget == InputBudget::Refuse, "{budget:?}: {sent:?}");
+            assert_eq!(delta_of(&sent).is_some(), budget == InputBudget::Drop);
+            let after = server.input(3100.0, moving(200));
+            assert_eq!(after.is_some(), budget == InputBudget::Drop, "{budget:?}");
+            assert_eq!(server.tick().is_empty(), budget == InputBudget::Refuse);
+        }
+    }
+
+    /// past the budget for five seconds on end, inputs dropped one within a second of the last,
+    /// the sender is disconnected even when dropped inputs are
+    #[test]
+    fn inputs_past_the_budget_for_long_disconnect_a_dropping_sender() {
+        let mut server = Server::new(WALLET).with_input_budget(InputBudget::Drop);
+        let mut gone_at = None;
+        // forty inputs a second, twice the budget
+        for step in 0..400u32 {
+            let at = f64::from(step) * 25.0;
+            server.input(at, moving(step + 1));
+            let left = server
+                .tick()
+                .iter()
+                .any(|(message, _)| matches!(message.message, Some(Message::PlayerLeft(_))));
+            if left {
+                gone_at = Some(at);
+                break;
+            }
+        }
+        // the budget empties by one input every 50 ms, so the first is dropped at 0.8 s and one
+        // in two after it
+        let gone_at = gone_at.expect("the sender was disconnected");
+        assert!((5750.0..5850.0).contains(&gone_at), "{gone_at}");
+    }
+
+    /// the observer's distance picks the tier as the server's radii do, and nothing past the
+    /// furthest
+    #[test]
+    fn the_observer_distance_picks_the_tier() {
+        assert_eq!(Tier::at_distance(0.0), Some(Tier::Near));
+        assert_eq!(Tier::at_distance(30.0), Some(Tier::Near));
+        assert_eq!(Tier::at_distance(30.5), Some(Tier::Mid));
+        assert_eq!(Tier::at_distance(60.0), Some(Tier::Mid));
+        assert_eq!(Tier::at_distance(60.5), Some(Tier::Far));
+        assert_eq!(Tier::at_distance(200.0), Some(Tier::Far));
+        assert_eq!(Tier::at_distance(200.5), None);
     }
 }
