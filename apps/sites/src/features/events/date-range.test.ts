@@ -3,140 +3,50 @@ import { describe, expect, it } from "vitest";
 import {
   addDays,
   calendarBound,
-  dayBounds,
-  rangeUpperBound,
-  readDateRange,
   readStartDate,
   withPagedDate,
   withStartDate,
 } from "./date-range";
 import { eventRecord } from "./fixtures";
-import { bucketByDay, dayKey, visibleDays } from "./view";
+import { bucketByDay, visibleDays } from "./view";
 
 const TODAY = "2026-12-07";
-const read = (query: string) => readDateRange(new URLSearchParams(query), TODAY);
 
-describe("readDateRange", () => {
-  describe("when the link names a range inside the page's year", () => {
-    it("should read both dates as given, both inclusive", () => {
-      expect(read("from=2026-12-10&to=2026-12-12")).toEqual({ start: "2026-12-10", end: "2026-12-12" });
-    });
-
-    it("should read a one-day range", () => {
-      expect(read("from=2026-12-07&to=2026-12-07")).toEqual({ start: TODAY, end: TODAY });
-    });
+describe("when opening a legacy calendar link", () => {
+  const bound = (query: string) => calendarBound(new URLSearchParams(query), Date.parse(TODAY));
+  it.each(["", "&to=2026-12-10", "&to=2026-12-01", "&to=invalid", "&to=2099-01-01"])("should use only the starting date with suffix %s", (suffix) => {
+    const query = `from=2026-12-10${suffix}`;
+    expect(readStartDate(new URLSearchParams(query), TODAY)).toBe("2026-12-10");
+    expect(bound(query)).toBe("2026-12-18T00:00:00.000Z");
   });
 
-  describe("when the range starts before today", () => {
-    it("should start it today", () => {
-      expect(read("from=2026-12-01&to=2026-12-09")).toEqual({ start: TODAY, end: "2026-12-09" });
-    });
+  it("should prefer the selected date over the old start", () => {
+    const query = "date=2026-12-31&from=2026-12-10&to=2026-12-11";
+    expect(readStartDate(new URLSearchParams(query), TODAY)).toBe("2026-12-31");
+    expect(bound(query)).toBe(bound("date=2026-12-31"));
   });
 
-  describe("when the range ends past the page's last day", () => {
-    it("should end it on the last day, a year after today", () => {
-      expect(read("from=2027-12-01&to=2028-03-01")).toEqual({ start: "2027-12-01", end: "2027-12-07" });
-    });
+  it.each(["to=2026-12-10", "from=2026-02-30", "from=2026-12-01", "from=2099-01-01"])("should ignore unavailable starts in %s", (query) => {
+    expect(readStartDate(new URLSearchParams(query), TODAY)).toBeNull();
+    expect(bound(query)).toBeUndefined();
   });
 
-  describe("when the range or one of its dates is invalid", () => {
-    it.each([
-      ["no range", ""],
-      ["only a start", "from=2026-12-10"],
-      ["only an end", "to=2026-12-10"],
-      ["an impossible date", "from=2027-02-30&to=2027-03-02"],
-      ["a date with a time", "from=2026-12-10T00:00&to=2026-12-12"],
-      ["a non-padded date", "from=2026-12-8&to=2026-12-12"],
-      ["words", "from=today&to=tomorrow"],
-      ["a start after the end", "from=2026-12-12&to=2026-12-10"],
-      ["a range already over", "from=2026-11-01&to=2026-12-06"],
-      ["a range entirely past the last day", "from=2027-12-08&to=2027-12-10"],
-    ])("should ignore %s", (_name, query) => {
-      expect(read(query)).toBeNull();
-    });
+  it("should cover five days from the latest selectable start even east of UTC", () => {
+    expect(bound("date=2027-12-08")! >= "2027-12-14T00:00:00.000Z").toBe(true);
+  });
+
+  it("should prefetch yesterday for viewers west of UTC", () => {
+    expect(bound("from=2026-12-06")).toBeDefined();
   });
 });
 
-describe("dayBounds", () => {
-  describe("when there is a range", () => {
-    it("should bound the pager to its days, counted from today", () => {
-      expect(dayBounds({ start: "2026-12-09", end: "2026-12-12" }, TODAY)).toEqual({ min: 2, max: 5 });
-    });
-  });
-
-  describe("when there is none", () => {
-    it("should offer the page's whole year", () => {
-      expect(dayBounds(null, TODAY)).toEqual({ min: 0, max: 365 });
-    });
-  });
-
-  describe("when the range crosses a daylight-saving change", () => {
-    it("should still count whole days", () => {
-      expect(dayBounds({ start: "2027-03-27", end: "2027-03-29" }, "2027-03-20")).toEqual({ min: 7, max: 9 });
-    });
-  });
-});
-
-describe("calendarBound", () => {
-  // 23:30 UTC on 2026-12-07: already the 8th east of UTC+1, still the 7th in UTC and west of it.
-  const NOW = Date.parse("2026-12-07T23:30:00Z");
-  const bound = (query: string) => calendarBound(new URLSearchParams(query), NOW);
-
-  describe("when the range ends on UTC's today or yesterday, still a today in some zone", () => {
-    it("should bound the read past that day, not fall back to the capped undated calendar", () => {
-      expect(bound("from=2026-12-07&to=2026-12-07")).toBe("2026-12-09T00:00:00.000Z");
-      expect(bound("from=2026-12-01&to=2026-12-06")).toBe("2026-12-08T00:00:00.000Z");
-    });
-  });
-
-  describe("when the range ended before any zone's today", () => {
-    it("should read the undated calendar", () => {
-      expect(bound("from=2026-12-01&to=2026-12-05")).toBeUndefined();
-    });
-  });
-
-  describe("when the range ends on UTC's tomorrow", () => {
-    it("should bound the read past that day in every zone", () => {
-      expect(bound("from=2026-12-08&to=2026-12-08")).toBe("2026-12-10T00:00:00.000Z");
-    });
-  });
-
-  describe("when the range ends past the last day any zone offers", () => {
-    it("should cap it at UTC's tomorrow plus the page's year, the last day of the zone furthest ahead", () => {
-      expect(bound("from=2026-12-10&to=2099-01-01")).toBe(rangeUpperBound({ start: "2026-12-10", end: "2027-12-08" }));
-    });
-  });
-
-  describe("when there is no valid range", () => {
-    it("should read the undated calendar", () => {
-      expect(bound("")).toBeUndefined();
-      expect(bound("from=2026-12-20&to=2026-12-10")).toBeUndefined();
-      expect(bound("from=2026-12-10")).toBeUndefined();
-      expect(bound("from=2026-02-30&to=2026-03-02")).toBeUndefined();
-      expect(bound("from=2027-12-10&to=2027-12-12")).toBeUndefined();
-    });
-  });
-});
-
-describe("rangeUpperBound", () => {
-  describe("when a range ends on a date", () => {
-    it("should bound the read two days later at UTC midnight, past that date in every zone", () => {
-      expect(rangeUpperBound({ start: "2026-12-30", end: "2026-12-31" })).toBe("2027-01-02T00:00:00.000Z");
-    });
-  });
-});
-
-describe("when a range's days are bucketed", () => {
-  // 2099-06-01 12:00 UTC; the range is 06-03 to 06-04.
+describe("when visible days are bucketed", () => {
   const NOW = Date.parse("2099-06-01T12:00:00Z");
-  const today = dayKey(NOW, "UTC");
-  const range = readDateRange(new URLSearchParams("from=2099-06-03&to=2099-06-04"), today)!;
-  const bounds = dayBounds(range, today);
-  const days = visibleDays(NOW, "UTC", bounds.min, bounds.max - bounds.min + 1).map(({ key }) => key);
+  const days = visibleDays(NOW, "UTC", 2, 2).map(({ key }) => key);
   const ids = (events: Parameters<typeof bucketByDay>[0], zone: "UTC" | "America/New_York" = "UTC") =>
     bucketByDay(events, days, NOW, zone).map((day) => day.map(({ event, start }) => `${event.id}@${start.slice(11, 16)}`));
 
-  it("should show exactly the range's days", () => {
+  it("should show consecutive days from the offset", () => {
     expect(days).toEqual(["2099-06-03", "2099-06-04"]);
   });
 
@@ -221,7 +131,7 @@ describe("when a single starting date is selected", () => {
     expect(withStartDate(next, TODAY, TODAY).toString()).toBe("id=e1");
     expect(readStartDate(next, TODAY)).toBe("2026-12-31");
     // The read reaches past the 31st's widest row, which ends on January 4.
-    expect(calendarBound(next, Date.parse(TODAY))! >= rangeUpperBound({ start: "2026-12-31", end: "2027-01-04" })).toBe(true);
+    expect(calendarBound(next, Date.parse(TODAY))! >= "2027-01-06T00:00:00.000Z").toBe(true);
   });
 
   it.each(["", "yesterday", "2026-12-06", "2027-02-30", "2027-12-08"])("should ignore an unavailable starting date %s", (date) => {
