@@ -157,6 +157,24 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   apart. When the only change adds peers to pools that can still serve
   traffic, it waits at least ten seconds after the last reload. Sampling
   continues during both intervals.
+- Buffered POST, PUT, PATCH and DELETE requests to the ordinary API pool
+  select a replica after the gateway has received the entire body. The
+  receiving worker applies the public route, limits and trusted headers.
+  It then opens a fresh connection to a private nginx Unix socket. A
+  serving worker forwards the body directly to an admitted replica, or
+  returns 503 when the API pool is empty. Keep
+  `/tmp/gateway` private to the gateway user (mode 0700). Content
+  deployments and Builder videos stream directly to the original replica.
+  Connector, Cast and client-affinity routes retain their own selection.
+- Budget four connection slots per dispatched write across the workers
+  (client, both ends of the Unix connection and upstream). A worker has
+  1,024 slots. At perfect balance, 256 writes per worker is a theoretical
+  ceiling before listeners, idle connections and other requests. Leave
+  headroom in the file descriptor limit for upload files and logs. A full
+  socket backlog can return 502. Each private dispatch logs the HTTP method,
+  upstream address, status, upstream response time and public request ID
+  to stdout under `gateway dispatch`. Only the outer hop applies public
+  limits and headers.
 - Existing upgraded connections can finish on the old workers. The
   supervisor verifies each revision over a private socket and stops a
   gateway that cannot apply the revision. On SIGQUIT it waits for nginx
@@ -174,9 +192,11 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   external worker monitoring in that case.
 
 During rollout, send continuous reads and uniquely identifiable writes
-through each gateway. Withdraw A, confirm new requests go to B, then
-restore A and repeat in reverse. Measure the interval from withdrawal to
-the last new assignment under peak load and set `SERVE_DRAIN_DELAY_MS`
+through each gateway. Pause a Worlds deployment partway through its upload.
+Withdraw A, confirm new requests go to B, then finish the upload and check
+that B received it once. Restore A and repeat in reverse. Measure the
+interval from withdrawal to the last new assignment under peak load,
+including the overlap of serving and retiring nginx workers. Set `SERVE_DRAIN_DELAY_MS`
 above it on every replica. Its default of zero provides no propagation
 time. Repeat with a stopped process and a lost mount. A hard failure can
 interrupt an in-flight request. Active mode sends each Catalyst request
@@ -184,6 +204,21 @@ to at most one destination, including buffered PUTs and DELETEs. Clients
 can retry reads and should reconnect and re-establish
 their subscriptions. Reconcile a write whose result is unknown before
 resubmitting it.
+
+When replacing an active gateway, withdraw it from the external load balancer
+and send SIGQUIT to the supervisor. It reloads nginx without public listeners.
+Workers receiving bodies can still dispatch writes through the private socket
+while the supervisor continues checking replica readiness. After the public
+workers have exited, the supervisor sends SIGQUIT to nginx. Without Linux
+procfs the supervisor allows the full `GATEWAY_WORKER_DRAIN_SECONDS` interval.
+The first SIGQUIT starts that deadline. Sending it again leaves the deadline
+unchanged. The retiring nginx workers start their own timers at the later
+reload. During that difference of a few seconds, a slow upload can finish
+buffering after the supervisor closes the private dispatch listener. The
+gateway can return 502 without reaching an API. Budget for probe rounds and
+reload confirmation within the drain interval and allow additional time for
+process exit. SIGTERM interrupts the drain.
+Allow the destination API time to finish requests it has already received.
 
 ### Connector handoff
 
@@ -262,7 +297,7 @@ or turn off file handoff by unsetting `STORAGE_X_ACCEL_BASE`.
 - `/internal/pulse`, `/internal/message-router` and `/metrics` are not public; internal callers use the APIs' private address.
 - Client affinity: `/auth-api/socket.io` and `/social-rpc` (the `rpc-social-service-ea` host included) reach one API process per client address, by a consistent hash over `GATEWAY_APIS_UPSTREAMS`. An Engine.IO session lives in one process, and so do the Social sockets' cap per account and subscription budget, which are then the client's as with one process. Two limits: every client behind one address (a carrier NAT, an office) shares a process, and a proxy in front of the gateway that is not in `GATEWAY_TRUSTED_PROXY_CIDRS` makes every client hash alike, so one process takes them all. A change of the replica set moves some clients to another process on their next connection.
 - Limits: bodies 1 MiB (content deployments 2,096, worlds deployments 360, world settings 12, world storage 529,408 bytes (the service's largest body plus slack), builder collection saves 2, item files 21 and validator verdicts 5, builder item videos 251,048,576 bytes streamed unbuffered, report evidence 5; `/_scene` is the node's and keeps the 1 MiB default); 100 r/s per client with a burst of 300 (`GATEWAY_READ_RATE`, `GATEWAY_READ_BURST`; content 100, worlds writes and admin routes 30, Segment webhooks under `/events-notifier` 300 with a burst of 600, deployments 5 with a burst of 200 for content and 4 for worlds); 10 deployment or report evidence uploads in flight per client, then 429; `%3F` in paths returns 400, except in a `/world-storage` path forwarded unrewritten.
-- Request bodies are buffered in `/tmp/gateway` before the APIs see them, except content deployments, which stream to the APIs, where they are spooled to the storage disk. With `--tmpfs /tmp` as above, that buffer is memory, and a body that does not fit fails with nginx's own 500. Size the tmpfs for the buffered uploads in flight (10 per client, worlds deployments up to 360 MiB each), or mount a disk volume at `/tmp`.
+- Request bodies are buffered in `/tmp/gateway` before the APIs see them, except content deployments and Builder videos, which stream to the APIs. With `--tmpfs /tmp` as above, that buffer is memory, and a body that does not fit fails with nginx's own 500. Size the tmpfs for the buffered uploads in flight (10 per client, worlds deployments up to 360 MiB each), or mount a disk volume at `/tmp`.
 - World storage keys: a `storage.<domain>`, `world-storage.<domain>` or `gateway.<domain>/storage` request is forwarded from the path as the client sent it, under `/world-storage`, so `%2F` and `%3F` in a key reach the service; a path with dot or empty segments takes the normalized rewrite instead. The storage body cap answers the service's JSON 413.
 - `/world-storage` (after host rewriting): reads 100 r/s per client (burst 400), writes also 30 r/s (burst 60). Each client address in `GATEWAY_STORAGE_TRUSTED_CIDRS` gets a separate 1000 r/s budget (burst 1000); the allowance is per address, not per CIDR, and never disables limiting. Startup rejects overlaps with `GATEWAY_TRUSTED_PROXY_CIDRS`.
 
@@ -326,3 +361,8 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 Both servers log each request to stdout in nginx's `combined` format followed by `$request_time` and
 `$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry).
 The scene storage server logs the connection's address and `-` for the referrer and the user agent.
+With active readiness enabled the public log appends `request_id=<id>`. Match this field
+to the private `gateway dispatch` line to identify the API replica that handled a write.
+The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
+on the private hop and removes the header before sending the request to an API.
+The private dispatch log omits the request path and query.
