@@ -32,7 +32,7 @@ pub mod safety;
 pub mod sockets;
 pub mod subscriber;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use sqlx::PgPool;
 
@@ -160,6 +160,27 @@ pub trait ConnectorTerm: Send + Sync + 'static {
     async fn close(self: Arc<Self>);
 }
 
+// Give a reconnect time to restore subscriptions without forcing players to
+// reconnect. A longer outage can leave a healthy candidate unable to serve
+// while the affected process still holds its PostgreSQL lease.
+const BROKER_GRACE: Duration = Duration::from_secs(10);
+
+async fn sustained_broker_loss(ready: impl Fn() -> bool) {
+    let mut since = None;
+    loop {
+        if ready() {
+            since = None;
+        } else if since
+            .get_or_insert_with(tokio::time::Instant::now)
+            .elapsed()
+            >= BROKER_GRACE
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// The subscriber's upkeep until `cancel`.
 async fn upkeep(
     subscriber: &Arc<subscriber::ClusterSubscriber>,
@@ -217,32 +238,52 @@ impl ClusterRuntime {
     }
 
     /// Runs the subscriber and the connector's `term` while this process holds the lease
-    /// `name`. Each acquisition opens a term and starts the subscriber; losing the lease, or
-    /// shutdown, closes the term's sockets and then stops the subscriber. The process then
-    /// stands by for the lease again.
+    /// `name`. Stand by without claiming a generation while the local broker is unavailable.
+    /// On sustained loss, close sockets and stop the subscriber before yielding the lease.
     pub fn start_leased(
         &self,
         jobs: &crate::jobs::Jobs,
         name: &'static str,
         term: Arc<dyn ConnectorTerm>,
     ) {
+        let candidate = self.subscriber.clone();
+        let requires_broker = candidate.connect_candidate();
         let subscriber = self.subscriber.clone();
-        jobs.spawn_leased(name, move |ctx| {
+        jobs.spawn_leased_fallback_when(name, move || !requires_broker || candidate.is_ready(), move |ctx| {
             let subscriber = subscriber.clone();
             let term = term.clone();
             async move {
                 let Some(fence) = ctx.fence().cloned() else {
                     anyhow::bail!("connector requires a fenced lease");
                 };
-                tokio::select! {
-                    _ = ctx.cancel.cancelled() => return Ok(()),
-                    _ = term.clone().open(fence) => {},
+                // The link could have dropped during the SQL attempt.
+                if ctx.cancel.is_cancelled() || (requires_broker && !subscriber.is_ready()) {
+                    return Ok(());
                 }
                 subscriber.start();
-                tracing::info!("connector role held: admitting sockets");
-                upkeep(&subscriber, &ctx.cancel).await;
-                ctx.cancel.cancelled().await;
-                term.close().await;
+                let mut opened = false;
+                tokio::select! {
+                    biased;
+                    _ = ctx.cancel.cancelled() => {},
+                    _ = sustained_broker_loss(|| subscriber.is_ready()), if requires_broker => {
+                        tracing::warn!("yielding connector lease after sustained NATS readiness loss");
+                    }
+                    _ = async {
+                        // Registering the island feed invalidates the previous broker
+                        // round trip. Wait for the new subscription before admission.
+                        while requires_broker && !subscriber.is_ready() {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        term.clone().open(fence).await;
+                        opened = true;
+                        tracing::info!("connector role held: admitting sockets");
+                        upkeep(&subscriber, &ctx.cancel).await;
+                        ctx.cancel.cancelled().await;
+                    } => {}
+                }
+                if opened {
+                    term.close().await;
+                }
                 subscriber.stop().await;
                 tracing::info!("connector role released: sockets closed");
                 Ok(())
@@ -254,6 +295,28 @@ impl ClusterRuntime {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn connector_yields_after_continuous_broker_loss_only() {
+        use std::cell::Cell;
+        let ready = Cell::new(false);
+        let lost = sustained_broker_loss(|| ready.get());
+        tokio::pin!(lost);
+        assert!(
+            tokio::time::timeout(BROKER_GRACE / 2, &mut lost)
+                .await
+                .is_err()
+        );
+        ready.set(true);
+        assert!(tokio::time::timeout(BROKER_GRACE, &mut lost).await.is_err());
+        ready.set(false);
+        assert!(
+            tokio::time::timeout(BROKER_GRACE / 2, &mut lost)
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(BROKER_GRACE, lost).await.unwrap();
+    }
 
     #[test]
     fn the_legacy_mode_keeps_the_inert_defaults() {

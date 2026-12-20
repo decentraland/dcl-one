@@ -633,7 +633,7 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Finish)
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Finish, None)
     }
 
     /// A fallback worker may finish a term voluntarily when a preferred
@@ -648,7 +648,29 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Standby)
+        self.spawn_leased_boxed(name.into(), boxed_body(body), OnSuccess::Standby, None)
+    }
+
+    /// As [`Self::spawn_leased_fallback`], with a cheap local readiness check
+    /// before every lease attempt. The worker can yield by returning success
+    /// when it loses readiness. It must still check its dependencies after
+    /// acquisition because a lock attempt can race a readiness change.
+    pub fn spawn_leased_fallback_when<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        ready: impl Fn() -> bool + Send + Sync + 'static,
+        body: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.spawn_leased_boxed(
+            name.into(),
+            boxed_body(body),
+            OnSuccess::Standby,
+            Some(Box::new(ready)),
+        )
     }
 
     fn eligible_for_lease(&self, name: &str) -> bool {
@@ -660,6 +682,7 @@ impl Jobs {
         name: String,
         mut body: JobBody,
         on_success: OnSuccess,
+        ready: Option<Box<LeaseReadiness>>,
     ) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
@@ -679,7 +702,7 @@ impl Jobs {
             };
             let mut failures: u32 = 0;
             loop {
-                let Some(guard) = wait_for_lease(&leases, &lease_name, &ctx).await else {
+                let Some(guard) = wait_for_lease(&leases, &lease_name, &ctx, ready.as_deref()).await else {
                     return Ok(());
                 };
                 ctx.set_state(None);
@@ -710,7 +733,11 @@ impl Jobs {
                         }
                         failures = 0;
                         ctx.set_state(Some(JobState::Standby));
-                        ctx.progress("standby: yielded to preferred worker");
+                        ctx.progress(if ready.is_some() {
+                            "standby: yielded lease after local readiness loss"
+                        } else {
+                            "standby: yielded to preferred worker"
+                        });
                         if !sleep_or_cancel(&ctx.cancel, leases.settings.standby_wait(&lease_name)).await {
                             return Ok(());
                         }
@@ -944,6 +971,7 @@ impl Jobs {
                 )
             }),
             OnSuccess::Finish,
+            None,
         )
     }
 
@@ -1007,6 +1035,8 @@ enum OnSuccess {
     Finish,
     Standby,
 }
+
+type LeaseReadiness = dyn Fn() -> bool + Send + Sync;
 
 type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
@@ -1144,9 +1174,30 @@ async fn run_periodic(
 }
 
 /// Polls for the lease until it is taken (`Some`) or the job is cancelled (`None`).
-async fn wait_for_lease(leases: &Arc<Leases>, name: &str, ctx: &JobContext) -> Option<LeaseGuard> {
+async fn wait_for_lease(
+    leases: &Arc<Leases>,
+    name: &str,
+    ctx: &JobContext,
+    ready: Option<&LeaseReadiness>,
+) -> Option<LeaseGuard> {
     let mut announced = false;
     loop {
+        if let Some(ready) = ready
+            && !ready()
+        {
+            ctx.set_state(Some(JobState::Standby));
+            ctx.progress("standby: waiting for local readiness");
+            // Check local state promptly at startup. Every SQL retry still
+            // waits for the configured lease poll interval and jitter.
+            while !ready() {
+                if !sleep_or_cancel(&ctx.cancel, Duration::from_millis(500)).await {
+                    return None;
+                }
+            }
+        }
+        if ctx.cancel.is_cancelled() {
+            return None;
+        }
         match leases.try_acquire(name).await {
             Ok(Some(guard)) => return Some(guard),
             Ok(None) => {
@@ -3317,6 +3368,55 @@ mod lease_tests {
             let aborted = jobs.shutdown(Duration::from_secs(5)).await;
             assert!(aborted.is_empty(), "{aborted:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn leased_fallback_waits_for_readiness_before_every_attempt() {
+        use std::sync::atomic::AtomicBool;
+
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = unhurried("yield-unready");
+        let peer = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let jobs = Jobs::with_leases(pool, settings);
+        let ready = Arc::new(AtomicBool::new(false));
+        let eligible = ready.clone();
+        let after_term = ready.clone();
+        jobs.spawn_leased_fallback_when(
+            "fallback",
+            move || eligible.load(Ordering::SeqCst),
+            move |_| {
+                after_term.store(false, Ordering::SeqCst);
+                async { Ok(()) }
+            },
+        );
+        let waiting = || {
+            progress_of(&jobs, "fallback").as_deref()
+                == Some("standby: waiting for local readiness")
+        };
+        wait_until("waiting before first term", waiting).await;
+        let guard = peer.try_acquire("fallback").await.unwrap().unwrap();
+        assert_eq!(guard.fence().generation(), 1);
+        ready.store(true, Ordering::SeqCst);
+        wait_until("healthy candidate contends", || {
+            progress_of(&jobs, "fallback").as_deref()
+                == Some("standby: another process holds the lease")
+        })
+        .await;
+        ready.store(false, Ordering::SeqCst);
+        wait_until("unready candidate stops contending", waiting).await;
+        guard.release().await;
+        ready.store(true, Ordering::SeqCst);
+        wait_until("candidate completes its term", || {
+            !ready.load(Ordering::SeqCst)
+        })
+        .await;
+        wait_until("unready after yielding", waiting).await;
+        let guard = peer.try_acquire("fallback").await.unwrap().unwrap();
+        assert_eq!(guard.fence().generation(), 3, "only one candidate term");
+        guard.release().await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 
     #[tokio::test]

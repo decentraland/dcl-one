@@ -83,6 +83,11 @@ impl AppStateInner {
         let Some(role) = self.gatekeeper.connector_term.get() else {
             return true;
         };
+        // Direct upgrades can race a gateway withdrawal. A leased owner
+        // requires the same broker readiness as its admission probe.
+        if self.gatekeeper.bus.is_enabled() && !self.gatekeeper.bus.is_ready() {
+            return false;
+        }
         let mut cached = self.upgrade_probe.lock().await;
         let Some(fence) = role.lock().clone() else {
             return false;

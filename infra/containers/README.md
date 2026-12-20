@@ -247,6 +247,16 @@ all signalling sockets on the holder with code 1012. Clients must retry 503
 responses until a candidate reacquires the lease. Existing LiveKit rooms can
 continue during this gap. See the [connector lease decision](../../docs/adr/2026-12-11-connector-role-lease.md).
 
+When NATS is configured, test loss of just one candidate's broker connection
+while PostgreSQL stays reachable. The affected process should keep serving
+ordinary HTTP and refuse new socket upgrades. After ten seconds of sustained
+broker readiness loss it should close existing sockets with 1012, drain its
+subscriber and yield the connector lease. Allow for broker failure detection,
+draining, the standby poll and gateway convergence. Verify a fresh assignment
+on the successor. Restore the original link and check that the successor
+retains ownership. During a shared broker outage, candidates wait for their
+local link to recover before competing.
+
 1. Check schema overlap with both builds and compatibility of
    the application and worker protocols. Budget database connections and storage
    for all overlapping processes. Verify the shared volumes and NATS before routing.
