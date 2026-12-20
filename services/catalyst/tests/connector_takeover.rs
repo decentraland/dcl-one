@@ -20,19 +20,7 @@ async fn an_api_candidate_takes_over_after_default_primary_crash() {
 async fn takeover(graceful: bool) {
     use tokio_tungstenite::tungstenite::Error;
 
-    let broker = std::env::var("PULSE_NATS_SERVER_BIN")
-        .ok()
-        .map(|binary| nats_broker::Broker::start(&binary, None));
-    let nats_url = broker
-        .as_ref()
-        .map(nats_broker::Broker::url)
-        .or_else(|| std::env::var("PULSE_NATS_TEST_URL").ok());
-    let Some(nats_url) = nats_url else {
-        assert_ne!(
-            std::env::var("GITHUB_ACTIONS").as_deref(),
-            Ok("true"),
-            "provide an isolated NATS broker"
-        );
+    let Some((_broker, nats_url)) = nats_broker::isolated() else {
         return;
     };
     let Some(db) = OwnedDatabase::new("connector_roll", Schema::Full, 4).await else {

@@ -77,13 +77,7 @@ fn assert_budget(what: &str, admitted: usize, budget: usize, started: Instant, p
 
 #[tokio::test]
 async fn two_serve_processes_enforce_one_budget() {
-    let Some(db) = FleetDb::new("fleet_limits", 4).await else {
-        assert_ne!(
-            std::env::var("GITHUB_ACTIONS").as_deref(),
-            Ok("true"),
-            "set CATALYST_TEST_DATABASE_URL"
-        );
-        eprintln!("SKIP: two serve processes need CATALYST_TEST_DATABASE_URL");
+    let Some(mut db) = FleetDb::new("fleet_limits", 4).await else {
         return;
     };
     let root = std::env::temp_dir().join(format!("fleet-limits-{}", uuid::Uuid::new_v4()));
@@ -114,6 +108,11 @@ async fn two_serve_processes_enforce_one_budget() {
     let (mut first, first_url) = start("first").await;
     let (mut second, second_url) = start("second").await;
     let bases = [first_url.as_str(), second_url.as_str()];
+
+    // In CI the fixture owns the broker. Stop it before making any requests
+    // so only PostgreSQL can propagate the budget between these processes.
+    // Leave an operator-supplied broker running.
+    drop(db.broker.take());
 
     // Social: direct message sends, 60 a minute per signer. An empty message
     // is refused with 400 after the limit is spent.

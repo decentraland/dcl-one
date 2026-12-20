@@ -137,18 +137,18 @@ pub(crate) fn profile_images_raw(
 
 /// Logs when the node's API processes can ask PostgreSQL for more connections
 /// than it admits. A failed read of the limit says nothing: startup goes on.
-pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, own: u32) {
+pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool) {
     match crate::db::connection_limit(pool).await {
         Ok(admitted) => {
             tracing::info!(
-                own,
+                own = config.node.serve_pg_connections(),
                 admitted,
                 fleet_api_processes = config.node.fleet.api_processes,
                 peak_api_processes = config.node.peak_api_processes(),
                 peak_serve_connections = config.node.peak_serve_pg_connections(),
                 "PostgreSQL connections this process can open, and what the server admits"
             );
-            if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
+            if let Some(warning) = config.node.pg_budget_warning(admitted) {
                 tracing::warn!("{warning}");
             }
         }
@@ -620,6 +620,8 @@ mod tests {
         let single = FleetTopology {
             api_processes: 1,
             api_surge: 0,
+            jobs_processes: None,
+            sync_processes: None,
             jobs_standby: false,
         };
         let fleet = FleetTopology {

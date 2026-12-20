@@ -163,7 +163,7 @@ async fn fixture(tag: &str) -> Option<(FleetDb, ScratchRoot, Views, Storage)> {
     let Some(db) = FleetDb::new(tag, 4).await else {
         assert!(
             mounts.is_none(),
-            "mount tests require CATALYST_TEST_DATABASE_URL"
+            "mount tests require CATALYST_TEST_DATABASE_URL and an isolated NATS broker"
         );
         assert_ne!(
             std::env::var("GITHUB_ACTIONS").as_deref(),

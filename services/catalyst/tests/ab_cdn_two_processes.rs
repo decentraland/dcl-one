@@ -254,15 +254,7 @@ struct Fleet {
 
 impl Fleet {
     async fn start(tag: &str) -> Option<Self> {
-        let Some(db) = FleetDb::new(tag, 4).await else {
-            assert_ne!(
-                std::env::var("GITHUB_ACTIONS").as_deref(),
-                Ok("true"),
-                "set CATALYST_TEST_DATABASE_URL"
-            );
-            eprintln!("SKIP: two serve processes need CATALYST_TEST_DATABASE_URL");
-            return None;
-        };
+        let db = FleetDb::new(tag, 4).await?;
         let root = std::env::temp_dir().join(format!("{tag}-{}", uuid::Uuid::new_v4().simple()));
         let mount = root.join("asset-bundles");
         std::fs::create_dir_all(&mount).unwrap();
@@ -380,7 +372,6 @@ async fn deploy(pool: &sqlx::PgPool, entity: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_serve_not_asking_for_the_loopback_refuses_a_loopback_upstream() {
     let Some(db) = FleetDb::new("ab-cdn-loopback-refused", 2).await else {
-        eprintln!("SKIP: serve processes need CATALYST_TEST_DATABASE_URL");
         return;
     };
     let root = std::env::temp_dir().join(format!(

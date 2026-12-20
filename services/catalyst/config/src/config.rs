@@ -1192,7 +1192,7 @@ mod tests {
         ])
         .unwrap();
         for count in [None, Some(2)] {
-            config.node.fleet_job_processes = count;
+            config.node.fleet.jobs_processes = count;
             assert!(
                 config
                     .validate_serve_messaging()
@@ -1201,10 +1201,10 @@ mod tests {
                     .contains("JOB_LEASES_ENABLED")
             );
         }
-        config.node.fleet_job_processes = Some(1);
+        config.node.fleet.jobs_processes = Some(1);
         config.validate_serve_messaging().unwrap();
         config.node.fleet_jobs_enabled = false;
-        config.node.fleet_job_processes = None;
+        config.node.fleet.jobs_processes = None;
         config.validate_serve_messaging().unwrap();
     }
 
@@ -1219,7 +1219,7 @@ mod tests {
         let node = &mut config.node;
         node.sync_enabled = true;
         assert_eq!(node.peak_serve_pg_connections(), 162);
-        assert!(node.pg_budget_warning(81, 150).is_some());
+        assert!(node.pg_budget_warning(150).is_some());
         node.fleet.api_surge = 1;
         assert_eq!(node.peak_serve_pg_connections(), 243);
         assert_eq!(node.fleet.api_processes, 2);
@@ -1227,16 +1227,16 @@ mod tests {
         assert_eq!(node.peak_serve_pg_connections(), 195);
         node.fleet.api_surge = 0;
         assert_eq!(node.peak_serve_pg_connections(), 130);
-        assert!(node.pg_budget_warning(65, 150).is_none());
-        node.fleet_sync_processes = Some(1);
+        assert!(node.pg_budget_warning(150).is_none());
+        node.fleet.sync_processes = Some(1);
         assert_eq!(node.peak_serve_pg_connections(), 146);
         node.validate_fleet_counts().unwrap();
-        node.fleet_job_processes = Some(0);
+        node.fleet.jobs_processes = Some(0);
         assert!(node.validate_fleet_counts().is_err());
-        node.fleet_job_processes = Some(2);
+        node.fleet.jobs_processes = Some(2);
         assert!(node.validate_fleet_counts().is_err());
         node.fleet_jobs_enabled = true;
-        node.fleet_sync_processes = Some(0);
+        node.fleet.sync_processes = Some(0);
         assert!(node.validate_fleet_counts().is_err());
     }
 

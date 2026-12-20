@@ -445,10 +445,10 @@ fn storage_settings_of(argv: &[&str]) -> Option<crate::OperatorStorage> {
         }
         | crate::Command::CameraReel {
             command: crate::CameraReelCommand::Import { storage, .. },
-        }
-        | crate::Command::Content {
-            command: crate::ContentCommand::RepairProfileSnapshots { storage, .. },
         } => Some(storage),
+        crate::Command::Content {
+            command: crate::ContentCommand::RepairProfileSnapshots { storage, .. },
+        } => Some(*storage),
         _ => None,
     }
 }
@@ -549,6 +549,8 @@ fn every_command_opening_the_store_reads_the_same_variables() {
             "STORAGE_REQUIRE_AVAILABLE",
             "FLEET_API_PROCESSES",
             "FLEET_API_SURGE",
+            "FLEET_JOBS_PROCESSES",
+            "FLEET_SYNC_PROCESSES",
             "FLEET_JOBS_STANDBY",
             "STORAGE_CONTENT_DIR",
             "STORAGE_ITEM_FILES_DIR",

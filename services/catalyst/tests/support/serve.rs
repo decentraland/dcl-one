@@ -11,29 +11,31 @@ pub(crate) mod nats_broker;
 /// Replicas in a test share one database and one isolated message bus.
 pub struct FleetDb {
     db: OwnedDatabase,
-    _broker: Option<nats_broker::Broker>,
+    pub broker: Option<nats_broker::Broker>,
     pub nats_url: String,
 }
 
 impl FleetDb {
     pub async fn new(tag: &str, max_connections: u32) -> Option<Self> {
-        let db = OwnedDatabase::new(tag, Schema::Full, max_connections).await?;
-        let broker = std::env::var("PULSE_NATS_SERVER_BIN")
-            .ok()
-            .map(|binary| nats_broker::Broker::start(&binary, None));
-        let nats_url = broker
-            .as_ref()
-            .map(nats_broker::Broker::url)
-            .or_else(|| std::env::var("PULSE_NATS_TEST_URL").ok())
-            .expect("fleet tests require PULSE_NATS_SERVER_BIN or an isolated PULSE_NATS_TEST_URL");
+        let (broker, nats_url) = nats_broker::isolated()?;
+        let Some(db) = OwnedDatabase::new(tag, Schema::Full, max_connections).await else {
+            assert_ne!(
+                std::env::var("GITHUB_ACTIONS").as_deref(),
+                Ok("true"),
+                "set CATALYST_TEST_DATABASE_URL"
+            );
+            eprintln!("SKIP: set CATALYST_TEST_DATABASE_URL");
+            return None;
+        };
         Some(Self {
             db,
-            _broker: broker,
+            broker,
             nats_url,
         })
     }
 
     pub async fn drop(self) {
+        drop(self.broker);
         self.db.drop().await;
     }
 }

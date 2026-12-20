@@ -321,12 +321,14 @@ checks without changing the denominator for client limits. Declare the same
 surge on maintenance commands. If the peak exceeds one, every API must use
 `NATS_URL`, even with `SERVE_STANDALONE=true`.
 
-Set `FLEET_JOB_PROCESSES` to the peak count of general job contenders among
+Set `FLEET_JOBS_PROCESSES` to the peak count of general job contenders among
 these processes, including standbys. Set `FLEET_SYNC_PROCESSES` to the peak
 number opening a sync pool. Use the same counts throughout the deployment.
-Both counts are optional. The declared counts must fit the peak and include
-each process's role. A worker in a multi-process deployment with job leases
-disabled must explicitly declare `FLEET_JOB_PROCESSES=1`. Use this exception
+Both counts are optional. Each sync pool belongs to a job contender, so
+`FLEET_SYNC_PROCESSES` cannot exceed `FLEET_JOBS_PROCESSES`. The declared
+counts must fit the peak and include each process's role.
+A worker in a multi-process deployment with job leases
+disabled must explicitly declare `FLEET_JOBS_PROCESSES=1`. Use this exception
 only when the deployment prevents overlapping workers, including during
 replacement. Connector candidates and job standbys always require leases.
 Use direct or session-pooled PostgreSQL connections for locks and listeners.
@@ -338,8 +340,10 @@ root keeps a new replica unready. Use a surge rollout and wait for the new
 replica's `/health/ready` to return 200 before draining an existing one.
 Declare the same API count for `profile-images` and storage maintenance commands.
 A peak above one or `FLEET_JOBS_STANDBY=true` makes writable storage
-required by default. When replacing a single process with a temporary
-overlap, set `FLEET_API_SURGE=1` on both. See
+required by default. For a temporary overlap of two processes, set
+`FLEET_API_SURGE=1` on both and configure shared NATS first. For a single
+brokerless process, keep surge at zero and use `STORAGE_REQUIRE_AVAILABLE=true`
+to enforce the same storage checks. Replace it without overlap. See
 [storage availability checks](../../services/catalyst/docs/storage.md#runtime-availability-checks)
 for rollout and rollback settings.
 
@@ -699,6 +703,21 @@ greater than one, set the same
 [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities)
 on every fleet job contender **before upgrading**. Also set the list before
 adding a standby, increasing the count or overlapping two versions.
+
+Before upgrading to a version that validates the peak API count, check
+`FLEET_API_PROCESSES` plus `FLEET_API_SURGE`. When the sum exceeds one:
+
+- Configure the same `NATS_URL` on all APIs. Startup now fails without a
+  broker URL even when `SERVE_STANDALONE=true`.
+- Enable `JOB_LEASES_ENABLED=true` on workers. An unleased worker now fails
+  startup unless `FLEET_JOBS_PROCESSES=1` and the deployment guarantees
+  one worker even during replacement. Connector candidates and standbys
+  still need leases.
+- Set `FLEET_SYNC_PROCESSES=1` on all APIs if only the primary opens a sync
+  pool, including during replacement. With neither role count set, a sync
+  primary assumes all peers open sync pools. At four APIs with default
+  sizes that raises its estimate from 276 to 324 connections. If a second
+  sync worker can overlap, count it too.
 
 With job leases enabled, the following requirements apply to standbys and
 to primaries with a peak API count above one. Plain API replicas

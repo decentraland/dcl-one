@@ -25,8 +25,12 @@ replica, profile image worker and maintenance command. A single process
 without a standby role keeps the diagnostic check and automatic directory
 creation. The process count must be configured explicitly.
 
-`STORAGE_REQUIRE_AVAILABLE=true` forces checks for a single process.
-An explicit `false` disables protection even in a fleet. Reserve this
+For a single process without a broker, keep `FLEET_API_SURGE=0`, use
+`STORAGE_REQUIRE_AVAILABLE=true` to enforce storage checks, and avoid overlap.
+A rolling overlap with `FLEET_API_SURGE=1` requires shared `NATS_URL` even
+when `SERVE_STANDALONE=true`. When declaring peak roles, keep
+`FLEET_SYNC_PROCESSES` at or below `FLEET_JOBS_PROCESSES`.
+An explicit `STORAGE_REQUIRE_AVAILABLE=false` disables protection even in a fleet. Reserve this
 override for a managed rollback. Use the same policy everywhere.
 Before upgrading a fleet, provision content and item files directories
 and any configured report evidence directory.
