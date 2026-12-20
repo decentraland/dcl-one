@@ -1407,6 +1407,19 @@ impl std::error::Error for LeaseSessionMoved {}
 const SESSION_MOVED: &str = "the lease session moved to another backend: job leases need a direct \
      connection or a pooler in session mode";
 
+// A session lock is reentrant. Evaluate the attempt once and keep both keys
+// on a miss, but look up the backend start only for a new holder.
+const TRY_LEASE: &str = "
+    WITH attempt AS MATERIALIZED (
+        SELECT pg_try_advisory_lock(hashtext($1), hashtext($2)) AS won
+    )
+    SELECT won, pg_backend_pid(),
+           CASE WHEN won THEN (
+               SELECT backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()
+           ) END,
+           hashtext($1), hashtext($2)
+    FROM attempt";
+
 /// One held lease: its loss token and the acquisition that took it. Every
 /// release and control operation names the acquisition, so one that ended
 /// never touches the same name taken again.
@@ -1756,8 +1769,7 @@ impl Leases {
         let conn = slot.as_mut().expect("connected above");
         let taken: Result<(bool, i32, Option<String>, i32, i32), sqlx::Error> = self
             .bounded(
-                sqlx::query_as("SELECT pg_try_advisory_lock(hashtext($1), hashtext($2)), pg_backend_pid(), \
-                    (SELECT backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()), hashtext($1), hashtext($2)")
+                sqlx::query_as(TRY_LEASE)
                     .bind(&self.settings.namespace)
                     .bind(name)
                     .fetch_one(&mut *conn),
@@ -3956,6 +3968,111 @@ mod lease_tests {
             .unwrap();
         assert!(same, "{first} and {second} no longer share a key");
         (first.to_string(), second.to_string())
+    }
+
+    #[tokio::test]
+    async fn standby_keeps_both_lock_keys_and_reads_backend_start_only_on_takeover() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let (name, collision) = colliding_names(&pool).await;
+        let settings = unhurried("handoff");
+        let namespace = &settings.namespace;
+        let standby = Arc::new(Leases::new(pool.clone(), settings.clone()));
+
+        // Another worker holds the same two-integer key on a dedicated session.
+        let incumbent = Leases::new(pool.clone(), settings.clone());
+        let mut owner = incumbent.connect().await.unwrap();
+        let locked: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1), hashtext($2))")
+                .bind(namespace)
+                .bind(&name)
+                .fetch_one(&mut owner)
+                .await
+                .unwrap();
+        assert!(locked);
+        let generation = incumbent.claim(&mut owner, &name).await.unwrap();
+        assert!(standby.try_acquire(&name).await.unwrap().is_none());
+        assert!(standby.observations().is_empty());
+        let refused = standby
+            .try_acquire(&collision)
+            .await
+            .err()
+            .expect("same key");
+        let sqlx::Error::Configuration(source) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(source.is::<LeaseNameCollision>());
+
+        let pid = standby.backend_pid().await.unwrap();
+        let (start, namespace_hash, name_hash): (String, i32, i32) = sqlx::query_as(
+            "SELECT backend_start::text, hashtext($1), hashtext($2) FROM pg_stat_activity WHERE pid = $3",
+        )
+        .bind(namespace)
+        .bind(&name)
+        .bind(pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let miss: (bool, i32, Option<String>, i32, i32) = sqlx::query_as(TRY_LEASE)
+            .bind(namespace)
+            .bind(&name)
+            .fetch_one(standby.session().await.as_mut().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(miss, (false, pid, None, namespace_hash, name_hash));
+
+        let released: bool =
+            sqlx::query_scalar("SELECT pg_advisory_unlock(hashtext($1), hashtext($2))")
+                .bind(namespace)
+                .bind(&name)
+                .fetch_one(&mut owner)
+                .await
+                .unwrap();
+        assert!(released);
+        let current = standby.try_acquire(&name).await.unwrap().expect("free");
+        let observed = &standby.observations()[0];
+        assert_eq!(observed.backend_pid, pid);
+        assert_eq!(observed.backend_started_at, Some(start));
+        assert_eq!(
+            (observed.namespace_hash, observed.name_hash),
+            (namespace_hash, name_hash)
+        );
+        assert_eq!(observed.generation, generation + 1);
+        current.release().await;
+
+        // A duplicate successful attempt would leave a reentrant hold here.
+        let free: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1), hashtext($2))")
+                .bind(namespace)
+                .bind(&name)
+                .fetch_one(&mut owner)
+                .await
+                .unwrap();
+        assert!(free);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_guard_is_released_by_the_keeper_once() {
+        let Some(pool) = catalyst_db::scratch::pool(6).await else {
+            return;
+        };
+        let settings = unhurried("dropped-guard");
+        let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
+        let peer = Arc::new(Leases::new(pool, settings));
+        let result = leases.try_acquire("job").await.unwrap().expect("free");
+        assert_eq!(result.fence().generation(), 1);
+        drop(result);
+        assert!(peer.try_acquire("job").await.unwrap().is_none());
+        leases.keepalive_once().await;
+        assert_eq!(leases.held_count(), 0);
+        let next = peer
+            .try_acquire("job")
+            .await
+            .unwrap()
+            .expect("released once");
+        assert_eq!(next.fence().generation(), 2);
+        next.release().await;
     }
 
     #[tokio::test]
