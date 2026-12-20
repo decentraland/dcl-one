@@ -33,10 +33,11 @@ import {
 import type { AvatarStatus } from "../../wearable-preview/avatar";
 import WearablePreview from "../../wearable-preview/WearablePreview";
 import { chainLabel } from "@shop/model/chain";
+import { BELOW_HUNDREDTH, isBelowHundredth, manaToHundredths } from "@/data/lib/account/wallet";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
 import { shopChainEnvironment } from "@web-core/shop-chain-env";
-import { formatMana, manaWeiToNumber } from "@shop/checkout/lib/mana-format";
+import { formatMana } from "@shop/checkout/lib/mana-format";
 import { useQuery } from "@tanstack/react-query";
 import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
 import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chain/rpc";
@@ -249,7 +250,8 @@ export default function SitesTopBar({
         ["polygon", polygonMana, manaTips.polygon],
       ] as const).map(([network, wei, tip]) => {
         if (wei === undefined) return null;
-        const shown = manaFormat.format(manaWeiToNumber(wei));
+        // The same cut as /account/wallets shows: to the hundredth, never rounded up, "< 0.01" under one.
+        const shown = isBelowHundredth(wei) ? BELOW_HUNDREDTH : manaFormat.format(manaToHundredths(wei));
         return (
           <NavManaBalance
             key={network}

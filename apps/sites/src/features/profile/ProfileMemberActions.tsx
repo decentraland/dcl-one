@@ -16,7 +16,7 @@ import {
 } from "../friends/hooks";
 
 import { ProfileFriendsAction } from "./ProfileFriendsList";
-import { profileHref } from "./tabs";
+import { profileShareUrl } from "./tabs";
 
 /** What the page says after each friendship write, for sighted and screen reader users alike. */
 const DONE: Record<FriendshipAction, (name: string) => string> = {
@@ -26,12 +26,6 @@ const DONE: Record<FriendshipAction, (name: string) => string> = {
   reject: () => "Friend request rejected.",
   remove: (name) => `${name} is no longer your friend.`,
 };
-
-/** The link a profile is shared by: its canonical page on this site. */
-export function profileShareUrl(address: string): string {
-  const origin = typeof window === "undefined" ? "" : window.location.origin;
-  return `${origin}${profileHref(address)}`;
-}
 
 /**
  * Another member's header actions: the friends the visitor shares with them, the friendship

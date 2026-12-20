@@ -9,17 +9,14 @@ import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
 import { communityHref, membersLabel, roleLabel, thumbnailUrl } from "../social/community/view";
 import { useProfileCommunities } from "./hooks";
-import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
 
 export type ProfileCommunitiesScreenProps = {
   profile: ProfileVM;
   own: boolean;
-  tabs: ProfileShellTab[];
-  onTab: (id: string) => void;
   sid: string;
 };
 
-export function ProfileCommunitiesScreen({ profile, own, tabs, onTab, sid }: ProfileCommunitiesScreenProps) {
+export function ProfileCommunitiesScreen({ profile, own, sid }: ProfileCommunitiesScreenProps) {
   const { identity } = useAuth();
   // The signed list is the owner's view only; a visitor's identity is never sent.
   const list = useProfileCommunities(profile.address, own ? identity : null);
@@ -35,28 +32,26 @@ export function ProfileCommunitiesScreen({ profile, own, tabs, onTab, sid }: Pro
   }, [failed, profile.address, sid]);
 
   return (
-    <ProfileShell profile={profile} own={own} tabs={tabs} active="communities" onTab={onTab}>
-      <ProfileCommunities
-        own={own}
-        failed={failed}
-        total={list.data?.total}
-        retry={() => void list.refetch()}
-        exploreHref={playUrl()}
-        communities={communities?.map((community) => {
-          const href = communityHref(community.id);
-          return {
-            id: community.id,
-            name: community.name,
-            href,
-            copyHref: `${origin}${href}`,
-            picture: thumbnailUrl(community),
-            joined: own && community.role === "member",
-            role: community.role === "member" ? undefined : roleLabel(community.role),
-            privacy: community.privacy ?? undefined,
-            members: community.membersCount === null ? undefined : membersLabel(community.membersCount),
-          };
-        })}
-      />
-    </ProfileShell>
+    <ProfileCommunities
+      own={own}
+      failed={failed}
+      total={list.data?.total}
+      retry={() => void list.refetch()}
+      exploreHref={playUrl()}
+      communities={communities?.map((community) => {
+        const href = communityHref(community.id);
+        return {
+          id: community.id,
+          name: community.name,
+          href,
+          copyHref: `${origin}${href}`,
+          picture: thumbnailUrl(community),
+          joined: own && community.role === "member",
+          role: community.role === "member" ? undefined : roleLabel(community.role),
+          privacy: community.privacy ?? undefined,
+          members: community.membersCount === null ? undefined : membersLabel(community.membersCount),
+        };
+      })}
+    />
   );
 }

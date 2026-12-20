@@ -232,7 +232,7 @@ fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: De
         worlds_url: "https://node.example.org/worlds-content-server".into(),
         names: Arc::new(NameDenyList::new(blocked_names)),
         denylist: Arc::new(denylist),
-        wake: Notify::new(),
+        wake: Arc::new(Notify::new()),
         send_gap: Duration::ZERO,
         verify_gap: Duration::ZERO,
         pause: Mutex::new(Pause::default()),
@@ -814,18 +814,6 @@ async fn an_entity_with_a_denied_pointer_is_skipped_and_the_operator_denylist_is
     );
 }
 
-#[tokio::test]
-async fn the_subscription_needs_a_second_connection_of_the_pool() {
-    let Some(single) = scratch_pool(1).await else {
-        return;
-    };
-    assert!(!listens(&single));
-    let Some(pair) = scratch_pool(2).await else {
-        return;
-    };
-    assert!(listens(&pair));
-}
-
 fn start_config(args: &[&str]) -> Config {
     let mut argv = vec!["catalyst", "--database-url", "postgres:///catalyst"];
     argv.extend_from_slice(args);
@@ -880,7 +868,7 @@ async fn the_hand_off_does_not_start_with_a_missing_or_bad_setting() {
 
 #[tokio::test]
 async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
-    let Some(pool) = scratch_pool(2).await else {
+    let Some(pool) = scratch_pool(1).await else {
         return;
     };
     let world = id("held-") + ".dcl.eth";
@@ -890,6 +878,9 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
     set_status(&pool, &entity, "skipped").await;
 
     // Inside the window the row stays, so the entity is not queued again.
+    let mut schedule = ReconcileSchedule::default();
+    let now = Instant::now();
+    assert_eq!(schedule.start(now, true), Some(ReconcilePass::CatchUp));
     assert_eq!(sweep(&pool, 100).await.unwrap(), 0);
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
 
@@ -901,6 +892,20 @@ async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
     .execute(&pool)
     .await
     .unwrap();
+    // A steady stream of local deployments reconciles between sweeps.
+    // Even after the skip expires, those passes alone cannot requeue it.
+    for elapsed in [10, 20, 30, 40, 50] {
+        assert_eq!(
+            schedule.start(now + Duration::from_secs(elapsed), true),
+            Some(ReconcilePass::Early)
+        );
+        assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
+        assert_eq!(row(&pool, &entity).await.0, "skipped");
+    }
+    assert_eq!(
+        schedule.start(now + RECONCILE_EVERY, true),
+        Some(ReconcilePass::CatchUp)
+    );
     assert_eq!(sweep(&pool, 100).await.unwrap(), 1);
     assert!(queued(&pool).await.is_empty());
     assert_eq!(
@@ -2491,17 +2496,33 @@ async fn a_stalled_result_publication_is_cut_and_the_next_entity_publishes() {
 /// notice, not at another kind's.
 #[tokio::test]
 async fn the_subscription_wakes_the_job_only_for_a_local_kind() {
-    let Some(pool) = scratch_pool(4).await else {
+    let Some(pool) = scratch_pool(1).await else {
         return;
     };
     let wake = Arc::new(Notify::new());
-    let listener = {
-        let (pool, wake) = (pool.clone(), wake.clone());
-        tokio::spawn(async move { listen(&pool, &wake).await })
-    };
+    let jobs = Jobs::new()
+        .with_wake_pool(pool.clone())
+        .with_hint_channels(crate::comms::gatekeeper::streaming::AUTHORITY_CHANNELS);
+    observe_deployments(&jobs, wake.clone());
     tokio::time::timeout(Duration::from_secs(10), wake.notified())
         .await
         .expect("woken once subscribed");
+    // A second consumer registered after subscription gets its catch-up
+    // without reserving the only serving connection.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::comms::gatekeeper::streaming::observe_authority_changes(&jobs, move |payload| {
+        tx.send(payload).unwrap();
+        std::future::ready(())
+    });
+    let wait = Duration::from_secs(5);
+    assert_eq!(
+        tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ""
+    );
+    assert_eq!(jobs.report().len(), 1);
     let notify = |payload: &'static str| {
         sqlx::query("SELECT pg_notify('new_deployment', $1)")
             .bind(payload)
@@ -2514,11 +2535,22 @@ async fn the_subscription_wakes_the_job_only_for_a_local_kind() {
             .is_err(),
         "a profile wakes nothing"
     );
+    notify("wearable:bafy").await.unwrap();
+    tokio::time::timeout(wait, wake.notified())
+        .await
+        .expect("a wearable wakes conversion");
     notify("scene:bafy").await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), wake.notified())
         .await
         .expect("a scene wakes the job");
-    listener.abort();
+    assert_eq!(
+        tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        "scene:bafy"
+    );
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }
 
 /// The gauges are read from the table without error.
@@ -2861,10 +2893,10 @@ async fn a_subscription_whose_session_ended_is_made_again() {
         return;
     };
     let wake = Arc::new(Notify::new());
-    let listener = {
-        let (pool, wake) = (pool.clone(), wake.clone());
-        tokio::spawn(async move { listen(&pool, &wake).await })
-    };
+    let jobs = Jobs::new()
+        .with_wake_pool(pool.clone())
+        .with_hint_channels(crate::comms::gatekeeper::streaming::AUTHORITY_CHANNELS);
+    observe_deployments(&jobs, wake.clone());
     let woken = || async {
         tokio::time::timeout(crate::shared::test_wait::HANG_GUARD, wake.notified())
             .await
@@ -2887,5 +2919,5 @@ async fn a_subscription_whose_session_ended_is_made_again() {
         .await
         .unwrap();
     assert!(woken().await, "the new session hears the channels");
-    listener.abort();
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
 }

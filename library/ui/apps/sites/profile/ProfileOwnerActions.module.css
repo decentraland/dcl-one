@@ -8,6 +8,37 @@
   gap: var(--dcl-space-24);
 }
 
+.profileDialog {
+  width: min(1650px, calc(100% - 2 * var(--dcl-space-24)));
+  height: calc(100dvh - 2 * var(--dcl-space-24));
+  background: var(--dcl-profile-gradient-end);
+}
+
+.profileBar {
+  composes: titleBar from '../../../components/Modal/Modal.module.css';
+  justify-content: space-between;
+  background: var(--dcl-bg-surface-brand);
+}
+
+.profileScroll {
+  composes: nativeWeb from '../../../components/ScrollThumb/ScrollThumb.module.css';
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 767px) {
+  .profileDialog {
+    width: 100%;
+    height: 100dvh;
+  }
+}
+
+.friendsBody[hidden] {
+  display: none;
+}
+
 .friendsBody {
   display: flex;
   flex-direction: column;

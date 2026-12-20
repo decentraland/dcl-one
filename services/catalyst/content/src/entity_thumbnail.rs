@@ -35,7 +35,8 @@ use super::formatters::{
     ParsedRange, check_not_modified, content_file_headers, parse_range_header,
 };
 use super::get_content::{
-    Handoff, blob_body, content_type, hand_off, set_content_type, unpinned, x_accel_redirect_path,
+    Handoff, blob_body, content_type, hand_off, handoff_response, set_content_type, unpinned,
+    x_accel_redirect_path,
 };
 use super::query_params::{parse_query_string, qs_get_string};
 use super::read_through::active_entity_docs;
@@ -271,14 +272,7 @@ async fn serve_content_blob(
                 Some((_, Handoff::Gone)) => return Err(AppError::not_found(missing)),
                 Some((_, Handoff::Refused)) => return Err(unpinned()),
                 Some((accel, Handoff::Pinned)) => {
-                    base_headers.retain(|(n, _)| *n != "Content-Length");
-                    let mut response = (StatusCode::OK, Body::empty()).into_response();
-                    apply(&mut response, &base_headers);
-                    apply(
-                        &mut response,
-                        &[("X-Accel-Redirect", accel), ("Content-Length", "0".into())],
-                    );
-                    return Ok(response);
+                    return Ok(handoff_response(headers, &base_headers, &accel));
                 }
                 Some((_, Handoff::Direct)) | None => {}
             }
@@ -923,6 +917,7 @@ mod tests {
     /// here) the open descriptor serves the whole body, after the sniff read its head.
     #[tokio::test]
     async fn a_blob_is_redirected_only_under_a_handoff_pin() {
+        use crate::formatters::IMMUTABLE_CACHE_CONTROL;
         use crate::tests::support::TestNode;
         let mut settings = crate::Settings::for_tests();
         settings.storage_x_accel_base = Some("/__protected_storage".into());
@@ -930,12 +925,16 @@ mod tests {
         blob[..6].copy_from_slice(b"GIF89a");
         let blob = Bytes::from(blob);
         let key = dcl_auth::hash_bytes_v1(&blob);
-        let serve = async |node: &TestNode| {
+        let serve = async |node: &TestNode, negotiated: bool| {
+            let mut request = HeaderMap::new();
+            if negotiated {
+                request.insert("x-storage-cache-handoff", "1".parse().unwrap());
+            }
             let resp = serve_content_blob(
                 &node.state,
                 &node.state.storage.check(&key).await.unwrap().unwrap(),
                 &Method::GET,
-                &HeaderMap::new(),
+                &request,
                 "missing",
             )
             .await
@@ -945,6 +944,19 @@ mod tests {
                 .get("x-accel-redirect")
                 .map(|v| v.to_str().unwrap().to_string());
             assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/gif");
+            if accel.is_some() && negotiated {
+                assert!(resp.headers().get(header::CACHE_CONTROL).is_none());
+                assert_eq!(
+                    resp.headers()["x-storage-cache-control"],
+                    IMMUTABLE_CACHE_CONTROL
+                );
+            } else {
+                assert!(resp.headers().get("x-storage-cache-control").is_none());
+                assert_eq!(
+                    resp.headers()[header::CACHE_CONTROL],
+                    IMMUTABLE_CACHE_CONTROL
+                );
+            }
             let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -953,7 +965,7 @@ mod tests {
 
         let node = TestNode::without_db_settings("blob-accel-nopin", settings.clone()).await;
         node.store(&key, blob.clone()).await;
-        assert_eq!(serve(&node).await, (None, blob.clone()));
+        assert_eq!(serve(&node, true).await, (None, blob.clone()));
 
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -971,14 +983,21 @@ mod tests {
         .await
         .unwrap();
         assert!(head.headers().get("x-accel-redirect").is_none());
+        assert!(head.headers().get("x-storage-cache-control").is_none());
+        assert_eq!(
+            head.headers()[header::CACHE_CONTROL],
+            IMMUTABLE_CACHE_CONTROL
+        );
         let pins: i64 = sqlx::query_scalar("SELECT count(*) FROM ops.blob_handoff_pins")
             .fetch_one(&node.state.pool)
             .await
             .unwrap();
         assert_eq!(pins, 0, "a HEAD takes no pin");
-        let (accel, body) = serve(&node).await;
-        assert!(accel.is_some_and(|path| path.ends_with(&key)));
-        assert!(body.is_empty());
+        for negotiated in [false, true] {
+            let (accel, body) = serve(&node, negotiated).await;
+            assert!(accel.is_some_and(|path| path.ends_with(&key)));
+            assert!(body.is_empty());
+        }
         let pinned: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM ops.blob_handoff_pins \
              WHERE namespace = 'content' AND cid = $1 AND expires_at > timezone('UTC', now()))",

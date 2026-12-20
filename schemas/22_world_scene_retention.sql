@@ -29,6 +29,6 @@ CREATE TABLE worlds.retired_world_scenes (
         REFERENCES worlds.worlds (name) ON DELETE CASCADE
 );
 
--- The eviction sweep: `DELETE ... WHERE retired_at < $1`.
+-- The eviction sweep selects a bounded batch ordered by retirement time.
 CREATE INDEX retired_world_scenes_retired_at_idx
     ON worlds.retired_world_scenes (retired_at);

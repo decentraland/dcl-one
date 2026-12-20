@@ -56,10 +56,10 @@ export function UrlInputModal({
     <Modal
       isOpen={isOpen}
       onRequestClose={handleClose}
-      className="UrlInputModal"
+      className="Modal--glow"
     >
-      <div className="UrlInputModalContent">
-        <h3>Enter URL</h3>
+      <div className="ModalBody ModalBody--message UrlInputModalContent">
+        <h2 className="ModalTitle">Enter URL</h2>
         <TextField
           size="large"
           label="URL"
@@ -76,7 +76,7 @@ export function UrlInputModal({
             type={MessageType.ERROR}
           />
         )}
-        <div className="UrlInputModalActions">
+        <div className="ModalActions">
           <Button
             variant="secondary"
             size="lg"
