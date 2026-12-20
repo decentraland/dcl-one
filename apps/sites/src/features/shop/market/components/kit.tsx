@@ -16,8 +16,10 @@ import { formatMana, type ManaWei } from "@shop/model/money";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
+import { showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { declined, isTxPending, isTxReverted } from "../lib/tx";
+import { reportShopFailure, type ShopAccountKind, type ShopFlow } from "../lib/failureReport";
 import "../market.css";
 
 let fallbackClient: QueryClient | null = null;
@@ -233,16 +235,26 @@ export function WriteStatus({ state }: { state: WriteState }) {
   );
 }
 
-/** A write's lifecycle as one state value, with the owner's click as the only trigger. */
+/**
+ * How the account signs, as a failure report names it, by the wallet kind the Shop's copy follows
+ * (`@shop/checkout/lib/wallet-kind`): a browser wallet that confirms each action (web3), or the in-app signer (web2).
+ */
+export function useShopAccountKind(): ShopAccountKind {
+  const walletKind = useShopWallet().host?.walletKind;
+  return showsWalletConfirmations(walletKind) ? "web3" : walletKind ? "web2" : "unknown";
+}
+
 /**
  * A screen's wallet write. Each `run` is the user's confirmation, with a review token of its own (`@shop/model/review`)
  * that the action hands to every wallet or relay call it makes; it is revoked when the screen goes, so a write the wallet
  * still holds then goes no further. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
- * isn't live again if that is undone.
+ * isn't live again if that is undone. `report` names the action, and its chain when it has one: a failed run is sent with
+ * its category (`failureReport`), and ends the same way whether or not that report works.
  */
-export function useWrite(ended = false) {
+export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: number }) {
   const [state, setState] = useState<WriteState>({ kind: "idle" });
   const attempts = useReviewAttempts(ended);
+  const accountKind = useShopAccountKind();
   const run = async (label: string, doneLabel: string, action: (progress: (label: string) => void, review: ReviewToken) => Promise<string | null | void>) => {
     setState({ kind: "working", label });
     try {
@@ -251,6 +263,9 @@ export function useWrite(ended = false) {
       return true;
     } catch (error) {
       setState({ kind: "failed", error });
+      try {
+        if (report) void reportShopFailure({ ...report, error, account: accountKind });
+      } catch {}
       return false;
     }
   };

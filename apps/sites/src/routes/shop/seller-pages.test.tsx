@@ -30,6 +30,12 @@ import type { StoreStats } from "@shop/market/storeStats";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+
+vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
+  reportShopFailure: vi.fn(async () => {}),
+}));
 
 const MY_STORE_FLAG = "dapps-shop-my-store";
 
@@ -767,6 +773,20 @@ describe("My store", () => {
       return { wallet, release };
     }
 
+    it("counts an End the creator declines as one end_sale failure, on the discount's chain", async () => {
+      vi.mocked(reportShopFailure).mockClear();
+      const wallet = fakeWallet();
+      const declined = Object.assign(new Error("User rejected the request."), { code: 4001 });
+      const request = wallet.request.bind(wallet);
+      wallet.request = (async (args: { method: string }) => (args.method === "eth_sendTransaction" ? Promise.reject(declined) : request(args as never))) as typeof wallet.request;
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "end_sale", chainId: CHAIN.POLYGON, account: "web3" }));
+      expect(wallet.sent).toHaveLength(0);
+    });
+
     it("sends the cancellation while the creator stays on the confirmation", async () => {
       const { wallet, release } = await confirmWithAPausedWallet();
       await act(async () => {
@@ -1276,6 +1296,7 @@ describe("Discounts, issuance and the listing import", () => {
   });
 
   it("previews a discount in whole credits and refuses to publish on a node without its coupons index", async () => {
+    vi.mocked(reportShopFailure).mockClear();
     const { setShopClient } = await import("@shop/api/document-client");
     const { fakeShop } = await import("@/features/shop/market/testing");
     setShopClient(fakeShop([{ method: "POST", path: /^\/v1\/coupons$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "x", source: "coupons" } }) }]).client);
@@ -1293,6 +1314,9 @@ describe("Discounts, issuance and the listing import", () => {
       fireEvent.click(screen.getByRole("button", { name: "Review" }));
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Discounts are not available on this node yet");
+      // Reported as the outage it was, not as an unknown failure.
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "creator_discount", reason: "service_unavailable", error_code: "503" });
     } finally {
       setShopClient(null);
     }

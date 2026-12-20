@@ -23,6 +23,12 @@ import { resetShopQueries } from "@shop/discovery/queryCache";
 import { reviewAttempt } from "@shop/model/review";
 import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { primeRemoteFlags, REMOTE_FLAG } from "@dcl/one-ui/apps/shop/remote-flags";
+import { failureProperties, reportShopFailure } from "@/features/shop/market/lib/failureReport";
+
+vi.mock("@/features/shop/market/lib/failureReport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/features/shop/market/lib/failureReport")>()),
+  reportShopFailure: vi.fn(async () => {}),
+}));
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
 const MANA_POLYGON = manaToken(CHAIN.POLYGON).address;
@@ -1446,6 +1452,7 @@ describe("An offer goes out only as typed, funded and allowed", () => {
       });
 
       it("says the approval stays when the offer after it is declined", async () => {
+        vi.mocked(reportShopFailure).mockClear();
         const m = mount({ balance: 1000n * 10n ** 18n, bids: others(100) });
         const request = m.wallet.request.bind(m.wallet);
         vi.spyOn(m.wallet, "request").mockImplementation(async (args) => {
@@ -1458,6 +1465,9 @@ describe("An offer goes out only as typed, funded and allowed", () => {
         expect(await screen.findByText("You declined the offer in your wallet, so it wasn't sent. The approval for 180 MANA stays.")).toBeInTheDocument();
         expect(relayed).toHaveLength(1);
         expect(m.posted).toHaveLength(0);
+        // Reported as the user's own decline, not as an unknown failure.
+        await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+        expect(failureProperties(vi.mocked(reportShopFailure).mock.calls[0]![0])).toMatchObject({ flow: "make_offer", reason: "user_rejected", error_code: "4001" });
       });
     });
 
