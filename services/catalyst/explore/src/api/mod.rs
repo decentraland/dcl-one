@@ -700,6 +700,7 @@ pub struct State {
     /// per network and per replica.
     pub contract_checks: auth_api::ContractChecks,
     pub(crate) auth_sockets: auth_api::SocketBindings,
+    pub(crate) receipt_limits: auth_api::ReceiptLimits,
     /// The LAND index, attached after construction (`attach_land_authz`):
     /// the LAND and estates the tile grid is built from, and the Estate
     /// metadata of estates the grid no longer holds.
@@ -773,6 +774,7 @@ impl State {
             eip1654: std::sync::OnceLock::new(),
             contract_checks: Default::default(),
             auth_sockets: Default::default(),
+            receipt_limits: Default::default(),
             land_authz: std::sync::OnceLock::new(),
             land_market: std::sync::OnceLock::new(),
             world_layouts: std::sync::OnceLock::new(),
