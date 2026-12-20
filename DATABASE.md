@@ -13178,7 +13178,8 @@ absent token means the original one-time delivery contract applies.
   wallet's `recover` still returns request metadata only. Identity pickup
   and the transaction relay's claim protocol are unchanged.
 
-For deployment, run `catalyst schema migrate` first. Step 0143 adds
+For deployment, run `catalyst schema migrate` first. Step 0143 takes an
+`ACCESS EXCLUSIVE` lock on `explore_api.auth_requests` to add
 `resume_hash` and `resume_read`. The same migration installs the
 `auth_requests_receipt` trigger from the current schema. It suppresses
 an older replica's ID-only claim on a protected request. Upgrade all
