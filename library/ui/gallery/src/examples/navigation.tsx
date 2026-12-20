@@ -1156,6 +1156,23 @@ export const navigationEntries: GalleryEntry[] = [
         )
       })),
       {
+        id: 'long-labels',
+        title: 'Long labels',
+        note: 'Narrow the canvas and tab through the links to check wrapping and focus spacing.',
+        render: () => (
+          <div className={layout.stack}>
+            <TextArrow href="#" size="sm" viewport="responsive" label={'Events'.repeat(10)} />
+            <TextArrow
+              href="#"
+              size="lg"
+              viewport="responsive"
+              arrow="start"
+              label="Back to the blog and all the latest community announcements"
+            />
+          </div>
+        )
+      },
+      {
         id: 'button',
         title: 'As a button',
         note: 'With as="button" it is a button of the same look, for a "View all" that changes the page it is on.',
