@@ -14881,12 +14881,20 @@ reads and discards them through the join. The claim reads `abgen_conversion_due_
 `abgen_conversion_verify_idx` holds only `sent` rows, in check order, and serves
 the verification pass, the awaiting count and the send gate; the failed count
 reads `abgen_conversion_failed_idx`. On an unpaused tick the first capacity
-check also probes the due index for queued work or expired send claims.
+check compares the earliest queued or sending deadline to the current time
+in index order. The open count and oldest open age share one scan.
 While counting `sent` rows, it checks their verification deadlines. If
 nothing is due for verification and the send queue is idle or at capacity,
 the worker skips both queue passes and still samples the gauges. Later
 enqueues and deadlines wait for the next tick. A pause, a failed capacity
 check or a send attempt leaves verification enabled.
+
+The worker starts after the node loads its operator and remote denylists.
+If a remote source has no stored list and its first fetch fails, the node
+logs a warning and leaves sends queued until all configured sources have
+loaded. A successfully loaded empty list counts. The next tick can send
+after a successful refresh. Verification and queue metrics continue while
+sends wait.
 For up to an hour after each send, verification checks the CDN every five
 minutes. Each check uses one request, plus a second if the first platform's
 manifest exists. A five-second tick verifies up to five rows, 500 ms apart.

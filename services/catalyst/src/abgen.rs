@@ -394,6 +394,12 @@ pub fn start(
     // allowlist, by exact host match: a change of this node's public host reaches that
     // allowlist first, or sends are accepted and the conversions fail in the function.
     let own = config.node.own_url();
+    let denylist_urls = config.content.denylist_urls()?;
+    if !denylist.has_remote_sources(&denylist_urls) {
+        tracing::warn!(
+            "asset-bundle sends deferred until all configured remote denylists are available"
+        );
+    }
     let worker = Arc::new(Worker {
         pool: pool.clone(),
         invoker,
@@ -403,6 +409,7 @@ pub fn start(
         worlds_url: format!("{own}/worlds-content-server"),
         names,
         denylist,
+        denylist_urls,
         wake: Arc::new(Notify::new()),
         send_gap: SEND_GAP,
         verify_gap: VERIFY_GAP,
@@ -428,6 +435,8 @@ struct Worker {
     names: Arc<NameDenyList>,
     /// The content denylist the node's routes consult, remote lists included.
     denylist: Arc<Denylist>,
+    /// A failed first fetch delays sending until a later refresh loads that source.
+    denylist_urls: Vec<String>,
     /// The shared `job-wakes` session signals a deployment, world change or catch-up.
     wake: Arc<Notify>,
     /// The least time between two sends.
@@ -600,17 +609,22 @@ impl Worker {
         // Count the same rows as awaiting() while checking both queues in
         // one statement on the first iteration. A later enqueue remains
         // durable for the next tick. Only the claim below can authorize a send.
-        // Use the same bounded scan to check verification deadlines.
+        // Read the earliest deadline in index order. An existence check can
+        // scan converted history when many queued rows are waiting for retry.
         let (awaiting, verify_due, due): (i64, bool, bool) = sqlx::query_as(
             "SELECT count(*), COALESCE(bool_or(next_attempt_at <= $1), false), \
-                    EXISTS (SELECT FROM ops.abgen_conversion \
-                            WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1) \
+                    COALESCE((SELECT next_attempt_at <= $1 FROM ops.abgen_conversion \
+                              WHERE status IN ('queued', 'sending') \
+                              ORDER BY next_attempt_at, entity_id LIMIT 1), false) \
              FROM ops.abgen_conversion WHERE status = 'sent'",
         )
         .bind(now())
         .fetch_one(&self.pool)
         .await?;
-        if !due || awaiting >= MAX_AWAITING {
+        if !due
+            || awaiting >= MAX_AWAITING
+            || !self.denylist.has_remote_sources(&self.denylist_urls)
+        {
             return Ok(if verify_due {
                 VerifyPass::Run
             } else {
@@ -1142,15 +1156,13 @@ pub(crate) struct Counts {
     pub failed: i64,
 }
 
-/// One statement, four counts, each over a partial index of its own states.
+/// The open count and oldest age share one scan of the open rows.
 pub(crate) async fn counts(pool: &PgPool) -> sqlx::Result<Counts> {
     let (open, oldest, awaiting, failed): (i64, Option<i64>, i64, i64) = sqlx::query_as(
-        "SELECT \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
-           (SELECT EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint \
-              FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')), \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
-           (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed')",
+        "SELECT count(*), EXTRACT(EPOCH FROM ($1::timestamp - min(queued_at)))::bigint, \
+                (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'), \
+                (SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed') \
+         FROM ops.abgen_conversion WHERE status IN ('queued', 'sending')",
     )
     .bind(now())
     .fetch_one(pool)

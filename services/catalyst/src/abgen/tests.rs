@@ -232,6 +232,7 @@ fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: De
         worlds_url: "https://node.example.org/worlds-content-server".into(),
         names: Arc::new(NameDenyList::new(blocked_names)),
         denylist: Arc::new(denylist),
+        denylist_urls: Vec::new(),
         wake: Arc::new(Notify::new()),
         send_gap: Duration::ZERO,
         verify_gap: Duration::ZERO,
@@ -461,6 +462,57 @@ async fn a_future_retry_does_not_hide_a_due_verification_even_during_a_pause() {
     assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
     worker.pause.lock().until = Some(Instant::now() + PAUSE_BASE);
     assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+}
+
+#[tokio::test]
+async fn a_missing_remote_list_defers_claims_until_the_first_successful_load() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let mut worker = worker(&pool, &fake.origin);
+    worker.denylist_urls = vec!["first".into(), "second".into()];
+    worker.denylist.set_remote("first", []);
+    let denied = id("bafyblocked");
+    queue_active(&pool, &denied).await;
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert_eq!(row(&pool, &denied).await, ("queued".into(), 0, None));
+    sent(&pool, &id("bafychecking"), 1, 10).await;
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(fake.hits(), 0);
+
+    worker.denylist.set_remote("second", [denied.clone()]);
+    worker.send_due(&cancel).await.unwrap();
+    assert_eq!(status_of(&pool, &denied).await.as_deref(), Some("skipped"));
+    assert_eq!(fake.hits(), 0);
+
+    let allowed = id("bafyallowed");
+    queue_active(&pool, &allowed).await;
+    worker.send_due(&cancel).await.unwrap();
+    assert_eq!(row(&pool, &allowed).await, ("sent".into(), 1, None));
+    assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_later_enqueue_with_an_earlier_deadline_wakes_the_send_queue() {
+    let Some(pool) = scratch_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let delayed = id("bafyfirst");
+    let ready = id("bafysecond");
+    queue_active(&pool, &delayed).await;
+    sqlx::query("UPDATE ops.abgen_conversion SET next_attempt_at = timezone('UTC', now()) + interval '1 hour'")
+        .execute(&pool).await.unwrap();
+    queue_active(&pool, &ready).await;
+    let cancel = CancellationToken::new();
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Run);
+    assert_eq!(worker.send_due(&cancel).await.unwrap(), VerifyPass::Skip);
+    assert_eq!(row(&pool, &ready).await, ("sent".into(), 1, None));
+    assert_eq!(row(&pool, &delayed).await, ("queued".into(), 0, None));
+    assert_eq!(fake.hits(), 1);
 }
 
 #[tokio::test]

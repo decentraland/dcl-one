@@ -1368,8 +1368,8 @@ CREATE TABLE ops.abgen_conversion (
     CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
 );
 
--- The initial EXISTS check and the claim both look for queued or sending
--- rows with next_attempt_at <= $now. The claim takes the first eligible row
+-- The initial check compares the earliest queued or sending deadline to
+-- the current time. The claim takes the first eligible row
 -- in index order with FOR UPDATE SKIP LOCKED. The open count and oldest age
 -- use the same index, which stays proportional to the backlog as sent rows accumulate.
 CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
