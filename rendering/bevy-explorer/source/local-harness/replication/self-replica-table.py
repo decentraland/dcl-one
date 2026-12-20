@@ -12,13 +12,18 @@ live recordings of two clients.
   uv run self-replica-table.py --live <source.jsonl> <observer.jsonl> [--merged-out <file>]
                                [--before <recording.jsonl>] [--events] [--perception] [--json <file>]
   uv run self-replica-table.py --selftest
+  (any of the first three with --legacy: the table's own four numbers, below)
 
 A matrix dir holds `<profile>__<scenario>.jsonl` recordings (format `dcl-self-replica/2`,
-crates/avatar/src/self_replica/record.rs), as self-replica.mjs writes them. Each recording gets four
-numbers; the table gives, per profile, the median of each over the scenarios.
+crates/avatar/src/self_replica/record.rs), as self-replica.mjs writes them. Each recording gets the reference
+numbers; the table gives, per profile, the median of each over the scenarios. The reference numbers are
+replication_metrics.py's, which reads live traces and these recordings alike, so every layer is measured
+one way: Lag, Position P95 at the lag, Δv P99 steady, Jumps > 0.4 m/s per min and Holes ≥ 0.3 s per min
+(its docstring defines them). `--legacy` gives instead this table's own four numbers, L, E P95, Extrap and
+Δv P99 (below), which measure the position at the playhead and Δv over every frame.
 `--before` prints `before → after` for the same rows. `--cells` adds one row per recording.
 
-One recording (a self replica's, or a live pair already merged) gets the same four numbers and the
+One recording (a self replica's, or a live pair already merged) gets the same numbers and the
 receiver's delay in one row. `--live` merges a live pair first: two recordings in the same format, one
 by each client, where `player` is the client's own player, `ghost` the other player as this client
 draws it (with its `wallet`), the header names the client's `wallet` (required of the source; the
@@ -40,6 +45,8 @@ one recording (`--before`). Swapping the two files measures the other client.
 
   Delay P50  the receiver's delay, ms: the median of `ghost.play.d` (the delay the receiver holds
            for this player) over the frames kept; one recording and live pairs only.
+
+Legacy (`--legacy`); the events and perception metrics below read the same playhead and frames kept:
 
   L        how far the ghost runs behind the player, ms: the one time shift with the smallest median
            3D distance between the ghost and the player while the player moves (>= 0.5 m/s), searched
@@ -174,6 +181,9 @@ import statistics
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import replication_metrics  # noqa: E402  the reference metrics, beside this script
+
 try:
     import numpy as np
 except ImportError:  # `python self-replica-table.py` without uv reading the script's dependencies
@@ -191,8 +201,13 @@ TP_BEFORE, TP_AFTER = 0.1, 0.3   # window left out around a teleport, s
 TP_STEP = 2.0            # a step longer than this in one frame is a teleport, m
 STAGE_FRAMES = 1         # the sender's stage the fit may choose instead of none, recorded frames
 VJ_WINDOW, VJ_SPAN = 0.1, 0.05   # metrics.rs VELOCITY_WINDOW, VELOCITY_SPAN
-METRICS = (("L", "L, ms", 0), ("e_p95", "E P95, cm", 1), ("extrap_pct", "Extrapolating, % of moving frames", 1),
-           ("dv_p99", "Δv P99, m/s", 2))
+# the table's numbers: replication_metrics.py's, as for every layer; --legacy, this table's own four
+REFERENCE = (("lag_ms", "Lag, ms", 0), ("pos_p95_cm", "Position P95 at the lag, cm", 1),
+             ("dv_p99_steady", "Δv P99 steady, m/s", 2), ("jumps04_pm", "Jumps > 0.4 m/s per min", 1),
+             ("hole300_pm", "Holes ≥ 0.3 s per min", 2))
+LEGACY = (("L", "L, ms", 0), ("e_p95", "E P95, cm", 1), ("extrap_pct", "Extrapolating, % of moving frames", 1),
+          ("dv_p99", "Δv P99, m/s", 2))
+METRICS = REFERENCE
 CELL = re.compile(r"^(?P<profile>.+?)__(?P<scenario>.+)\.jsonl$")
 DELAY = ("d_p50", "Receiver delay P50, ms", 0)
 LIVE_FIT_MS = 400.0      # live: the playhead's offset from the source's clock is fitted within 0..this, ms
@@ -300,7 +315,8 @@ class Recording:
         self.perception = None  # its perception metrics by edges mode, set by measure() when asked
         P = {"t": [], "pos": [], "yaw": [], "grounded": []}
         G = {"t": [], "pos": [], "tsrc": [], "tsent": [], "extrap": [], "yaw": [], "d": [], "rate": [], "hard": []}
-        for d in read_lines(path) if lines is None else lines:
+        self.objs = list(read_lines(path) if lines is None else lines)
+        for d in self.objs:
             if not isinstance(d, dict):
                 continue
             typ = d.get("type")
@@ -522,7 +538,7 @@ def velocity_jumps(src, gt, go, tau, settled, masked):
 
 
 def analyze(rec, ctx=None):
-    """The four numbers of one recording (see the module's docstring). `ctx`, a dict, receives what the
+    """The four legacy numbers of one recording and the reference ones (see the module's docstring). `ctx`, a dict, receives what the
     event metrics and the receiver's delay read: the paths, the playhead and the frames kept."""
     if rec.p_t.size < 10 or rec.g_t.size < 10:
         raise SystemExit(f"{rec.name}: too few frames (player {rec.p_t.size}, ghost {rec.g_t.size})")
@@ -568,9 +584,17 @@ def analyze(rec, ctx=None):
     m["e_p95"] = q(hnorm(go - src.at(tau))[use] * 100, 95)
     dv, valid = velocity_jumps(src, gt, go, tau, settled, masked)
     m["dv_p99"] = q(dv[valid], 99)
+    m |= reference(rec)
     if ctx is not None:
         ctx.update(src=src, obs=obs, tau=tau, use=use, masked=masked, src_masked=src_masked, fit=fit)
     return m
+
+
+def reference(rec):
+    """The reference metrics (replication_metrics.py) of the recording's one window; NaN when it is too short."""
+    rows = replication_metrics.measure(replication_metrics.from_recording(rec.objs))
+    m = rows[0][1] if rows else {}
+    return {k: float(m.get(k, NAN)) for k, _, _ in REFERENCE}
 
 
 # ----------------------------------------------------------------------------------------- receiver delay, events
@@ -1692,8 +1716,13 @@ def main():
     ap.add_argument("--perception", action="store_true",
                     help="also the perception metrics M1-M13 with their bars, a column per edges mode")
     ap.add_argument("--json", help="write every recording's numbers and the rows as JSON to this file")
+    ap.add_argument("--legacy", action="store_true",
+                    help="the table's own four numbers (L, E P95 at the playhead, Extrapolating, Δv P99 over every "
+                         "frame) instead of the reference metrics")
     ap.add_argument("--selftest", action="store_true", help="check the metrics on synthetic recordings")
     a = ap.parse_args()
+    global METRICS
+    METRICS = LEGACY if a.legacy else REFERENCE
     if a.selftest:
         return 0 if selftest() else 1
     if a.live and a.matrix:
@@ -1768,7 +1797,8 @@ def main():
     if a.json:
         payload = {
             "rows": rows(after),
-            "cells": {f"{p}__{s}": v for p, by in after.items() for s, v in by.items()},
+            "cells": {f"{p}__{s}": {k: x for k, x in v.items() if k in {m[0] for m in METRICS}}
+                      for p, by in after.items() for s, v in by.items()},
         }
         if a.events:
             payload["events"] = ev_after

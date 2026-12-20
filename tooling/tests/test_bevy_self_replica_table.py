@@ -220,7 +220,8 @@ def assert_close(case, got, want, where='json'):
         for k in want:
             assert_close(case, got[k], want[k], f'{where}.{k}')
     elif isinstance(want, float):
-        case.assertTrue(math.isclose(got, want, rel_tol=1e-9, abs_tol=1e-9), f'{where}: {got} != {want}')
+        case.assertTrue(math.isclose(got, want, rel_tol=1e-9, abs_tol=1e-9) or math.isnan(got) and math.isnan(want),
+                        f'{where}: {got} != {want}')
     else:
         case.assertEqual(got, want, where)
 
@@ -240,16 +241,19 @@ class SelfReplicaTableTest(unittest.TestCase):
         before.mkdir()
         write_matrix(after, AFTER)
         write_matrix(before, BEFORE)
-        self.assertEqual(run(after), (0, TABLE.encode()))
+        self.assertEqual(run(after, '--legacy'), (0, TABLE.encode()))
         out = self.dir / 'out.json'
-        self.assertEqual(run(after, '--before', before, '--cells', '--json', out), (0, BEFORE_AND_CELLS.encode()))
+        self.assertEqual(run(after, '--legacy', '--before', before, '--cells', '--json', out),
+                         (0, BEFORE_AND_CELLS.encode()))
         assert_close(self, json.loads(out.read_text(encoding='utf-8')), JSON)
         # the events come after the table and leave it as it was
-        code, text = run(after, '--events')
+        code, text = run(after, '--legacy', '--events')
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith(TABLE.encode() + b'\n| Recording | Stops |'), text[:600])
 
     def test_no_printed_number_of_the_fixture_is_a_rounding_tie(self):
+        self.addCleanup(setattr, srt, 'METRICS', srt.METRICS)
+        srt.METRICS = srt.LEGACY
         for seed in (AFTER, BEFORE):
             directory = self.dir / str(seed)
             directory.mkdir()
@@ -260,6 +264,21 @@ class SelfReplicaTableTest(unittest.TestCase):
             for v, dec in values:
                 x = v * 10 ** dec
                 self.assertGreater(abs(x - math.floor(x) - 0.5), 1e-3, (seed, v))
+
+    def test_the_table_prints_the_reference_metrics_by_default(self):
+        write_matrix(self.dir, AFTER)
+        code, text = run(self.dir)
+        self.assertEqual(code, 0)
+        head = '| Network | Scenarios | ' + ' | '.join(label for _, label, _ in srt.REFERENCE) + ' |'
+        self.assertEqual(text.decode('utf-8').splitlines()[0], head)
+        cells = srt.matrix(str(self.dir))
+        for name in ('clean__east', 'n2-nr__west'):
+            profile, scenario = name.split('__')
+            (_, want), = srt.replication_metrics.measure(
+                srt.replication_metrics.from_recording(self.dir / f'{name}.jsonl'))
+            for k, _, _ in srt.REFERENCE:
+                self.assertTrue(math.isfinite(want[k]), (name, k))
+                self.assertEqual(cells[profile][scenario][k], want[k], (name, k))
 
     def test_cells_are_for_a_matrix_only(self):
         one, a, b = self.split()
@@ -340,7 +359,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         srt.synthetic_events(one)
         a, b, merged, out = (self.dir / n for n in ('a.jsonl', 'b.jsonl', 'merged.jsonl', 'live.json'))
         srt.split_live(str(one), str(a), str(b))
-        code, text = run('--live', a, b, '--events', '--merged-out', merged, '--json', out)
+        code, text = run('--live', a, b, '--legacy', '--events', '--merged-out', merged, '--json', out)
         self.assertEqual(code, 0, text.decode())
         self.assertIn('| Network | Recording | L, ms | E P95, cm | Extrapolating, % of moving frames | '
                       'Δv P99, m/s | Receiver delay P50, ms |'.encode(), text)
@@ -355,7 +374,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         self.assertAlmostEqual(live['events']['stops'][0]['over_cm'], ev['stops'][0]['over_cm'], delta=0.2)
         self.assertAlmostEqual(live['events']['jumps'][0]['apex_cm'], ev['jumps'][0]['apex_cm'], delta=0.2)
         # the merge, kept, reads as one recording with the same numbers
-        code, again = run(merged)
+        code, again = run(merged, '--legacy')
         self.assertEqual(code, 0)
         self.assertEqual(again.splitlines()[2].replace(b'merged.jsonl', b'a.jsonl+b.jsonl'), text.splitlines()[2])
 
@@ -700,7 +719,7 @@ class SelfReplicaTableTest(unittest.TestCase):
         directory = self.dir / 'matrix'
         directory.mkdir()
         write_matrix(directory, AFTER)
-        code, text = run(directory, '--perception', '--json', out)
+        code, text = run(directory, '--legacy', '--perception', '--json', out)
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith(TABLE.encode() + b'\nPerception, clean\n'), text[:400])
         got = json.loads(out.read_text(encoding='utf-8'))['perception']

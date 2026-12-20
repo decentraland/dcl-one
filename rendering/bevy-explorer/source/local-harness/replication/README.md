@@ -9,8 +9,9 @@ web client) and two live sessions through a deployed Pulse server.
 | `rig-table.py` | Sums the rig's `cell` lines into its summary table |
 | `self-replica.mjs` | Plays scripted movements under `/net_impair` conditions in the web client, recording each with `/self_replica` |
 | `self-replica-table.py` | Turns those recordings, or a live pair's, into the self-replica table, its events and the perception metrics |
+| `replication_metrics.py` | The one set of metric definitions every layer is compared by, read from live traces and self-replica recordings alike |
 
-Both Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
+The Python scripts run with [uv](https://docs.astral.sh/uv/) (`uv run <script>`), which installs
 numpy for the table on first use. The recorder needs Node 24 and Chrome; it drives the page through
 `../web-driver/driver.mjs`. Commands below run from `rendering/bevy-explorer/source`.
 
@@ -100,7 +101,20 @@ there rather than meet the table's numbers.
 Each cell starts the ghost with every playback setting at its default, after
 `/remote_playback reset`.
 
-The table gives, per condition, the median over the scenarios of:
+The table gives, per condition, the median over the scenarios of the reference metrics, the ones
+`replication_metrics.py` computes for every layer (its docstring defines them):
+
+- **Lag**, ms: the one shift of the player's path, in 1/60 s steps, closest on average to the ghost
+  while the player moves.
+- **Position P95 at the lag**, cm: the distance between the ghost and the player's path at that one
+  shift, which includes the drift of the receiver's delay around it.
+- **Δv P99 steady**, m/s: the change of horizontal velocity over 0.1 s, less the player's own, on the
+  player's steady motion, leaving out the observer's own frame hitches.
+- **Jumps > 0.4 m/s per min** of that steady motion, and **Holes ≥ 0.3 s per min**: runs of frames
+  played past the newest state while the player runs.
+
+`--legacy` prints this table's own four numbers instead, which measure at the ghost's playhead and
+over every frame:
 
 - **L**, how far the ghost runs behind the player, ms: the single time shift that lines the ghost
   up with the player best (smallest median distance while the player moves).
@@ -113,6 +127,55 @@ The table gives, per condition, the median over the scenarios of:
 
 `self-replica-table.py --help` gives the exact definitions and the frames left out around
 teleports; `--cells` adds one row per recording.
+
+To compare layers, read every recording with the same definitions:
+
+```sh
+uv run local-harness/replication/replication_metrics.py <live trace dir | recording.jsonl | matrix dir>... --csv layers.csv
+```
+
+A live trace dir holds the two clients' `a.jsonl` and `b.jsonl` and `meta.json` from a measurement
+build; the script's docstring lists the fields it reads.
+
+`--cell` also prints the inputs as one cell, one case on one layer over its runs. A cell pools the
+runs: a percentile is taken over every run's points and a rate over every run's minutes, because on
+one run of about 20 s of steady motion one or two episodes decide Δv P99, and correction tails decide
+position P95. Beside each pooled value stands the median of the runs' own (`<metric>_med`). A stop
+overshoot is either a few centimetres or a rare episode of 20 cm or more, so a cell gives the median
+of the runs' largest overshoot and the share of runs past 20 cm. Each run's share of observer frames
+longer than 20 ms (`b_frames20_runs`) stands beside them: frames the 25 ms hitch rule keeps still let
+the observer draw past the newest state more often, so on lossy links with little jitter that share
+moves the jumps and Δv P99. A headless observer draws fewer such frames than a headed one, so its jumps
+on those links compare with a wider tolerance.
+
+`agree(layer, headed, case, shift, layer_name)` in the script tests a layer's cell against the headed
+two-client reference of the same case and build. Its thresholds, the `AGREE` table, come from the
+reference's run-to-run spread: each floor is the noise of the quietest case or the metric's quantum,
+and each fraction lies just above the worst noise of the median over the cases.
+
+| Metric | Compared | Agrees when the difference is at most |
+|---|---|---|
+| Δv P99 steady | pooled | max(1.4 m/s, 30 %) |
+| Jumps per min | pooled | max(8, 20 %); a headless observer's on `n3` and `dl-burst`, max(8, 35 %) |
+| Position P95 | pooled | max(4 cm, 35 %); only reported on `mobile-4g-both`, `j30-up-far`, `dl-burst` and `n3`, where corrections and losses decide it |
+| Position P50 | pooled | max(0.6 cm, 20 %) |
+| Lag | median of runs | 17 ms after one constant shift per layer, the median of its differences over cases |
+| Holes ≥ 0.3 s per min | pooled | 0 if the reference has none, else max(2.5, 45 %); max(4, 70 %) on `n3` |
+| Longest hole | median of runs | max(80 ms, 45 %), deciding only with ten runs on each side |
+| Stop overshoot | median of runs | max(4 cm, 50 %); only reported on `n3` and `mobile-4g-both`, where it is bimodal |
+| Runs overshooting > 20 cm | share | 50 points, also where the reference has none: one run of five moves the share by 20 |
+| Back steps per min | pooled | max(5, 50 %) |
+| Straight back steps per min | pooled | 0 if the reference has none, else 3 |
+| Longest back step | median of runs | only reported |
+| Corrections > 0.25 m per min | pooled | max(2.5, 30 %); 50 % on `n3` |
+| Tier changes per min | pooled | max(4, 35 %) |
+| Pulse resyncs per run | median of runs | max(2, 30 %) |
+| Disconnect share (binary outcomes) | share | exactly equal |
+
+Percentages are of the reference's value. A comparison counts only with at least five runs on each
+side (ten for the longest hole, whose median of five runs one lossy run moves); with fewer, or a value
+missing on either side, `agree` reports how it would stand without deciding. Resyncs and disconnects
+come from the session, not the recordings, so the caller adds them to a cell (`cell(raws, extra)`).
 
 `--events` adds the movement's events, found on the player's path and measured on the ghost at its
 playhead, each defined exactly in `--help`:
@@ -197,7 +260,7 @@ uv run local-harness/replication/self-replica-table.py --live a.jsonl b.jsonl --
 ```
 
 It merges the two on the wall clock (A's `player`, B's `ghost` of A's wallet, on A's clock; A's
-recording must name its wallet) and prints the self replica's four numbers with B's receiver delay
+recording must name its wallet) and prints the self replica's numbers with B's receiver delay
 (P50 of the delay it holds for A). The observer does not know when A sent each state, so the
 playhead's offset from A's clock is fitted within 0..400 ms and printed (`Live offset`); the script
 warns when the fit sits at a bound of that range or, with too few moving frames, falls back to
