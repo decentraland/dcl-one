@@ -38,10 +38,10 @@ const MOVE_BLEND_SNAP: f32 = 0.01;
 const WALK_CLIP_SPEED: f32 = 1.5;
 const JOG_CLIP_SPEED: f32 = 8.0;
 const RUN_CLIP_SPEED: f32 = 10.0;
-/// The lengths of the scene's locomotion clips, Idle, Walk, Jog and Run, seconds
-/// (`movement-scene/src/character-animator.ts`): its locomotion tree plays them at those indices
-/// of the movement blend.
-const LOCOMOTION_LENGTHS: [f32; 4] = [120.0 / 60.0, 60.0 / 60.0, 40.0 / 60.0, 32.0 / 60.0];
+/// The lengths of the scene's locomotion clips, Idle, Walk, Jog and Run, seconds: 120, 60, 40
+/// and 32 frames at 60 a second (`movement-scene/src/character-animator.ts`): its locomotion tree
+/// plays them at those indices of the movement blend.
+const LOCOMOTION_LENGTHS: [f32; 4] = [2.0, 1.0, 40.0 / 60.0, 32.0 / 60.0];
 /// The scene's cross-fade into a locomotion clip, and into Idle when a stop starts on Walk,
 /// seconds (`movement-scene/src/settings.ts`).
 const TRANS_LOCOMOTION: f32 = 0.1;

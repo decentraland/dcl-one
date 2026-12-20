@@ -294,7 +294,7 @@ mod tests {
                 .observer
                 .iter()
                 .filter(|sample| sample.t > stop && (sample.pos - rest).length() > 0.05)
-                .last()
+                .next_back()
                 .map_or(stop, |sample| sample.t);
             assert!(
                 off - stop <= 0.4,
