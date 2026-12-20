@@ -238,7 +238,8 @@ export function useShopAccountKind(): ShopAccountKind {
  * still holds then goes no further. `ended` revokes it sooner, for a screen that stays but no longer offers the write; it
  * isn't live again if that is undone.
  */
-export function useWrite(ended = false, flow?: ShopFlow) {
+/** `report`: the screen's name for the action, and its chain when it has one, sent with a failure's category. */
+export function useWrite(ended = false, report?: { flow: ShopFlow; chainId?: number }) {
   const [state, setState] = useState<WriteState>({ kind: "idle" });
   const attempts = useReviewAttempts(ended);
   const accountKind = useShopAccountKind();
@@ -250,8 +251,10 @@ export function useWrite(ended = false, flow?: ShopFlow) {
       return true;
     } catch (error) {
       setState({ kind: "failed", error });
-      // `flow`: the screen's name for the action, reported with the failure's category (`failureReport`).
-      if (flow) void reportShopFailure({ flow, error, account: accountKind });
+      // A report never changes how the write ends, even one that breaks.
+      try {
+        if (report) void reportShopFailure({ ...report, error, account: accountKind });
+      } catch {}
       return false;
     }
   };

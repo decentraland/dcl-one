@@ -33,7 +33,7 @@ export function IssueModal({
   const block = useWalletBlock("Issuing copies");
   const formId = useId();
   const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
-  const write = useWrite(false, "issue_copies");
+  const write = useWrite(false, { flow: "issue_copies", chainId });
   const total = totalToIssue(rows);
   const valid = isIssueValid(rows, item.remainingSupply);
   const subtitle = `“${item.name}” · ${item.remainingSupply.toLocaleString("en-US")} left to issue`;

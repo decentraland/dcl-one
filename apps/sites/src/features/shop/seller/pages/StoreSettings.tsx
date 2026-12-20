@@ -52,7 +52,7 @@ export function StoreSettingsForm({ address, initial, templates = COVER_TEMPLATE
   // Why the latest picture the creator gave was not taken: a type the Shop does not keep, or a failed read.
   const [uploadError, setUploadError] = useState<"type" | "read" | null>(null);
   const [templateHashes, setTemplateHashes] = useState<Record<string, string>>({});
-  const write = useWrite(false, "store_settings");
+  const write = useWrite(false, { flow: "store_settings" });
 
   useEffect(() => {
     let cancelled = false;

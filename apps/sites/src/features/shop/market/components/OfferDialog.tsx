@@ -159,7 +159,7 @@ export function OfferDialog({ subject, isOwner, onClose, now = Date.now }: { sub
   const [price, setPrice] = useState("");
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_BID_DAYS * DAY));
   // An account that can't make this offer any more (it owns the item now, or its wallet changed) stops the one under way.
-  const write = useWrite(isOwner || !signs || !!block, "make_offer");
+  const write = useWrite(isOwner || !signs || !!block, { flow: "make_offer", chainId });
   const amount = useMemo(() => parseTypedMana(price), [price]);
   const expiresAtMs = dateInputMs(expiresAt);
   const invalidDate = !(expiresAtMs > now());

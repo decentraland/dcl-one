@@ -8,7 +8,8 @@ import generatedContract from "@/core/lib/telemetry/telemetry-contract.json";
 import { track } from "@/core/lib/telemetry/track";
 import { validateEventAgainst, type TelemetryContract } from "@/core/lib/telemetry/validate";
 
-import { reportShopFailure, shopFailureReason } from "./failureReport";
+import { RelistFailedError } from "../../seller/lib/import";
+import { failureProperties, reportShopFailure, shopFailureReason } from "./failureReport";
 import { MetaTransactionError } from "./metaTx";
 import { GaslessCancelFailedError } from "./trades";
 import { TxPendingError, TxRevertedError, WalletAccountChangedError } from "./tx";
@@ -18,6 +19,18 @@ vi.mock("@/core/lib/telemetry/page-view", () => ({ lookupSession: vi.fn(async ()
 
 const session = async () => ({ sid: "sid-example" });
 const named = (name: string, message = "x") => Object.assign(new Error(message), { name });
+const ADDRESS = "0x1234567890abcdef1234567890abcdef12345678";
+const refused = () => new MetaTransactionError("refused", "relay_disabled", 503, true, {}, true);
+/** A wrapper whose cause can't be read: reading `original` throws. */
+const hostileWrapper = () => {
+  const wrapper = new GaslessCancelFailedError(undefined);
+  Object.defineProperty(wrapper, "original", {
+    get() {
+      throw new Error("no");
+    },
+  });
+  return wrapper;
+};
 
 describe("when the Shop tells what kind of failure ended an action", () => {
   it.each([
@@ -25,9 +38,10 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the transaction reverted", new TxRevertedError(`0x${"a".repeat(64)}`), "tx_reverted"],
     ["the transaction is still pending", new TxPendingError(`0x${"a".repeat(64)}`, "The listing"), "tx_pending"],
     ["the wallet is on another network", new WrongNetworkError(137, 1), "wrong_network"],
-    ["the relay refused it before sending", new MetaTransactionError("refused", "relay_disabled", 503, true, {}, true), "relay_refused"],
+    ["the relay refused it before sending", refused(), "relay_refused"],
     ["the relay failed without saying whether it sent", new MetaTransactionError("bad gateway", "http_502", 502), "relay_failed"],
-    ["a gasless cancellation the relay refused", new GaslessCancelFailedError(new MetaTransactionError("refused", "relay_disabled", 503, true, {}, true)), "relay_refused"],
+    ["a gasless cancellation the relay refused", new GaslessCancelFailedError(refused()), "relay_refused"],
+    ["a relist that failed after the cancellation, by its cause", new RelistFailedError(new ReadTimeoutError()), "wallet_timeout"],
     ["the wallet took too long to answer", new ReadTimeoutError(), "wallet_timeout"],
     ["the wallet moved to another account", new WalletAccountChangedError(), "account_changed"],
     ["the listing changed since it was opened", named("OldListingChangedError"), "listing_changed"],
@@ -35,8 +49,64 @@ describe("when the Shop tells what kind of failure ended an action", () => {
     ["the Shop's API refused it", new ShopApiError("Bad Request", 400, "/v1/trades"), "api_error"],
     ["the browser could not reach the network", new TypeError("Failed to fetch"), "network"],
     ["anything else", new Error("boom"), "unknown"],
+    ["a thrown string", "boom", "unknown"],
+    ["nothing at all", undefined, "unknown"],
   ])("should file %s under its category", (_case, error, reason) => {
     expect(shopFailureReason(error)).toBe(reason);
+  });
+
+  it("should end on a wrapper that holds itself, and on getters that throw", () => {
+    const cyclic = new GaslessCancelFailedError(undefined);
+    Object.defineProperty(cyclic, "original", { value: cyclic });
+    expect(shopFailureReason(cyclic)).toBe("unknown");
+    expect(shopFailureReason(hostileWrapper())).toBe("unknown");
+    const nameless = {};
+    Object.defineProperty(nameless, "name", {
+      get() {
+        throw new Error("no");
+      },
+    });
+    expect(shopFailureReason(nameless)).toBe("unknown");
+  });
+});
+
+describe("what a failure's event carries", () => {
+  it("should send a known class name, a known wallet code or HTTP status, and a known chain", () => {
+    expect(failureProperties({ flow: "put_on_sale", error: Object.assign(new TxRevertedError(`0x${"a".repeat(64)}`), { code: -32000 }), chainId: 137, account: "web2" })).toEqual({
+      flow: "put_on_sale",
+      reason: "tx_reverted",
+      error_name: "TxRevertedError",
+      error_code: "-32000",
+      chain_id: 137,
+      account: "web2",
+    });
+    expect(failureProperties({ flow: "make_offer", error: new ShopApiError("x", 409, "/v1/bids"), chainId: 1 })).toMatchObject({ error_name: "ShopApiError", error_code: "409", chain_id: 1 });
+  });
+
+  it.each([
+    ["a class-shaped name that isn't the Shop's", { name: "OwnerAlice", code: 4001.5 }],
+    ["a name holding an address", { name: `Owner${ADDRESS}`, code: 12345 }],
+    ["a name holding an email", { name: "owner@example.com", code: "4001" }],
+    ["an amount as a code", { name: "Error", code: 1500000000000000000 }],
+    ["a code with a fraction", { name: "Error", code: 12345.25 }],
+    ["an API error whose status is an email", { name: "ShopApiError", status: "owner@example.com" }],
+    ["an API error whose status is out of range", { name: "ShopApiError", status: 4242 }],
+    ["an API error whose status is a number in text", { name: "ShopApiError", status: "503" }],
+  ])("should send nothing of %s, nor of a chain it doesn't know", (_case, error) => {
+    const props = failureProperties({ flow: "issue_copies", error, chainId: 4242 });
+    expect(props.error_code).toBe("");
+    expect(props.chain_id).toBe(0);
+    const sent = JSON.stringify(props);
+    for (const leak of ["0x1234", "owner@", "Alice", "12345", "4242", "1500000000000000000"]) expect(sent).not.toContain(leak);
+  });
+
+  it.each([
+    ["Ethereum", 1],
+    ["Polygon", 137],
+    ["Sepolia", 11155111],
+    ["Amoy", 80002],
+  ])("should send %s's chain id", (_name, chainId) => {
+    expect(failureProperties({ flow: "put_on_sale", error: new Error("x"), chainId }).chain_id).toBe(chainId);
   });
 });
 
@@ -45,30 +115,39 @@ describe("when a Shop action fails", () => {
     vi.mocked(track).mockClear();
   });
 
-  it("should send one mk_action_failed event with the flow and the category, and none of the error's text", async () => {
-    const error = Object.assign(new Error("execution reverted for 0x1234567890abcdef1234567890abcdef12345678 paying 15 MANA"), { name: "TxRevertedError", code: -32000 });
+  it("should send one mk_action_failed event to the Shop source, with no page context and none of the error's text", async () => {
+    const error = Object.assign(new Error(`execution reverted for ${ADDRESS} paying 15 MANA`), { name: "TxRevertedError", code: -32000 });
     await reportShopFailure({ flow: "put_on_sale", error, chainId: 137, account: "web2" }, session);
     expect(track).toHaveBeenCalledTimes(1);
     expect(track).toHaveBeenCalledWith(
       "mk_action_failed",
       { flow: "put_on_sale", reason: "tx_reverted", error_name: "TxRevertedError", error_code: "-32000", chain_id: 137, account: "web2" },
-      { sid: "sid-example", source: "shop" },
+      { sid: "sid-example", source: "shop", minimalContext: true },
     );
-    expect(JSON.stringify(vi.mocked(track).mock.calls)).not.toContain("0x1234567890");
+    expect(JSON.stringify(vi.mocked(track).mock.calls)).not.toContain("0x1234");
   });
 
-  it("should send no class name that isn't one, and no code that isn't a number", async () => {
-    const error = Object.assign(new Error("x"), { name: "owner 0xabc said no", code: "0xabc" });
-    await reportShopFailure({ flow: "make_offer", error }, session);
-    expect(vi.mocked(track).mock.calls[0]?.[1]).toEqual({ flow: "make_offer", reason: "unknown", error_name: "", error_code: "", chain_id: 0, account: "unknown" });
-  });
-
-  it("should send nothing without a session, and nothing when the lookup fails", async () => {
-    await reportShopFailure({ flow: "issue_copies", error: new Error("x") }, async () => null);
-    await reportShopFailure({ flow: "issue_copies", error: new Error("x") }, async () => {
-      throw new Error("offline");
-    });
+  it("should send nothing, and never throw, without a session or when the lookup fails or throws at once", async () => {
+    await expect(reportShopFailure({ flow: "issue_copies", error: new Error("x") }, async () => null)).resolves.toBeUndefined();
+    await expect(
+      reportShopFailure({ flow: "issue_copies", error: new Error("x") }, async () => {
+        throw new Error("offline");
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      reportShopFailure({ flow: "issue_copies", error: new Error("x") }, () => {
+        throw new Error("thrown before any promise");
+      }),
+    ).resolves.toBeUndefined();
     expect(track).not.toHaveBeenCalled();
+  });
+
+  it("should never throw when the error fights back or the send itself breaks", async () => {
+    await expect(reportShopFailure({ flow: "import_listings", error: hostileWrapper() }, session)).resolves.toBeUndefined();
+    vi.mocked(track).mockImplementationOnce(() => {
+      throw new Error("track broke");
+    });
+    await expect(reportShopFailure({ flow: "import_listings", error: new Error("x") }, session)).resolves.toBeUndefined();
   });
 
   it("should send values the telemetry contract accepts", async () => {

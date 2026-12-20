@@ -1,15 +1,12 @@
 // One `mk_action_failed` event per Shop action that ends in a failure the page shows: which flow, and what kind of
-// failure, so a part that keeps failing shows up without anyone reporting it. The error's own text never leaves the
-// page: a wallet's or a relay's message can carry an address, an amount or an email. Only the error's class name, a
-// numeric code and the chain go with the category.
-import { isShopApiError } from "@shop/api/client";
-import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
-
+// failure, so a part that keeps failing shows up without anyone reporting it. Nothing the error carries leaves the page
+// as it is: a wallet's or a relay's message, a name or a code can hold an address, an amount or an email. The event
+// sends a category, and a class name, a code and a chain only when they are on a fixed list. Nor does it carry the page:
+// its URL can name the item. Reporting never throws and never changes what the user sees.
 import { lookupSession } from "@/core/lib/telemetry/page-view";
 import { track } from "@/core/lib/telemetry/track";
 
-import { MetaTransactionError } from "./metaTx";
-import { declined, isTxPending, isTxReverted } from "./tx";
+import { declined } from "./tx";
 
 /** The Shop action that failed: the screen's own name for what the user was doing. */
 export type ShopFlow =
@@ -43,69 +40,131 @@ export type ShopFailureReason =
 /** Whether the account signs with its own browser wallet (web3) or the in-app one (web2). */
 export type ShopAccountKind = "web3" | "web2" | "unknown";
 
+/** The class names sent as they are. Any other name is sent empty. */
+const KNOWN_ERRORS = new Set([
+  "ApprovalBusyError",
+  "ApprovalNotShownError",
+  "Error",
+  "GaslessCancelFailedError",
+  "MetaTransactionError",
+  "OldListingChangedError",
+  "ReadTimeoutError",
+  "RelistFailedError",
+  "ShopApiError",
+  "TradeNotFoundError",
+  "TxPendingError",
+  "TxRevertedError",
+  "TypeError",
+  "WalletAccountChangedError",
+  "WrongNetworkError",
+]);
+
+/** The wallet and JSON-RPC codes sent (EIP-1193, EIP-1474). Any other code is sent empty. */
+const KNOWN_CODES = new Set([4001, 4100, 4200, 4900, 4901, 4902, -32000, -32002, -32003, -32005, -32600, -32601, -32602, -32603]);
+
+/** The chains sent: Ethereum, Polygon and their test networks. Any other is 0, as is an action without one. */
+const KNOWN_CHAINS = new Set([1, 137, 11155111, 80002]);
+
+/** A wrapper holds its cause in `original`; this many levels are followed, so a cycle ends. */
+const MAX_DEPTH = 3;
+
+/** A field of a thrown value, or undefined when reading it throws (a getter can). */
+function field(value: unknown, key: string): unknown {
+  try {
+    return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const nameOf = (e: unknown): string => {
-  const name = (e as { name?: unknown } | null)?.name;
+  const name = field(e, "name");
   return typeof name === "string" ? name : "";
 };
 
-/** The cause a wrapper carries (a gasless cancellation keeps the relay's answer as `original`). */
-const causeOf = (e: unknown): unknown => (e as { original?: unknown } | null)?.original;
+const httpStatus = (e: unknown): number | null => {
+  const status = field(e, "status");
+  return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+};
 
-/** The category of a failure, from its class, its code and its status, never from its text. */
-export function shopFailureReason(error: unknown): ShopFailureReason {
+function reasonAt(error: unknown, depth: number): ShopFailureReason {
   if (declined(error)) return "user_rejected";
-  const cause = causeOf(error);
-  if (cause !== undefined && nameOf(error) === "GaslessCancelFailedError") return shopFailureReason(cause);
-  if (isTxReverted(error)) return "tx_reverted";
-  if (isTxPending(error)) return "tx_pending";
-  if (isWrongNetworkError(error)) return "wrong_network";
-  if (error instanceof MetaTransactionError) return error.notSent || error.refused ? "relay_refused" : "relay_failed";
-  switch (nameOf(error)) {
+  const name = nameOf(error);
+  if ((name === "GaslessCancelFailedError" || name === "RelistFailedError") && depth < MAX_DEPTH) {
+    const original = field(error, "original");
+    if (original !== undefined) return reasonAt(original, depth + 1);
+  }
+  switch (name) {
+    case "TxRevertedError":
+      return "tx_reverted";
+    case "TxPendingError":
+      return "tx_pending";
+    case "WrongNetworkError":
+      return "wrong_network";
+    case "MetaTransactionError":
+      return field(error, "notSent") === true || field(error, "refused") === true ? "relay_refused" : "relay_failed";
     case "ReadTimeoutError":
       return "wallet_timeout";
     case "WalletAccountChangedError":
       return "account_changed";
     case "OldListingChangedError":
       return "listing_changed";
+    case "ShopApiError":
+      return httpStatus(error) === 503 ? "service_unavailable" : "api_error";
+    case "TypeError": {
+      const message = field(error, "message");
+      return typeof message === "string" && /fetch|network/i.test(message) ? "network" : "unknown";
+    }
   }
-  if (isShopApiError(error)) return error.status === 503 ? "service_unavailable" : "api_error";
-  if (error instanceof TypeError && /fetch|network/i.test(error.message)) return "network";
   return "unknown";
 }
 
-/** A code worth grouping by: a wallet's numeric code or the API's HTTP status, as text; empty when there is none. */
-function codeOf(error: unknown): string {
-  if (isShopApiError(error)) return String(error.status);
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "number" && Number.isFinite(code) ? String(code) : "";
+/** The category of a failure, from its class, its flags and its status. */
+export function shopFailureReason(error: unknown): ShopFailureReason {
+  try {
+    return reasonAt(error, 0);
+  } catch {
+    return "unknown";
+  }
 }
 
-/** A class name to group by, only when it reads as one: never a free text. */
-function errorName(error: unknown): string {
-  const name = nameOf(error);
-  return /^[A-Za-z][A-Za-z0-9]{0,59}$/.test(name) ? name : "";
+/** The error's code, when it is a known wallet code or, for the Shop's API, an HTTP status; otherwise empty. */
+function codeOf(error: unknown): string {
+  if (nameOf(error) === "ShopApiError") {
+    const status = httpStatus(error);
+    return status === null ? "" : String(status);
+  }
+  const code = field(error, "code");
+  return typeof code === "number" && KNOWN_CODES.has(code) ? String(code) : "";
 }
 
 export type ShopFailure = { flow: ShopFlow; error: unknown; chainId?: number; account?: ShopAccountKind };
 
+/** The event's properties: each one from a fixed list or empty. */
+export function failureProperties(failure: ShopFailure) {
+  const name = nameOf(failure.error);
+  return {
+    flow: failure.flow,
+    reason: shopFailureReason(failure.error),
+    error_name: KNOWN_ERRORS.has(name) ? name : "",
+    error_code: codeOf(failure.error),
+    chain_id: typeof failure.chainId === "number" && KNOWN_CHAINS.has(failure.chainId) ? failure.chainId : 0,
+    account: failure.account ?? "unknown",
+  };
+}
+
 type Session = () => Promise<{ sid: string } | null>;
 
 /**
- * Sends one event for a failure, to the Shop's Segment source, once the visitor's session is known. Callers don't wait
- * for it (`void`); it never throws.
+ * Sends one event for a failure, to the Shop's Segment source, once the visitor's session is known, with no page
+ * context. Callers don't wait for it (`void`); it resolves whatever happens and never throws.
  */
-export function reportShopFailure(failure: ShopFailure, session: Session = lookupSession): Promise<void> {
-  const props = {
-    flow: failure.flow,
-    reason: shopFailureReason(failure.error),
-    error_name: errorName(failure.error),
-    error_code: codeOf(failure.error),
-    chain_id: failure.chainId ?? 0,
-    account: failure.account ?? "unknown",
-  };
-  return session()
-    .then((found) => {
-      if (found) track("mk_action_failed", props, { sid: found.sid, source: "shop" });
-    })
-    .catch(() => {});
+export async function reportShopFailure(failure: ShopFailure, session: Session = lookupSession): Promise<void> {
+  try {
+    const props = failureProperties(failure);
+    const found = await session();
+    if (found) track("mk_action_failed", props, { sid: found.sid, source: "shop", minimalContext: true });
+  } catch {
+    // A report that can't be made is dropped: the page has already told the user.
+  }
 }

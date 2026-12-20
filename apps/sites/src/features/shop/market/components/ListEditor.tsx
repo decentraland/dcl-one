@@ -48,7 +48,7 @@ export function useListDraft(list?: FavoriteList) {
 /** Saves a draft: creates a list, or updates `list`, and refreshes what shows lists. */
 export function useSaveList(list?: FavoriteList) {
   const qc = useQueryClient();
-  const write = useWrite(false, "list_save");
+  const write = useWrite(false, { flow: "list_save" });
   const save = (draft: ShopListDraft, onSaved: (saved: FavoriteList) => void) =>
     write.run(list ? "Saving…" : "Creating…", list ? "Saved." : "Created.", async () => {
       const saved = list ? await updateList(shopClient(), list.id, draft) : await createList(shopClient(), draft);
@@ -80,7 +80,7 @@ export function ListEditor({ list, onSaved, onCancel }: { list?: FavoriteList; o
 /** Asks before deleting a list; the items stay in the Shop. */
 export function DeleteList({ list, onDeleted, onClose }: { list: FavoriteList; onDeleted: () => void; onClose: () => void }) {
   const qc = useQueryClient();
-  const write = useWrite(false, "list_delete");
+  const write = useWrite(false, { flow: "list_delete" });
   return (
     <ShopDeleteListDialog
       name={list.name}
