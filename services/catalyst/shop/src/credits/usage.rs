@@ -966,8 +966,8 @@ impl UsageIndex {
         Ok(())
     }
 
-    /// The `credits-usage-index` job's pass ([`super::State::spawn_jobs`]):
-    /// [`Self::run_pass`], folding only when `gate` lets this pass write
+    /// The `credits-usage-index` pass in [`crate::spawn_transaction_reconciliation`]
+    /// calls [`Self::run_pass`], folding only when `gate` lets this pass write
     /// (`OPS_WRITES_ENABLED`); a skipped fold says so in the job's progress.
     pub(super) async fn gated_pass(
         &self,
