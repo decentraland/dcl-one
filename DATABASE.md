@@ -17643,13 +17643,17 @@ and a thirty-second cooperative claim. Claim expiry permits recovery but cannot
 cancel an already executing LiveKit request. Conditional acknowledgement cannot
 clear a newer edit; every apparently successful room remains due for readback.
 
-Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher.
-It drains up to sixteen due rooms five seconds after the previous repair
-pass finishes and checks the rotating inventory sixty seconds after its own
-previous pass. The dispatcher also runs webhook recovery on its own
-five-second schedule. Waiting for inventory I/O leaves both recovery paths
-free to run. Replicas without LiveKit retain standalone webhook recovery. Inventory starts after a jittered
-60–75 second delay. Inventory allows two simultaneous projections.
+Every `serve` runs one local `comms-room-recovery` dispatcher. It runs webhook
+recovery on every replica and webhook compaction when job leases are disabled.
+Each waits five seconds after its own pass finishes. With leases enabled,
+only the lease holder compacts receipts through `expiry-dispatch`.
+
+Only LiveKit-configured replicas add room repairs and inventory to the group.
+They drain up to sixteen due rooms five seconds after the previous repair
+pass finishes. The rotating inventory starts after up to fifteen seconds of
+jitter and runs sixty seconds after its own previous pass. Waiting for
+inventory I/O leaves the other operations free to run.
+Inventory allows two simultaneous projections.
 Due repairs can run four at once, so a slow inventory pass leaves enough room
 for a full repair pass. They share six slots per serve including the listing. Neither takes a fleet lease. Complete inventory
 absence can park the unchanged projection and logical-header schedules at

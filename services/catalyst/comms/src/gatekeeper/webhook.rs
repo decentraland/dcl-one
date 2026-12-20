@@ -590,33 +590,34 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
     Ok(())
 }
 
-pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
+pub(super) fn register_recovery(
+    state: &SharedState,
+    jobs: &crate::jobs::Jobs,
+    recovery: &mut crate::jobs::PeriodicGroup<'_>,
+) {
     let pool = state.pool.clone();
     let cadence = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5));
+    let state = state.clone();
+    recovery.register("comms-webhook-recovery", cadence.clone(), move |_| {
+        recover(state.clone())
+    });
+
     let compact = move |ctx: crate::jobs::JobContext| {
         let pool = pool.clone();
         async move { durable::compact_pass(&pool, ctx.fence()).await }
     };
     if jobs.leases().is_some() {
-        jobs.register_expiry_with_delay(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), compact);
+        jobs.register_expiry_with_delay(super::WEBHOOK_COMPACTION_JOB, cadence, compact);
     } else {
-        // Unleased reader-only deployments still need to reclaim their admission budget.
-        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), move |ctx| {
+        // Only the lease holder retries early after four full batches.
+        recovery.register(super::WEBHOOK_COMPACTION_JOB, cadence, move |ctx| {
             let pass = compact(ctx);
             async move { pass.await.map(drop) }
         });
     }
-    // Configured replicas subscribe through the room group. Recovery also
-    // handles durable receipts admitted before a role change.
-    if !state.livekit.configured {
-        let state = state.clone();
-        jobs.spawn_periodic(RECOVERY, cadence, move |_| recover(state.clone()));
-    }
 }
 
-pub(super) const RECOVERY: &str = "comms-webhook-recovery";
-
-pub(super) async fn recover(state: SharedState) -> anyhow::Result<()> {
+async fn recover(state: SharedState) -> anyhow::Result<()> {
     let mut failures = 0;
     for _ in 0..8 {
         let Some(receipt) = durable::claim_due(&state.pool).await? else {

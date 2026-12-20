@@ -3014,7 +3014,7 @@ mod tests {
 
     #[tokio::test]
     async fn webhook_compaction_has_one_owner_and_survives_with_only_a_reader() {
-        use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, standby_cleanup_jobs, webhook};
+        use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, room_metadata, standby_cleanup_jobs};
         use crate::jobs::{JobState, Jobs, LeaseSettings};
         use std::time::Duration;
 
@@ -3040,49 +3040,53 @@ mod tests {
             .await
             .unwrap();
         }
-        fn ran(jobs: &Jobs, name: &str) -> bool {
-            jobs.report()
+        fn ran(reports: Vec<crate::jobs::JobReport>, name: &str) -> bool {
+            reports
                 .into_iter()
-                .chain(jobs.expiry_reports())
                 .any(|r| r.name == name && r.passes > 0 && r.last_error.is_none())
         }
 
         let writer = jobs(true);
-        webhook::spawn_recovery(&state, &writer);
+        room_metadata::spawn_recovery(&state, &writer);
         writer.start_expiry_dispatcher();
-        assert!(
-            !writer
-                .report()
-                .iter()
-                .any(|job| job.name == WEBHOOK_COMPACTION_JOB)
-        );
-        wait_for(|| ran(&writer, WEBHOOK_COMPACTION_JOB)).await;
+        wait_for(|| ran(writer.expiry_reports(), WEBHOOK_COMPACTION_JOB)).await;
         let reader = jobs(false);
-        webhook::spawn_recovery(&state, &reader);
+        room_metadata::spawn_recovery(&state, &reader);
         reader.start_expiry_dispatcher();
         wait_for(|| {
             reader.expiry_reports().iter().any(|r| {
                 r.name == WEBHOOK_COMPACTION_JOB && r.state == JobState::Standby && r.passes == 0
-            }) && ran(&reader, "comms-webhook-recovery")
+            }) && ran(reader.local_group_reports(), "comms-webhook-recovery")
         })
         .await;
         assert!(writer.shutdown(Duration::from_secs(5)).await.is_empty());
-        wait_for(|| ran(&reader, WEBHOOK_COMPACTION_JOB)).await;
+        wait_for(|| ran(reader.expiry_reports(), WEBHOOK_COMPACTION_JOB)).await;
         assert!(reader.shutdown(Duration::from_secs(5)).await.is_empty());
 
+        // The only remaining process has neither LiveKit nor fleet jobs.
+        let finish = ValidatedEvent::parse(&serde_json::json!({
+            "id": "pending-finish", "event": "room_finished", "createdAt": 1,
+            "room": {"name": "room", "sid": "RM_room"}
+        }))
+        .unwrap();
+        admit(&state, &finish, crate::casts::unix_secs() + 300)
+            .await
+            .unwrap();
+        make_due(&pool, &finish.id).await;
         sample_budget(&pool).await.unwrap();
-        // Without leases even a fleet-disabled process still runs both jobs.
         // A failed local sample must remain visible independently of retention.
         sqlx::query("ALTER TABLE social.livekit_webhook_budget RENAME TO unavailable_budget")
             .execute(&pool)
             .await
             .unwrap();
         let unleased = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
-        webhook::spawn_recovery(&state, &unleased);
+        room_metadata::spawn_recovery(&state, &unleased);
         wait_for(|| {
-            ran(&unleased, WEBHOOK_COMPACTION_JOB) && ran(&unleased, "comms-webhook-recovery")
+            ran(unleased.local_group_reports(), WEBHOOK_COMPACTION_JOB)
+                && ran(unleased.local_group_reports(), "comms-webhook-recovery")
         })
         .await;
+        assert!(claim(&pool, &finish.id).await.unwrap().unwrap().completed);
         assert!(sample_budget(&pool).await.is_err());
         assert!(unleased.shutdown(Duration::from_secs(5)).await.is_empty());
     }
