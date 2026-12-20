@@ -196,6 +196,11 @@ pub(super) async fn recover(
     .fetch_all(&state.pool)
     .await?;
     for row in &claimed {
+        if let (Ok(expired), Ok(at)) = (row.try_get("expired"), row.try_get("claimed_at")) {
+            super::metrics::recovery_claim(if expired { "parked" } else { "unnamed" }, at);
+        }
+    }
+    for row in &claimed {
         if row.try_get::<bool, _>("expired")? {
             continue;
         }

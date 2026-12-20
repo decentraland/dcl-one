@@ -13484,8 +13484,20 @@ lookup data with the accepted hash. Never store a signing key, raw signed
 transaction, provider URL or credentials here.
 
 Shop uses `auth_relay_recovery_due_idx` to reserve up to eight due records
-with `SKIP LOCKED` for one minute. Each enabled fleet worker runs one
-due-page query every 15 seconds when idle. Before the page limit, accept
+with `SKIP LOCKED` for one minute. Every 15 seconds when idle, each enabled
+fleet worker checks the next attempts for named and unnamed checkpoints
+and the replay expiry in one indexed read. Rows can become due during
+provider reads. After a partial named claim where both later queues looked
+idle, the worker checks both deadlines again in one read. Other claims
+recheck later queues directly. A failed read or a timeout after 500 ms
+including checkout falls back to checking all remaining queues. In the
+same round trip, local limits bound PostgreSQL lock waits to 400 ms and
+the statement to 450 ms. The read covers all providers. A row due for a
+different provider can therefore keep the corresponding claim running
+every 15 seconds.
+The worker also checks every queue on the one-second
+retry after a full page. The claims and expiry sweep recheck their own
+deadlines. Before the page limit, accept
 confirmed hashes on any worker and restrict lookups to that worker's RPC
 chain or hosted endpoint digest. A worker can scan past incompatible rows
 but cannot change their deadlines or attempts. Monitor due rows separately
