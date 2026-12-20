@@ -963,6 +963,12 @@ impl SceneHostState {
         if let Some(name) = payload.strip_prefix("world:")
             && let Ok(world) = WorldName::parse(name)
         {
+            // SceneKey::World uses the canonical world name as its room key.
+            // A hint for a different host needs neither a snapshot nor a pass.
+            // First admission still wakes an idle host independently.
+            if self.scenes.get(world.key()).is_none() {
+                return;
+            }
             let hosted: std::collections::BTreeSet<String> = self
                 .scenes
                 .all()

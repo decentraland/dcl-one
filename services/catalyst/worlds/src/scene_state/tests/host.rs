@@ -146,6 +146,31 @@ async fn authority_observes_joins_on_both_sides_of_the_idle_check() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn unrelated_world_hints_do_not_wake_idle_or_busy_hosts() {
+    let h = local_host().await;
+    insert_local_scene(&h.state);
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+    h.state.spawn_jobs(&jobs);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let passes = || jobs.report()[0].passes;
+    for index in 0..50 {
+        h.state
+            .authority_changed(&format!("world:other-{index}.dcl.eth"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert_eq!(passes(), 1, "only the startup pass while idle");
+    join_local(&h.state).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 2, "the first join still wakes the host");
+    h.state.authority_changed("world:other.dcl.eth");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(passes(), 2, "no extra pass while active");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(passes(), 3, "the one-second recovery tick is unchanged");
+    assert!(jobs.shutdown(Duration::from_millis(100)).await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn authority_idles_only_without_clients_and_keeps_hints_and_shutdown_prompt() {
     use tokio::time::sleep;
 
@@ -159,7 +184,7 @@ async fn authority_idles_only_without_clients_and_keeps_hints_and_shutdown_promp
     sleep(Duration::from_millis(1100)).await;
     assert_eq!(passes(), 2, "idle fallback at {AUTHORITY_IDLE_WAIT:?}");
 
-    h.state.authority_changed("world:missing.dcl.eth");
+    h.state.authority_changed("new_deployment");
     sleep(Duration::from_millis(100)).await;
     assert_eq!(passes(), 2, "the 250 ms minimum spacing still applies");
     sleep(Duration::from_millis(100)).await;
