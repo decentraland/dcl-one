@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -148,12 +149,13 @@ class ReadyNginxTest(unittest.TestCase):
             listener.bind((LOOPBACK, 0))
             self.address = listener.getsockname()
         self.log = folder / "gateway.log"
-        with self.log.open("wb") as log:
+        self.access = folder / "access.log"
+        with self.log.open("wb") as log, self.access.open("wb") as access:
             self.gateway = subprocess.Popen(
                 [sys.executable, "-B", "-c", START_GATEWAY, folder, str(self.address[1]),
                  "--table", table, "--nginx", Path(nginx).resolve(),
                  "--mime", Path(os.getenv("GATEWAY_TEST_MIME", mime)).resolve()],
-                cwd=GATEWAY, env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=log)
+                cwd=GATEWAY, env=env, start_new_session=True, stdout=access, stderr=log)
         self.addCleanup(self.stop_gateway)
 
     def stop_gateway(self):
@@ -279,6 +281,29 @@ class ReadyNginxTest(unittest.TestCase):
             release.set()
         self.expect_pool("/ping", b"A", b"B")
         self.assertEqual(self.a.writes + self.b.writes, [b"once"])
+
+    def test_dispatch_logs_match_the_public_request_and_strip_the_private_header(self):
+        self.expect_pool("/ping", b"A", b"B")
+        forged = "f" * 32
+        for path in ("/world-storage/values/unique-path?private-query", "/auth-api/socket.io"):
+            conn = HTTPConnection(*self.address, timeout=4)
+            try:
+                conn.request("POST", path, b"write", {"Host": "localhost", "X-Gateway-Dispatch-Id": forged})
+                with conn.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    peer = self.a if response.read() == b"A" else self.b
+                    self.assertNotIn("X-Gateway-Dispatch-Id", peer.last_headers)
+            finally:
+                conn.close()
+        lines = self.access.read_text().splitlines()
+        public, = [line for line in lines if "unique-path" in line]
+        dispatch, = [line for line in lines if line.startswith("gateway dispatch ")]
+        self.assertNotIn("private-query", dispatch)
+        self.assertNotIn("unique-path", dispatch)
+        self.assertNotIn(forged, dispatch)
+        request_id = re.search(r"request_id=[0-9a-f]{32}$", public)
+        self.assertIsNotNone(request_id)
+        self.assertTrue(dispatch.endswith(request_id.group()), dispatch)
 
     def test_buffered_writes_select_the_current_pool_after_a_reload(self):
         # A alone could have been chosen when each request started.

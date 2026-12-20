@@ -77,15 +77,16 @@ class ReadinessTest(unittest.TestCase):
             nginx.terminate.assert_not_called()
 
     def test_reload_batches_recoveries_and_uses_latest_members_during_cooldown(self):
+        stopped, quitting = Mock(wraps=threading.Event()), Mock(spec=threading.Event)
         rounds = [(0, [A, B]), (1, [A]), (2, [B]), (4, [A, B]), (11, [A, B]),
                   (12, [A, B]), (13, []), (14, []), (15, [A]), (16, [A])]
         published = []
         with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
                 patch.object(signal, "signal"), patch.object(health, "confirm"), patch.object(health, "time") as clock, \
-                patch.object(health.Membership, "sample") as sample, patch.object(health, "threading") as events, \
+                patch.object(health.Membership, "sample") as sample, \
+                patch.object(health.threading, "Event", side_effect=[stopped, quitting]), \
                 patch.object(health, "worker_count", return_value=None) as children, \
                 patch.object(health.sys, "stderr", io.StringIO()) as log:
-            events.Event.return_value.is_set.return_value = False
             popen.return_value.poll.side_effect = [None] * len(rounds) + [0, 0]
             checks = iter(rounds)
 
@@ -107,15 +108,16 @@ class ReadinessTest(unittest.TestCase):
 
     def test_quit_without_procfs_honors_the_first_deadline_and_reaps_stalled_workers(self):
         handlers = {}
+        stopped, quitting = Mock(wraps=threading.Event()), Mock(wraps=threading.Event())
         with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
                 patch.object(signal, "signal", side_effect=handlers.__setitem__), patch.object(health, "confirm"), \
                 patch.object(health.Membership, "sample") as sample, patch.object(health, "time") as clock, \
-                patch.object(health, "worker_ids", return_value=None), patch.object(health, "threading") as events:
+                patch.object(health, "worker_ids", return_value=None), \
+                patch.object(health.threading, "Event", side_effect=[stopped, quitting]):
             nginx = popen.return_value
             nginx.poll.return_value = None
             nginx.wait.side_effect = [subprocess.TimeoutExpired("nginx", 1), 0]
             nginx.terminate.side_effect = lambda: setattr(nginx.poll, "return_value", 0)
-            events.Event.return_value.is_set.return_value = False
             clock.monotonic.return_value = 0
 
             def advance(seconds):
@@ -126,10 +128,14 @@ class ReadinessTest(unittest.TestCase):
                 handlers[signal.SIGQUIT](signal.SIGQUIT, None)
                 return {"apis": [], "primary": [], "connector": []}
 
-            events.Event.return_value.wait.side_effect = advance
+            stopped.wait.side_effect = advance
             sample.side_effect = quit_again
             cfg = config(GATEWAY_WORKER_DRAIN_SECONDS="3")
             health.supervise(cfg, ["nginx"], Path(folder) / "nginx.conf", lambda *_: "config")
+            self.assertTrue(quitting.is_set())
+            self.assertFalse(stopped.is_set())
+            quitting.wait.assert_called_once()
+            self.assertEqual(stopped.wait.call_count, 3)
             self.assertEqual(clock.monotonic.return_value, 3)
             self.assertEqual(nginx.send_signal.call_args_list, [call(signal.SIGHUP), call(signal.SIGQUIT)])
             self.assertEqual(nginx.wait.call_args_list, [call(timeout=1), call()])

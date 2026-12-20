@@ -172,8 +172,9 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   ceiling before listeners, idle connections and other requests. Leave
   headroom in the file descriptor limit for upload files and logs. A full
   socket backlog can return 502. Each private dispatch logs the HTTP method,
-  upstream address, status and upstream response time to stdout under
-  `gateway dispatch`. Only the outer hop applies public limits and headers.
+  upstream address, status, upstream response time and public request ID
+  to stdout under `gateway dispatch`. Only the outer hop applies public
+  limits and headers.
 - Existing upgraded connections can finish on the old workers. The
   supervisor verifies each revision over a private socket and stops a
   gateway that cannot apply the revision. On SIGQUIT it waits for nginx
@@ -210,8 +211,13 @@ Workers receiving bodies can still dispatch writes through the private socket
 while the supervisor continues checking replica readiness. After the public
 workers have exited, the supervisor sends SIGQUIT to nginx. Without Linux
 procfs the supervisor allows the full `GATEWAY_WORKER_DRAIN_SECONDS` interval.
-The same deadline bounds slow clients. Allow extra time for outstanding probe
-rounds, reload confirmation and process exit. SIGTERM interrupts the drain.
+The first SIGQUIT starts that deadline. Sending it again leaves the deadline
+unchanged. The retiring nginx workers start their own timers at the later
+reload. During that difference of a few seconds, a slow upload can finish
+buffering after the supervisor closes the private dispatch listener. The
+gateway can return 502 without reaching an API. Budget for probe rounds and
+reload confirmation within the drain interval and allow additional time for
+process exit. SIGTERM interrupts the drain.
 Allow the destination API time to finish requests it has already received.
 
 ### Connector handoff
@@ -355,3 +361,8 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 Both servers log each request to stdout in nginx's `combined` format followed by `$request_time` and
 `$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry).
 The scene storage server logs the connection's address and `-` for the referrer and the user agent.
+With active readiness enabled the public log appends `request_id=<id>`. Match this field
+to the private `gateway dispatch` line to identify the API replica that handled a write.
+The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
+on the private hop and removes the header before sending the request to an API.
+The private dispatch log omits the request path and query.

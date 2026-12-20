@@ -303,14 +303,14 @@ APEX_API_ROOTS = """
 # slow path could only be found by timing requests by hand. The scene storage server keeps the
 # same columns without the request headers and with the connection's own address, the only client
 # variables its configuration may name.
-def access_log(client, referer, agent):
+def access_log(client, referer, agent, *, active=False):
+    correlation = " request_id=$request_id" if active else ""
     return f"""    log_format timed '{client} - $remote_user [$time_local] "$request" $status $body_bytes_sent '
-                     '"{referer}" "{agent}" $request_time $upstream_response_time';
+                     '"{referer}" "{agent}" $request_time $upstream_response_time{correlation}';
     access_log /dev/stdout timed;
 """
 
 
-ACCESS_LOG = access_log("$remote_addr", "$http_referer", "$http_user_agent")
 STORAGE_ACCESS_LOG = access_log("$realip_remote_addr", "-", "-")
 
 
@@ -358,6 +358,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     real_ip = "\n".join(f"set_real_ip_from {net};" for net in cfg["trusted"])
     blocked = "|".join(re.escape(path.lstrip("/")) for path in table["internal"])
     active = cfg.get("active", False)
+    public_log = access_log("$remote_addr", "$http_referer", "$http_user_agent", active=active)
     if members is None:
         members = {"apis": [], "primary": [], "connector": []}
 
@@ -464,7 +465,11 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         DELETE buffered_apis;
     }}
     upstream buffered_apis {{ server unix:{folder}/dispatch.sock; }}
-    log_format dispatch 'gateway dispatch $request_method $upstream_addr $status $upstream_response_time';
+    # Only the public hop can set the correlation header. A direct request
+    # gets no header, including when a client supplied its own value.
+    map $proxy_host $dispatch_id {{ default ""; buffered_apis $request_id; }}
+    log_format dispatch 'gateway dispatch $request_method $upstream_addr $status $upstream_response_time '
+                        'request_id=$http_x_gateway_dispatch_id';
     server {{
         listen unix:{folder}/dispatch.sock;
         access_log /dev/stdout dispatch;
@@ -480,6 +485,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
             proxy_request_buffering off;
             proxy_buffer_size 8k;
             proxy_set_header Host $gateway_host;
+            proxy_set_header X-Gateway-Dispatch-Id "";
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_keepalive;
             proxy_ignore_headers X-Accel-Redirect;
@@ -736,7 +742,7 @@ events {{ worker_connections 1024; }}
 http {{
     include {mime};
     server_tokens off;
-{ACCESS_LOG}    client_body_temp_path {folder}/client;
+{public_log}    client_body_temp_path {folder}/client;
     proxy_temp_path {folder}/proxy;
     fastcgi_temp_path {folder}/fastcgi;
     uwsgi_temp_path {folder}/uwsgi;
@@ -915,6 +921,7 @@ http {{
     proxy_set_header True-Client-IP "";
     proxy_set_header Forwarded "";
     proxy_set_header X-Catalyst-Admin-Gate $admin_gate;
+    {'proxy_set_header X-Gateway-Dispatch-Id $dispatch_id;' if active else ''}
     proxy_set_header X-Storage-Cache-Handoff 1;
     proxy_set_header X-Dcl-Site-Error-Document $site_error_document;
     proxy_set_header x-original-path $original_path;
