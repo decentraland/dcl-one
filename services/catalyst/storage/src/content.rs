@@ -7,6 +7,7 @@ use bytes::Bytes;
 use tracing::{debug, warn};
 
 use super::Denylist;
+use super::visibility::{self, Source};
 use crate::namespace::{
     MountRequirement, Namespace, StorageLayout, TreeBinding, require_mount_point,
 };
@@ -50,6 +51,7 @@ pub struct Storage {
     namespace: Namespace,
     layout: Arc<StorageLayout>,
     availability: Option<Arc<crate::availability::Availability>>,
+    read_views: Option<crate::visibility::ReadViews>,
     denylist: Arc<Denylist>,
     staging: StagingNames,
     /// `std::fs::hard_link`; a test swaps it to reach the copy fallback on a filesystem that
@@ -64,6 +66,13 @@ pub struct Storage {
     unlink: fn(&Path) -> std::io::Result<()>,
     item_files: Option<Arc<Storage>>,
     report_evidence: Option<Arc<Storage>>,
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    Local,
+    Published,
+    PresentOnViews,
 }
 
 /// A successful moderation read for one response's blob and owning entity.
@@ -218,6 +227,10 @@ impl Storage {
             root,
             kind,
             namespace,
+            read_views: visibility::ReadViews::new(
+                &binding.read_views,
+                layout.read_view_min_bytes_per_second,
+            ),
             layout,
             availability,
             denylist,
@@ -446,7 +459,26 @@ impl Storage {
     /// The staging file is claimed before it exists and held through the rename that publishes
     /// it ([`StagingGuard`](crate::StagingGuard)).
     pub async fn store(&self, hash: &str, data: Bytes) -> Result<(), StorageError> {
-        self.store_with(hash, data, no_staging_hook()).await
+        self.store_recording(hash, data, &mut false).await
+    }
+
+    /// Record local publication independently of a later timeout or view failure.
+    pub(crate) async fn store_recording(
+        &self,
+        hash: &str,
+        data: Bytes,
+        wrote: &mut bool,
+    ) -> Result<(), StorageError> {
+        if let Some(views) = &self.read_views {
+            self.store_with(hash, data.clone(), no_staging_hook())
+                .await?;
+            *wrote = true;
+            views.verify(&self.root, hash, Source::Bytes(data)).await
+        } else {
+            self.store_with(hash, data, no_staging_hook()).await?;
+            *wrote = true;
+            Ok(())
+        }
     }
 
     /// [`store`](Self::store), running `after` at each [`StagingStep`].
@@ -514,7 +546,13 @@ impl Storage {
     /// before the link or copy makes it and held through the publication; the claim never locks
     /// `src`'s inode, which its own owner may hold locked.
     pub async fn store_file(&self, hash: &str, src: &Path) -> Result<(), StorageError> {
-        self.store_file_with(hash, src, no_staging_hook()).await
+        self.store_file_with(hash, src, no_staging_hook()).await?;
+        if let Some(views) = &self.read_views {
+            views
+                .verify(&self.root, hash, Source::File(src.to_owned()))
+                .await?;
+        }
+        Ok(())
     }
 
     /// [`store_file`](Self::store_file), running `after` at each [`StagingStep`].
@@ -663,6 +701,60 @@ impl Storage {
         Ok(stat_for_read(&self.known_shards, &path).await?.is_some())
     }
 
+    /// Whether a publication must also account for independently replicated files.
+    pub fn has_read_views(&self) -> bool {
+        self.read_views.is_some()
+    }
+
+    /// Check visibility before a writer reuses bytes already found in this tree.
+    pub async fn verify_publication(&self, hash: &str) -> Result<(), StorageError> {
+        if let Some(views) = &self.read_views {
+            views.verify(&self.root, hash, Source::Stored).await?;
+        }
+        Ok(())
+    }
+
+    /// A writer may reuse a local hit only once all configured readers can see it.
+    pub async fn published(&self, hash: &str) -> Result<bool, StorageError> {
+        self.published_guarded(hash, None).await
+    }
+
+    /// Keep an optional caller's admission permit through the blocking comparison,
+    /// even when the request is cancelled or exceeds its deadline.
+    pub async fn published_guarded(
+        &self,
+        hash: &str,
+        admission: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Result<bool, StorageError> {
+        let Some(views) = &self.read_views else {
+            return self.exist(hash).await;
+        };
+        let present = tokio::time::timeout(visibility::PRESENCE_TIMEOUT, self.exist(hash))
+            .await
+            .map_err(|_| StorageError::VisibilityTimeout)??;
+        if present {
+            views
+                .verify_guarded(&self.root, hash, Source::Stored, admission)
+                .await?;
+        }
+        Ok(present)
+    }
+
+    /// Recheck a previously verified CID under the shared store lock. This
+    /// only checks regular files and lengths. Use [`Self::published`] before
+    /// taking the lock to verify bytes when reusing an existing blob.
+    pub async fn present_on_views(&self, hash: &str) -> Result<bool, StorageError> {
+        let Some(views) = &self.read_views else {
+            return self.exist(hash).await;
+        };
+        tokio::time::timeout(
+            visibility::PRESENCE_TIMEOUT,
+            views.present(&self.known_shards, hash),
+        )
+        .await
+        .map_err(|_| StorageError::VisibilityTimeout)?
+    }
+
     /// Sets a present blob's modified time to now, so the collector's age floor counts from this
     /// call: a writer that names a blob it did not store in a row it commits later touches it
     /// first. `Ok(false)` when the blob is absent, under the same miss-vs-fault rules as
@@ -670,6 +762,16 @@ impl Storage {
     /// times), which needs write permission on the blob or its ownership; a blob that grants
     /// neither (another uid's `0644` file) answers [`std::io::ErrorKind::PermissionDenied`].
     pub async fn touch(&self, hash: &str) -> Result<bool, StorageError> {
+        let touched = self.touch_verified(hash).await?;
+        if touched {
+            self.verify_publication(hash).await?;
+        }
+        Ok(touched)
+    }
+
+    /// Refresh a CID whose bytes this request has already verified with a
+    /// successful store or [`Self::published`]. Other callers use [`Self::touch`].
+    pub async fn touch_verified(&self, hash: &str) -> Result<bool, StorageError> {
         self.require_available().await?;
         let path = resolve_file_path(&self.root, hash)?;
         if stat_for_read(&self.known_shards, &path).await?.is_none() {
@@ -691,6 +793,39 @@ impl Storage {
         &self,
         hashes: &[S],
     ) -> Result<HashMap<String, bool>, StorageError> {
+        self.probe_multiple(hashes, Probe::Local).await
+    }
+
+    /// Presence for a deployment committing references to previously stored files.
+    pub async fn published_multiple<S: AsRef<str>>(
+        &self,
+        hashes: &[S],
+    ) -> Result<HashMap<String, bool>, StorageError> {
+        self.probe_multiple(hashes, Probe::Published).await
+    }
+
+    /// [`Self::present_on_views`] for a batch, with one timeout for the entire
+    /// recheck so a stale mount cannot hold the store lock for each CID in turn.
+    pub async fn present_on_views_multiple<S: AsRef<str>>(
+        &self,
+        hashes: &[S],
+    ) -> Result<HashMap<String, bool>, StorageError> {
+        if !self.has_read_views() {
+            return self.exist_multiple(hashes).await;
+        }
+        tokio::time::timeout(
+            visibility::presence_budget(hashes.len()),
+            self.probe_multiple(hashes, Probe::PresentOnViews),
+        )
+        .await
+        .map_err(|_| StorageError::VisibilityTimeout)?
+    }
+
+    async fn probe_multiple<S: AsRef<str>>(
+        &self,
+        hashes: &[S],
+        probe: Probe,
+    ) -> Result<HashMap<String, bool>, StorageError> {
         use futures::future::BoxFuture;
         use futures::stream::{self, StreamExt};
 
@@ -698,10 +833,22 @@ impl Storage {
             .iter()
             .map(|hash| {
                 let hash = hash.as_ref();
-                Box::pin(async move { (hash, self.exist(hash).await) }) as _
+                Box::pin(async move {
+                    let present = match probe {
+                        Probe::Local => self.exist(hash).await,
+                        Probe::Published => self.published(hash).await,
+                        Probe::PresentOnViews => self.present_on_views(hash).await,
+                    };
+                    (hash, present)
+                }) as _
             })
             .collect();
-        let mut st = stream::iter(futs).buffered(32);
+        let width = match probe {
+            Probe::Published if self.has_read_views() => visibility::WORKERS,
+            Probe::PresentOnViews => visibility::PROBES,
+            _ => 32,
+        };
+        let mut st = stream::iter(futs).buffered(width);
 
         let mut results = HashMap::with_capacity(hashes.len());
         while let Some((hash, res)) = st.next().await {
@@ -986,7 +1133,17 @@ impl Storage {
     /// stored under `to` with the same length is kept as a store keeps it, and `from` is removed;
     /// only one of another length is replaced. The caller holds the shared store lock
     /// (`gc::lock_store_shared`) until the row naming `to` commits.
+    /// Trees with read views refuse this operation before changing either key.
     pub async fn rekey(&self, from: &str, to: &str) -> Result<bool, StorageError> {
+        // A rename requires the GC lock. Replicated snapshots must regenerate
+        // before locking so no full view comparison runs inside that lock.
+        if self.has_read_views() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "regenerate replicated blobs instead of re-keying",
+            )
+            .into());
+        }
         let src = resolve_file_path(&self.root, from)?;
         self.require_available().await?;
         let dst = ensure_file_path(

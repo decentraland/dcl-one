@@ -14,7 +14,7 @@ import { sameAddress } from "@shop/model/address";
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
-import { useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { createPrimaryUsdPeggedListing, ensureMinter, primaryListingUses, usdCentsToUsdWei } from "../../market/lib/trades";
 import type { PublishableItem } from "@shop/market/collections";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
@@ -31,8 +31,11 @@ const SIX_MONTHS_MS = 1000 * 60 * 60 * 24 * 182;
 export function PrimaryListModal({ item, chainId = settlementChainId(), onClose, now = Date.now }: { item: PublishableItem; chainId?: ChainId; onClose: () => void; now?: () => number }) {
   const qc = useQueryClient();
   const { account } = useShopWallet();
-  const provider = useShopProvider();
-  const block = useWalletBlock("Putting an item on sale");
+  // Everything here is gasless on Polygon (a relayed approval and a signed listing), so an email account's in-app signer
+  // puts its own items on sale too.
+  const provider = useShopProvider({ managed: true });
+  const block = useWalletBlock("Putting an item on sale", { managed: true });
+  const inApp = useSignsInApp();
   const formId = useId();
   const [credits, setCredits] = useState("");
   const write = useWrite();
@@ -111,7 +114,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           if (!valid || write.busy) return;
           void write.run("Enabling sales for this collection…", "On sale.", async (progress, review) => {
             await ensureMinter({ provider, review, contractAddress: item.contractAddress, chainId });
-            progress("Sign the listing in your wallet…");
+            progress(inApp ? "Signing the listing…" : "Sign the listing in your wallet…");
             const expiresAtMs = now() + SIX_MONTHS_MS;
             // The listing as confirmed here: every remaining unit of this item, at this price, paid to this account.
             const confirmed = confirmIntent({
@@ -150,7 +153,7 @@ export function PrimaryListModal({ item, chainId = settlementChainId(), onClose,
           placeholder="10"
           disabled={write.busy}
           error={credits && !valid ? "Enter a whole number of Credits." : undefined}
-          hint={`Priced in whole Credits (1 Credit = $0.10)${valid ? `: ${formatUsd(usdCents(value * CENTS_PER_CREDIT))}` : ""}. Buyers pay with Credits, or with MANA from a web3 wallet; you are paid in MANA.`}
+          hint={`Priced in whole Credits (1 Credit = $0.10)${valid ? `: ${formatUsd(usdCents(value * CENTS_PER_CREDIT))}` : ""}. Buyers pay with Credits or MANA; you are paid in MANA.`}
         />
         <p className={styles.note}>The first listing from a collection asks you to let the Shop mint it (once, no gas); then you confirm the listing.</p>
         <WriteStatus state={write.state} />

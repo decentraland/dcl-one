@@ -355,6 +355,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
+    if !config.marketplace.chain_rpc_observe_scope.is_empty()
+        || !config.marketplace.chain_rpc_observe_replica.is_empty()
+    {
+        tracing::warn!("CHAIN_RPC_OBSERVE settings apply only to the index process");
+    }
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
         tracing::info!("{line}");
     }

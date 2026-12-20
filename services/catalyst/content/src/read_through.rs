@@ -34,7 +34,7 @@ use tokio::time::Instant;
 
 use super::deploy_remote_entity::{
     BufferSink, ByteBudget, ByteReservation, ContentSource, DownloadPeers, EVICTION_LOCK_WAIT,
-    RemoteDeployment, Requester, deploy_entity_streaming, fetch_verified, stream_body,
+    RemoteDeployment, Requester, deploy_with_entity_file, fetch_verified, stream_body,
 };
 use super::failed_deployments_store::LiveFailedDeploymentsStore;
 use super::queries::{self, EntityDoc};
@@ -841,7 +841,7 @@ impl Upstream {
         self.storage.store(id, bytes.into()).await?;
         drop((hold, slot));
 
-        let deployed = deploy_entity_streaming(
+        let deployed = deploy_with_entity_file(
             ContentSource {
                 client: &self.client,
                 storage: self.storage.clone(),
@@ -858,6 +858,7 @@ impl Upstream {
                 retry_state: None,
                 discard_overtaken: false,
             },
+            true,
         )
         .await;
         if let Err(e) = deployed {

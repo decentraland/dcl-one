@@ -12,7 +12,7 @@ import { Button, Chip, EmptyState, FieldError, GeneralVerified, InputWebCreatorT
 import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, COUPON_PPM, creditsCeil, discountedCents, usdCents } from "@shop/model/money";
 import { dataUnavailable } from "@shop/market/lib/api";
-import { formatDate, LoadFailure, Loading, useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { formatDate, LoadFailure, Loading, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import { useCreatorSales } from "../hooks";
 import {
   createCollectionSale,
@@ -76,8 +76,10 @@ export function SellerDiscountModal({
   now?: () => number;
 }) {
   const qc = useQueryClient();
-  const provider = useShopProvider();
-  const block = useWalletBlock("Starting a discount");
+  // A discount is one signature, no transaction: an email account's in-app signer starts one too.
+  const provider = useShopProvider({ managed: true });
+  const block = useWalletBlock("Starting a discount", { managed: true });
+  const inApp = useSignsInApp();
   const [pct, setPct] = useState(20);
   const [days, setDays] = useState(7);
   const [cap, setCap] = useState("");
@@ -163,7 +165,7 @@ export function SellerDiscountModal({
     if (!shown || write.busy || staleFailure) return;
     const sale = shown;
     setSubmitted(sale);
-    void write.run("Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
+    void write.run(inApp ? "Signing the discount…" : "Sign the discount in your wallet…", "Discount started.", async (progress, review) => {
       const payload = await createCollectionSale({ provider, review, chainId, collections: [sale.contractAddress], discountPct: sale.pct, endsAtMs: sale.endsAtMs, uses: sale.cap ? Number(sale.cap) : undefined });
       progress("Publishing the discount…");
       try {

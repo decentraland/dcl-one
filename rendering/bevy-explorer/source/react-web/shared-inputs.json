@@ -14126,7 +14126,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "ad1753cb24c9ce9994b6a144a4580846d999d5d6c592ab24c121e29637903906"
+      "sha256": "45ced23de53c56a95668db8ce25262e3a01a8dd88155adec9ab4399fbfc055ff"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -14622,7 +14622,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/world.test.tsx",
-      "sha256": "4417641a90cb65da8ff13f1ad11c83e8d3d6da30060961462a74e1cad64686a6"
+      "sha256": "58d19a8745c7780bccced41cdfd94b568d4d205bbc6fac430170494b38f9a7d6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/vite-env.d.ts",
@@ -14826,7 +14826,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "674f52db86235d50bc6cb3b3c972c374c39f27c0c4a5d546563111c8f4becccd"
+      "sha256": "eaca4c78ed3cb90c6e87fa16f8b3b35a697b8e79aa1a4806c53c69c809c3763d"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -18626,7 +18626,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "e4d8661565a25d6c5020a45a303828c1250cf449bef5f99766c113491fca72c7"
+      "sha256": "be85af509512dd21abbf06d57d4a23f83cbea12633c3a556b51ea589a1eb9702"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19470,7 +19470,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
-      "sha256": "9c9c8d13617e16bee76194f5fc26462bdcb8826ba18b5244fa5a7423c97890ea"
+      "sha256": "e6fc7b0bfb6f88d3852863e41ae8ce18c7162f6f48183aadad9cfe9ecec70098"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
@@ -21494,7 +21494,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.module.css",
-      "sha256": "0c988bcc934bb77d8cdea7479af6e7226ca5ce041857910dceb72b2695b1a8ea"
+      "sha256": "a19d37decd01f9cc1dc844e50ed0b5ebc4ad34d7a60e1ed41bd24cbfb8519ba0"
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
@@ -22474,7 +22474,7 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "170b23d74769df10389484fbb81347cbf60e7bae520027039c21edc8f49748c0"
+      "sha256": "f64267b83d36cc1bd669b0d7365ce53e6c452b232e29dd6432449482000be6dc"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",
@@ -62635,6 +62635,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
       "to": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "kind": "test:runtime"
     },
     {

@@ -1,4 +1,4 @@
-//! Lease state shared by the runtime driver and Shop network supervisor. LAND
+//! Lease state shared by the network supervisor and its driver. LAND
 //! uses the scan budget independently and does not require this slot model.
 //! The caller supplies lease health, compatible sources and the checkpoint
 //! that proves two jobs can share work.

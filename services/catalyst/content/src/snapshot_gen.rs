@@ -506,7 +506,7 @@ impl SnapshotGenerator {
         }
     }
 
-    /// Whether every saved window names a file the store holds. The store writes a staging
+    /// Whether every saved window names a file visible on all read views. The store writes a staging
     /// file and renames it onto its final name, so a file at its name is complete; whether its
     /// bytes still hash to the name is checked by the next pass, as for every reused window.
     /// No saved row, a row without a hash, or a storage error answers no: the pass runs now.
@@ -525,7 +525,7 @@ impl SnapshotGenerator {
             let Some(hash) = row.hash.as_deref() else {
                 return false;
             };
-            match self.content.storage.exist(hash).await {
+            match self.content.storage.published(hash).await {
                 Ok(true) => {}
                 Ok(false) => {
                     info!(
@@ -535,7 +535,7 @@ impl SnapshotGenerator {
                     return false;
                 }
                 Err(e) => {
-                    warn!(hash, error = %e, "could not stat a saved snapshot file; passing now");
+                    warn!(hash, error = %e, "could not verify a saved snapshot file, passing now");
                     return false;
                 }
             }
@@ -618,6 +618,11 @@ impl SnapshotGenerator {
                 if !why.outdated && !why.inactive {
                     match self.reusable(candidate).await {
                         Reuse::Verified => {
+                            // The cached CID check covers the immutable bytes. Reader
+                            // mounts can lose visibility between passes.
+                            if let Some(hash) = candidate.hash.as_deref() {
+                                self.content.storage.verify_publication(hash).await?;
+                            }
                             summary.reused += 1;
                             continue;
                         }
@@ -684,7 +689,7 @@ impl SnapshotGenerator {
         }
         warn!(
             advertised,
-            actual, "Stored snapshot does not hash to its advertised CID; re-keying"
+            actual, "Stored snapshot does not hash to its advertised CID"
         );
         match rekey_snapshot(
             &self.content.pool,
@@ -706,7 +711,7 @@ impl SnapshotGenerator {
                 );
                 Reuse::No
             }
-            Ok(Rekey::FileGone) => Reuse::No,
+            Ok(Rekey::FileGone | Rekey::Regenerate) => Reuse::No,
             Err(e) => {
                 error!(advertised, actual, error = %e, "Failed to re-key snapshot content");
                 Reuse::No
@@ -1118,10 +1123,14 @@ async fn generate_window(
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
         .await?;
-    // As a deploy does: under the shared store lock until the row commits, the file is stored
-    // again if an unlink batch removed an old orphan with this hash since the store above; a
-    // later batch sees the row.
-    crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
+    // A collector may have taken an old orphan with this hash between the
+    // store and the lock. A replicated file needs a new pass to store it
+    // again without holding the lock during the comparison.
+    if storage.has_read_views() {
+        crate::storage::gc::lock_and_recheck(&mut tx, storage, &[&hash]).await?;
+    } else {
+        crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
+    }
     // A repair that committed since the read may have superseded rows the file lists: keep its mark.
     let outdated = deleter_repair_runs(&mut *tx).await? != repairs_before;
     let gone: Vec<Option<String>> = sqlx::query_scalar(
@@ -1252,6 +1261,8 @@ pub async fn all_snapshots(pool: &PgPool) -> Result<Vec<SnapshotMetadata>, Gener
 
 /// How [`rekey_snapshot`] ended.
 enum Rekey {
+    /// Regenerate and verify the new CID outside the transaction.
+    Regenerate,
     /// The file and the row both name the hash the bytes have.
     Moved,
     /// Another writer moved the row first; nothing changed.
@@ -1273,6 +1284,11 @@ async fn rekey_snapshot(
     old_hash: &str,
     new_hash: &str,
 ) -> Result<Rekey, GenerationError> {
+    // A replicated rename would run a full comparison under the store lock.
+    // Use generate_window instead, which only checks metadata under the lock.
+    if storage.has_read_views() {
+        return Ok(Rekey::Regenerate);
+    }
     let mut tx = pool.begin().await?;
     // As `generate_window`: the rows lock first, so a wait behind the deleter repair holds no
     // store lock, and the row moves before the store lock is asked for.
@@ -1566,6 +1582,48 @@ mod tests {
             node.state.storage.exist(&hash).await.unwrap(),
             "the file is back"
         );
+    }
+
+    #[tokio::test]
+    async fn a_verified_snapshot_cannot_mask_a_stale_reader_on_the_next_pass() {
+        let Some((pool, node)) = a_node_after_one_pass("snapshot-reader").await else {
+            return;
+        };
+        let writer = &node.state.storage;
+        let view = writer.root().with_file_name("peer");
+        let windows = all_snapshots(&pool).await.unwrap();
+        for window in &windows {
+            let file = crate::storage::resolve_file_path(&view, &window.hash).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::copy(writer.file_path(&window.hash).await.unwrap().unwrap(), file).unwrap();
+        }
+        let layout = writer
+            .layout()
+            .clone()
+            .with_read_views(vec![view.clone()], vec![], vec![])
+            .unwrap();
+        let storage = crate::storage::Storage::from_layout(layout).await.unwrap();
+        let content = ContentState::new(
+            pool.clone(),
+            crate::Settings::for_tests(),
+            Arc::new(storage),
+        );
+        let generator =
+            SnapshotGenerator::new(Arc::new(content), false, Settings::from_hours(6).unwrap());
+        let end = windows.last().unwrap().time_range.end_timestamp;
+        let (_, summary) = generator.generate(end).await.unwrap();
+        assert!(summary.reused > 0);
+        let completed = mark(&pool).await;
+        let file = crate::storage::resolve_file_path(&view, &windows[0].hash).unwrap();
+        std::fs::write(file, b"stale").unwrap();
+        assert!(!generator.saved_files_present().await);
+        assert!(matches!(
+            generator.generate(end).await,
+            Err(GenerationError::Storage(
+                crate::storage::StorageError::NotVisible(_)
+            ))
+        ));
+        assert_eq!(mark(&pool).await, completed);
     }
 
     /// A pass over an empty `content.deployments` saw no window, so it is not the interval's
@@ -2221,6 +2279,32 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_rekey_with_views_regenerates_without_opening_a_transaction() {
+        if std::env::var("CATALYST_TEST_DATABASE_URL").is_err() {
+            return;
+        }
+        let (db, writer, _root, window, advertised, actual) = rekey_fixture("rekey-view").await;
+        let view = writer.root().with_file_name("read-view");
+        let layout = writer
+            .layout()
+            .clone()
+            .with_read_views(vec![view], vec![], vec![])
+            .unwrap();
+        let storage = crate::storage::Storage::from_layout(layout).await.unwrap();
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost")
+            .unwrap();
+        closed.close().await;
+        let outcome = rekey_snapshot(&closed, &storage, &window, &advertised, &actual)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Rekey::Regenerate));
+        assert_eq!(row_hash(&db.pool).await, advertised);
+        assert!(storage.exist(&advertised).await.unwrap());
+        assert!(!storage.exist(&actual).await.unwrap());
     }
 
     /// The row and the file move to the hash of the bytes, and the moved file is young again.
