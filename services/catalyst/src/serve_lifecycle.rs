@@ -172,6 +172,8 @@ pub(super) async fn run_http(
     connector_lifecycle
         .started
         .store(true, std::sync::atomic::Ordering::Release);
+    // A restored backlog must never postpone binding or announcing readiness.
+    jobs.start_notification_dispatcher();
     let shutdown = shutdown_signal();
     tracing::info!(%addr, "catalyst listening");
     let shutdown_jobs = jobs.clone();

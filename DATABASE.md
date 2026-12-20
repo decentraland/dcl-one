@@ -5709,14 +5709,15 @@ Keep `CAMERA_REEL_LEGACY_RANKING_WRITERS=true` (the default) throughout a
 mixed rollout. Modern uploads publish ranking in their final transaction.
 Once all writers and supported rollback versions do so, check that
 `SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)`
-returns false. Only then set the flag to false on all contenders. Each
-eligible process checks once at startup and omits the handler on a clean
-database. A pending row, database error or one-second timeout keeps the
-normal repair schedule until restart. This covers a database restored
-before startup. Before restoring older rows into a running database or
-reintroducing an older writer, re-enable repair and confirm an active
-owner first. After repair, verify the query again before restarting with
-the flag off. The setting has no effect on event retention.
+returns false before setting the flag to false on all contenders.
+After HTTP binds, the dispatcher uses the ordinary bounded repair pages.
+A successful empty read from the beginning of the pending index lets that
+replica finish and release the lease. Each contender verifies the drain.
+An empty tail page, an error or a timeout keeps the handler eligible.
+Data restored before startup gets the same repair. Before restoring older
+rows into a running database or reintroducing an older writer, re-enable
+repair and confirm an active owner first. The setting has no effect on
+event retention.
 
 When enabled, the notification dispatcher runs `camera-photo-ranking` with
 its own fleet lease and two UUID cursors. Every minute it checks for committed

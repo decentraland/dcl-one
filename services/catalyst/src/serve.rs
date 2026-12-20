@@ -1161,9 +1161,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .await
         .context("loading camera_reel.withheld_blobs")?;
     camera_reel.watch_withheld(&jobs);
-    camera_reel
-        .register_ranking_repair(&jobs, config.create.camera_reel_legacy_ranking_writers)
-        .await;
+    camera_reel.register_ranking_repair(&jobs, config.create.camera_reel_legacy_ranking_writers);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
     tracing::info!(
@@ -1868,7 +1866,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     files.spawn(&jobs);
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
-    jobs.start_notification_dispatcher();
     let server = run_http(
         addr,
         Duration::from_millis(config.node.serve_drain_delay_ms),

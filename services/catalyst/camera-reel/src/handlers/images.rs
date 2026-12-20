@@ -536,6 +536,9 @@ impl RankingSchedule {
 
 #[derive(Debug, Default)]
 pub(crate) struct RankingRepairProgress {
+    // An empty tail page alone says nothing about earlier rows or the
+    // other age cohort. Only a fresh scan can establish a drain.
+    pub(crate) empty_from_start: bool,
     pub(crate) pages: usize,
     pub(crate) fetched: usize,
     pub(crate) inspected: usize,
@@ -561,6 +564,7 @@ impl crate::State {
             let rows = self.db.pending_rankings(sweep.after).await?;
             progress.fetched = rows.len();
             if rows.is_empty() {
+                progress.empty_from_start = sweep.after.is_nil();
                 sweep.after = Uuid::nil();
                 sweep.cutoff = None;
                 sweep.next_due = Instant::now()
@@ -646,6 +650,7 @@ impl crate::State {
                 .repair_ranking_publications(&mut schedule.sweeps[index], index == 1, deadline)
                 .await?;
             progress.pages += 1;
+            progress.empty_from_start |= page.empty_from_start;
             progress.fetched += page.fetched;
             progress.inspected += page.inspected;
             progress.deferred += page.deferred;
@@ -660,33 +665,18 @@ impl crate::State {
         Ok(progress)
     }
 
-    /// An empty queue is conclusive only when no older writer can commit
-    /// another pending photo. Restored rows still need repair after cutover.
-    pub async fn register_ranking_repair(
+    /// Only a fleet with atomic writers can retire repair. The existing
+    /// bounded read covers restored rows without probing the DB at startup.
+    pub fn register_ranking_repair(
         self: &Arc<Self>,
         jobs: &crate::jobs::Jobs,
         legacy_writers: bool,
     ) {
-        if !legacy_writers {
-            if !jobs.fleet_jobs() {
-                return;
-            }
-            match tokio::time::timeout(RANKING_ROW_BUDGET, self.db.has_pending_rankings()).await {
-                Ok(Ok(false)) => return,
-                Ok(Ok(true)) => tracing::info!("pending photo rankings require repair"),
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "keeping photo ranking repair after a failed startup check")
-                }
-                Err(_) => {
-                    tracing::warn!("keeping photo ranking repair after a startup check timeout")
-                }
-            }
-        }
         let state = self.clone();
         let schedule = Arc::new(tokio::sync::Mutex::new(
             RankingSchedule::new(Instant::now()),
         ));
-        jobs.register_delivery(
+        jobs.register_delivery_until_drained(
             "camera-photo-ranking",
             crate::jobs::PeriodicCfg::every(RANKING_TICK),
             move |ctx| {
@@ -703,7 +693,12 @@ impl crate::State {
                         progress.published, progress.pages, progress.inspected,
                         progress.deferred, progress.errors, progress.timed_out,
                     ));
-                    Ok(())
+                    if !legacy_writers && progress.empty_from_start && !progress.timed_out
+                        && progress.errors == 0
+                    {
+                        return Ok(std::ops::ControlFlow::Break(()));
+                    }
+                    Ok(std::ops::ControlFlow::Continue(()))
                 }
             },
         );

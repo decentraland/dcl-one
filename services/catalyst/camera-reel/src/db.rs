@@ -704,15 +704,6 @@ impl Database {
         Ok(false)
     }
 
-    /// Check both recent and cold rows using the pending publication index.
-    pub(crate) async fn has_pending_rankings(&self) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)",
-        )
-        .fetch_one(&self.pool)
-        .await
-    }
-
     pub async fn pending_rankings(
         &self,
         after: Uuid,
