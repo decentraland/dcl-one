@@ -367,6 +367,14 @@ Invariants:
   `dcl_job_lease_session_faults_total{reason}` (`backend_changed`,
   `lock_missing`). A pooler that happens to keep the client on one backend
   passes until it moves it.
+- Cancelling a release before it gets the session leaves the keeper responsible
+  for that acquisition. Cancelling an in-flight lock change can leave its
+  outcome unknown. The process then drops that connection, signals loss to
+  all holders and counts `change_interrupted` on the same metric. A peer
+  can take each lease when PostgreSQL releases the old session's locks.
+  An idle backend releases them when it sees the disconnect. A backend
+  waiting to claim a generation can keep all of them until its statement
+  finishes or reaches the lock or statement timeout.
 - The session sets `statement_timeout` and `lock_timeout` to four fifths of the
   keepalive and `idle_in_transaction_session_timeout` to three keepalives. A
   control operation (a job's bounded statements on the session) whose statement
