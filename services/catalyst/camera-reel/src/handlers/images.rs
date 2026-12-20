@@ -660,9 +660,28 @@ impl crate::State {
         Ok(progress)
     }
 
-    /// Older writers can commit a pending photo after startup. Keep checking
-    /// the partial index under the same lease as the standalone repair loop.
-    pub fn register_ranking_repair(self: &Arc<Self>, jobs: &crate::jobs::Jobs) {
+    /// An empty queue is conclusive only when no older writer can commit
+    /// another pending photo. Restored rows still need repair after cutover.
+    pub async fn register_ranking_repair(
+        self: &Arc<Self>,
+        jobs: &crate::jobs::Jobs,
+        legacy_writers: bool,
+    ) {
+        if !legacy_writers {
+            if !jobs.fleet_jobs() {
+                return;
+            }
+            match tokio::time::timeout(RANKING_ROW_BUDGET, self.db.has_pending_rankings()).await {
+                Ok(Ok(false)) => return,
+                Ok(Ok(true)) => tracing::info!("pending photo rankings require repair"),
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "keeping photo ranking repair after a failed startup check")
+                }
+                Err(_) => {
+                    tracing::warn!("keeping photo ranking repair after a startup check timeout")
+                }
+            }
+        }
         let state = self.clone();
         let schedule = Arc::new(tokio::sync::Mutex::new(
             RankingSchedule::new(Instant::now()),

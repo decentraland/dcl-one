@@ -758,12 +758,55 @@ async fn hash_lock_timeout_rolls_back_the_upload_and_returns_retry_after() {
 }
 
 #[tokio::test]
+async fn ranking_repair_after_cutover_skips_empty_databases_and_recovers_restored_rows() {
+    let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let clean = crate::jobs::Jobs::new();
+    s.state.register_ranking_repair(&clean, false).await;
+    assert!(clean.delivery_names().is_empty());
+    assert!(clean.shutdown(Duration::from_secs(3)).await.is_empty());
+
+    let owner = s.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"restored upload");
+    let hash = s.hash(&hash_bytes_v1(&bytes));
+    s.state.storage.store(&hash, bytes).await.unwrap();
+    let photo = image(&owner, &hash, &hash, false, "");
+    s.db()
+        .insert_image_within_limit(&photo, 500)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(s.db().has_pending_rankings().await.unwrap());
+
+    let restored = crate::jobs::Jobs::new();
+    s.state.register_ranking_repair(&restored, false).await;
+    assert_eq!(restored.delivery_names(), ["camera-photo-ranking"]);
+    restored.start_notification_dispatcher();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while s.db().has_pending_rankings().await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(restored.shutdown(Duration::from_secs(3)).await.is_empty());
+    assert_eq!(events_of(&s, &owner).await.len(), 1);
+
+    let drained = crate::jobs::Jobs::new();
+    s.state.register_ranking_repair(&drained, false).await;
+    assert!(drained.delivery_names().is_empty());
+    assert!(drained.shutdown(Duration::from_secs(3)).await.is_empty());
+    s.done().await;
+}
+
+#[tokio::test]
 async fn ranking_repair_discovers_a_legacy_upload_after_an_empty_first_pass() {
     let Some(mut s) = isolated_scratch(Settings::new(API_URL)).await else {
         return;
     };
     let jobs = crate::jobs::Jobs::new();
-    s.state.register_ranking_repair(&jobs);
+    s.state.register_ranking_repair(&jobs, true).await;
     assert_eq!(jobs.delivery_names(), ["camera-photo-ranking"]);
     assert!(jobs.report().is_empty());
     jobs.start_notification_dispatcher();

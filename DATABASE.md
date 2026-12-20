@@ -5364,7 +5364,7 @@ disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
 horizon adds `notification-broadcast-retention` hourly. Camera registers
 `camera-photo-ranking` to recover incomplete photo events from older writers
-every minute, including on a clean start. These handlers use independent
+every minute by default, including on a clean start. These handlers use independent
 leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
@@ -5705,8 +5705,21 @@ statement after any wait. A moderator restoring one photo cannot release a
 hash still named by a rejected photo. Drain older upload, delete and moderation
 writers before routing uploads to replicas using these locks.
 
-The notification dispatcher runs `camera-photo-ranking` with its own
-fleet lease and two UUID cursors. Every minute it checks for committed
+Keep `CAMERA_REEL_LEGACY_RANKING_WRITERS=true` (the default) throughout a
+mixed rollout. Modern uploads publish ranking in their final transaction.
+Once all writers and supported rollback versions do so, check that
+`SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)`
+returns false. Only then set the flag to false on all contenders. Each
+eligible process checks once at startup and omits the handler on a clean
+database. A pending row, database error or one-second timeout keeps the
+normal repair schedule until restart. This covers a database restored
+before startup. Before restoring older rows into a running database or
+reintroducing an older writer, re-enable repair and confirm an active
+owner first. After repair, verify the query again before restarting with
+the flag off. The setting has no effect on event retention.
+
+When enabled, the notification dispatcher runs `camera-photo-ranking` with
+its own fleet lease and two UUID cursors. Every minute it checks for committed
 rows with `NOT ranking_published` using `images_ranking_pending_idx`.
 This includes rows an older writer committed after startup. During a rollout
 the original repair loop and this handler compete for the same lease.
