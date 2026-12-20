@@ -249,6 +249,62 @@ mod tests {
         }
     }
 
+    /// A key script's player keeps changing its state after it stops, as the movement scene's
+    /// clip and its speed follow the falling movement blend: when the delta that stops it is lost
+    /// on the observer's hop, the next delta shows the gap, the decoder asks for the full state
+    /// and the observer is back on the stop within 0.4 s, as the live clients find a lost stop.
+    /// It waits for no second of silence to probe.
+    #[test]
+    fn a_lost_stop_is_found_by_the_next_delta() {
+        use crate::replication_sim::{
+            current::CurrentReceiver,
+            source::{Held, Key},
+        };
+        let held = |from: f64, to: f64, keys: Vec<Key>| Held {
+            from,
+            to,
+            keys,
+            walk: false,
+        };
+        let scenario = Scenario::keys(
+            "a jog and a stop",
+            vec![
+                held(0.0, 2.0, vec![Key::Forward]),
+                held(2.0, 4.0, Vec::new()),
+            ],
+        );
+        let stop = scenario
+            .frames
+            .iter()
+            .find(|f| f.t > 1.0 && f.vel == Vec3::ZERO)
+            .unwrap()
+            .t;
+        let rest = scenario.frames.last().unwrap().pos;
+        for seed in 1..=5 {
+            let (recording, probes) = run_losing_stops(
+                &scenario,
+                &Net::CLEAN,
+                Frames::at(60.0),
+                seed,
+                &mut CurrentReceiver::new(SOURCE_WALLET),
+            );
+            assert_eq!(probes.stops_lost, 1, "seed {seed}");
+            // the last frame the observer is off the stop
+            let off = recording
+                .observer
+                .iter()
+                .filter(|sample| sample.t > stop && (sample.pos - rest).length() > 0.05)
+                .last()
+                .map_or(stop, |sample| sample.t);
+            assert!(
+                off - stop <= 0.4,
+                "seed {seed}: back on the stop {} s after it",
+                off - stop
+            );
+            assert!(probes.at.is_empty(), "seed {seed}: {:?}", probes.at);
+        }
+    }
+
     /// a player standing still keeps sending its unchanged state, and the server sends the
     /// observer nothing of it past the join
     #[test]

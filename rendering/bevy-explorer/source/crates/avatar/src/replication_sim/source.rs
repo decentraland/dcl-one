@@ -16,7 +16,8 @@ use crate::{
 /// Seconds between the source client's frames.
 pub const SOURCE_FRAME: f64 = 1.0 / 60.0;
 
-/// The movement scene's ground acceleration, m/s².
+/// The movement scene's ground acceleration, m/s²: the scenarios start, stop and turn at it; a
+/// key script's player starts at it and turns and stops at once (`Input::keyed`).
 const GROUND_ACCEL: f32 = 20.0;
 /// How fast the avatar turns to face where it moves, rad/s.
 const TURN_RATE: f32 = 10.0;
@@ -24,6 +25,27 @@ const TURN_RATE: f32 = 10.0;
 /// (`animate`'s `FALLBACK_WALK_SPEED`).
 const WALK: f32 = 1.5;
 const JOG: f32 = 6.0;
+/// The movement scene's jog and sprint, m/s (`JOG_SPEED`, `SPRINT_SPEED`): the gaits of a key
+/// script ([`Scenario::keys`]), as the live clients move. The scenarios here keep their own jog,
+/// either side of the fallback's threshold with the walk.
+const SCENE_JOG: f32 = 8.0;
+const SCENE_SPRINT: f32 = 10.0;
+/// The movement scene's movement blend (`movement-scene/src/animation-parameters.ts`): it eases
+/// toward its target at `MOVE_BLEND_RATE` a second, faster when far from it, is 0 below
+/// `MOVE_BLEND_SNAP`, and reaches each gait's index, 1 to 3, at that gait's clip speed, m/s.
+const MOVE_BLEND_RATE: f32 = 5.0;
+const MOVE_BLEND_SNAP: f32 = 0.01;
+const WALK_CLIP_SPEED: f32 = 1.5;
+const JOG_CLIP_SPEED: f32 = 8.0;
+const RUN_CLIP_SPEED: f32 = 10.0;
+/// The lengths of the scene's locomotion clips, Idle, Walk, Jog and Run, seconds
+/// (`movement-scene/src/character-animator.ts`): its locomotion tree plays them at those indices
+/// of the movement blend.
+const LOCOMOTION_LENGTHS: [f32; 4] = [120.0 / 60.0, 60.0 / 60.0, 40.0 / 60.0, 32.0 / 60.0];
+/// The scene's cross-fade into a locomotion clip, and into Idle when a stop starts on Walk,
+/// seconds (`movement-scene/src/settings.ts`).
+const TRANS_LOCOMOTION: f32 = 0.1;
+const TRANS_WALK_STOP: f32 = 0.2;
 /// The jump's slowdown on its way up and the fall's gravity, m/s².
 const JUMP_RISE_DECEL: f32 = 40.0;
 const GRAVITY: f32 = 10.0;
@@ -81,6 +103,9 @@ pub struct SourceFrame {
     /// Under the movement scene, the clip the scene plays and whether it is an idle one; it rides
     /// the animation packet. `None` when no scene drives the avatar.
     pub scene_clip: Option<(Clip, bool)>,
+    /// The speed the scene plays its clip at: 1 but for a key script's locomotion
+    /// ([`Locomotion`]).
+    pub scene_speed: f32,
 }
 
 /// The gait clip for a horizontal speed, at the velocity fallback's thresholds.
@@ -92,8 +117,127 @@ fn gait_clip(speed: f32) -> Clip {
     }
 }
 
+/// A key the sender holds, as the movement scene reads it with the camera facing north: the
+/// directions move the player that way at the gait's speed together, and `Run` sprints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Forward,
+    Backward,
+    Left,
+    Right,
+    Run,
+}
+
+/// The keys held over a stretch of a key script, seconds from its start, and whether the walk is
+/// toggled on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    pub from: f64,
+    pub to: f64,
+    pub keys: Vec<Key>,
+    pub walk: bool,
+}
+
 /// The movement scene's transition between its clips.
 const SCENE_TRANSITION: f32 = 0.2;
+
+/// The gait a key script's keys ask of the movement scene: none without a direction key, the
+/// run while `Run` is held, else the walk while it is toggled on, else the jog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Gait {
+    #[default]
+    Idle,
+    Walk,
+    Jog,
+    Run,
+}
+
+impl Gait {
+    /// The gait's index in the movement blend.
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The speed at which the movement blend reaches the gait's index, m/s.
+    fn clip_speed(self) -> f32 {
+        [0.0, WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][self.index()]
+    }
+}
+
+/// The rig's clip for each of the scene's locomotion clips: it has one for the jog and the run.
+const LOCOMOTION_CLIPS: [Clip; 4] = [Clip::Idle, Clip::Walk, Clip::Run, Clip::Run];
+
+/// The movement scene's locomotion under a key script's keys, as its animation parameters run it
+/// once a frame (`movement-scene/src/animation-parameters.ts`, `updateMoveBlend` and
+/// `locomotionClip`): the movement blend eases toward the gait the keys ask, and the clip and its
+/// speed follow the blend. After a stop the blend falls for a third of a second or more, and the
+/// clip and its speed change with it, so a live sender's state keeps changing after its stop.
+#[derive(Default)]
+struct Locomotion {
+    blend: f32,
+    /// The player moved under its keys on the last frame.
+    moving: bool,
+    /// The current stop started on Walk, which goes to Idle at once.
+    stop_from_walk: bool,
+    /// The scene's clip on the last frame, by its index in the locomotion tree.
+    clip: usize,
+}
+
+impl Locomotion {
+    /// The clip the scene plays this frame of `dt` seconds, its speed and the cross-fade into it,
+    /// for the gait the keys ask and the player's horizontal speed.
+    fn step(&mut self, gait: Gait, speed: f32, dt: f32) -> (Clip, f32, f32) {
+        let target = match gait {
+            Gait::Idle => 0.0,
+            _ => (speed / gait.clip_speed()).min(1.0) * gait.index() as f32,
+        };
+        let max_delta = dt * MOVE_BLEND_RATE * (self.blend - target).abs().max(1.0);
+        self.blend = if (target - self.blend).abs() <= max_delta {
+            target
+        } else {
+            self.blend + (target - self.blend).signum() * max_delta
+        };
+        if self.blend < MOVE_BLEND_SNAP {
+            self.blend = 0.0;
+        }
+        let moving = gait != Gait::Idle && speed > 0.0;
+        if moving {
+            self.stop_from_walk = false;
+        } else if self.moving && gait == Gait::Idle {
+            self.stop_from_walk = self.clip == Gait::Walk.index();
+        }
+        self.moving = moving;
+        // the tree's child nearest the blend; a move plays at least the walk, and a stop that
+        // starts on Walk goes to Idle at once
+        let mut clip = ((self.blend + 0.5).floor() as usize).min(3);
+        if moving && clip == 0 {
+            clip = 1;
+        }
+        if self.stop_from_walk && clip == 1 {
+            clip = 0;
+        }
+        self.clip = clip;
+        // the tree plays its children at their lengths weighed by the blend between the two
+        // nearest; above the gait's clip speed, faster still
+        let i = (self.blend.floor() as usize).min(2);
+        let share = (self.blend - i as f32).clamp(0.0, 1.0);
+        let tree = (1.0 - share) * LOCOMOTION_LENGTHS[i] + share * LOCOMOTION_LENGTHS[i + 1];
+        let raised = match gait {
+            Gait::Idle => 1.0,
+            _ => (speed / gait.clip_speed()).max(1.0),
+        };
+        let transition = if self.stop_from_walk && clip == 0 {
+            TRANS_WALK_STOP
+        } else {
+            TRANS_LOCOMOTION
+        };
+        (
+            LOCOMOTION_CLIPS[clip],
+            LOCOMOTION_LENGTHS[clip] / tree * raised,
+            transition,
+        )
+    }
+}
 
 /// A scripted player on a kinematic body.
 pub struct Scenario {
@@ -129,6 +273,14 @@ struct Input {
     /// The velocity of the moving ground the player stands on; `None` off one. The ground carries
     /// the player only while it stands on it.
     carrier: Option<Vec3>,
+    /// On the ground, the player moves as the live clients' players do under their keys: it goes
+    /// the way the input asks from that frame on, at the speed it had, and stops in the frame the
+    /// input asks for no move; its speed changes otherwise at `GROUND_ACCEL`. Off, its velocity
+    /// changes at `GROUND_ACCEL`, turns and stops included.
+    keyed: bool,
+    /// The gait the keys ask of the movement scene, which plays its locomotion for it
+    /// ([`Locomotion`]); read only for a key script's player under the scene.
+    gait: Gait,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -154,6 +306,7 @@ struct Body {
     jumped: bool,
     took_off: Option<f64>,
     landed_at: Option<f64>,
+    locomotion: Locomotion,
 }
 
 impl Body {
@@ -169,9 +322,21 @@ impl Body {
         } else {
             input.want
         };
-        let step = (want - horizontal).clamp_length_max(GROUND_ACCEL * dt);
-        self.vel.x += step.x;
-        self.vel.z += step.z;
+        if input.keyed && self.air == Air::Ground {
+            let speed = if want == Vec3::ZERO {
+                0.0
+            } else {
+                let speed = horizontal.length();
+                speed + (want.length() - speed).clamp(-GROUND_ACCEL * dt, GROUND_ACCEL * dt)
+            };
+            let velocity = want.normalize_or_zero() * speed;
+            self.vel.x = velocity.x;
+            self.vel.z = velocity.z;
+        } else {
+            let step = (want - horizontal).clamp_length_max(GROUND_ACCEL * dt);
+            self.vel.x += step.x;
+            self.vel.z += step.z;
+        }
         // and the avatar turns toward it
         if want.length_squared() > 0.01 {
             let facing = (-want.x).atan2(-want.z);
@@ -251,16 +416,26 @@ impl Body {
             Air::Ground | Air::Fall => ClipMotion::None,
         };
         let landing = self.landed_at.is_some_and(|at| t - at < LANDING_TAIL);
+        // a key script's player under the scene: its locomotion runs every frame, in the air too
+        let locomotion = (input.keyed && input.scene)
+            .then(|| self.locomotion.step(input.gait, self.vel.xz().length(), dt));
+        let mut scene_speed = 1.0;
         let (clip, transition) = match self.air {
             Air::DoubleJump { .. } => (Clip::DoubleJump, 0.1),
             Air::GlideOpen { .. } | Air::Gliding | Air::GlideClose { .. } => (Clip::Glide, 0.1),
             Air::Rise | Air::Fall => (Clip::Air, 0.1),
-            // the scene plays the gait the input asks, from the moment it asks; the rig gives it
-            // the fallback's thresholds
-            Air::Ground if input.scene => (gait_clip(want.length()), SCENE_TRANSITION),
-            Air::Ground if landing => (Clip::Air, 0.1),
-            // the fallback's own choice from the damped velocity
-            Air::Ground => (gait_clip(self.damped.xz().length()), FALLBACK_TRANSITION),
+            Air::Ground => match locomotion {
+                Some((clip, speed, transition)) => {
+                    scene_speed = speed;
+                    (clip, transition)
+                }
+                // the scene plays the gait the input asks, from the moment it asks; the rig gives
+                // it the fallback's thresholds
+                None if input.scene => (gait_clip(want.length()), SCENE_TRANSITION),
+                None if landing => (Clip::Air, 0.1),
+                // the fallback's own choice from the damped velocity
+                None => (gait_clip(self.damped.xz().length()), FALLBACK_TRANSITION),
+            },
         };
         // `animate`'s jump: the first half of the rise to a jump's peak under the engine's gravity
         let just_jumped = self.took_off.is_some_and(|at| {
@@ -287,6 +462,7 @@ impl Body {
             clip,
             transition,
             scene_clip: input.scene.then_some((clip, clip == Clip::Idle)),
+            scene_speed,
         }
     }
 }
@@ -352,6 +528,7 @@ impl Scenario {
             jumped: false,
             took_off: None,
             landed_at: None,
+            locomotion: Locomotion::default(),
         };
         let per_play = (period / SOURCE_FRAME).round() as usize;
         let last = per_play * times;
@@ -389,6 +566,62 @@ impl Scenario {
 
     fn once(t: f64, at: f64) -> bool {
         (at..at + SOURCE_FRAME).contains(&t)
+    }
+
+    /// A key script, `name`, played as `held` says, back to back from its start: nothing held
+    /// between stretches and past the last. A direction key moves the player at the movement
+    /// scene's sprint while `Run` is held, else at its walk while the walk is on, else at its jog;
+    /// two together move it diagonally at that speed, as the movement scene cuts the move to the
+    /// gait's. The player starts at the ground's acceleration, and turns and stops in the frame
+    /// its keys change, as the live clients' players move. It plays under the movement scene, on
+    /// a Pulse server that carries the scene's clips, as the live clients do: the scene's
+    /// locomotion clip and its speed follow its movement blend ([`Locomotion`]), so its state
+    /// keeps changing for a while after a stop.
+    pub fn keys(name: &'static str, held: Vec<Held>) -> Self {
+        let duration = held.last().map_or(0.0, |h| h.to);
+        Self::record(name, duration, move |t| {
+            let Some(h) = held.iter().find(|h| (h.from..h.to).contains(&t)) else {
+                return Input {
+                    keyed: true,
+                    scene: true,
+                    ..Default::default()
+                };
+            };
+            let way: Vec3 = h
+                .keys
+                .iter()
+                .map(|key| match key {
+                    Key::Forward => NORTH,
+                    Key::Backward => -NORTH,
+                    Key::Left => Vec3::NEG_X,
+                    Key::Right => Vec3::X,
+                    Key::Run => Vec3::ZERO,
+                })
+                .sum();
+            let gait = if way == Vec3::ZERO {
+                Gait::Idle
+            } else if h.keys.contains(&Key::Run) {
+                Gait::Run
+            } else if h.walk {
+                Gait::Walk
+            } else {
+                Gait::Jog
+            };
+            let speed = match gait {
+                Gait::Idle => 0.0,
+                Gait::Walk => WALK,
+                Gait::Jog => SCENE_JOG,
+                Gait::Run => SCENE_SPRINT,
+            };
+            Input {
+                want: way.normalize_or_zero() * speed,
+                keyed: true,
+                scene: true,
+                gait,
+                ..Default::default()
+            }
+        })
+        .over_pulse()
     }
 
     /// S1: stand 1 s, walk north 3 s, stop and stand 1.5 s.
@@ -577,6 +810,8 @@ impl Scenario {
                 glide: (1.5..3.9).contains(&t),
                 scene: true,
                 carrier: None,
+                keyed: false,
+                gait: Gait::Idle,
             }
         })
     }
@@ -616,6 +851,226 @@ mod tests {
             .unwrap();
         assert!(closing.pos.y > 0.3, "closes at {}", closing.pos.y);
         assert!(s.frames.last().unwrap().grounded);
+    }
+
+    /// a key script's player starts at the ground's acceleration and stops in the frame its keys
+    /// are released, 10 m/s to 0, as the live clients' players move; the scenarios still slow at
+    /// the ground's acceleration
+    #[test]
+    fn a_key_scripts_player_stops_in_one_frame() {
+        let dv = GROUND_ACCEL * SOURCE_FRAME as f32;
+        // the first frame past `after` slower than `below`
+        let slowed = |s: &Scenario, after: f64, below: f32| {
+            s.frames
+                .iter()
+                .position(|f| f.t > after && f.vel.length() < below)
+                .unwrap()
+        };
+
+        let s = Scenario::keys(
+            "sprint and stop",
+            vec![
+                Held {
+                    from: 0.0,
+                    to: 1.0,
+                    keys: vec![Key::Run, Key::Forward],
+                    walk: false,
+                },
+                Held {
+                    from: 1.0,
+                    to: 2.0,
+                    keys: Vec::new(),
+                    walk: false,
+                },
+            ],
+        );
+        assert!((s.frames[0].vel.length() - dv).abs() < 1e-4);
+        assert!((s.frames[1].vel.length() - 2.0 * dv).abs() < 1e-4);
+        let stop = slowed(&s, 0.6, SCENE_SPRINT - 1e-3);
+        assert!((s.frames[stop - 1].vel.length() - SCENE_SPRINT).abs() < 1e-4);
+        assert_eq!(s.frames[stop].vel, Vec3::ZERO);
+        assert!(
+            (s.frames[stop].t - 1.0).abs() <= SOURCE_FRAME,
+            "{}",
+            s.frames[stop].t
+        );
+        assert!(s.frames[stop..].iter().all(|f| f.vel == Vec3::ZERO));
+
+        let jog = Scenario::jog_start_stop(false);
+        let release = slowed(&jog, 2.0, JOG - 1e-3);
+        assert!((jog.frames[release - 1].vel.length() - JOG).abs() < 1e-4);
+        assert!((jog.frames[release].vel.length() - (JOG - dv)).abs() < 1e-4);
+        let rest = slowed(&jog, 2.0, 1e-3);
+        let secs = (rest - release + 1) as f32 * SOURCE_FRAME as f32;
+        assert!(
+            (secs - JOG / GROUND_ACCEL).abs() <= SOURCE_FRAME as f32,
+            "{secs} s"
+        );
+    }
+
+    /// a key script's player turns in the frame its keys change, at the speed it had: a quarter
+    /// turn and a reversal at 8 m/s, as the live clients' players turn (in one frame each, at full
+    /// speed); a scenario still turns at the ground's acceleration
+    #[test]
+    fn a_key_scripts_player_turns_in_one_frame() {
+        let held = |from: f64, to: f64, key: Key| Held {
+            from,
+            to,
+            keys: vec![key],
+            walk: false,
+        };
+        let s = Scenario::keys(
+            "a quarter turn and a reversal",
+            vec![
+                held(0.0, 1.0, Key::Forward),
+                held(1.0, 1.5, Key::Right),
+                held(1.5, 2.0, Key::Left),
+            ],
+        );
+        let east = s.frames.iter().position(|f| f.vel.x > 0.0).unwrap();
+        let west = s.frames.iter().position(|f| f.vel.x < 0.0).unwrap();
+        for (turn, at, before, after) in [
+            (east, 1.0, NORTH, Vec3::X),
+            (west, 1.5, Vec3::X, Vec3::NEG_X),
+        ] {
+            assert!(
+                (s.frames[turn].t - at).abs() <= SOURCE_FRAME,
+                "{}",
+                s.frames[turn].t
+            );
+            assert!(
+                (s.frames[turn - 1].vel - before * SCENE_JOG).length() < 1e-3,
+                "{:?}",
+                s.frames[turn - 1].vel
+            );
+            assert!(
+                (s.frames[turn].vel - after * SCENE_JOG).length() < 1e-3,
+                "{:?}",
+                s.frames[turn].vel
+            );
+        }
+
+        let dv = GROUND_ACCEL * SOURCE_FRAME as f32;
+        let scenario = Scenario::record("a quarter turn", 2.0, |t| Input {
+            want: if t < 1.0 { NORTH * JOG } else { Vec3::X * JOG },
+            ..Default::default()
+        });
+        let turn = scenario.frames.iter().position(|f| f.vel.x > 0.0).unwrap();
+        let change = scenario.frames[turn].vel - scenario.frames[turn - 1].vel;
+        assert!(change.length() <= dv + 1e-4, "{change}");
+    }
+
+    /// a key script's player plays the movement scene's locomotion: after a stop from the jog its
+    /// clip goes through the walk to idle and its speed keeps changing for a third of a second
+    /// and more, as the movement blend falls; a stop from the walk goes to idle at once, with the
+    /// scene's longer cross-fade; standing, nothing changes
+    #[test]
+    fn a_key_scripts_scene_keeps_changing_after_a_stop() {
+        let held = |from: f64, to: f64, keys: Vec<Key>, walk: bool| Held {
+            from,
+            to,
+            keys,
+            walk,
+        };
+        let s = Scenario::keys(
+            "a jog, a stop, a walk, a stop",
+            vec![
+                held(0.0, 2.0, vec![Key::Forward], false),
+                held(2.0, 4.0, Vec::new(), false),
+                held(4.0, 6.0, vec![Key::Forward], true),
+                held(6.0, 8.0, Vec::new(), true),
+            ],
+        );
+        assert!(s.clips_over_pulse);
+        let at = |t: f64| &s.frames[(t / SOURCE_FRAME).round() as usize];
+        assert_eq!(at(1.9).scene_clip, Some((Clip::Run, false)));
+        assert!(
+            (at(1.9).scene_speed - 1.0).abs() < 1e-4,
+            "{}",
+            at(1.9).scene_speed
+        );
+        let stop = s
+            .frames
+            .iter()
+            .position(|f| f.t > 1.0 && f.vel == Vec3::ZERO)
+            .unwrap();
+        let stopped = &s.frames[stop..(3.0 / SOURCE_FRAME) as usize];
+        let clips: Vec<Clip> =
+            stopped
+                .iter()
+                .map(|f| f.clip)
+                .fold(Vec::new(), |mut clips, clip| {
+                    if clips.last() != Some(&clip) {
+                        clips.push(clip);
+                    }
+                    clips
+                });
+        assert_eq!(clips, [Clip::Run, Clip::Walk, Clip::Idle]);
+        let settled = stopped
+            .windows(2)
+            .rposition(|w| w[1].scene_speed != w[0].scene_speed)
+            .unwrap();
+        let secs = stopped[settled + 1].t - stopped[0].t;
+        assert!((0.3..0.5).contains(&secs), "{secs} s");
+        assert!(stopped[settled + 1..]
+            .iter()
+            .all(|f| f.scene_clip == Some((Clip::Idle, true)) && f.scene_speed == 1.0));
+
+        let walking = at(5.9);
+        assert_eq!(walking.scene_clip, Some((Clip::Walk, false)));
+        let stop = s
+            .frames
+            .iter()
+            .position(|f| f.t > 5.0 && f.vel == Vec3::ZERO)
+            .unwrap();
+        assert_eq!(s.frames[stop].clip, Clip::Idle);
+        assert_eq!(s.frames[stop].transition, TRANS_WALK_STOP);
+    }
+
+    /// the rig's locomotion takes the movement scene's own constants
+    #[test]
+    fn the_locomotion_takes_the_movement_scenes_constants() {
+        const PARAMETERS: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/movement-scene/src/animation-parameters.ts"
+        ));
+        const ANIMATOR: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/movement-scene/src/character-animator.ts"
+        ));
+        const SETTINGS: &str = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/movement-scene/src/settings.ts"
+        ));
+        for (source, line) in [
+            (
+                PARAMETERS,
+                format!("const MOVE_BLEND_RATE = {MOVE_BLEND_RATE};"),
+            ),
+            (
+                PARAMETERS,
+                format!("if (this.moveBlend < {MOVE_BLEND_SNAP}) this.moveBlend = 0;"),
+            ),
+            (PARAMETERS, format!("WALK_CLIP_SPEED = {WALK_CLIP_SPEED};")),
+            (PARAMETERS, format!("JOG_CLIP_SPEED = {JOG_CLIP_SPEED};")),
+            (PARAMETERS, format!("RUN_CLIP_SPEED = {RUN_CLIP_SPEED};")),
+            (
+                ANIMATOR,
+                "[LOCOMOTION.idle]: looped(s(120)), [LOCOMOTION.walk]: looped(s(60)),".into(),
+            ),
+            (
+                ANIMATOR,
+                "[LOCOMOTION.jog]: looped(s(40)), [LOCOMOTION.run]: looped(s(32)),".into(),
+            ),
+            (SETTINGS, format!("transLocomotion: {TRANS_LOCOMOTION},")),
+            (SETTINGS, format!("transWalkStop: {TRANS_WALK_STOP},")),
+        ] {
+            assert!(source.contains(&line), "{line}");
+        }
+        assert_eq!(
+            LOCOMOTION_LENGTHS.map(|secs| (secs * 60.0).round()),
+            [120.0, 60.0, 40.0, 32.0]
+        );
     }
 
     /// the engine has no air jump: without the movement scene a second press in the air does

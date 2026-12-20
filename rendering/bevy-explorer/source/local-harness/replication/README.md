@@ -54,15 +54,19 @@ models leave this out unless `--server-timer on` (`Net::with_server_timer`) puts
 compare with recordings of such a server.
 
 The live tools' relay impairs only the way down to the observer, so in a case they play, and
-under the hosts in any case (`--hosts on`), the models send the observer's resync requests up
-clean and unstalled; the models' own cases without the hosts send them up a hop of the
-downlink's conditions, as the rig's cells do.
+under the hosts in any case (`--hosts on`, or a case of the models' own played on a key script
+by `REPLICATION_SIM_SCRIPT`), the models send the observer's resync requests up clean and
+unstalled; the models' own cases without the hosts send them up a hop of the downlink's
+conditions, as the rig's cells do.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
 link_cases every_network_of_the_cells` fails when the two differ (the cells run no hosts) or a
 case the models should run does not map to the link model. `/net_impair <case>` sets a case's
-network in the self replica, so `self-replica.mjs --profiles` takes case names too.
+network in the self replica, so `self-replica.mjs --profiles` takes case names too. The rig's spec
+run plays the cases' key scripts as the live drivers do (below), and `cargo test -p avatar --lib
+replication_sim::spec_run` fails when its reading of a script's marks, stretches and length moves
+from the file's.
 
 ## Reproducing the measurements
 
@@ -99,6 +103,42 @@ times over, and hold them to nothing:
 ```sh
 cargo test -p avatar --lib replication_sim::cells::looped -- --ignored --nocapture --test-threads=1 > rig-looped.txt
 ```
+
+To read the rig's runs with the analyzers of the other layers, set `REPLICATION_SIM_DUMP` to a
+directory (a relative one from this workspace, `rendering/bevy-explorer/source`, where these
+commands run): each run of each cell is written there as a self-replica recording
+(`<cell>__<fps>fps_s<seed>.jsonl`, `<cell>_looped__…` for a looped cell; format in
+`crates/avatar/src/replication_sim/dump.rs`), with the rig's own measures of the run in its
+footer, and each cell also prints its 60 fps run's report as an `fps60 <cell> | …` line beside the
+worst of its three runs. A scenario of a few seconds is too short for a 5 s window once a second is
+cut at each end, so compare layers on the spec run below. Unset, the cells write and print nothing
+more.
+
+The spec run plays the cases of `cases.json` as the live tools play them: each hop's network of
+the case, its key script (`s62`, `j4p`) expanded step by step as the live drivers press the keys,
+its length and its tier, at 60 observer frames a second. The keys move the source at the movement
+scene's walk, jog and sprint with the camera facing north, starting at 20 m/s², and turning and
+stopping in the frame the keys change, as the live clients' players move; the cells' scenarios
+keep turning and slowing at 20 m/s². The source plays under the movement scene, its clips on
+Pulse as the live clients send them: the scene's locomotion clip and its speed follow the scene's
+movement blend, which falls for a third of a second and more after a stop, so a stop lost on the
+way to the observer shows at the next delta, as on the live rig, not after a second of silence.
+A case the rig cannot play is printed with the reason
+(`spec <case> | left out: …`): a case of the rig's own scenarios, a deployed realm, a stall the link
+model cannot place, or a script step that waits for the observer at a distance (`aoi-exit`). A
+case's `model_gap` is printed beside its runs. Each run is written as `<case>__60fps_s<seed>.jsonl`:
+
+```sh
+REPLICATION_SIM_DUMP=rig-spec REPLICATION_SIM_SEEDS=10 cargo test -p avatar --lib replication_sim::spec_run::tests::spec_run -- --ignored --exact --nocapture > rig-spec.txt
+uv run local-harness/replication/replication_metrics.py rig-spec/u150-up__60fps_s*.jsonl --cell
+```
+
+`REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how
+many seeds each runs (5 when unset), and `REPLICATION_SIM_SCRIPT=s62` plays that script in every
+case in place of its own, for a network of the rig's own scenarios (`n3`, `j30-both`) that live
+sessions ran with `s62`, as those sessions ran it: under the hosts, the observer's resync
+requests up clean. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
+they are no stand-in for a case whose stall comes once or at random.
 
 ### The self replica
 

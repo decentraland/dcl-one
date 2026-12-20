@@ -30,7 +30,7 @@ use crate::remote_timeline::{buffer::Point, legacy_animation::Announced};
 
 use super::{loopback::LoopbackStats, move_kind_name, server::CLOCK_START_MS};
 
-pub(super) const FORMAT: &str = "dcl-self-replica/2";
+pub(crate) const FORMAT: &str = "dcl-self-replica/2";
 
 /// One clip on an avatar's animation player in a frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,7 +88,7 @@ pub(super) struct FrameIo {
     pub(super) anims: u32,
 }
 
-pub(super) fn round(v: f64, places: i32) -> Value {
+pub(crate) fn round(v: f64, places: i32) -> Value {
     if !v.is_finite() {
         return Value::Null;
     }
@@ -199,7 +199,7 @@ fn yaw_degrees(radians: f32) -> f32 {
 /// player sent the state the playhead plays, on the recording's clock, so `t - tSent` is how far
 /// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
 /// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `farTier`.
-pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
+pub(crate) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
     let server_zero = CLOCK_START_MS / 1000.0;
     json!({
         "d": round(probe.target_delay, 4),

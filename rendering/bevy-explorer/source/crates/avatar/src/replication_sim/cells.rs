@@ -45,6 +45,7 @@ use crate::{
 
 use super::{
     current::CurrentReceiver,
+    dump,
     metrics::{measure_from, Metrics, Playhead},
     perception::{self, Perception},
     rig::{run, Frames, SOURCE_WALLET},
@@ -545,7 +546,7 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
     measures
 }
 
-fn report(m: &Metrics) -> String {
+pub(super) fn report(m: &Metrics) -> String {
     let windows: Vec<String> = m
         .lag_windows_ms
         .iter()
@@ -620,17 +621,27 @@ fn report(m: &Metrics) -> String {
     )
 }
 
-/// The worst of the cell's runs, through `receiver`.
+/// The worst of the cell's runs, through `receiver`. With a dump directory set ([`dump::dir`]),
+/// each run is written there as `cell`'s, and the 60 fps run's report is printed.
 fn measure_cell<R: Receiver>(
+    cell: &str,
     scenario: &Scenario,
     net: &Net,
     runs: &[(u64, Frames)],
     receiver: impl Fn() -> R,
 ) -> Metrics {
+    let dump = dump::dir();
     runs.iter()
         .map(|(seed, frames)| {
             let recording = run(scenario, net, *frames, *seed, &mut receiver());
-            measure_from(&recording, scenario.warm_up)
+            let m = measure_from(&recording, scenario.warm_up);
+            if let Some(dir) = &dump {
+                dump::write(dir, cell, scenario, net, *frames, *seed, &recording, &m);
+                if frames.fps == 60.0 {
+                    println!("fps60 {cell} | {}", report(&m));
+                }
+            }
+            m
         })
         .reduce(worst)
         .expect("a cell has runs")
@@ -738,12 +749,13 @@ fn listed_miss(miss: Miss, value: f64) -> String {
 /// cell lists it and in words, and its report. Returns its measures and the misses in words.
 fn print_cell(
     name: &str,
+    dump_as: &str,
     scenario: &Scenario,
     net: &Net,
     edges: EdgeMode,
     runs: &[(u64, Frames)],
 ) -> (Metrics, String) {
-    let m = measure_cell(scenario, net, runs, || {
+    let m = measure_cell(dump_as, scenario, net, runs, || {
         let receiver = CurrentReceiver::new(SOURCE_WALLET).with_edges(edges);
         if scenario.clips_over_pulse {
             receiver.with_pulse_clips()
@@ -792,7 +804,7 @@ fn hold_with(
     runs: &[(u64, Frames)],
     expected: &[(Miss, f64)],
 ) {
-    let (m, words) = print_cell(name, &scenario, &net, edges, runs);
+    let (m, words) = print_cell(name, name, &scenario, &net, edges, runs);
     let verdict = judge(&m, &bar(&net, edges), expected);
     assert!(
         verdict.passes(),
@@ -857,6 +869,7 @@ fn print_looped(name: &str, scenario: Scenario, net: Net) {
     };
     print_cell(
         name,
+        &format!("{name}_looped"),
         &scenario.repeated(LOOPS),
         &net,
         EdgeMode::default(),

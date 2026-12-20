@@ -5,9 +5,9 @@
 //
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
 //     [--profiles clean,n1-nr,n2-nr,n4-nr]
-//     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start]
+//     [--scenarios startstop,reverse,turn90,zigzag,turn-stop,cold-start] (or a key script of cases.json: s62)
 //     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40]
-//     [--seed 1] [--offset 1] [--fps 60] [--headed] [--no-table] [--dry-run]
+//     [--seed 1] [--offset 1] [--fps 60] [--impair '--hosts on'] [--headed] [--no-table] [--dry-run]
 //
 // One Chrome (the web driver's, a temporary profile, muted) opens the page in preview mode
 // (`?preview`, which the commands need) and signs in as a guest (`?guest=1`), and
@@ -25,7 +25,8 @@ import { launch } from '../web-driver/driver.mjs'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 // /net_impair's names (crates/avatar/src/self_replica/impair.rs), then the cases of cases.json,
 // which it takes by name too; `custom` takes parameters
-const CASES = JSON.parse(fs.readFileSync(path.join(HERE, 'cases.json'), 'utf8')).cases.map((c) => c.name)
+const SPEC = JSON.parse(fs.readFileSync(path.join(HERE, 'cases.json'), 'utf8'))
+const CASES = SPEC.cases.map((c) => c.name)
 export const PROFILES = [...new Set(['clean', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5-livekit-late', 'n5-pulse-late', 'n6', 'n7', 'n8',
   'n9', 'n10', 'weak-sender', 'n1-nr', 'n2-nr', 'n4-nr', 'n5-livekit-late-nr', 'n5-pulse-late-nr', 'n6-nr', ...CASES])]
 // the flags of the web client's benchmark runs, muted; no vsync or frame cap (the engine's cap is
@@ -158,6 +159,33 @@ export const SCENARIOS = {
   },
 }
 
+// The key scripts of cases.json with neither a hold nor a distance step (`s62`), played as the live
+// drivers play them (a mark at each step, its keys held through its `during` and `ms`, `tap`), on the
+// same fixed timeline as the scenarios above, so a case runs its own script here too. Not in the
+// default set.
+const BUILT_IN = Object.keys(SCENARIOS)
+const stepsOf = (steps) => steps.flatMap((s) => [s, ...stepsOf(s.during || [])])
+for (const [name, steps] of Object.entries(SPEC.scripts)) {
+  if (SCENARIOS[name] || stepsOf(steps).some((s) => s.hold || s.until_farther_m != null || s.until_closer_m != null)) continue
+  SCENARIOS[name] = {
+    what: `the key script ${name} of cases.json`,
+    async script(k) {
+      let T = 0
+      const play = async (steps) => {
+        for (const s of steps) {
+          if (s.mark) k.mark(s.mark)
+          if (s.tap) await k.tap(s.tap)
+          for (const c of s.keys || []) await k.down(c)
+          if (s.during) await play(s.during)
+          if (s.ms) { T += s.ms; await k.until(T) }
+          for (const c of [...(s.keys || [])].reverse()) await k.up(c)
+        }
+      }
+      await play(steps)
+    },
+  }
+}
+
 /** A scenario's marks and length without a browser, for `--dry-run`. */
 async function nominal(name) {
   const marks = []
@@ -172,11 +200,15 @@ async function nominal(name) {
 
 // ---------------------------------------------------------------------------------------------------------
 
+/** A cell's `/net_impair` arguments: its profile, then the run's `--impair` options. */
+const impairArgs = (cell, o) => (o.impair ? `${cell.profile} ${o.impair}` : cell.profile)
+
 export function parseArgs(argv) {
   const o = {
     url: 'http://localhost:5173/', out: null, profiles: ['clean', 'n1-nr', 'n2-nr', 'n4-nr'],
-    scenarios: Object.keys(SCENARIOS), realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
+    scenarios: BUILT_IN, realm: 'sdk7testscenes.dcl.eth', baseDomain: 'decentraland.zone',
     position: [20, 40], seed: 1, offset: 1, fps: 60, drainEvery: 2, headed: false, table: true, dryRun: false,
+    impair: '',
   }
   const list = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
   for (let i = 0; i < argv.length; i++) {
@@ -194,6 +226,8 @@ export function parseArgs(argv) {
       case '--offset': o.offset = Number(v()); break
       case '--fps': o.fps = Number(v()); break
       case '--headed': o.headed = true; break
+      // options every cell's /net_impair takes after its profile, e.g. `--hosts on`
+      case '--impair': o.impair = v().trim(); break
       case '--no-table': o.table = false; break
       case '--dry-run': o.dryRun = true; break
       default: throw new Error(`unknown argument ${a}`)
@@ -278,7 +312,7 @@ export async function runCell(driver, o, cell) {
   const metaPath = cell.out.replace(/\.jsonl$/, '.meta.json')
   fs.mkdirSync(path.dirname(cell.out), { recursive: true })
   fs.writeFileSync(cell.out, '')
-  const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, seed: o.seed, offset: o.offset,
+  const meta = { cell: { profile: cell.profile, scenario: cell.scenario }, impair: o.impair, seed: o.seed, offset: o.offset,
     fps: o.fps, startedAt: new Date().toISOString(), marks: [], replies: {}, errors: [] }
   const con = (line, timeout = 60_000) => driver.console(line, { timeout })
   const json = async (line, timeout) => JSON.parse(await con(line, timeout))
@@ -301,7 +335,7 @@ export async function runCell(driver, o, cell) {
   if ((await json('/world_state')).keyboardClaimed === true) await con('/press_key Escape')
 
   // --- the conditions and the playback settings, then the replica
-  meta.replies.netImpair = await json(`/net_impair ${cell.profile}`)
+  meta.replies.netImpair = await json(`/net_impair ${impairArgs(cell, o)}`)
   meta.replies.playback = await json('/remote_playback reset')
   let started
   for (let attempt = 0; ; attempt++) {
@@ -362,7 +396,7 @@ export async function runCell(driver, o, cell) {
     mark: (label) => meta.marks.push({ label, t: +((now() - tStart) / 1000).toFixed(3) }),
     restall: async () => {
       if (!meta.replies.netImpair?.stall) return
-      try { meta.replies.netRestall = await json(`/net_impair ${cell.profile}`); k.mark('stall-armed') } catch (e) { meta.errors.push(`restall: ${e.message}`) }
+      try { meta.replies.netRestall = await json(`/net_impair ${impairArgs(cell, o)}`); k.mark('stall-armed') } catch (e) { meta.errors.push(`restall: ${e.message}`) }
     },
   }
   try {

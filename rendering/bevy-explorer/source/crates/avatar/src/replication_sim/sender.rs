@@ -95,7 +95,7 @@ impl Sender {
                 scene_hash: SCENE_HASH.to_owned(),
                 content_hash: clip.scene_name().to_owned(),
                 r#loop: true,
-                speed: 1.0,
+                speed: frame.scene_speed,
                 idle,
                 transition_seconds: frame.transition,
                 movement_scene: true,

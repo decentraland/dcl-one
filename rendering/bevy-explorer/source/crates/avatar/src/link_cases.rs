@@ -318,6 +318,20 @@ impl Case {
         }
         .with_hosts(self.hosts()))
     }
+
+    /// The case's conditions as the link model runs them when the sender plays one of the
+    /// file's key scripts, as the live tools play it, a case of the models' own scenarios
+    /// included: the live rig's hosts unless the case says otherwise, and the observer's resync
+    /// requests up a clean hop. A case the live tools play runs its own [`Self::net`].
+    #[cfg(test)]
+    pub(crate) fn net_live(&'static self) -> Result<Net, String> {
+        let net = self.net()?;
+        Ok(Net {
+            observer_up: net.observer_up.or(Some(LinkSpec::delay(0.0))),
+            ..net
+        }
+        .with_hosts(self.hosts.unwrap_or(true)))
+    }
 }
 
 #[cfg(test)]
@@ -506,6 +520,27 @@ mod tests {
         }
         for net in [Net::CLEAN, Net::N3, Net::N9] {
             assert_eq!(net.with_hosts(false), net, "{}", net.name);
+        }
+    }
+
+    /// a case of the models' own scenarios that a live session played, or that runs under the
+    /// live rig's hosts, sends its resync requests up the live rig's clean uplink too
+    #[test]
+    fn the_rigs_own_cases_played_live_leave_the_observers_uplink_clean() {
+        for case in &spec().cases {
+            let (Ok(net), Ok(live)) = (case.net(), case.net_live()) else {
+                continue;
+            };
+            assert_eq!(
+                live.observer_up,
+                Some(LinkSpec::delay(0.0)),
+                "{}",
+                case.name
+            );
+            assert_eq!(live.sender_hop().host, Some(link_sim::HostPath::BROWSER));
+            if case.live() {
+                assert_eq!(live, net, "{}", case.name);
+            }
         }
     }
 }

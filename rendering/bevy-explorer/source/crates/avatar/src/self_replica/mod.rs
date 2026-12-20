@@ -29,7 +29,7 @@ pub(crate) mod server;
 
 mod gizmos;
 mod impair;
-mod record;
+pub(crate) mod record;
 mod view;
 
 use std::{collections::VecDeque, time::Duration};
