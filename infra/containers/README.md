@@ -464,8 +464,8 @@ counts all declared general job contenders. With both role counts omitted,
 the estimate assumes every peer has the local role. Use the explicit sync
 count for mixed deployments. The estimate assumes identical pool sizes.
 
-At the default sizes, two sync contenders can open 162 connections. With
-`FLEET_API_SURGE=1` and an identical replacement that grows to 243.
+At the default sizes, two sync contenders can open 162 connections.
+With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 243.
 If only one of the three opens a sync pool, set `FLEET_SYNC_PROCESSES=1`
 for an estimate of 211. Two API-only processes need up to 130 before surge.
 Add indexers, other services and maintenance headroom separately.
