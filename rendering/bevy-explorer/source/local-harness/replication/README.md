@@ -44,10 +44,13 @@ relay's loss chain meets every datagram; a lost reliable message goes again once
 acknowledged, a hop past the probe timeout (on the live relay a lost full state goes again 91 ms
 after it at the median under a 30 ms hop). The observer's client runs its frames back to back on
 one thread, whose event loop reads the browser's datagrams about once a frame, so it takes a Pulse
-message in, and stamps its receipt, on the frame after the one the message arrived by: 1 to 2
-frames after it, 1.5 at the median (on the live relay a receipt comes 19, 26 and 35 ms after the
-datagram's release at the 10th, 50th and 90th percentiles, never sooner than 17.7 ms). A resync
-request the decoder makes of a delta leaves on that frame, and one the playback makes on its next:
+message in, and stamps its receipt, 1 to 2 frames after it arrived, 1.5 at the median (on the
+live relay a receipt comes 19, 26 and 35 ms after the datagram's release at the 10th, 50th and
+90th percentiles, never sooner than 17.7 ms). Its playback reads the engine's real clock, the
+instant the previous frame finished rendering, so each receipt leads the clock of the frame that
+reads it by 12 ms, at most a frame (on the live client 10.0, 11.9 and 17.3 ms at the 10th, 50th
+and 90th percentiles at 60 frames a second). A resync request the decoder makes of a delta leaves
+as that frame reads it, and one the playback makes on its next frame:
 on the live relay a request leaves 20 to 25 ms after the delta that made it at the median, and
 the server's next tick answers it 43 to 44 ms later. A native client stamps each message as it
 reads it off the socket. It is on for the cases the live tools play and off for
