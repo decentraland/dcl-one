@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use chrono::NaiveDateTime;
 use sqlx::Row;
+use tokio_util::sync::CancellationToken;
 
 use super::calls::PurchaseMode;
 use super::recorded::{self, Ledger, Recheck};
@@ -78,6 +79,15 @@ pub async fn reconcile_once(
     signer: &DirectSigner,
     pass_clock: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
+    reconcile_purchases(state, signer, pass_clock, &CancellationToken::new()).await
+}
+
+async fn reconcile_purchases(
+    state: &State,
+    signer: &DirectSigner,
+    pass_clock: NaiveDateTime,
+    cancel: &CancellationToken,
+) -> Result<u64, sqlx::Error> {
     let rows = receipt_batch(
         &state.pool,
         "broker_purchases",
@@ -88,6 +98,9 @@ pub async fn reconcile_once(
 
     let mut advanced = 0u64;
     for r in rows {
+        if cancel.is_cancelled() {
+            break;
+        }
         let key: Option<String> = r.get("idempotency_key");
         let status: String = r.get("status");
         let mode_raw: String = r.get("mode");
@@ -100,8 +113,14 @@ pub async fn reconcile_once(
         let Some(hash) = tx_hash.clone() else {
             continue;
         };
-        let outcome = match signer.await_receipt(&hash).await {
-            Ok(o) => o,
+        let Some(receipt) = cancel
+            .run_until_cancelled(signer.fetch_receipt_once(&hash))
+            .await
+        else {
+            break;
+        };
+        let outcome = match receipt {
+            Ok((o, _)) => o,
             Err(e) => {
                 tracing::warn!(idempotency_key = %key, error = %e, "reconcile: receipt poll failed; will retry next tick");
                 continue;
@@ -147,7 +166,14 @@ pub async fn reconcile_name_transfers_once(
     signer: &DirectSigner,
     pass_clock: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
-    reconcile_recorded_once(state, signer, Ledger::NameTransfers, pass_clock).await
+    reconcile_recorded_once(
+        state,
+        signer,
+        Ledger::NameTransfers,
+        pass_clock,
+        &CancellationToken::new(),
+    )
+    .await
 }
 
 /// Settles the due `sent` rows of a one-leg ledger. A row recorded with its
@@ -160,6 +186,7 @@ async fn reconcile_recorded_once(
     signer: &DirectSigner,
     ledger: Ledger,
     pass_clock: NaiveDateTime,
+    cancel: &CancellationToken,
 ) -> Result<u64, sqlx::Error> {
     let name = match ledger {
         Ledger::NameTransfers => "name_transfers",
@@ -174,11 +201,16 @@ async fn reconcile_recorded_once(
 
     let mut advanced = 0u64;
     for r in rows {
+        if cancel.is_cancelled() {
+            break;
+        }
         let id: i64 = r.get("id");
         let hash: Option<String> = r.get("tx_hash");
         let raw: Option<String> = r.get("signed_tx");
         let Some(hash) = hash else { continue };
         if let Some(raw) = raw.as_deref() {
+            // Let a started same-byte resend finish its nonce bookkeeping.
+            // Only the read-only receipt lookup can be interrupted mid-RPC.
             match recorded::recheck(&state.pool, signer, ledger, id, &hash, raw).await {
                 Ok(Recheck::Alive) => {}
                 Ok(Recheck::Released) => {
@@ -195,8 +227,14 @@ async fn reconcile_recorded_once(
                 }
             }
         }
-        let outcome = match signer.await_receipt(&hash).await {
-            Ok(o) => o,
+        let Some(receipt) = cancel
+            .run_until_cancelled(signer.fetch_receipt_once(&hash))
+            .await
+        else {
+            break;
+        };
+        let outcome = match receipt {
+            Ok((o, _)) => o,
             Err(e) => {
                 tracing::warn!(ledger = name, row_id = id, error = %e, "reconcile: receipt poll failed; will retry next tick");
                 continue;
@@ -229,24 +267,46 @@ async fn due_ledgers(
     .bind(chain).bind(due_before(pass_clock)).fetch_one(pool).await
 }
 
-/// One pass of the `broker-reconcile` job: the NAMEs chain signer settles
-/// the NAME buys and transfers.
-pub async fn run_pass(state: &Arc<State>, ctx: &JobContext) -> anyhow::Result<()> {
-    let pass_clock = now();
-    let mut advanced = 0u64;
-    if let Some(signer) = state.eth_signer.as_ref() {
-        let (purchases, transfers) = due_ledgers(
+/// A pending receipt stays due for the next sweep. Never use the interactive
+/// receipt wait here, since one pending hash would delay every following row.
+async fn reconcile_ledgers(
+    state: &State,
+    signer: &DirectSigner,
+    pass_clock: NaiveDateTime,
+    cancel: &CancellationToken,
+) -> sqlx::Result<u64> {
+    let mut advanced = 0;
+    let Some(due) = cancel
+        .run_until_cancelled(due_ledgers(
             &state.pool,
             crate::types::chain_id_column(signer.chain_id())?,
             pass_clock,
-        )
-        .await?;
-        if purchases {
-            advanced += reconcile_once(state, signer, pass_clock).await?;
-        }
-        if transfers {
-            advanced += reconcile_name_transfers_once(state, signer, pass_clock).await?;
-        }
+        ))
+        .await
+    else {
+        return Ok(0);
+    };
+    let (purchases, transfers) = due?;
+    if purchases && !cancel.is_cancelled() {
+        advanced += reconcile_purchases(state, signer, pass_clock, cancel).await?;
+    }
+    if transfers && !cancel.is_cancelled() {
+        advanced +=
+            reconcile_recorded_once(state, signer, Ledger::NameTransfers, pass_clock, cancel)
+                .await?;
+    }
+    Ok(advanced)
+}
+
+/// One pass of the `broker-reconcile` job: the NAMEs chain signer settles
+/// the NAME buys and transfers.
+pub async fn run_pass(state: &Arc<State>, ctx: &JobContext) -> anyhow::Result<()> {
+    let Some(signer) = state.eth_signer.as_ref() else {
+        return Ok(());
+    };
+    let advanced = reconcile_ledgers(state, signer, now(), &ctx.cancel).await?;
+    if ctx.is_cancelled() {
+        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
     }
     if advanced > 0 {
         tracing::info!(advanced, "broker reconcile pass");
@@ -362,6 +422,112 @@ mod tests {
         };
         assert_eq!(status("left-over").await, "sent");
         assert_eq!(status("name").await, "confirmed");
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn interrupted_receipt_sweep_leaves_pending_and_ready_rows_for_the_next_owner() {
+        use alloy_signer_local::PrivateKeySigner;
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        use std::time::Duration;
+
+        let Some(db) = crate::test_db::OwnDatabase::create("receipt_handoff").await else {
+            return;
+        };
+        let pending = format!("0x{:064x}", 1);
+        let mined = format!("0x{:064x}", 2);
+        let transfer = format!("0x{:064x}", 3);
+        for (key, hash) in [("pending", &pending), ("mined", &mined)] {
+            sqlx::query(
+                "INSERT INTO shop.broker_purchases
+                 (idempotency_key, collection, escrow_address, price_wei, chain_id, mode, status, tx_hash, updated_at)
+                 VALUES ($1, '0x00', '0x00', 0, 137, 'name-mint', 'sent', $2, timezone('UTC', now()) - interval '1 hour')",
+            ).bind(key).bind(hash).execute(&db.pool).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO shop.name_transfers
+             (idempotency_key, registrar, token_id, from_address, to_address, chain_id, status, tx_hash, updated_at)
+             VALUES ('sent', '0x00', '7', '0x00', '0x00', 137, 'sent', $1, timezone('UTC', now()) - interval '1 hour')",
+        ).bind(&transfer).execute(&db.pool).await.unwrap();
+
+        // Interrupt the first holder while it is waiting for the RPC response.
+        let lost = CancellationToken::new();
+        let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = lost.clone();
+        let first_hash = pending.clone();
+        let rpc = post(move |Json(request): Json<Value>| {
+            let cancel = cancel.clone();
+            let calls = calls.clone();
+            let first_hash = first_hash.clone();
+            async move {
+                assert_eq!(request["method"], "eth_getTransactionReceipt");
+                let hash = request["params"][0].as_str().unwrap();
+                calls.send(hash.to_owned()).unwrap();
+                if !cancel.is_cancelled() {
+                    cancel.cancel();
+                    std::future::pending::<()>().await;
+                }
+                let result = if hash == first_hash {
+                    Value::Null
+                } else {
+                    json!({"status":"0x1"})
+                };
+                Json(json!({"jsonrpc":"2.0", "id":request["id"], "result":result}))
+            }
+        });
+        let app = Router::new().route("/", rpc);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let signer = DirectSigner::new(
+            Arc::new(crate::evm::chain::ChainComponent::new(
+                crate::http::Outbound::for_tests(),
+                &url,
+                Duration::from_secs(60),
+            )),
+            &hex::encode(PrivateKeySigner::random().to_bytes()),
+            137,
+            1_000_000,
+            Duration::from_millis(10),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let state = State::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::evm::Settings::for_tests(),
+        )
+        .unwrap();
+        let clock = now();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(
+                reconcile_ledgers(&state, &signer, clock, &lost)
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert_eq!(received.try_recv().unwrap(), pending);
+            assert!(received.is_empty());
+            let successor = CancellationToken::new();
+            assert_eq!(
+                reconcile_ledgers(&state, &signer, clock, &successor)
+                    .await
+                    .unwrap(),
+                2
+            );
+            for expected in [pending, mined, transfer] {
+                assert_eq!(received.try_recv().unwrap(), expected);
+            }
+            assert!(received.is_empty());
+            assert_eq!(
+                due_ledgers(&db.pool, 137, clock).await.unwrap(),
+                (true, false)
+            );
+        })
+        .await
+        .unwrap();
+        server.abort();
         db.drop().await;
     }
 

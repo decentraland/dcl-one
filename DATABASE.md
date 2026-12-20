@@ -15327,6 +15327,12 @@ per chain, and the availability watcher 500 distinct pending item keys. A
 pending receipt or unknown mirrored item remains an obligation; it must not
 permanently occupy a bounded query's first page.
 
+NAME recovery checks the receipt once per row each pass. The interactive
+request still waits for mining. Recorded transfer retries retain their
+separate nonce, receipt and finality checks before resending the same bytes.
+On lease loss a worker interrupts a receipt read and stops before starting
+another row or ledger. An in-flight resend finishes its nonce bookkeeping.
+
 `shop.worker_progress` stores each worker's position and a frozen upper key
 for its current sweep, scoped by chain where applicable. The workers use
 indexed bigint ids, credit hashes, or `(contract_address, item_id)` pairs
