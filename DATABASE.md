@@ -13154,24 +13154,37 @@ If the socket cannot queue the event, the claim rolls back for HTTP pickup.
 Shutdown can interrupt a page read, pool wait or uncommitted claim before
 delivery. Once an event is enqueued, the observer finishes the commit.
 
-To resume a signing request across connections, add `outcomeAck=1` to
-the Socket.IO handshake or `POST /auth-api/requests` query. A supporting
-replica returns a private `resumeToken` with the create reply. Keep it
-in the initiating client only, out of URLs, wallet links and logs. An
-absent token means the original one-time delivery contract applies.
+To resume a signing request across connections, add `outcomeAck=1` or
+`outcomeAck=true` to the Socket.IO handshake or `POST /auth-api/requests`
+query. A supporting replica returns a private receipt (`resumeToken`) in
+the create reply. Anyone holding this token can resume and acknowledge
+that request from any IP. This allows the requester to change networks.
+Keep it in the initiating client only, out of URLs, wallet links and logs.
+An absent token means the original one-time delivery contract applies.
 
 - On reconnect, emit `resume` with `requestId` and `resumeToken`. A matching
   receipt binds that socket to the still-live request on its replica.
   The socket receives the same `outcome` event as before. Emit
   `acknowledge` with the same fields after receiving it. Creator Hub
   also rebinds every 15–16 seconds while waiting, with shorter retries
-  on a failed bind. Each bind costs one primary key read. These events
-  never initiate a new signature or send another transaction.
+  on a failed bind. Each resume looks up the receipt by primary key.
+  A new binding wakes the watcher for a batched read of request status.
+  Rebinding an existing socket preserves validation status and skips the
+  wakeup. Signed results incur the delivery queries described below.
+  These events never initiate a new signature or send another transaction.
 - HTTP clients can instead `POST /auth-api/v2/requests/{id}/resume` with
   `resumeToken` in the JSON body. It returns 204 while pending, 200 with
   the original outcome while signed or 404 without a valid live receipt.
   Send the same body to `POST /auth-api/v2/requests/{id}/acknowledge`.
   An acknowledgment returns 204 even when there was nothing to clear.
+- The token must contain 64 lowercase hexadecimal characters. HTTP clients
+  can include a `requestId` matching the path. Malformed fields, mismatched
+  IDs and extra fields get HTTP 400 or a socket error.
+- Each replica limits both operations together before accessing PostgreSQL.
+  A socket can burst to 30 calls with a refill of one every two seconds.
+  HTTP allows a burst of 120 per source network and refills 12 per second.
+  Unknown HTTP sources share a bucket. Excess calls receive a socket error
+  with `retryAfter: 2` or HTTP 429 with `Retry-After: 1` (seconds).
 - The initiating client applies the outcome once by request ID. A lost
   response can be read again. An in-flight duplicate can arrive after
   acknowledgment. The original five-minute expiry never extends. The
@@ -13180,12 +13193,16 @@ absent token means the original one-time delivery contract applies.
 
 For deployment, run `catalyst schema migrate` first. Step 0143 takes an
 `ACCESS EXCLUSIVE` lock on `explore_api.auth_requests` to add
-`resume_hash` and `resume_read`. The same migration installs the
-`auth_requests_receipt` trigger from the current schema. It suppresses
-an older replica's ID-only claim on a protected request. Upgrade all
-API replicas before enabling new clients. Keep upgraded replicas available
-for outstanding receipts during a rollback, or allow the five-minute
-request lifetime to elapse first. Old servers cannot resume these requests.
+`resume_hash` and `resume_read`. The runner's subsequent schema pass
+in that command installs the `auth_requests_receipt` trigger. It suppresses
+an older replica's ID-only claim on a protected request.
+
+Upgrade all API replicas before deploying clients that opt in. Each
+upgraded replica issues tokens immediately on opt-in, with no server-side
+switch. A client that reconnects to an older replica cannot resume there
+and may time out before reaching an upgraded one. During rollback, keep
+upgraded replicas available until outstanding receipts expire, up to five
+minutes after clients stop opting in.
 
 Workload: a sign-in is one create, one or two recover reads, a validation mark
 at most, one outcome and a poll about once a second until the outcome lands;
@@ -13203,8 +13220,10 @@ identities (100 per network). No production rate is measured.
   until the holder acknowledges the signed result. The first delivery
   atomically sets `resume_read` under the request row lock and returns the
   stored outcome. A pending poll or repeat read follows the conditional
-  update with one primary key select. The acknowledgment only clears
-  results that have reached their first delivery. One guarded update
+  update with one primary key select. The socket watcher commits the
+  transaction after queuing the event and rolls back a failed enqueue.
+  An acknowledgment locks the row before checking `resume_read` so it
+  waits for a concurrent delivery to commit. One guarded update
   clears the digest and outcome, empties params and challenge, and
   moves the status to `fulfilled`. An unacknowledged result continues to
   count against pending caps until expiry. Without a receipt the poll's

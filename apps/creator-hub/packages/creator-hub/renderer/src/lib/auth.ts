@@ -59,6 +59,33 @@ export type OutcomeError = {
   data?: any;
 };
 
+type CreateRequestResponse = {
+  requestId: string;
+  expiration: string;
+  resumeToken?: string;
+};
+
+type Outcome = { requestId: string; result?: unknown; error?: OutcomeError };
+type Receipt = { requestId: string; resumeToken: string };
+type RelayFailure = { error: string; retryAfter?: number };
+type RelaySocket = Socket<
+  { outcome: (message: Outcome) => void },
+  {
+    request: (
+      body: Payload & { authChain?: AuthChain },
+      ack: (response: CreateRequestResponse | RelayFailure) => void,
+    ) => void;
+    resume: (
+      receipt: Receipt,
+      ack: (response: { resumed: boolean } | RelayFailure) => void,
+    ) => void;
+    acknowledge: (
+      receipt: Receipt,
+      ack: (response: Record<string, never> | RelayFailure) => void,
+    ) => void;
+  }
+>;
+
 export function getRpcUrls(providerType: ProviderType) {
   const rpcUrls = {
     [ChainId.ETHEREUM_MAINNET]: 'https://rpc.decentraland.org/mainnet',
@@ -249,7 +276,10 @@ export class AuthServerProvider {
   /**
    * Waits for an outcome message but times out if the expiration defined in the provided request is reached.
    */
-  private static awaitOutcomeWithTimeout = async (socket: Socket, requestResponse: any) => {
+  private static awaitOutcomeWithTimeout = async (
+    socket: RelaySocket,
+    requestResponse: CreateRequestResponse,
+  ) => {
     const delayMs = new Date(requestResponse.expiration).getTime() - Date.now();
     const safeDelayMs = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
     const { requestId, resumeToken } = requestResponse;
@@ -274,7 +304,7 @@ export class AuthServerProvider {
         .emitWithAck('resume', proof)
         .catch(() => undefined);
       if (!finished && socket.connected && attempt === generation) {
-        schedule(bound?.resumed ? 15_000 : 2000);
+        schedule(bound && 'resumed' in bound && bound.resumed ? 15_000 : 2000);
       }
     };
     const onDisconnect = (reason: string) => {
@@ -282,9 +312,9 @@ export class AuthServerProvider {
       clearTimeout(retry);
       if (!finished && reason === 'io server disconnect') socket.connect();
     };
-    const { promise, resolve, reject } = Promise.withResolvers<any>();
+    const { promise, resolve, reject } = Promise.withResolvers<Outcome>();
     const deadline = setTimeout(() => reject(new RelayError('expired', 'Timeout')), safeDelayMs);
-    const onMessage = (msg: any) => {
+    const onMessage = (msg: Outcome) => {
       if (msg.requestId === requestId) resolve(msg);
     };
     socket.on('outcome', onMessage);
@@ -292,6 +322,9 @@ export class AuthServerProvider {
       socket.on('connect', resume);
       socket.on('disconnect', onDisconnect);
       schedule(15_000);
+      // A server disconnect can race the create reply before these
+      // listeners are installed. In that case Socket.IO won't retry.
+      if (!socket.connected && !socket.active) socket.connect();
     }
     try {
       AuthServerProvider.openAuthDapp(requestId);
@@ -352,7 +385,7 @@ export class AuthServerProvider {
     const base = URL.canParse(url) ? new URL(url) : null;
     const path = base?.pathname.replace(/\/+$/, '');
     const options = { transports: ['websocket'], query: { outcomeAck: '1' } };
-    const socket =
+    const socket: RelaySocket =
       base && path ? io(base.origin, { path: `${path}/socket.io`, ...options }) : io(url, options);
 
     await new Promise<void>((resolve, reject) => {
@@ -383,7 +416,7 @@ export class AuthServerProvider {
    * @todo The relay request carries no chain id; send it and make the auth dapp enforce it.
    */
   private static createRequest = async (
-    socket: Socket,
+    socket: RelaySocket,
     payload: Payload & { authChain?: AuthChain },
   ) => {
     const response = await socket
@@ -401,7 +434,7 @@ export class AuthServerProvider {
         );
       });
 
-    if (response.error) {
+    if ('error' in response) {
       socket.disconnect();
       throw new Error(response.error);
     }

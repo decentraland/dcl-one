@@ -6,6 +6,7 @@
 //! requests, 1 h identities), so every API replica behind the gateway serves
 //! the same requests (DATABASE.md "Auth API relay state workload").
 
+use crate::shared::limits::{RateLimitDecision, RateLimiter};
 use crate::shared::routing::{delete, erase, get, post};
 use axum::Extension;
 use axum::body::{Body, Bytes};
@@ -865,6 +866,11 @@ fn too_many_from_network() -> Response {
         .into_response()
 }
 
+fn requests_receipt(uri: &axum::http::Uri) -> bool {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .any(|(key, value)| key == "outcomeAck" && matches!(value.as_ref(), "1" | "true"))
+}
+
 async fn create_request(
     State(state): State<AppState>,
     peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
@@ -935,10 +941,7 @@ async fn create_request(
     };
     // Only the capability negotiation is public. The private receipt goes
     // straight to the creator, never into a URL or the wallet challenge.
-    let resume_token = uri
-        .query()
-        .is_some_and(|query| query.split('&').any(|param| param == "outcomeAck=1"))
-        .then(|| hex::encode(rand::random::<[u8; 32]>()));
+    let resume_token = requests_receipt(&uri).then(|| hex::encode(rand::random::<[u8; 32]>()));
     let resume_hash = resume_token.as_deref().map(receipt_hash);
     match admit_request(
         &state,
@@ -1158,37 +1161,97 @@ fn receipt_hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
+/// The private resumeToken is accepted in the body only. Neither the token nor
+/// its digest is included in a diagnostic or in a deserialization error.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Receipt {
-    resume_token: String,
+#[serde(try_from = "String")]
+struct ReceiptToken([u8; 32]);
+
+impl TryFrom<String> for ReceiptToken {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() != 64
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid receipt");
+        }
+        Ok(Self(receipt_hash(&value)))
+    }
 }
 
-/// Pin the first delivered reply under the same row lock used by settlement.
-/// A late hash can still update the relay, while a retry sees the same reply.
-async fn read_receipt(
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Receipt {
+    #[serde(default, deserialize_with = "present_request_id")]
+    request_id: Option<Uuid>,
+    resume_token: ReceiptToken,
+}
+
+// HTTP can omit the ID, but an explicit null is not a valid request ID.
+fn present_request_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Uuid>, D::Error> {
+    Uuid::deserialize(de).map(Some)
+}
+
+// In-memory budgets protect the pool before any SQL. A shared database
+// limiter would itself need a connection for every rejected attempt.
+pub(crate) struct ReceiptLimits {
+    http: RateLimiter,
+    socket: RateLimiter,
+}
+
+const HTTP_BURST: u32 = 120;
+const SOCKET_BURST: u32 = 30;
+
+impl Default for ReceiptLimits {
+    fn default() -> Self {
+        Self {
+            http: RateLimiter::new(HTTP_BURST, std::time::Duration::from_secs(10)),
+            socket: RateLimiter::new(SOCKET_BURST, std::time::Duration::from_secs(60)),
+        }
+    }
+}
+
+fn http_receipt(
+    state: &AppState,
+    id: &str,
+    receipt: Receipt,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: &HeaderMap,
+) -> Result<ReceiptToken, Box<Response>> {
+    if receipt
+        .request_id
+        .is_some_and(|body_id| body_id.to_string() != id)
+    {
+        return Err(Box::new(invalid_json_body()));
+    }
+    let source = request_source(
+        headers,
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+        &state.settings.trusted_proxy_cidrs,
+    );
+    if state
+        .receipt_limits
+        .http
+        .check(source.as_deref().unwrap_or("unknown"))
+        == RateLimitDecision::Deny
+    {
+        return Err(Box::new(
+            (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")]).into_response(),
+        ));
+    }
+    Ok(receipt.resume_token)
+}
+
+async fn receipt_expiry(
     state: &AppState,
     id: &str,
     hash: &[u8],
-) -> sqlx::Result<Option<Option<String>>> {
-    let first = sqlx::query_scalar::<_, String>(
-        "UPDATE explore_api.auth_requests SET resume_read = true
-         WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3
-           AND status = 'signed' AND NOT resume_read
-         RETURNING outcome::text",
-    )
-    .bind(id)
-    .bind(hash)
-    .bind(naive(now_micros()))
-    .fetch_optional(&state.pool)
-    .await?;
-    if first.is_some() {
-        return Ok(Some(first));
-    }
-    // An outcome signed after the first statement is still pending delivery.
-    // Another poll can pin it on the next pass.
-    sqlx::query_scalar::<_, Option<String>>(
-        "SELECT CASE WHEN resume_read THEN outcome::text END FROM explore_api.auth_requests
+) -> sqlx::Result<Option<NaiveDateTime>> {
+    sqlx::query_scalar(
+        "SELECT expiration FROM explore_api.auth_requests
          WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3",
     )
     .bind(id)
@@ -1198,16 +1261,71 @@ async fn read_receipt(
     .await
 }
 
+enum ReceiptOutcome {
+    Signed(String),
+    Pending,
+    NotFound,
+}
+
+/// Pin the first delivered reply under the same row lock used by settlement.
+/// A late hash can still update the relay, while a retry sees the same reply.
+async fn read_receipt(
+    conn: &mut PgConnection,
+    id: &str,
+    hash: &[u8],
+    now: DateTime<Utc>,
+) -> sqlx::Result<ReceiptOutcome> {
+    let first = sqlx::query_scalar::<_, String>(
+        "UPDATE explore_api.auth_requests SET resume_read = true
+         WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3
+           AND status = 'signed' AND NOT resume_read
+         RETURNING outcome::text",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(naive(now))
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(outcome) = first {
+        return Ok(ReceiptOutcome::Signed(outcome));
+    }
+    // An outcome signed after the first statement is still pending delivery.
+    // Another poll can pin it on the next pass.
+    let stored = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT CASE WHEN resume_read THEN outcome::text END FROM explore_api.auth_requests
+         WHERE request_id = $1 AND resume_hash = $2 AND expiration >= $3",
+    )
+    .bind(id)
+    .bind(hash)
+    .bind(naive(now))
+    .fetch_optional(conn)
+    .await?;
+    Ok(match stored {
+        Some(Some(outcome)) => ReceiptOutcome::Signed(outcome),
+        Some(None) => ReceiptOutcome::Pending,
+        None => ReceiptOutcome::NotFound,
+    })
+}
+
 /// A receipt holder may read the same outcome until acknowledgment or the
 /// original expiry. Reading it cannot initiate a signing or relay operation.
 async fn resume_outcome(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     RelayJson(receipt): RelayJson<Receipt>,
 ) -> Response {
-    let result = read_receipt(&state, &id, &receipt_hash(&receipt.resume_token)).await;
-    match result {
-        Ok(Some(Some(outcome))) => (
+    let token = match http_receipt(&state, &id, receipt, peer, &headers) {
+        Ok(token) => token,
+        Err(response) => return *response,
+    };
+    let mut conn = match state.pool.acquire().await {
+        Ok(conn) => conn,
+        Err(err) => return internal_error("auth-api: acquiring receipt connection", err),
+    };
+    match read_receipt(&mut conn, &id, &token.0, now_micros()).await {
+        Ok(ReceiptOutcome::Signed(outcome)) => (
             [
                 (header::CONTENT_TYPE, "application/json"),
                 (header::CACHE_CONTROL, "no-store"),
@@ -1215,26 +1333,43 @@ async fn resume_outcome(
             outcome,
         )
             .into_response(),
-        Ok(Some(None)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(None) => not_found(&id),
+        Ok(ReceiptOutcome::Pending) => StatusCode::NO_CONTENT.into_response(),
+        Ok(ReceiptOutcome::NotFound) => not_found(&id),
         Err(err) => internal_error("auth-api: resuming outcome", err),
     }
 }
 
-/// A missing, expired, pending or already acknowledged request needs no
-/// change. Never disclose whether a different receipt is valid.
 async fn acknowledge_outcome(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     RelayJson(receipt): RelayJson<Receipt>,
 ) -> Response {
+    let token = match http_receipt(&state, &id, receipt, peer, &headers) {
+        Ok(token) => token,
+        Err(response) => return *response,
+    };
+    acknowledge_receipt(&state, &id, &token.0).await
+}
+
+/// A missing, expired, pending or already acknowledged request needs no
+/// change. Never disclose whether a different receipt is valid.
+async fn acknowledge_receipt(state: &AppState, id: &str, hash: &[u8]) -> Response {
+    // Lock before checking resume_read. A fast client may acknowledge the
+    // frame while its relay is still committing the successful enqueue.
     match sqlx::query(
-        "UPDATE explore_api.auth_requests SET status = 'fulfilled', outcome = NULL,
+        "WITH locked AS MATERIALIZED (
+            SELECT request_id, resume_read FROM explore_api.auth_requests
+            WHERE request_id = $1 AND resume_hash = $2 AND status = 'signed' AND expiration >= $3
+            FOR UPDATE
+         )
+         UPDATE explore_api.auth_requests AS r SET status = 'fulfilled', outcome = NULL,
          params = '[]', challenge = '', resume_hash = NULL
-         WHERE request_id = $1 AND resume_hash = $2 AND resume_read AND status = 'signed' AND expiration >= $3",
+         FROM locked WHERE r.request_id=locked.request_id AND locked.resume_read",
     )
     .bind(id)
-    .bind(receipt_hash(&receipt.resume_token).as_slice())
+    .bind(hash)
     .bind(naive(now_micros()))
     .execute(&state.pool)
     .await
@@ -2657,6 +2792,13 @@ mod tests {
             json!(["request-validation-status", { "requestId": id, "code": created["code"] }])
         );
 
+        if resume {
+            let event = json!(["resume",{"requestId":id,"resumeToken":created["resumeToken"]}]);
+            exchange("POST", session.clone(), format!("424{event}")).await;
+            assert_eq!(receive().await, r#"434[{"resumed":true}]"#);
+            // The next event must be the outcome, never another validation.
+        }
+
         let sender = "0x1234567890123456789012345678901234567890";
         let outcome = serde_json::to_vec(&json!({ "sender": sender, "result": null })).unwrap();
         let (status, _) = call(&http_router, json_post(&format!("{path}/outcome"), outcome)).await;
@@ -3442,6 +3584,126 @@ mod tests {
         req
     }
 
+    #[test]
+    fn receipt_opt_in_is_explicit() {
+        for (query, opted) in [
+            ("", false),
+            ("a=1&outcomeAck=true", true),
+            ("outcomeAck=%31", true),
+            ("outcomeAck=false", false),
+            ("outcomeAck=0", false),
+        ] {
+            assert_eq!(
+                requests_receipt(&format!("/requests?{query}").parse().unwrap()),
+                opted
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_receipts_are_rejected_before_sql() {
+        let app = router().await;
+        for body in [
+            json!({"resumeToken":"f".repeat(63)}),
+            json!({"resumeToken":"F".repeat(64)}),
+            json!({"resumeToken":"g".repeat(64)}),
+            json!({"resumeToken":"a".repeat(64),"unknown":1}),
+            json!({"resumeToken":"a".repeat(64),"requestId":null}),
+            json!({"resumeToken":"a".repeat(64),"requestId":Uuid::new_v4().to_string()}),
+        ] {
+            for action in ["resume", "acknowledge"] {
+                let path = format!("/v2/requests/{}/{action}", Uuid::new_v4());
+                let (status, _) =
+                    call(&app, json_post(&path, serde_json::to_vec(&body).unwrap())).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn receipt_calls_are_limited_per_network_and_socket_before_sql() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let app = routes().with_state(state.clone());
+        let network = source_key("203.0.113.10");
+        // Leave a full window of debt so scheduling cannot refill the first
+        // token between seeding the limiter and calling the router.
+        let now = std::time::Instant::now();
+        state
+            .receipt_limits
+            .http
+            .charge_at(&network, 2 * HTTP_BURST, now);
+        for action in ["resume", "acknowledge"] {
+            let path = format!("/v2/requests/{}/{action}", Uuid::new_v4());
+            let body = serde_json::to_vec(&json!({"resumeToken":"f".repeat(64)})).unwrap();
+            let (status, _) = call(&app, from_peer(json_post(&path, body), "203.0.113.10:1")).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        }
+        state
+            .receipt_limits
+            .socket
+            .charge_at("one", 2 * SOCKET_BURST, now);
+        assert_eq!(
+            state.receipt_limits.socket.check("one"),
+            RateLimitDecision::Deny
+        );
+        assert_eq!(
+            state.receipt_limits.socket.check("two"),
+            RateLimitDecision::Allow
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rolled_back_receipt_delivery_does_not_pin_a_result_at_expiry() {
+        let Some((db, state)) = replica().await else {
+            return;
+        };
+        let app = app(&state);
+        let (_, created) = call(
+            &app,
+            json_post("/auth-api/requests?outcomeAck=true", request_body()),
+        )
+        .await;
+        let id = created["requestId"].as_str().unwrap();
+        let hash = receipt_hash(created["resumeToken"].as_str().unwrap());
+        let expires: DateTime<Utc> = serde_json::from_value(created["expiration"].clone()).unwrap();
+        let signed = serde_json::to_vec(
+            &json!({"sender":"0x1234567890123456789012345678901234567890","result":"0xsig"}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(
+                &app,
+                json_post(&format!("/auth-api/v2/requests/{id}/outcome"), signed)
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let mut tx = db.pool.begin().await.unwrap();
+        assert!(matches!(
+            read_receipt(&mut tx, id, &hash, expires).await.unwrap(),
+            ReceiptOutcome::Signed(_)
+        ));
+        tx.rollback().await.unwrap();
+        let pinned: bool = sqlx::query_scalar(
+            "SELECT resume_read FROM explore_api.auth_requests WHERE request_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(!pinned);
+        let mut conn = db.pool.acquire().await.unwrap();
+        assert!(matches!(
+            read_receipt(&mut conn, id, &hash, expires + Duration::microseconds(1))
+                .await
+                .unwrap(),
+            ReceiptOutcome::NotFound
+        ));
+        drop(conn);
+        db.teardown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn only_the_requester_can_resume_across_replicas_until_ack_or_expiry() {
         let Some((db, state)) = replica().await else {
@@ -3475,10 +3737,10 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(
-            call(&b, request("resume", "wrong")).await.0,
+            call(&b, request("resume", &"1".repeat(64))).await.0,
             StatusCode::NOT_FOUND
         );
-        call(&a, request("acknowledge", "wrong")).await;
+        call(&a, request("acknowledge", &"1".repeat(64))).await;
         // This is also what a pre-upgrade binary does without the new filter.
         let old_claim = sqlx::query_scalar::<_, String>(
             "UPDATE explore_api.auth_requests AS r
@@ -3499,10 +3761,10 @@ mod tests {
                 .0,
             StatusCode::GONE
         );
-        let (status, outcome) = call(&a, read()).await;
+        let ((status, outcome), other) = tokio::join!(call(&a, read()), call(&b, read()));
         assert_eq!(status, StatusCode::OK);
         assert_eq!(outcome["result"], "0xsig");
-        assert_eq!(call(&b, read()).await.1, outcome);
+        assert_eq!(other, (status, outcome));
         for peer in [&a, &b] {
             assert_eq!(
                 call(peer, request("acknowledge", token)).await.0,
@@ -3515,7 +3777,7 @@ mod tests {
         sqlx::query("UPDATE explore_api.auth_requests SET expiration = now() - interval '1 second' WHERE request_id=$1").bind(id).execute(&db.pool).await.unwrap();
         let expired = json_post(
             &format!("/auth-api/v2/requests/{id}/resume"),
-            serde_json::to_vec(&expired).unwrap(),
+            serde_json::to_vec(&json!({"resumeToken":expired["resumeToken"]})).unwrap(),
         );
         assert_eq!(call(&a, expired).await.0, StatusCode::NOT_FOUND);
         db.teardown().await;
@@ -4897,7 +5159,7 @@ mod tests {
             let id = relayed_request(&state, None).await;
             sqlx::query("UPDATE explore_api.auth_requests SET resume_hash=$2 WHERE request_id=$1")
                 .bind(&id)
-                .bind(receipt_hash("receipt").as_slice())
+                .bind(receipt_hash(&"f".repeat(64)).as_slice())
                 .execute(&state.pool)
                 .await
                 .unwrap();
@@ -4909,7 +5171,7 @@ mod tests {
             let request = |action: &str| {
                 json_post(
                     &format!("{path}/{action}"),
-                    br#"{"resumeToken":"receipt"}"#.to_vec(),
+                    serde_json::to_vec(&json!({"resumeToken":"f".repeat(64)})).unwrap(),
                 )
             };
             // Even a valid receipt cannot consume an unread result.

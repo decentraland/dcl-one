@@ -19,20 +19,30 @@ vi.mock('socket.io-client', () => ({ io: (...args: unknown[]) => ioMock(...args)
 const { AuthServerProvider, RelayError, SignInError } = await import('./auth');
 
 function fakeSocket(outcome: object | undefined) {
+  const listeners = new Map<string, (message?: unknown) => void>();
   return {
-    on: (event: string, listener: (msg: unknown) => void) => {
-      if (event === 'connect') queueMicrotask(() => listener(undefined));
+    connected: true,
+    connect: vi.fn(),
+    listeners,
+    on: (event: string, listener: (msg?: unknown) => void) => {
+      listeners.set(event, listener);
+      if (event === 'connect' && !listeners.has('outcome'))
+        queueMicrotask(() => listener(undefined));
       if (event === 'outcome' && outcome) {
         queueMicrotask(() => listener({ requestId: 'req-1', ...outcome }));
       }
     },
-    off: vi.fn(),
+    off: vi.fn((event: string, listener: (msg?: unknown) => void) => {
+      if (listeners.get(event) === listener) listeners.delete(event);
+    }),
     disconnect: vi.fn(),
     timeout: vi.fn().mockReturnThis(),
-    emitWithAck: vi.fn(async () => ({
-      requestId: 'req-1',
-      expiration: new Date(Date.now() + 50).toISOString(),
-    })),
+    emitWithAck: vi.fn(
+      async (): Promise<object> => ({
+        requestId: 'req-1',
+        expiration: new Date(Date.now() + 50).toISOString(),
+      }),
+    ),
   };
 }
 
@@ -176,14 +186,16 @@ describe('AuthServerProvider.request', () => {
         });
       });
 
-      it('should resolve with the hash', async () => {
+      it('should accept a legacy relay result without sending receipt events', async () => {
         await expect(sendTransaction()).resolves.toBe('0xhash');
+        expect(socket.emitWithAck).toHaveBeenCalledOnce();
+        expect(socket.listeners.size).toBe(0);
       });
     });
 
     describe('and a replacement relay owns the reconnected socket', () => {
-      const proof = { requestId: 'req-1', resumeToken: 'private-test-receipt' };
-      let socket: ReturnType<typeof fakeSocket> & { connected: boolean };
+      const proof = { requestId: 'req-1', resumeToken: 'a'.repeat(64) };
+      let socket: ReturnType<typeof fakeSocket>;
       let listeners: Map<string, (message?: unknown) => void>;
       let open: ReturnType<typeof vi.fn>;
 
@@ -191,13 +203,8 @@ describe('AuthServerProvider.request', () => {
         vi.useFakeTimers();
         open = vi.fn();
         AuthServerProvider.setOpenBrowser(open);
-        listeners = new Map();
-        socket = { ...fakeSocket(undefined), connected: true };
-        socket.on = (event, listener) => {
-          listeners.set(event, listener);
-          if (event === 'connect' && !listeners.has('outcome'))
-            queueMicrotask(() => listener(undefined));
-        };
+        socket = fakeSocket(undefined);
+        listeners = socket.listeners;
         socket.emitWithAck.mockResolvedValueOnce({
           ...proof,
           expiration: new Date(Date.now() + 60_000).toISOString(),
@@ -206,6 +213,48 @@ describe('AuthServerProvider.request', () => {
       });
 
       afterEach(() => vi.useRealTimers());
+
+      it('should reconnect if the server disconnected before the outcome listeners were attached', async () => {
+        socket.emitWithAck.mockReset().mockImplementationOnce(async () => {
+          socket.connected = false;
+          return { ...proof, expiration: new Date(Date.now() + 60_000).toISOString() };
+        });
+        const pending = sendTransaction();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(socket.connect).toHaveBeenCalledOnce();
+        socket.connected = true;
+        listeners.get('connect')!();
+        expect(socket.emitWithAck).toHaveBeenNthCalledWith(2, 'resume', proof);
+        listeners.get('outcome')!({ requestId: proof.requestId, result: 'ok' });
+        await expect(pending).resolves.toBe('ok');
+        expect(listeners.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('should reconnect explicitly when the server disconnects and remove listeners after delivery', async () => {
+        const pending = sendTransaction();
+        await vi.advanceTimersByTimeAsync(0);
+        socket.connected = false;
+        listeners.get('disconnect')!('io server disconnect');
+        expect(socket.connect).toHaveBeenCalledOnce();
+        socket.connected = true;
+        listeners.get('connect')!();
+        expect(socket.emitWithAck).toHaveBeenNthCalledWith(2, 'resume', proof);
+        listeners.get('outcome')!({ requestId: proof.requestId, result: 'ok' });
+        await expect(pending).resolves.toBe('ok');
+        expect(listeners.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('should expire a resumable request without acknowledging it or leaking listeners or timers', async () => {
+        const expired = expect(sendTransaction()).rejects.toMatchObject({ reason: 'expired' });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expired;
+        expect(socket.emitWithAck).not.toHaveBeenCalledWith('acknowledge', proof);
+        expect(socket.disconnect).toHaveBeenCalledOnce();
+        expect(listeners.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      });
 
       it('should rebind without signing again and apply only one delivered result even when the acknowledgement is lost', async () => {
         const pending = sendTransaction();
