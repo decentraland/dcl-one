@@ -15002,14 +15002,29 @@ reads and discards them through the join. The claim reads `abgen_conversion_due_
 `queued` and `sending` rows, and the open-row gauges read the same rows;
 `abgen_conversion_verify_idx` holds only `sent` rows, in check order, and serves
 the verification pass, the awaiting count and the send gate; the failed count
-reads `abgen_conversion_failed_idx`. Verification adds, for a row awaiting its
-result, one CDN request (two once the first platform's manifest is there) every
-five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
-a pass each five-second tick and at most two requests for a row, so the CDN sees
-at most ten requests in a burst of about two seconds, about two a second over
-the pass, and at most 50 rows await at once, at most 10 of one owner and at most 30
-of wearables and emotes (owners ending `:items`), so scenes keep 20 slots. The claim
-reads the `sent` rows (at most 50, through `abgen_conversion_verify_idx`) to find
+reads `abgen_conversion_failed_idx`. On an unpaused tick the first capacity
+check compares the earliest queued or sending deadline to the current time
+in index order. The open count and oldest open age share one scan.
+While counting `sent` rows, it checks their verification deadlines. If
+nothing is due for verification and the send queue is idle or at capacity,
+the worker skips both queue passes and still samples the gauges. Later
+enqueues and deadlines wait for the next tick. A pause, a failed capacity
+check or a send attempt leaves verification enabled.
+
+The worker starts after the node loads its operator and remote denylists.
+If a remote source has no stored list and its first fetch fails, the node
+logs a warning and leaves sends queued until all configured sources have
+loaded. A successfully loaded empty list counts. The next tick can send
+after a successful refresh. Verification and queue metrics continue while
+sends wait.
+For up to an hour after each send, verification checks the CDN every five
+minutes. Each check uses one request, plus a second if the first platform's
+manifest exists. A five-second tick verifies up to five rows, 500 ms apart.
+That allows a burst of ten requests in about two seconds. The send gate
+limits the queue to 50 rows awaiting verification, including at most 10 per
+owner and 30 wearables and emotes combined (owners ending in `:items`).
+This reserves 20 slots for scenes. The claim reads the `sent` rows
+(at most 50, through `abgen_conversion_verify_idx`) to find
 the owners at that cap and the count of items, and skips the open rows of those owners
 and, at the items cap, the open items, so a backlog of
 one capped owner is read by each claim until its owner frees a slot: the open

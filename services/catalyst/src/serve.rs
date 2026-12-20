@@ -836,16 +836,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .with_land_authz(Some(land.clone()))
     .with_denylist(content.denylist.clone());
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
-    // Locally published entities are handed to the asset-bundle function
-    // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
-    crate::abgen::start(
-        &config,
-        &pool,
-        &jobs,
-        worlds.names.clone(),
-        content.denylist.clone(),
-        explorer_api.ab_cdn.published.clone(),
-    )?;
     // Spool directories of POST /entities requests a crashed process left;
     // older than any live request, so a running replica's are never touched.
     {
@@ -918,6 +908,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     {
         tracing::warn!("{warning}");
     }
+    // The conversion job can claim previously queued work on its first tick.
+    // Install the operator and remote lists before it checks those entities.
+    crate::abgen::start(
+        &config,
+        &pool,
+        &jobs,
+        worlds.names.clone(),
+        content.denylist.clone(),
+        explorer_api.ab_cdn.published.clone(),
+    )?;
     if config.writes.content_writes() {
         tracing::warn!(
             denylisted,
