@@ -20,7 +20,7 @@ use crate::dto::{
     Image, Metadata, UpdateReview, UpdateVisibility, UploadResponse, UserDataResponse,
 };
 use crate::http::{ApiError, JsonBody};
-use crate::storage::StorageError;
+use crate::storage::{StorageError, gc};
 use crate::{SharedState, signed_path};
 
 pub const MAX_JSON_IMAGE_BYTES: usize = 15 * 1024 * 1024;
@@ -333,6 +333,27 @@ fn upload_database_error(error: sqlx::Error, message: &str) -> ApiError {
     ApiError::Internal(message.to_owned())
 }
 
+fn upload_store_error(error: gc::GcError) -> ApiError {
+    match error {
+        gc::GcError::LockTimeout => ApiError::RetryLater {
+            message: "the image store is being collected; retry later".to_owned(),
+            after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+        },
+        gc::GcError::Database(error) => upload_database_error(error, "failed to upload image"),
+        error if error.retryable_write() => {
+            tracing::warn!(%error, "image publication incomplete");
+            ApiError::RetryLater {
+                message: "the image store is busy; retry later".to_owned(),
+                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+            }
+        }
+        error => {
+            tracing::error!(%error, "failed to publish image");
+            ApiError::Internal("failed to upload image".to_owned())
+        }
+    }
+}
+
 async fn finalize_upload(
     state: &SharedState,
     address: &str,
@@ -388,10 +409,9 @@ async fn finalize_upload(
     let image = new_image.wire(&state.settings.api_url, Some(original_filename));
 
     // The row is the limit gate, so it is inserted before the blobs are written: a refused
-    // upload never touches the store. The row commits only once both blobs are in place, under
-    // the shared store lock, so an unlink batch either ran before the write (which then stores
-    // the bytes again) or sees the committed row. `store` keeps a blob already stored with the
-    // same length and restarts its age.
+    // upload never touches the store. With views, compare both blobs before
+    // locking, then recheck their presence under one lock through commit.
+    // Single-tree writes still take the lock before the first store.
     let mut tx = state
         .db
         .pool()
@@ -408,45 +428,32 @@ async fn finalize_upload(
     .await
     .map_err(|error| upload_database_error(error, "failed to store image metadata"))?
     .ok_or_else(|| max_limit_reached(max_images))?;
-    match crate::storage::gc::lock_store_shared_within(
-        &mut tx,
-        crate::storage::gc::SHARED_LOCK_WAIT,
-    )
-    .await
-    {
-        Ok(()) => {}
-        Err(crate::storage::gc::GcError::LockTimeout) => {
-            return Err(ApiError::RetryLater {
-                message: "the image store is being collected; retry later".to_owned(),
-                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
-            });
-        }
-        Err(crate::storage::gc::GcError::Database(error)) => {
-            return Err(upload_database_error(error, "failed to upload image"));
-        }
-        Err(error) => {
-            tracing::error!(%error, "failed to lock the image store");
-            return Err(ApiError::Internal("failed to upload image".to_owned()));
-        }
+    let views = state.storage.has_read_views();
+    if !views {
+        gc::lock_store_shared_within(&mut tx, gc::SHARED_LOCK_WAIT)
+            .await
+            .map_err(upload_store_error)?;
     }
-    for (hash, bytes, what) in [
-        (&new_image.image_hash, image_bytes, "image"),
-        (&new_image.thumbnail_hash, thumbnail, "thumbnail"),
-    ] {
-        match state.storage.store(hash, bytes).await {
-            Ok(()) => {}
-            Err(crate::storage::StorageError::NotRefreshed(error)) => {
-                tracing::warn!(%error, "a stored {what} could not be kept");
-                return Err(ApiError::RetryLater {
-                    message: "the image store is busy; retry later".to_owned(),
-                    after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
-                });
-            }
-            Err(error) => {
-                tracing::error!(%error, "failed to store {what}");
-                return Err(ApiError::Internal("failed to upload image".to_owned()));
-            }
-        }
+    let hashes = [
+        new_image.image_hash.as_str(),
+        new_image.thumbnail_hash.as_str(),
+    ];
+    let hashes = if views && hashes[0] == hashes[1] {
+        &hashes[..1]
+    } else {
+        &hashes[..]
+    };
+    let checks = gc::RowVerification::start();
+    for (&hash, bytes) in hashes.iter().zip([image_bytes, thumbnail]) {
+        checks
+            .run(&state.storage, state.storage.store(hash, bytes))
+            .await
+            .map_err(|error| upload_store_error(error.into()))?;
+    }
+    if views {
+        gc::lock_and_recheck(&mut tx, &state.storage, hashes)
+            .await
+            .map_err(upload_store_error)?;
     }
     let verdict = state
         .db
