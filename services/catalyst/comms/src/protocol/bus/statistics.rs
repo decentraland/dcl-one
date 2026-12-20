@@ -164,25 +164,39 @@ impl Update {
             Self::Change { .. } => 0,
         }
     }
-    fn valid(&self) -> bool {
+    /// Count islands with a center during validation, without decoding topology a second time.
+    fn validate(&self) -> Result<Option<usize>, prost::DecodeError> {
         use crate::protocol::pulse::decentraland::kernel::comms::v3::{
             IslandStatusMessage, ServiceDiscoveryMessage,
         };
         use prost::Message;
+        let count = |bytes: &[u8]| {
+            IslandStatusMessage::decode(bytes).map(|topology| {
+                topology
+                    .data
+                    .iter()
+                    .filter(|island| island.center.is_some())
+                    .count()
+            })
+        };
         match self {
             Self::Snapshot { state, .. } => {
-                IslandStatusMessage::decode(state.islands.as_slice()).is_ok()
-                    && ServiceDiscoveryMessage::decode(state.discovery.as_slice()).is_ok()
+                let islands = count(&state.islands)?;
+                ServiceDiscoveryMessage::decode(state.discovery.as_slice())?;
+                Ok(Some(islands))
             }
             Self::Change {
                 change: Change::Islands(bytes),
                 ..
-            } => IslandStatusMessage::decode(bytes.as_slice()).is_ok(),
+            } => count(bytes).map(Some),
             Self::Change {
                 change: Change::Discovery(bytes),
                 ..
-            } => ServiceDiscoveryMessage::decode(bytes.as_slice()).is_ok(),
-            _ => true,
+            } => {
+                ServiceDiscoveryMessage::decode(bytes.as_slice())?;
+                Ok(None)
+            }
+            _ => Ok(None),
         }
     }
 }
@@ -307,6 +321,14 @@ pub struct Assembler {
     last_refusal_warning: Option<std::time::Instant>,
 }
 impl Assembler {
+    pub(crate) fn next_expiry(&self) -> Option<std::time::Instant> {
+        self.pending
+            .iter()
+            .flatten()
+            .map(|t| t.started + TRANSFER_TIMEOUT)
+            .min()
+    }
+
     pub fn expire(&mut self, now: std::time::Instant) {
         for slot in &mut self.pending {
             if slot
@@ -329,6 +351,15 @@ impl Assembler {
         frame: &[u8],
         now: std::time::Instant,
     ) -> Option<(uuid::Uuid, Update)> {
+        self.receive_with_topology(frame, now)
+            .map(|(producer, update, _)| (producer, update))
+    }
+
+    pub(crate) fn receive_with_topology(
+        &mut self,
+        frame: &[u8],
+        now: std::time::Instant,
+    ) -> Option<(uuid::Uuid, Update, Option<usize>)> {
         self.expire(now);
         if frame.len() <= HEADER_BYTES || frame.len() > MAX_FRAME_BYTES || &frame[..4] != MAGIC {
             return None;
@@ -407,10 +438,10 @@ impl Assembler {
             return None;
         };
         let dropped = update.sanitize();
-        if !update.valid() {
+        let Ok(islands) = update.validate() else {
             report_refused(&mut self.last_refusal_warning);
             return None;
-        }
+        };
         if !active && !matches!(update, Update::Snapshot { .. }) {
             return None;
         }
@@ -425,7 +456,7 @@ impl Assembler {
         }
         self.sequence = sequence;
         self.last_valid = Some(now);
-        Some((producer, update))
+        Some((producer, update, islands))
     }
     fn retire(&mut self, producer: uuid::Uuid) {
         // Unreachable: `receive_update` rejects fenced producers before they become active.

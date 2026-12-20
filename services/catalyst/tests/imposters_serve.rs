@@ -73,6 +73,7 @@ async fn start(
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
     let port = free_port();
+    crate::serve::provision_store(&home.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()

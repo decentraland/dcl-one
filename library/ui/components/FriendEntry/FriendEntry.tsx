@@ -21,7 +21,7 @@ export type FriendEntryProps = Identity &
         appearance: 'web'
         href: string
         linkComponent: ProfileLink
-        onOpen?: () => void
+        onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void
         /**
          * Drawn at the row's end while the row is hovered or its link focused (always with a pointer that cannot
          * hover), such as Figma's VIEW PROFILE. The row's link takes its press, so it is hidden from assistive

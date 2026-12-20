@@ -242,3 +242,69 @@ mod tests {
         db.drop().await;
     }
 }
+
+/// Drive the production last-sale statements from the same ledger history
+/// as the ownership and bid test. Amount and currency are already allocated.
+#[cfg(test)]
+#[tokio::test]
+async fn generated_market_history_sales() {
+    let Ok(path) = std::env::var("INDEX_PROOF_TRACE") else {
+        return;
+    };
+    let pool = crate::db::scratch::isolated_pool(1)
+        .await
+        .expect("test database required");
+    let mut c = pool.acquire().await.unwrap();
+    let net = ChainNet::Matic;
+    let mana = crate::market::listings::mana_token(137).unwrap();
+    let trace = std::fs::read_to_string(path).unwrap();
+    assert!(!trace.is_empty());
+    for (step, line) in trace.lines().enumerate() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [op, arg, height, _, _, _, expected] = fields[..] else {
+            panic!("malformed oracle row {line}");
+        };
+        let h = height.parse::<i64>().unwrap();
+        if op == "rewind" {
+            sqlx::query(
+                "DELETE FROM shop.sale_execution WHERE network='matic' AND block_number > $1",
+            )
+            .bind(h)
+            .execute(&mut *c)
+            .await
+            .unwrap();
+            rewind(&mut c, net, h, mana).await.unwrap();
+        } else if op == "sale" {
+            sqlx::query(
+                "INSERT INTO shop.sale_execution
+                (network,block_number,log_index,tx_hash,venue,kind,block_time)
+                VALUES ('matic',$1,0,$2,'trade','trade',$1)",
+            )
+            .bind(h)
+            .bind(format!("0x{h:064x}"))
+            .execute(&mut *c)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO shop.sale_asset
+                (network,block_number,log_index,ordinal,public_id,beneficiary,kind,contract_address,token_id,buyer,price,currency)
+                SELECT 'matic',$1::bigint,0,i,concat('trace-', $1::bigint, '-', i),'seller','order','collection',i+1,'buyer',$2::bigint,$3
+                FROM generate_series(0,$4) i")
+                .bind(h).bind(i64::from(arg != "1")).bind(if arg == "2" { "other" } else { mana })
+                .bind(i32::from(arg == "3")).execute(&mut *c).await.unwrap();
+            advance(&mut c, net, h - 1, h, mana).await.unwrap();
+        }
+        let row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT block_number,sold_at FROM shop.nft_last_sale
+            WHERE network='matic' AND contract_address='collection' AND token_id=1",
+        )
+        .fetch_optional(&mut *c)
+        .await
+        .unwrap();
+        let sale = expected.parse::<i64>().unwrap();
+        assert_eq!(
+            row,
+            (sale > 0).then_some((sale, sale)),
+            "oracle mismatch at step {step}: {line}"
+        );
+    }
+}

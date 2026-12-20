@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use crate::annotations::SceneMeta;
 use crate::engine::TelemetrySink;
@@ -89,6 +91,7 @@ struct State {
     last_snapshot_ms: Option<i64>,
     engine_start: Option<u64>,
     stopped: bool,
+    scheduler: JoinSet<()>,
 }
 
 struct Shared {
@@ -99,7 +102,7 @@ struct Shared {
     timings: Timings,
     epoch: Instant,
     state: Mutex<State>,
-    flush: tokio::sync::Mutex<()>,
+    stopping: watch::Sender<()>,
 }
 
 #[derive(Clone)]
@@ -166,6 +169,7 @@ impl Telemetry {
             last_snapshot_ms: None,
             engine_start: None,
             stopped: config.exporter.is_none(),
+            scheduler: JoinSet::new(),
         };
         Self(Arc::new(Shared {
             exporter: config.exporter,
@@ -175,7 +179,7 @@ impl Telemetry {
             timings: config.timings,
             epoch: Instant::now(),
             state: Mutex::new(state),
-            flush: tokio::sync::Mutex::new(()),
+            stopping: watch::channel(()).0,
         }))
     }
 
@@ -191,41 +195,59 @@ impl Telemetry {
         u64::try_from(self.0.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Starts the flush and sweep loops.
+    /// One task owns all three clocks. Each branch keeps its current export
+    /// alive while the others progress, even when the collector stalls.
     pub fn start(&self) {
-        if !self.enabled() {
+        let mut state = self.state();
+        if state.stopped || !state.scheduler.is_empty() {
             return;
         }
         let timings = self.0.timings.clone();
-        let this = self.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(timings.log_flush);
-            loop {
-                tick.tick().await;
-                this.flush_logs(None).await;
-            }
+        let owner = Arc::downgrade(&self.0);
+        let mut logs = self.0.stopping.subscribe();
+        let mut metrics = logs.clone();
+        let mut sweep = logs.clone();
+        state.scheduler.spawn(async move {
+            tokio::join!(
+                async {
+                    let mut tick = tokio::time::interval(timings.log_flush);
+                    while let Some(this) = Self::next_tick(&owner, &mut logs, &mut tick).await {
+                        this.flush_logs(None).await;
+                    }
+                },
+                async {
+                    let mut tick = tokio::time::interval(timings.metric_flush);
+                    tick.tick().await;
+                    while let Some(this) = Self::next_tick(&owner, &mut metrics, &mut tick).await {
+                        this.flush_metrics(None).await;
+                    }
+                },
+                async {
+                    let mut tick = tokio::time::interval(timings.sweep);
+                    while let Some(this) = Self::next_tick(&owner, &mut sweep, &mut tick).await {
+                        let mut state = this.state();
+                        if state.stopped {
+                            break;
+                        }
+                        if let Some(summary) = state.limiter.sweep(this.monotonic_ms()) {
+                            push_notice(&mut state, &summary.notice());
+                        }
+                    }
+                },
+            );
         });
-        let this = self.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(timings.metric_flush);
-            tick.tick().await;
-            loop {
-                tick.tick().await;
-                this.flush_metrics(None).await;
-            }
-        });
-        let this = self.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(timings.sweep);
-            loop {
-                tick.tick().await;
-                let now = this.monotonic_ms();
-                let mut state = this.state();
-                if let Some(summary) = state.limiter.sweep(now) {
-                    push_notice(&mut state, &summary.notice());
-                }
-            }
-        });
+    }
+
+    async fn next_tick(
+        owner: &std::sync::Weak<Shared>,
+        stopping: &mut watch::Receiver<()>,
+        tick: &mut tokio::time::Interval,
+    ) -> Option<Self> {
+        tokio::select! {
+            biased;
+            _ = stopping.changed() => None,
+            _ = tick.tick() => owner.upgrade().map(Self),
+        }
     }
 
     /// The engine run's count changed after the controller corrected it.
@@ -268,13 +290,12 @@ impl Telemetry {
         let Some(exporter) = &self.0.exporter else {
             return;
         };
-        let _one = match until {
-            None => Some(self.0.flush.lock().await),
-            Some(_) => None,
-        };
         loop {
             let batch: Vec<LogRecord> = {
                 let mut state = self.state();
+                if state.stopped && until.is_none() {
+                    return;
+                }
                 let n = state.logs.len().min(LOG_MAX_BATCH);
                 state.logs.drain(..n).collect()
             };
@@ -297,6 +318,9 @@ impl Telemetry {
         loop {
             let batch: Vec<Snapshot> = {
                 let mut state = self.state();
+                if state.stopped && until.is_none() {
+                    return;
+                }
                 let n = state.snapshots.len().min(METRIC_MAX_BATCH);
                 state.snapshots.drain(..n).collect()
             };
@@ -319,38 +343,54 @@ impl Telemetry {
     /// Drains pending notices and flushes what is queued, within the shutdown budget: the final
     /// exports end by it even when a periodic one is in flight or the collector hangs.
     pub async fn stop(&self) {
-        {
-            let now = self.monotonic_ms();
+        let mut scheduler = {
             let mut state = self.state();
-            if let Some(summary) = state.limiter.drain(now) {
+            if state.stopped {
+                return;
+            }
+            if let Some(summary) = state.limiter.drain(self.monotonic_ms()) {
                 push_notice(&mut state, &summary.notice());
             }
             state.stopped = true;
-        }
-        if !self.enabled() {
-            return;
-        }
-        let until = tokio::time::Instant::now() + self.0.timings.shutdown;
-        let flushed = async {
-            self.flush_logs(Some(until)).await;
-            self.flush_metrics(Some(until)).await;
-            // a periodic export still in flight holds the batch before the terminal event
-            let _ = tokio::time::timeout_at(until, self.0.flush.lock()).await;
+            std::mem::take(&mut state.scheduler)
         };
-        // the exports end by `until`; the margin covers reading the token
-        if tokio::time::timeout(self.0.timings.shutdown + SHUTDOWN_MARGIN, flushed)
-            .await
-            .is_err()
-        {
-            let state = self.state();
+        self.0.stopping.send_replace(());
+        let until = tokio::time::Instant::now() + self.0.timings.shutdown;
+        // In-flight periodic batches already left the queues. Let them
+        // finish concurrently with the final exports, never replay them.
+        let finish = async {
+            tokio::join!(
+                self.flush_logs(Some(until)),
+                self.flush_metrics(Some(until)),
+                async {
+                    if let Ok(Some(Err(error))) =
+                        tokio::time::timeout_at(until, scheduler.join_next()).await
+                    {
+                        tracing::warn!(%error, "telemetry scheduler failed");
+                    }
+                }
+            );
+        };
+        // The margin covers reading the token. Abort and join any periodic
+        // export still blocked before counting abandoned batches.
+        let _ = tokio::time::timeout_at(until + SHUTDOWN_MARGIN, finish).await;
+        scheduler.shutdown().await;
+        let mut state = self.state();
+        if state.pending_logs != 0 {
             metrics::logs_dropped(
                 "shutdown_timeout",
-                u64::try_from(state.logs.len()).unwrap_or(0),
+                u64::try_from(state.pending_logs).unwrap_or(0),
             );
+            state.logs.clear();
+            state.pending_logs = 0;
+        }
+        if state.pending_snapshots != 0 {
             metrics::metric_snapshots_dropped(
                 "shutdown_timeout",
-                u64::try_from(state.snapshots.len()).unwrap_or(0),
+                u64::try_from(state.pending_snapshots).unwrap_or(0),
             );
+            state.snapshots.clear();
+            state.pending_snapshots = 0;
         }
     }
 }
@@ -473,19 +513,26 @@ mod tests {
         let received: Arc<Mutex<Vec<String>>> = Arc::default();
         let took = dcl_metrics::with_local_recorder(&recorder, || {
             runtime.block_on(async {
+                let started = Arc::new(tokio::sync::Notify::new());
                 let app = axum::Router::new().route(
                     "/v1/{signal}",
                     axum::routing::post({
                         let received = received.clone();
-                        move |body: String| async move {
-                            let delay = if body.contains("in the periodic export") {
-                                periodic
-                            } else {
-                                last
-                            };
-                            tokio::time::sleep(delay).await;
-                            received.lock().unwrap().push(body);
-                            axum::http::StatusCode::OK
+                        let started = started.clone();
+                        move |body: String| {
+                            let received = received.clone();
+                            let started = started.clone();
+                            async move {
+                                let delay = if body.contains("in the periodic export") {
+                                    started.notify_one();
+                                    periodic
+                                } else {
+                                    last
+                                };
+                                tokio::time::sleep(delay).await;
+                                received.lock().unwrap().push(body);
+                                axum::http::StatusCode::OK
+                            }
                         }
                     }),
                 );
@@ -513,16 +560,23 @@ mod tests {
                     },
                 );
                 telemetry.engine_log(Severity::Info, "in the periodic export");
-                let periodic = tokio::spawn({
-                    let telemetry = telemetry.clone();
-                    async move { telemetry.flush_logs(None).await }
-                });
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                telemetry.start();
+                telemetry.start();
+                assert_eq!(telemetry.state().scheduler.len(), 1);
+                tokio::time::timeout(Duration::from_secs(3), started.notified())
+                    .await
+                    .unwrap();
                 telemetry.engine_log(Severity::Error, "the last line");
                 let started = Instant::now();
                 telemetry.stop().await;
                 let took = started.elapsed();
-                periodic.abort();
+                telemetry.stop().await;
+                telemetry.start();
+                let state = telemetry.state();
+                assert!(state.scheduler.is_empty());
+                assert_eq!((state.pending_logs, state.pending_snapshots), (0, 0));
+                drop(state);
+                assert_eq!(Arc::strong_count(&telemetry.0), 1);
                 std::fs::remove_file(token).unwrap();
                 took
             })
@@ -550,11 +604,108 @@ mod tests {
     fn the_final_flush_ends_within_the_shutdown_budget() {
         let (received, took, text) = final_flush(Duration::from_secs(60), Duration::from_secs(60));
         assert!(received.is_empty());
+        assert!(
+            text.contains(r#"telemetry_logs_dropped_total{reason="shutdown_timeout"} 1"#),
+            "{text}"
+        );
         assert!(took < Duration::from_secs(2), "{took:?}");
         assert!(
             text.contains(r#"telemetry_logs_dropped_total{reason="export_failed"} 1"#),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_blocked_log_export_does_not_block_metrics_or_outlive_stop() {
+        let recorder = crate::metrics::test_recorder();
+        let handle = recorder.handle();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        dcl_metrics::with_local_recorder(&recorder, || runtime.block_on(blocked_export()));
+        let text = handle.render();
+        assert!(
+            text.contains(r#"telemetry_logs_dropped_total{reason="shutdown_timeout"} 1"#),
+            "{text}"
+        );
+        assert!(
+            !text.contains(r#"telemetry_logs_dropped_total{reason="export_failed"} 1"#),
+            "{text}"
+        );
+    }
+
+    async fn blocked_export() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().route(
+            "/v1/{signal}",
+            axum::routing::post(
+                move |axum::extract::Path(signal): axum::extract::Path<String>| {
+                    let tx = tx.clone();
+                    async move {
+                        let _ = tx.send(signal.clone());
+                        if signal == "logs" {
+                            std::future::pending::<()>().await;
+                        }
+                        axum::http::StatusCode::OK
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let token = std::env::temp_dir().join(format!("ssv-tt-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&token, "t").unwrap();
+        let make = |exporter| {
+            Telemetry::new(
+                &SceneMeta::parse(&sample_file("bafkreiscene")).unwrap(),
+                Config {
+                    exporter,
+                    limits: Limits::default(),
+                    timings: Timings {
+                        metric_flush: Duration::from_millis(20),
+                        shutdown: Duration::from_millis(100),
+                        ..Timings::default()
+                    },
+                    service_name: "s".into(),
+                    instance_id: "i".into(),
+                    environment: "dev".into(),
+                },
+            )
+        };
+        let disabled = make(None);
+        disabled.start();
+        assert!(disabled.state().scheduler.is_empty());
+        let telemetry = make(Some(
+            Exporter::new(&endpoint, token.clone(), Duration::from_secs(8)).unwrap(),
+        ));
+        telemetry.engine_log(Severity::Info, "stalled");
+        telemetry.start();
+        let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(next(&mut rx).await, "logs");
+        telemetry.scene_stats(
+            &serde_json::json!({
+                "scene": "bafkreiscene", "window_s": 10.0, "sample_seq": 1,
+                "observed_at_ms": wall_ms(), "execution": "1", "cpu": {"run_ms": 1.0}
+            })
+            .to_string(),
+        );
+        assert_eq!(next(&mut rx).await, "metrics");
+        tokio::time::timeout(Duration::from_secs(2), telemetry.stop())
+            .await
+            .unwrap();
+        assert_eq!(Arc::strong_count(&telemetry.0), 1);
+        assert!(rx.try_recv().is_err());
+        server.abort();
+        std::fs::remove_file(token).unwrap();
     }
 
     #[test]

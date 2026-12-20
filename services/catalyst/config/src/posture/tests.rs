@@ -596,17 +596,27 @@ fn an_explicit_variable_or_its_file_wins_even_empty() {
     assert_eq!(got["EXPLORER_MIRRORS_ENABLED"], "true");
 }
 
-/// A testnet mirror reads the marketplace subgraph lamb2 defaults to; a
-/// mainnet one reads LAND and DCL NAMEs from its own indexes, the subgraph a
-/// settable fallback.
+/// A Sepolia mirror reads Sepolia's marketplace subgraph and an unknown
+/// network mainnet's, as its collections subgraphs; a mainnet one reads LAND
+/// and DCL NAMEs from its own indexes, the subgraph a settable fallback.
 #[test]
-fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
-    let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "sepolia")]);
+fn a_testnet_mirror_reads_sepolias_marketplace_subgraph() {
+    for network in ["sepolia", "ethereum-sepolia"] {
+        let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", network)]);
+        assert_eq!(
+            testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+            "https://subgraph.decentraland.org/marketplace-sepolia",
+            "{network}"
+        );
+    }
+    let unknown = expanded(Posture::Mirror, &[("ETH_NETWORK", "goerli")]);
     assert_eq!(
-        testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+        unknown["MARKETPLACE_SUBGRAPH_URL"].as_str(),
         "https://subgraph.decentraland.org/marketplace"
     );
     assert!(!expanded(Posture::Mirror, &[]).contains_key("MARKETPLACE_SUBGRAPH_URL"));
+    let mainnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "mainnet")]);
+    assert!(!mainnet.contains_key("MARKETPLACE_SUBGRAPH_URL"));
     // LAND rights read the land-authz index alone: no posture names the
     // land-manager subgraph (a value left in an environment is no Config
     // variable, so the process never reads it).

@@ -45,7 +45,6 @@ const RAIL_BUTTONS = [
   'Shop', // Marketplace
   'System', // Help
   'Notifications',
-  'Scene permissions',
   'Volume',
   'Emotes',
   'Friends',
