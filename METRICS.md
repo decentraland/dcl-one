@@ -2230,9 +2230,9 @@ clear on lease loss or release. The `credits-settlement` operation in
 revoker. Its lease and retries are independent of the report and NAME recovery.
 
 Monitor `broker-reconcile` and `credits-settlement` by operation name.
-Grouped operations log their first completed pass. Replace alerts that
-depend on the standalone `lease acquired` or `periodic job armed` messages
-with checks on each operation's progress, errors and pending work.
+Grouped operations log `first pass done` even if the pass failed or panicked.
+Use each operation's successful passes, progress, errors and pending work
+for alerts. A startup log alone cannot establish success.
 
 The report has a 60 s deadline for the snapshot and the daily count of
 stale processing orders together. A timeout can defer the count to the

@@ -70,11 +70,14 @@ async fn receipt_batch(
         // Completed/deleted rows can exhaust a cohort before its ceiling.
         sweep.position = sweep.ceiling;
     }
+    // Reserve the page before RPCs so a blocked prefix cannot starve the tail.
+    // A handoff retries unfinished rows when this ledger wraps its sweep.
     sweep.commit().await?;
     Ok(rows)
 }
 
-pub async fn reconcile_once(
+#[cfg(test)]
+pub(crate) async fn reconcile_once(
     state: &State,
     signer: &DirectSigner,
     pass_clock: NaiveDateTime,
@@ -122,7 +125,7 @@ async fn reconcile_purchases(
         let outcome = match receipt {
             Ok((o, _)) => o,
             Err(e) => {
-                tracing::warn!(idempotency_key = %key, error = %e, "reconcile: receipt poll failed; will retry next tick");
+                tracing::warn!(idempotency_key = %key, error = %e, "reconcile: receipt poll failed; will retry on a later sweep");
                 continue;
             }
         };
@@ -161,7 +164,8 @@ async fn advance_broker(
     Ok(moved.rows_affected() > 0)
 }
 
-pub async fn reconcile_name_transfers_once(
+#[cfg(test)]
+pub(crate) async fn reconcile_name_transfers_once(
     state: &State,
     signer: &DirectSigner,
     pass_clock: NaiveDateTime,
@@ -222,7 +226,7 @@ async fn reconcile_recorded_once(
                     continue;
                 }
                 Err(e) => {
-                    tracing::warn!(ledger = name, row_id = id, tx_hash = %hash, error = %e, "reconcile: re-send of the recorded transaction failed; will retry next tick");
+                    tracing::warn!(ledger = name, row_id = id, tx_hash = %hash, error = %e, "reconcile: re-send of the recorded transaction failed; will retry on a later sweep");
                     continue;
                 }
             }
@@ -236,7 +240,7 @@ async fn reconcile_recorded_once(
         let outcome = match receipt {
             Ok((o, _)) => o,
             Err(e) => {
-                tracing::warn!(ledger = name, row_id = id, error = %e, "reconcile: receipt poll failed; will retry next tick");
+                tracing::warn!(ledger = name, row_id = id, error = %e, "reconcile: receipt poll failed; will retry on a later sweep");
                 continue;
             }
         };
@@ -273,20 +277,17 @@ async fn reconcile_ledgers(
     state: &State,
     signer: &DirectSigner,
     pass_clock: NaiveDateTime,
-    cancel: &CancellationToken,
-) -> sqlx::Result<u64> {
+    ctx: &JobContext,
+) -> anyhow::Result<u64> {
     let mut advanced = 0;
-    let Some(due) = cancel
-        .run_until_cancelled(due_ledgers(
+    let (purchases, transfers) = ctx
+        .interruptible(due_ledgers(
             &state.pool,
             crate::types::chain_id_column(signer.chain_id())?,
             pass_clock,
         ))
-        .await
-    else {
-        return Ok(0);
-    };
-    let (purchases, transfers) = due?;
+        .await??;
+    let cancel = &ctx.cancel;
     if purchases && !cancel.is_cancelled() {
         advanced += reconcile_purchases(state, signer, pass_clock, cancel).await?;
     }
@@ -304,7 +305,8 @@ pub async fn run_pass(state: &Arc<State>, ctx: &JobContext) -> anyhow::Result<()
     let Some(signer) = state.eth_signer.as_ref() else {
         return Ok(());
     };
-    let advanced = reconcile_ledgers(state, signer, now(), &ctx.cancel).await?;
+    let advanced = reconcile_ledgers(state, signer, now(), ctx).await?;
+    // A started resend must finish even when its owner loses the lease.
     if ctx.is_cancelled() {
         return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
     }
@@ -425,8 +427,17 @@ mod tests {
         db.drop().await;
     }
 
+    async fn receipt_context(jobs: &crate::jobs::Jobs) -> JobContext {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        jobs.spawn("broker-reconcile", move |ctx| async move {
+            let _ = tx.send(ctx);
+            Ok(())
+        });
+        rx.await.unwrap()
+    }
+
     #[tokio::test]
-    async fn interrupted_receipt_sweep_leaves_pending_and_ready_rows_for_the_next_owner() {
+    async fn after_interruption_the_successor_reaches_the_tail_then_retries_the_unfinished_page() {
         use alloy_signer_local::PrivateKeySigner;
         use axum::{Json, Router, routing::post};
         use serde_json::{Value, json};
@@ -438,6 +449,7 @@ mod tests {
         let pending = format!("0x{:064x}", 1);
         let mined = format!("0x{:064x}", 2);
         let transfer = format!("0x{:064x}", 3);
+        let tail = format!("0x{:064x}", 4);
         for (key, hash) in [("pending", &pending), ("mined", &mined)] {
             sqlx::query(
                 "INSERT INTO shop.broker_purchases
@@ -451,10 +463,21 @@ mod tests {
              VALUES ('sent', '0x00', '7', '0x00', '0x00', 137, 'sent', $1, timezone('UTC', now()) - interval '1 hour')",
         ).bind(&transfer).execute(&db.pool).await.unwrap();
 
+        // Fill the first page with rows without a hash. Only the first two
+        // and the row beyond the page boundary require a receipt lookup.
+        sqlx::query(
+            "INSERT INTO shop.broker_purchases
+             (idempotency_key, collection, escrow_address, price_wei, chain_id, mode, status, tx_hash, updated_at)
+             SELECT 'padding-' || n, '0x00', '0x00', 0, 137, 'name-mint', 'sent',
+                    CASE WHEN n = $1::bigint + 1 THEN $2::text END, timezone('UTC', now()) - interval '1 hour'
+             FROM generate_series(3::bigint, $1::bigint + 1) n ORDER BY n",
+        ).bind(DUE_BATCH).bind(&tail).execute(&db.pool).await.unwrap();
+
         // Interrupt the first holder while it is waiting for the RPC response.
-        let lost = CancellationToken::new();
+        let jobs = crate::jobs::Jobs::new();
+        let lost = receipt_context(&jobs).await;
         let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let cancel = lost.clone();
+        let cancel = lost.cancel.clone();
         let first_hash = pending.clone();
         let rpc = post(move |Json(request): Json<Value>| {
             let cancel = cancel.clone();
@@ -509,14 +532,26 @@ mod tests {
             );
             assert_eq!(received.try_recv().unwrap(), pending);
             assert!(received.is_empty());
-            let successor = CancellationToken::new();
+            let successor = receipt_context(&jobs).await;
             assert_eq!(
                 reconcile_ledgers(&state, &signer, clock, &successor)
                     .await
                     .unwrap(),
                 2
             );
-            for expected in [pending, mined, transfer] {
+            for expected in [tail, transfer] {
+                assert_eq!(received.try_recv().unwrap(), expected);
+            }
+            assert!(received.is_empty());
+            // Only after wrapping does the successor revisit the interrupted
+            // request and the ready purchase that followed it on the first page.
+            assert_eq!(
+                reconcile_ledgers(&state, &signer, clock, &successor)
+                    .await
+                    .unwrap(),
+                1
+            );
+            for expected in [pending, mined] {
                 assert_eq!(received.try_recv().unwrap(), expected);
             }
             assert!(received.is_empty());
@@ -528,6 +563,90 @@ mod tests {
         .await
         .unwrap();
         server.abort();
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn lease_loss_during_a_signed_resend_finishes_bookkeeping_before_handoff() {
+        use alloy_primitives::{Address, Bytes};
+        use alloy_signer_local::PrivateKeySigner;
+        use std::time::Duration;
+
+        let Some(db) = crate::test_db::OwnDatabase::create("resend_handoff").await else {
+            return;
+        };
+        let (chain, url) = crate::evm::fake_chain::FakeChain::new(137).spawn().await;
+        let signer = DirectSigner::new(
+            Arc::new(crate::evm::chain::ChainComponent::new(
+                crate::http::Outbound::for_tests(),
+                &url,
+                Duration::from_secs(30),
+            )),
+            &hex::encode(PrivateKeySigner::random().to_bytes()),
+            137,
+            1_000_000,
+            Duration::from_millis(10),
+            Duration::from_secs(30),
+        )
+        .unwrap()
+        .with_nonce_lock(db.pool.clone());
+        let state = State::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::evm::Settings::for_tests(),
+        )
+        .unwrap();
+
+        // Stop after recording a real signed transaction, before its first send.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = signer
+            .send_direct_call_recorded(
+                Address::repeat_byte(0x11),
+                Bytes::new(),
+                |signed| async move {
+                    let _ = tx.send(signed);
+                    Err(crate::evm::errors::ApiError::Internal(
+                        "stop before broadcast".into(),
+                    ))
+                },
+            )
+            .await;
+        let signed = rx.await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.name_transfers
+             (idempotency_key, registrar, token_id, from_address, to_address, chain_id, status, tx_hash, signed_tx, dead_seen_at, updated_at)
+             VALUES ('sent', '0x00', '7', '0x00', '0x00', 137, 'sent', $1, $2,
+                     timezone('UTC', now()), timezone('UTC', now()) - interval '1 hour')",
+        ).bind(&signed.hash).bind(&signed.raw).execute(&db.pool).await.unwrap();
+        let clock = now();
+        let lost = CancellationToken::new();
+        chain.stall_next_sends(1);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let pass = reconcile_recorded_once(&state, &signer, Ledger::NameTransfers, clock, &lost);
+            tokio::pin!(pass);
+            tokio::select! {
+                result = &mut pass => panic!("the broadcast must still be in flight: {result:?}"),
+                () = async {
+                    while chain.stalled() == 0 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } => {}
+            }
+            lost.cancel();
+            chain.lose_stalled();
+            assert_eq!(pass.await.unwrap(), 0);
+            // A completed recheck clears the old dead look even on a lost
+            // response. Cancelling the resend itself would strand this mark.
+            let recorded: (String, String, bool) = sqlx::query_as(
+                "SELECT tx_hash, signed_tx, dead_seen_at IS NULL FROM shop.name_transfers WHERE status='sent'"
+            ).fetch_one(&db.pool).await.unwrap();
+            assert_eq!(recorded, (signed.hash, signed.raw, true));
+            assert_eq!(reconcile_name_transfers_once(&state, &signer, clock).await.unwrap(), 1);
+            let mined = chain.mined();
+            assert_eq!(mined.len(), 1);
+            assert_eq!(format!("{:#x}", mined[0].hash), recorded.0);
+            assert!(chain.violations().is_empty());
+        }).await.expect("the signer and its nonce lock must be available after handoff");
         db.drop().await;
     }
 

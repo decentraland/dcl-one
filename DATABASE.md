@@ -15332,6 +15332,10 @@ request still waits for mining. Recorded transfer retries retain their
 separate nonce, receipt and finality checks before resending the same bytes.
 On lease loss a worker interrupts a receipt read and stops before starting
 another row or ledger. An in-flight resend finishes its nonce bookkeeping.
+Each ledger saves the last selected ID before processing its batch of up to
+100 rows. This lets later rows make progress when an earlier receipt blocks.
+After an interruption the next owner continues past the selected batch.
+Unfinished rows remain due and return when the sweep wraps at its ceiling.
 
 `shop.worker_progress` stores each worker's position and a frozen upper key
 for its current sweep, scoped by chain where applicable. The workers use
