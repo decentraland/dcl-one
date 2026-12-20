@@ -38,8 +38,9 @@ velocity is the change over 0.1 s (backward difference on the grid). Teleports a
   back_pm, back_max_cm   on B's frames while A, at the lag, moves >= 1 m/s: runs of steps backwards
                  (> 1 mm) along A's direction, per minute, and the longest run's length
   back_straight_pm, back_straight_max_cm   those starting while A keeps >= 0.5 m/s and turns less than
-                 20 degrees within 0.4 s each way, per minute of such motion; back_stop_n and back_turn_n
-                 count those starting near A's start or stop, or in its turn
+                 20 degrees within 0.4 s each way and that reach 1 cm, per minute of such motion, and the
+                 longest of them all; back_stop_n and back_turn_n count those starting near A's start or stop,
+                 or in its turn
   stops, stop_over_max_cm   A's stops (from >= 2 m/s within 40 grid points to below 0.2 m/s for 0.4 s):
                  the farthest B draws A past A's rest point along its last direction, from 0.3 s before to
                  0.8 s after the stop at the lag; the largest over the stops
@@ -82,6 +83,8 @@ STEP = 1 / 60
 VEL = 6                # grid points in a velocity's and a velocity change's 0.1 s
 MOVING = 0.5           # A moves, m/s
 RUNNING = 1.0          # A runs: back steps, holes, m/s
+BACK_STRAIGHT = 0.01   # a run of back steps on a straight counts from this length, m: the self replica draws
+                       # runs of 0.1-0.5 cm there that no headed observer draws
 HITCH = 0.025          # an observer frame this long is a hitch, s (or 1.5 of its median frame time if longer)
 SLOW_FRAME = 0.020     # an observer frame longer than this counts in b_frames20, s
 LAG_STEPS = 54         # the lag is searched over 0 .. 0.9 s
@@ -350,6 +353,7 @@ def window_raw(A, B, t0, t1):
 
     back = {'straight': [0, 0.0], 'stop': [0, 0.0], 'turn': [0, 0.0], 'edge': [0, 0.0]}
     back_n, back_cur, back_max, back_kind, run_s, straight_s = 0, 0.0, 0.0, None, 0.0, 0.0
+    back_straight_n = 0
     ex_n = mov_n = 0
     for i in range(max(i0, 1), i1):
         j = int((bt[i] - lag - t0) / STEP)
@@ -374,6 +378,8 @@ def window_raw(A, B, t0, t1):
                 back_kind = kd
                 back[kd][0] += 1
             back_cur -= along
+            if back_kind == 'straight' and back_cur >= BACK_STRAIGHT > back_cur + along:
+                back_straight_n += 1
             back_max = max(back_max, back_cur)
             back[back_kind][1] = max(back[back_kind][1], back_cur)
         else:
@@ -433,7 +439,7 @@ def window_raw(A, B, t0, t1):
     return {
         'runs': 1, 'secs': t1 - t0, 'lags': [lag], 'errs': errs, 'dvs': dvs, 'jumps': jumps,
         'steady_s': steady_s, 'hitch_s': hitch_s, 'back_n': back_n, 'run_s': run_s, 'back_max': back_max,
-        'back_straight_n': back['straight'][0], 'straight_s': straight_s, 'back_straight_max': back['straight'][1],
+        'back_straight_n': back_straight_n, 'straight_s': straight_s, 'back_straight_max': back['straight'][1],
         'back_stop_n': back['stop'][0], 'back_turn_n': back['turn'][0], 'overs': overs,
         'holes': holes, 'a_run_s': a_run_s, 'ex_n': ex_n, 'mov_n': mov_n,
         'corr_n': corr_n if b_s else 0, 'b_s': b_s, 'corr_max': corr_max,

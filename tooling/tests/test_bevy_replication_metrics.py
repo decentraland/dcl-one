@@ -150,6 +150,23 @@ class ReplicationMetricsTest(unittest.TestCase):
                 (_, m), = rm.measure(samples)
                 self.assertEqual({k: m[k] for k in numbers}, numbers)
 
+    def test_a_straight_back_step_counts_from_1_cm(self):
+        # B steps back once in the middle of A's straight jog east (4 m/s): its delay grows there by a frame
+        # and `size` / 4 m/s. The self replica draws such runs of 0.1-0.5 cm where no headed observer does
+        for size, counted in ((0.005, False), (0.009, False), (0.011, True), (0.05, True)):
+            with self.subTest(size=size):
+                dd = 1 / FPS + size / 4.0
+                frames = []
+                for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0), wobble=0.0):
+                    if b and t >= 3.0:
+                        b = {**b, 'pos': player(t - 0.2 - dd)}
+                    frames.append((k, t, a, b))
+                write_recording(self.dir / 'custom__run.jsonl', frames)
+                (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+                self.assertGreater(m['back_pm'], 0)
+                self.assertAlmostEqual(m['back_straight_max_cm'], 100 * size, delta=0.05)
+                self.assertEqual(m['back_straight_pm'] > 0, counted, m)
+
     def test_a_cell_pools_the_runs_values_and_seconds(self):
         # two quiet runs and one wobbling 10 cm: each run's own percentile and rate is the quiet runs', the
         # median of the runs' too, but over all the runs' points and minutes the wobbling run shows
