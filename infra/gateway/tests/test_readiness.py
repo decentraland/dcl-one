@@ -117,10 +117,30 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(initial.count("location = /_gateway/ready"), 2)
         default = gateway.render(TABLE, config(GATEWAY_ACTIVE_READINESS="false"), "/mime")
         self.assertNotIn("status.sock", default)
+        self.assertNotIn("dispatch.sock", default)
         self.assertNotIn("X-Gateway-Revision", default)
         self.assertNotIn("worker_shutdown_timeout", default)
         self.assertNotIn("/_gateway/ready", default)
         self.assertIn("server a:1 resolve", default)
+
+    def test_only_buffered_ordinary_api_writes_use_the_dispatch_socket(self):
+        text = gateway.render({**TABLE, "deploy": ["/entities"]}, config(), "/mime")
+        self.assertIn("upstream buffered_apis { server unix:/tmp/gateway/dispatch.sock; }", text)
+        dispatch = text.split("listen unix:/tmp/gateway/dispatch.sock;", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("keepalive_timeout 0;", dispatch)
+        self.assertIn("proxy_pass http://apis;", dispatch)
+        self.assertIn("proxy_next_upstream off;", dispatch)
+        self.assertIn("proxy_request_buffering off;", dispatch)
+        for path in ("/entities)", "/videos/*$"):
+            route = text.split(path, 1)[1].split("\n}", 1)[0]
+            self.assertIn("proxy_pass http://apis;", route)
+            self.assertIn("proxy_request_buffering off;", route)
+        for name in ("POST", "PUT", "PATCH", "DELETE"):
+            self.assertIn(f"{name} buffered_apis;", text)
+        self.assertNotIn("GET buffered_apis;", text)
+        for path, target in [("/ws", "connector"), ("/auth-api/socket.io", "apis_by_client"),
+                             ("/cast-presenter-service", "primary")]:
+            self.assertIn(f"location = {path} {{\nproxy_pass http://{target};", text)
 
     def test_refusal_and_recovery_are_independent_of_connector_and_dns(self):
         membership = health.Membership(config())

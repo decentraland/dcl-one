@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -404,12 +405,16 @@ def render(table, cfg, mime, members=None, revision=0):
         names.add(name)
         return f"location {key} {{\n{body}\n}}\n"
 
-    def proxy(target, extra=""):
+    def proxy(target, extra="", *, stream=False):
         # A buffered PUT or DELETE can have committed before a reset. With
         # active membership let clients decide whether a request is safe to retry.
         if active and target in ("apis", "apis_by_client", "primary", "connector",
                                  "apis$storage_raw_uri", "$content_root"):
             extra = "proxy_next_upstream off;\nproxy_hide_header X-Gateway-Revision;\n" + extra
+            if not stream and target in ("apis", "apis$storage_raw_uri"):
+                target = "$api_dispatch" + target.removeprefix("apis")
+        if stream:
+            extra += "\nproxy_request_buffering off;"
         # Headers are inherited from http; never add a partial proxy_set_header
         # list in a location, which would discard that trusted set.
         return f"proxy_pass http://{target};\n{extra}"
@@ -428,6 +433,42 @@ def render(table, cfg, mime, members=None, revision=0):
         readiness = location("= /_gateway/ready",
                              f'access_log off; add_header Cache-Control no-store always; return {status} "{status}\\n";')
         locations += readiness
+        # A draining worker can spend minutes receiving a body. Open a fresh
+        # connection after buffering so a current worker selects the backend.
+        # Never pool connections to this socket across membership changes.
+        # The public hop has already checked limits, rewritten the path and
+        # replaced forwarded headers. A local proxy_set_header list here keeps
+        # the trusted values instead of deriving them again from a Unix peer.
+        upstreams += f"""
+    map $request_method $api_dispatch {{
+        default apis;
+        POST buffered_apis;
+        PUT buffered_apis;
+        PATCH buffered_apis;
+        DELETE buffered_apis;
+    }}
+    upstream buffered_apis {{ server unix:/tmp/gateway/dispatch.sock; }}
+    server {{
+        listen unix:/tmp/gateway/dispatch.sock;
+        access_log off;
+        keepalive_timeout 0;
+        client_max_body_size 0;
+        large_client_header_buffers 8 16k;
+        # Apply public response headers only at the outer hop. It hides
+        # this internal revision and handles file redirects itself.
+        add_header X-Gateway-Revision {revision} always;
+        location / {{
+            proxy_pass http://apis;
+            proxy_next_upstream off;
+            proxy_request_buffering off;
+            proxy_set_header Host $http_host;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_keepalive;
+            proxy_ignore_headers X-Accel-Redirect;
+            proxy_pass_header X-Accel-Redirect;
+        }}
+    }}
+"""
         # A new worker confirms its generation on this private listener. A
         # failed reload must never leave a stale, apparently ready pool.
         upstreams += f"""
@@ -479,7 +520,7 @@ def render(table, cfg, mime, members=None, revision=0):
     # /content/ location and its looser limits.
     locations += location(f'~* "^({deploy})/*$"', proxy("apis",
         f"client_max_body_size {CONTENT_DEPLOY_CAP}; client_body_timeout 300s; "
-        f"proxy_request_buffering off; limit_req zone=deploy burst=200 nodelay; {uploads}"))
+        f"limit_req zone=deploy burst=200 nodelay; {uploads}", stream=True))
     # Upstream caps the POST /entities/active body at 10 MiB and answers its
     # own 413 (MAX_ACTIVE_ENTITIES_BODY_SIZE); the server-wide 1m would answer
     # nginx's HTML 413 first. The content server's case rewrite routes any
@@ -572,8 +613,8 @@ def render(table, cfg, mime, members=None, revision=0):
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/files/*$",
                           proxy("apis", f"client_max_body_size 21m; {uploads}"))
     locations += location("~ ^(/builder-api)?/v1/items/[^/]+/videos/*$", proxy("apis",
-        f"client_max_body_size {BUILDER_VIDEO_CAP}; proxy_request_buffering off; "
-        f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}"))
+        f"client_max_body_size {BUILDER_VIDEO_CAP}; "
+        f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}", stream=True))
     locations += location('~ "^/explorer/0x[0-9a-fA-F]{40}/(wearables|emotes)$"', proxy("apis"))
     locations += pair("/auth-api/socket.io", "apis_by_client", True)
     # One client address reaches one API process for the Social sockets (the RPC socket and
@@ -727,7 +768,7 @@ http {{
         ":HEAD:navigate:document:1" 1;
     }}
     map $gateway_subdomain $content_root {{
-        default apis;
+        default {"$api_dispatch" if active else "apis"};
         "" sites;
     }}
     map $gateway_subdomain $gateway_prefix {{
@@ -1016,6 +1057,11 @@ def main(folder=Path("/tmp/gateway")):
     if warning:
         print(warning, file=sys.stderr, flush=True)
     folder.mkdir(mode=0o700, exist_ok=True)
+    if cfg["active"]:
+        # Only the gateway user may access the trusted dispatch listener.
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            parser.error(f"active readiness requires a private gateway directory owned by this user: {folder}")
     conf = folder / "nginx.conf"
     conf.write_text(text)
     command = [args.nginx, "-p", str(folder), "-c", str(conf)]
