@@ -8,7 +8,7 @@
 // names (no livekit-ingress runs: nothing pushes RTMP). In a browser, the streamer page opens the
 // returned link (`/cast/s/{key}`) and publishes its camera and screen into the world scene's
 // LiveKit room; a second wallet, signed in, opens the watcher link (`/cast/w/{world}`) and
-// receives them. Every stream-info, token and presenters answer comes from the node's gatekeeper,
+// receives them in a separate room through cast-relay. API responses come from the node's gatekeeper,
 // through this app's dev proxy as the gateway routes it.
 //
 // Presentation: with a presentation-bot token from `POST /comms-gatekeeper/cast/presentation-bot-token`
@@ -24,7 +24,8 @@
 // Needs: this app's dependencies installed; `CATALYST_TEST_DATABASE_URL`, a
 // PostgreSQL the run creates (and drops) a scratch database on; the `catalyst` binary
 // (CATALYST_BIN, else services/catalyst/target/debug/catalyst) and `cast-bot` (CAST_BOT_BIN, else
-// services/catalyst/cast-bot/target/debug/cast-bot); `livekit-server` and `valkey-server`
+// services/catalyst/cast-bot/target/debug/cast-bot), the media relay (CAST_RELAY_BIN,
+// else services/catalyst/target/debug/cast-relay), `livekit-server` and `valkey-server`
 // (LIVEKIT_SERVER_BIN, VALKEY_SERVER_BIN, else on PATH, else built from this flake's nixpkgs);
 // Chromium (as `smoke`: DCL_SHOT_CHROMIUM, else on PATH, else nix). Nothing is skipped: a missing
 // dependency fails the run.
@@ -247,6 +248,7 @@ async function startMedia(dir: string, ports: Ports): Promise<string> {
 
 async function startNode(dir: string, ports: Ports, databaseUrl: string, livekit: string): Promise<string> {
   const catalyst = builtBinary("CATALYST_BIN", "services/catalyst/target/debug/catalyst", "cd services/catalyst && cargo build --bin catalyst");
+  const castRelay = builtBinary("CAST_RELAY_BIN", "services/catalyst/target/debug/cast-relay", "cd services/catalyst/cast-relay && go build -o ../target/debug/cast-relay .");
   const castBot = builtBinary("CAST_BOT_BIN", "services/catalyst/cast-bot/target/debug/cast-bot", "cd services/catalyst/cast-bot && cargo build");
   const base = `http://127.0.0.1:${ports.node}`;
   const env: NodeJS.ProcessEnv = {
@@ -283,6 +285,7 @@ async function startNode(dir: string, ports: Ports, databaseUrl: string, livekit
     LIVEKIT_API_KEY: LIVEKIT_KEY,
     LIVEKIT_API_SECRET: LIVEKIT_SECRET,
     CAST_BOT_BIN: castBot,
+    CAST_RELAY_BIN: castRelay,
     // Client composition: the bot names each slide's picture under this address.
     CAST_PRESENTER_PUBLIC_URL: `${base}/cast-presenter-service`,
     // The stream and watcher links name this app's pages.
@@ -700,6 +703,9 @@ async function main(opts: { out: string; keep: boolean }): Promise<number> {
   const watching = await until(watcher, `document.querySelector(".stcastwatcher__stage video")?.videoWidth > 0`, 30_000);
   const seen = (await watcher.ev(videos(".stcastwatcher__stage"))) as { source?: string }[];
   check("the watcher sees the shared screen first", watching && seen[0]?.source === "screen_share", JSON.stringify(seen));
+  check("the isolated audience hides chat and participant counts", watching && await watcher.ev(
+    `!document.querySelector('.stcastwatcher [aria-label="Chat"], .stcastwatcher [aria-label="Participants"]')`,
+  ));
   check("the watcher plays the room's audio", await until(watcher, `document.querySelectorAll("audio").length > 0`, 10_000));
   check("the watcher page names the place from the token", await watcher.ev(`document.body.innerText.includes(${JSON.stringify(WORLD_TITLE)})`));
   await screenshot(watcher, path.join(opts.out, "watcher-live.png"));

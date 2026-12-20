@@ -8,7 +8,7 @@ pub use crate::{
     create::CreateConfig,
     explore::{AbCdnConfig, ExploreConfig, ImpostersConfig},
     land_authz::LandAuthzConfig,
-    node::{FleetRequirement, NodeConfig, WritesConfig},
+    node::{FleetRequirement, FleetTopology, NodeConfig, WritesConfig},
     ops::{AdminConfig, OpsConfig, RpcConfig},
     presence::PresenceConfig,
     price::PriceConfig,
@@ -917,21 +917,27 @@ impl Config {
 
     /// A single Serve process may use local messaging if its configured roles allow it.
     pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.node.connector_primary()
+                || self.node.fleet_jobs_enabled
+                || self.node.connector_role_leased,
+            "CONNECTOR_ENABLED=true on an API replica requires CONNECTOR_ROLE_LEASED=true"
+        );
+        anyhow::ensure!(
+            !self.node.connector_primary() || self.node.job_leases_enabled,
+            "Every connector candidate requires JOB_LEASES_ENABLED=true. Set CONNECTOR_ENABLED=false to run without job leases."
+        );
         if self.node.connector_role_leased {
             anyhow::ensure!(
-                self.node.fleet_jobs_enabled,
-                "CONNECTOR_ROLE_LEASED is for the primary: it requires FLEET_JOBS_ENABLED=true"
-            );
-            anyhow::ensure!(
-                self.node.job_leases_enabled,
-                "CONNECTOR_ROLE_LEASED requires JOB_LEASES_ENABLED=true"
+                self.node.connector_primary(),
+                "CONNECTOR_ROLE_LEASED requires CONNECTOR_ENABLED=true or the FLEET_JOBS_ENABLED default"
             );
             anyhow::ensure!(
                 Self::non_empty(&self.worlds.nats_url).is_some(),
                 "CONNECTOR_ROLE_LEASED requires NATS_URL"
             );
         }
-        if self.node.fleet_jobs_standby {
+        if self.node.fleet.jobs_standby {
             anyhow::ensure!(
                 !self.node.fleet_jobs_enabled,
                 "FLEET_JOBS_STANDBY is for an API replica: set FLEET_JOBS_ENABLED=false, or unset it on the primary"
@@ -953,7 +959,7 @@ impl Config {
                 "COMMS_CLEANUP_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(
-                !self.node.fleet_jobs_standby,
+                !self.node.fleet.jobs_standby,
                 "FLEET_JOBS_STANDBY requires NATS_URL"
             );
             anyhow::ensure!(

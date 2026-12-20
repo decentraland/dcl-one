@@ -7,6 +7,9 @@ import { invalidateShopQueries } from "@shop/discovery/queryCache";
 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
+import { formatMana } from "@shop/model/money";
+import { bidPrice } from "@/features/shop/market/purchase/bids";
+import { resetCancelledOffersForTests } from "@/features/shop/market/store/cancelledOffers";
 import { BOOK, RATE } from "@shop/payment/fixtures";
 import { manaRateQueryOptions } from "@dcl/one-ui/apps/shop/checkout/lib/mana-rate";
 import { resetArchivedBidsForTests } from "@/features/shop/market/store/archivedBids";
@@ -53,8 +56,9 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-function chain(overrides: { legacy?: Bid; approved?: boolean; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint } = {}) {
+function chain(overrides: { legacy?: Bid; approved?: boolean | typeof STALL; balance?: bigint | (() => bigint | typeof STALL); allowance?: bigint; pending?: boolean } = {}) {
   restoreChain = fakeChain({
+    ...(overrides.pending ? { pending: { has: () => true } as unknown as Set<string> } : {}),
     contracts: {
       ...legacyBidStub(overrides.legacy ?? LEGACY_BID_ROW),
       [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
@@ -460,8 +464,7 @@ describe("old links naming a bid", () => {
       ],
     });
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(confirm).toHaveTextContent("receive");
-    expect(confirm).toHaveTextContent("9.75");
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("9.75 MANA");
   });
 
   it("a bid that is no longer open says so on My items", async () => {
@@ -685,10 +688,18 @@ describe("Place a bid: MANA only", () => {
     const cancel = await screen.findByRole("button", { name: "Cancel bid" });
     expect(cancel).toBeEnabled();
     fireEvent.click(cancel);
-    await waitFor(() => expect(relayed).toHaveLength(1));
+    expect(relayed).toHaveLength(0);
+    fireEvent.click(within(await screen.findByTestId("shop-cancel-offer-confirm")).getByRole("button", { name: "Cancel offer" }));
+    const done = await screen.findByTestId("shop-cancel-offer-done");
+    expect(relayed).toHaveLength(1);
     const outer = decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! });
     expect(outer.functionName).toBe("executeMetaTransaction");
     expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: outer.args![1] as Hex }).functionName).toBe("cancelSignature");
+    fireEvent.click(within(done).getByRole("button", { name: "Done" }));
+    // Until the list learns of it, the row says so and can't be cancelled again.
+    onTestFinished(resetCancelledOffersForTests);
+    expect(await screen.findByText("Cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel bid" })).toBeNull();
   });
 
   it("a web2 account sees no Review on a bid it received: reviewing and accepting stay a web3 wallet's", async () => {
@@ -1459,26 +1470,56 @@ describe("Accept a bid", () => {
     const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(confirm).toHaveTextContent("receive");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    // Kept as typed, with what is wrong: a comma doesn't drop out to make another amount match.
-    fireEvent.change(typed, { target: { value: `${typed.placeholder},0` } });
-    expect(typed).toHaveValue(`${typed.placeholder},0`);
-    expect(within(confirm).getByText(/with a point for decimals/)).toBeInTheDocument();
-    expect(within(confirm).getByRole("button", { name: "Proceed" })).toBeDisabled();
-    fireEvent.change(typed, { target: { value: typed.placeholder } });
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
-    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent(`${price} MANA`);
+    expect(confirm).toHaveTextContent("Review the offer before accepting. This action can't be undone.");
+    expect(wallet.sent).toHaveLength(0);
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByTestId("shop-accept-done")).toHaveTextContent(`You sold Neon Jacket for ${price} MANA. Any fees and royalties came out of that amount before it reached your wallet.`);
     expect(wallet.sent[0]!.data.slice(0, 10)).toBe("0xb88d4fde");
+    // The list still has the offers until it learns of the sale: no other can be accepted.
+    expect(within(row).queryByRole("button", { name: "Accept" })).toBeNull();
+  });
+
+  it.each([
+    ["is still confirming", "shop-accept-pending"],
+    ["may have gone out, its answer lost", "shop-accept-unknown"],
+  ])("an acceptance that %s can't be sent again from the page once its dialog is closed", async (_, ended) => {
+    const wallet = fakeWallet();
+    chain({ pending: ended === "shop-accept-pending" });
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    mountShop({
+      path: `/shop/token/${BOOK.collection}/105312/bids`,
+      who: "web3",
+      wallet,
+      routes: [nfts([token]), { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) }],
+    });
+    if (ended === "shop-accept-unknown") wallet.failNext("eth_sendTransaction", new Error("The message port closed before a response was received."));
+    // The network's answer is waited for minutes: the clock moves past that wait at once.
+    else vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now(), shouldAdvanceTime: true });
+    const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    const price = formatMana(bidPrice(legacy)!, { group: true });
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: price.replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    if (ended === "shop-accept-pending") await act(() => vi.advanceTimersByTimeAsync(200_000));
+    await screen.findByTestId(ended);
+    fireEvent.click(within(screen.getByTestId("shop-accept")).getAllByRole("button", { name: "Close" })[0]!);
+    await waitFor(() => expect(screen.queryByTestId("shop-accept")).toBeNull());
+    // The list still has the offer until it learns how the acceptance ended: it can't be accepted again meanwhile.
+    expect(within(screen.getByTestId("shop-token-bid").closest("tr")!).queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
   /** The owner's offers page with one bid, by hand or from a link to it. */
-  async function offersWith(over: Record<string, unknown>, linked = false) {
+  async function offersWith(over: Record<string, unknown>, linked = false, approved: boolean | typeof STALL = true) {
     let read = 0;
-    const wallet = fakeWallet();
+    const wallet = fakeWallet({ chainId: (over.chainId as number | undefined) ?? CHAIN.POLYGON });
     const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
     const bid = { ...LEGACY_BID_ROW, seller: wallet.address, ...over };
-    chain({ legacy: bid });
+    chain({ legacy: bid, approved });
     mountShop({
       path: `/shop/token/${BOOK.collection}/105312/bids${linked ? `?bid=${bid.id}` : ""}`,
       who: "web3",
@@ -1515,10 +1556,11 @@ describe("Accept a bid", () => {
     ["V1", CHAIN.POLYGON, "0x540fb08edb56aae562864b390542c97f562825ba", "Polygon", "https://polygonscan.com"],
     ["V2", CHAIN.ETHEREUM, "0x1b67d0e31eeb6b52d8eeed71d3616c2f5b33b8e7", "Ethereum", "https://etherscan.io"],
   ])("says what approving the marketplace of a signed offer covers before anything is asked: %s on chain %s", async (version, chainId, contract, network, explorer) => {
-    const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId });
+    // While the permission is still being read, the wallet may ask for it.
+    const { wallet, row } = await offersWith({ tradeId: "t-9", tradeContractAddress: contract, chainId }, false, STALL);
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    expect(within(confirm).getByTestId("shop-accept-approval")).toHaveTextContent(
+    expect(await within(confirm).findByTestId("shop-accept-approval")).toHaveTextContent(
       `This offer uses Decentraland Marketplace ${version} on ${network}. If you haven't approved it, you'll be asked to let it transfer all your tokens in this collection until you revoke that permission.`,
     );
     expect(within(confirm).getByRole("link", { name: `Decentraland Marketplace ${version} (opens in a new tab)` })).toHaveAttribute("href", `${explorer}/address/${contract.toLowerCase()}`);
@@ -1529,11 +1571,12 @@ describe("Accept a bid", () => {
     const { wallet, row, reads } = await offersWith({ tradeId: "t-gone", tradeContractAddress: MARKET });
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    fireEvent.change(typed, { target: { value: typed.placeholder } });
     const before = reads();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
-    expect(await within(confirm).findByText("This offer isn't open any more, so nothing was sent.")).toBeInTheDocument();
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "8" } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    const failed = within(await screen.findByTestId("shop-accept"));
+    expect(await failed.findByRole("alert")).toHaveTextContent("It expired or was withdrawn before you confirmed. No wallet request was sent.");
+    expect(failed.queryByRole("button", { name: "Try again" })).toBeNull();
     await waitFor(() => expect(reads()).toBe(before + 1));
     expect([wallet.sent, wallet.signed]).toEqual([[], []]);
   });
@@ -1557,11 +1600,11 @@ describe("Accept a bid", () => {
     const address = within(confirm).getByTestId("shop-accept-bidder");
     expect(address.textContent).toBe(bidder);
     expect(address).toHaveAttribute("dir", "ltr");
-    const who = within(confirm).getByTitle(bidder);
-    expect([who.tagName, who.textContent]).toEqual(["BDI", shown]);
+    // Their face and name, as the item page shows a creator, linked to their page in a new tab.
+    const who = within(confirm).queryByTestId("shop-accept-bidder-name");
+    expect(who && [who.tagName, within(who).getByTestId("creator-display").textContent]).toEqual(name === null ? null : ["BDI", shown]);
+    if (who) expect(within(who).getByRole("link")).toMatchObject({ target: "_blank", pathname: `/shop/accounts/${bidder}` });
     expect(address).not.toContainElement(who);
-    // The rest of the warning is outside the name's element.
-    expect([who.previousSibling?.textContent, who.nextSibling?.textContent].join("|")).toBe(" goes to | and you receive the MANA. This cannot be undone.");
   });
 
   it("says nothing of an approval for a legacy offer, which needs none", async () => {
@@ -1577,17 +1620,17 @@ describe("Accept a bid", () => {
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
   });
 
-  it("takes only the exact price of a bid: one wei less doesn't confirm it", async () => {
+  it("shows the exact price of a bid, to its last digit, before it is accepted", async () => {
     const { wallet, row } = await offersWith({ price: "14000000000000000001" });
     fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price");
-    const proceed = within(confirm).getByRole("button", { name: "Proceed" });
-    expect(proceed).toBeDisabled();
+    expect(within(confirm).getByTestId("shop-accept-price")).toHaveTextContent("14.000000000000000001 MANA");
+    // One wei less doesn't confirm it.
+    const typed = within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" });
     fireEvent.change(typed, { target: { value: "14" } });
-    expect(proceed).toBeDisabled();
+    expect(within(confirm).getByRole("button", { name: "Accept offer" })).toBeDisabled();
     fireEvent.change(typed, { target: { value: "14.000000000000000001" } });
-    fireEvent.click(proceed);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
   });
@@ -1640,7 +1683,7 @@ describe("Accept a bid", () => {
 
     asked.length = 0;
     const linked = visit("?bid=b100");
-    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
     expect(asked).toEqual(["100@0", "100@100"]);
     linked.unmount();
 
@@ -1654,7 +1697,7 @@ describe("Accept a bid", () => {
     const before = asked.length;
     down = false;
     fireEvent.click(retry);
-    expect(await screen.findByTestId("shop-accept-confirm")).toHaveTextContent("for 1");
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-price")).toHaveTextContent(/^1 MANA$/);
     expect(asked.slice(before)).toEqual(["100@100"]);
   });
 
@@ -1681,8 +1724,6 @@ describe("Accept a bid", () => {
     const first = (await screen.findAllByTestId("shop-token-bid"))[0]!.closest("tr")!;
     fireEvent.click(within(first).getByRole("button", { name: "Accept" }));
     const confirm = await screen.findByTestId("shop-accept-confirm");
-    const typed = within(confirm).getByLabelText("Confirm the price") as HTMLInputElement;
-    fireEvent.change(typed, { target: { value: "5" } });
     if (back) fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
 
     await act(async () => answer());
@@ -1692,9 +1733,9 @@ describe("Accept a bid", () => {
       return;
     }
     const still = screen.getByTestId("shop-accept-confirm");
-    expect(still).toHaveTextContent(`goes to ${BOOK.reseller.slice(0, 6)}…${BOOK.reseller.slice(-4)}`);
-    expect(within(still).getByLabelText("Confirm the price")).toHaveValue("5");
-    expect(within(still).getByRole("button", { name: "Proceed" })).toBeEnabled();
+    expect(within(still).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.reseller);
+    fireEvent.change(within(still).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: "5" } });
+    expect(within(still).getByRole("button", { name: "Accept offer" })).toBeEnabled();
   });
 
   it("keeps who offers and how much on a phone", async () => {

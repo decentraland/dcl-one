@@ -82,6 +82,7 @@ export function ProfileCreationsScreen({ profile, own }: ProfileCreationsScreenP
         noun: "creations",
         unavailable: "Creations are unavailable right now.",
         unreadable: "These creations could not be read right now.",
+        showCount: false,
       },
       focus,
     ) ??

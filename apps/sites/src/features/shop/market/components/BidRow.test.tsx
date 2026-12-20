@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import type { BidAsset } from "@shop/market/lib/api";
 import { latestOffChainMarketplace } from "@shop/market/lib/contracts";
-import { MADE_BIDS } from "../fixtures";
-import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
+import { LEGACY_BID_ROW, MADE_BIDS } from "../fixtures";
+import { markOfferCancelled, offerKey, resetCancelledOffersForTests } from "../store/cancelledOffers";
 
 const ACCOUNT = `0x${"a1".repeat(20)}`;
 const s = vi.hoisted(() => ({ capable: true, kind: "web2" }));
@@ -59,6 +59,19 @@ describe("BidRow, for an email account's offer on Ethereum", () => {
     fireEvent.click(cancel());
     expect(screen.getByText(`item: ${name}`)).toBeInTheDocument();
     expect(screen.getByText(`cancelling ${ON_ETHEREUM.tradeId}`)).toBeInTheDocument();
+  });
+
+  it("should keep a classic bid placed after a cancelled one open, though its row id is the same", () => {
+    onTestFinished(resetCancelledOffersForTests);
+    s.kind = "web3";
+    const cancelled = { ...LEGACY_BID_ROW, bidder: ACCOUNT };
+    markOfferCancelled(offerKey(cancelled));
+    mount(cancelled);
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+    cleanup();
+    mount({ ...cancelled, blockchainId: `0x${"34".repeat(32)}` });
+    expect(screen.queryByText("Cancelled")).not.toBeInTheDocument();
+    expect(cancel()).toBeInTheDocument();
   });
 
   it("should say that it was cancelled, and offer no second cancel, while the list still has it", () => {

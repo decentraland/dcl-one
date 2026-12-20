@@ -171,7 +171,7 @@ impl WorldManifestState {
 /// One pass: a conditional GET against the held copy's validators.
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
     mirror::run(&state.pool, MIRROR, ctx, || async {
-        let counts = pass_body(state).await?;
+        let counts = pass_body(state, ctx).await?;
         Ok(mirror::PassOutcome {
             items: counts.occupied as i64,
             cursor: state.world_manifest.snapshot().map(|h| h.cid.clone()),
@@ -183,7 +183,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
 /// etag, last_modified, occupied, roads, empty.
 type HeldValidators = (Option<String>, Option<String>, i32, i32, i32);
 
-pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
+async fn pass_body(state: &Shared, ctx: &JobContext) -> anyhow::Result<Counts> {
     let url = state.settings.world_manifest_upstream.clone();
     let row: Option<HeldValidators> =
         sqlx::query_as("SELECT etag, last_modified, occupied_count, roads_count, empty_count FROM explore.world_manifest WHERE id = 1")
@@ -209,10 +209,12 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
     {
         Conditional::NotModified => {
             let (_, _, occupied, roads, empty) = row.context("304 without a held manifest")?;
+            let mut tx = state.pool.begin().await?;
             sqlx::query("UPDATE explore.world_manifest SET checked_at = timezone('UTC', now()) WHERE id = 1")
-                .execute(&state.pool)
+                .execute(&mut *tx)
                 .await
                 .context("restamping explore.world_manifest")?;
+            mirror::commit(tx, ctx).await?;
             Ok(Counts {
                 occupied,
                 roads,
@@ -241,7 +243,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
             let counts = counts.with_context(|| mirror::shown(&url))?;
             let storage = &state.content.storage;
             if !storage
-                .exist(&cid)
+                .published(&cid)
                 .await
                 .context("probing the manifest blob")?
             {
@@ -250,7 +252,8 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
                     .await
                     .context("storing the manifest blob")?;
             }
-            let (_fetched_at,): (NaiveDateTime,) = sqlx::query_as(
+            let mut tx = state.pool.begin().await?;
+            sqlx::query(
                 "INSERT INTO explore.world_manifest
                      (id, blob_cid, byte_size, occupied_count, roads_count, empty_count, etag, last_modified, fetched_at, checked_at)
                  VALUES (1, $1, $2, $3, $4, $5, $6, $7, timezone('UTC', now()), timezone('UTC', now()))
@@ -259,8 +262,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
                      occupied_count = EXCLUDED.occupied_count, roads_count = EXCLUDED.roads_count,
                      empty_count = EXCLUDED.empty_count, etag = EXCLUDED.etag,
                      last_modified = EXCLUDED.last_modified, fetched_at = EXCLUDED.fetched_at,
-                     checked_at = EXCLUDED.checked_at
-                 RETURNING fetched_at",
+                     checked_at = EXCLUDED.checked_at",
             )
             .bind(&cid)
             .bind(crate::casts::len_i64(body.len()))
@@ -269,9 +271,10 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
             .bind(counts.empty)
             .bind(etag)
             .bind(last_modified)
-            .fetch_one(&state.pool)
+            .execute(&mut *tx)
             .await
             .context("recording explore.world_manifest")?;
+            mirror::commit(tx, ctx).await?;
             crate::jobs::notify(&state.pool, "explorer-manifest-reload").await;
             tracing::info!(
                 occupied = counts.occupied,
