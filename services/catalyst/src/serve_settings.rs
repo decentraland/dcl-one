@@ -192,7 +192,7 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
     // A process that can hold the Comms cleanup leases without LiveKit would
     // delete expired voice rows and skip their rooms, and hold the ban-removal
     // lease while removing nobody.
-    let standby = if config.node.fleet_jobs_standby {
+    let standby = if config.node.fleet.jobs_standby {
         Some("FLEET_JOBS_STANDBY")
     } else if config.node.comms_cleanup_standby {
         Some("COMMS_CLEANUP_STANDBY")
@@ -336,6 +336,9 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
             &config.imposters.bvimposters_store_root,
         ));
     }
+    paths.extend(storage.storage_content_read_views.iter().cloned());
+    paths.extend(storage.storage_item_files_read_views.iter().cloned());
+    paths.extend(storage.storage_report_evidence_read_views.iter().cloned());
     paths.extend(
         [
             storage.storage_content_dir.clone(),
@@ -383,6 +386,12 @@ mod tests {
             ("STORAGE_CONTENT_DIR", "/mnt/content"),
             ("STORAGE_ITEM_FILES_DIR", "/mnt/items"),
             ("STORAGE_REPORT_EVIDENCE_DIR", "/mnt/evidence"),
+            (
+                "STORAGE_CONTENT_READ_VIEWS",
+                "/peer/content,/gateway/content",
+            ),
+            ("STORAGE_ITEM_FILES_READ_VIEWS", "/peer/items"),
+            ("STORAGE_REPORT_EVIDENCE_READ_VIEWS", "/peer/evidence"),
             ("STORAGE_SCRATCH_DIR", "/mnt/uploads"),
             ("UPLOAD_SPOOL_FOLDER", "/mnt/spool"),
         ])
@@ -392,6 +401,10 @@ mod tests {
             "/mnt/content",
             "/mnt/items",
             "/mnt/evidence",
+            "/peer/content",
+            "/gateway/content",
+            "/peer/items",
+            "/peer/evidence",
             "/mnt/uploads",
             "/mnt/spool",
         ] {

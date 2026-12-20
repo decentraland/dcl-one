@@ -371,8 +371,10 @@ class ConfigurationTest(unittest.TestCase):
         table = {"sites": [], "internal": ["/metrics"], "node": [], "aliases": [], "deploy": ["/entities"]}
         text = gateway.render(table, cfg, "/mime.types")
         body = re.search(r"location \^~ /__protected_storage/ \{\n(.*?)\n\}", text, re.S)[1]
-        # The app's Cache-Control passes through the redirect; a second one would double it.
-        self.assertNotIn("Cache-Control", body)
+        self.assertIn("proxy_set_header X-Storage-Cache-Handoff 1;", text)
+        self.assertIn("add_header Cache-Control $upstream_http_x_storage_cache_control;", body)
+        self.assertIn("error_page 403 404 500 = @storage_unavailable;", body)
+        self.assertIn("add_header Cache-Control no-store always;", text.split("location @storage_unavailable")[1])
         self.assertIn("add_header Access-Control-Expose-Headers "
                       "$upstream_http_access_control_expose_headers always;", body)
         # A blob opened as a page runs sandboxed behind the redirect too.

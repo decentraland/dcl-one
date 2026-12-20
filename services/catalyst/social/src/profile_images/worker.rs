@@ -24,10 +24,11 @@
 //! two pictures and closes its job in one transaction. An entry a shared run
 //! wrote nothing for runs again alone, uncounted, whether the renderer
 //! refused an avatar, ran out of time or crashed; alone, a job is retried
-//! with a growing delay and then ends `failed`. Only a renderer that could
-//! not start, or a worker that is stopped, gives its jobs back uncounted: no
-//! avatar is to blame. A step
-//! that fails for one job (a read, a store) fails that job alone.
+//! with a growing delay and then ends `failed`. A renderer that could not
+//! start, a guarded store that went away or a worker that is stopped gives
+//! its jobs back uncounted. A picture still waiting for a storage read view
+//! delays only its job, also uncounted. A read or store failure specific
+//! to one job still fails that job alone.
 //!
 //! Several workers on one database are safe: a claim is a lease
 //! (`FOR UPDATE SKIP LOCKED`), and a worker that dies gives its jobs back
@@ -56,7 +57,7 @@ use super::jobs::{self, Claimed, Closed, Take};
 use super::peers::Peers;
 use super::render::{Draw, Entry, Fault, Pictures};
 use super::resolver::snapshot_from_content;
-use crate::storage::Storage;
+use crate::storage::{Storage, StorageError};
 
 /// Part of every avatar hash. Raise it when the renderer's cameras, pose or
 /// lighting change, so pictures of the old look are not handed to new profiles.
@@ -81,8 +82,8 @@ const PEER_WAIT: Duration = if cfg!(test) {
 const GIVE_BACK_LIMIT: Duration = Duration::from_secs(5);
 /// What a job given back by a stopping worker carries as its last error.
 const STOPPED: &str = "the worker stopped during the run";
-/// Jobs of a renderer that could not start, or of a batch whose deployments
-/// could not be read, are due again after this long.
+/// Jobs waiting for the renderer to start, a deployment read or a picture
+/// to reach every read view are due again after this long.
 const FAULT_DELAY: Duration = Duration::from_secs(60);
 /// How often the worker records that it serves the database.
 const SEEN_EVERY: Duration = Duration::from_secs(600);
@@ -155,11 +156,13 @@ impl WorkerSettings {
 /// Whether a worker can draw, for its readiness probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Readiness {
-    /// The loop has not reached the database yet.
+    /// The loop has yet to check the database or the store.
     Starting,
     Ready,
     /// The loop's last statement on the job table failed.
     DatabaseUnreachable,
+    /// The guarded store failed its last probe.
+    StorageUnavailable,
     /// The last renderer could not start (no binary, no graphics device):
     /// the worker claims nothing for a while and tries again.
     RendererCannotStart,
@@ -176,28 +179,34 @@ impl Readiness {
             Self::Starting => "starting",
             Self::Ready => "ready",
             Self::DatabaseUnreachable => "the database is unreachable",
+            Self::StorageUnavailable => "blob storage unavailable",
             Self::RendererCannotStart => "the avatar renderer cannot start",
         }
     }
 }
 
-/// What a worker's loop last learnt about its database and its renderer.
+/// What a worker last learnt about its database, store and renderer.
 /// The process's readiness route reads it; it is made before the worker so
 /// the route can answer while the worker is still starting.
 #[derive(Debug, Default)]
 pub struct Health {
     /// 0 not known yet, 1 reached, 2 failed.
     database: AtomicU8,
+    storage: AtomicU8,
     renderer_failed: AtomicBool,
 }
 
 impl Health {
     pub fn readiness(&self) -> Readiness {
-        match self.database.load(Ordering::Relaxed) {
-            0 => Readiness::Starting,
-            1 if self.renderer_failed.load(Ordering::Relaxed) => Readiness::RendererCannotStart,
-            1 => Readiness::Ready,
-            _ => Readiness::DatabaseUnreachable,
+        match (
+            self.database.load(Ordering::Relaxed),
+            self.storage.load(Ordering::Relaxed),
+        ) {
+            (2, _) => Readiness::DatabaseUnreachable,
+            (_, 2) => Readiness::StorageUnavailable,
+            (0, _) | (_, 0) => Readiness::Starting,
+            _ if self.renderer_failed.load(Ordering::Relaxed) => Readiness::RendererCannotStart,
+            _ => Readiness::Ready,
         }
     }
 
@@ -205,6 +214,12 @@ impl Health {
     pub fn database(&self, reached: bool) {
         self.database
             .store(if reached { 1 } else { 2 }, Ordering::Relaxed);
+    }
+
+    /// The guarded store passed its probe, or the guard is disabled.
+    pub fn storage(&self, available: bool) {
+        self.storage
+            .store(if available { 1 } else { 2 }, Ordering::Relaxed);
     }
 
     /// The last run's renderer started, or could not.
@@ -335,7 +350,13 @@ impl Worker {
             if paused.is_some_and(|until| Instant::now() >= until) {
                 paused = None;
             }
+            // A backlog of notifications must not turn a mount outage into
+            // a tight retry loop. Leave the queue for healthy workers.
+            if paused.is_none() && !self.storage_available().await {
+                paused = Some(Instant::now() + self.settings.poll.min(Duration::from_secs(5)));
+            }
             if paused.is_none()
+                && !cancel.is_cancelled()
                 && let Err(e) = self.fill(&mut runs).await
             {
                 tracing::warn!(error = %e, "claiming profile image jobs failed");
@@ -477,6 +498,52 @@ impl Worker {
         claimed
     }
 
+    async fn storage_available(&self) -> bool {
+        let available = self.storage.require_available().await.is_ok();
+        self.health.storage(available);
+        available
+    }
+
+    /// Settle a failed profile lookup or picture write. Only a failed local
+    /// store probe ends the whole batch. The claim condition leaves finished
+    /// and reassigned jobs alone.
+    async fn handle_job_error(
+        &self,
+        entity: &str,
+        error: anyhow::Error,
+        ids: &[String],
+        claim: uuid::Uuid,
+    ) -> bool {
+        let storage_error = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<StorageError>());
+        match storage_error {
+            Some(error) if error.is_view_delayed() => {
+                self.give_back(
+                    &[entity.to_owned()],
+                    claim,
+                    false,
+                    FAULT_DELAY,
+                    "waiting for profile pictures to reach every storage read view",
+                )
+                .await;
+            }
+            Some(StorageError::Io(_)) if !self.storage_available().await => {
+                self.give_back(
+                    ids,
+                    claim,
+                    false,
+                    Duration::ZERO,
+                    Readiness::StorageUnavailable.label(),
+                )
+                .await;
+                return true;
+            }
+            _ => self.failed(entity, claim, &format!("{error:#}")).await,
+        }
+        false
+    }
+
     /// Works one claim off; answers how the renderer failed, if it did.
     /// While it does, the claim's jobs are noted as held; a run that is ended
     /// from outside leaves the note for [`Worker::give_back_held`]. A run
@@ -590,12 +657,17 @@ impl Worker {
                     });
                 }
                 Err(e) => {
-                    self.failed(
-                        &job.entity_id,
-                        claim,
-                        &format!("looking at the profile failed: {e}"),
-                    )
-                    .await;
+                    if self
+                        .handle_job_error(
+                            &job.entity_id,
+                            e.context("looking at the profile failed"),
+                            &ids,
+                            claim,
+                        )
+                        .await
+                    {
+                        return None;
+                    }
                 }
             }
         }
@@ -634,12 +706,17 @@ impl Worker {
             {
                 Ok(()) => finished(Closed::Done.label()),
                 Err(e) => {
-                    self.failed(
-                        &entry.entity,
-                        claim,
-                        &format!("storing the pictures failed: {e}"),
-                    )
-                    .await;
+                    if self
+                        .handle_job_error(
+                            &entry.entity,
+                            e.context("storing the pictures failed"),
+                            &ids,
+                            claim,
+                        )
+                        .await
+                    {
+                        return run.fault;
+                    }
                 }
             }
         }
@@ -922,15 +999,17 @@ impl Worker {
         closed: Closed,
         hash: Option<&str>,
     ) -> anyhow::Result<()> {
-        let mut tx = self.pool.begin().await?;
-        for (kind, data) in [
-            (ImageKind::Body, &pictures.body),
-            (ImageKind::Face, &pictures.face),
-        ] {
-            self.cache
-                .put_on(&mut tx, entity, kind, ImageSource::Render, data)
-                .await?;
-        }
+        let mut tx = self
+            .cache
+            .begin_put(
+                entity,
+                ImageSource::Render,
+                &[
+                    (ImageKind::Body, &pictures.body),
+                    (ImageKind::Face, &pictures.face),
+                ],
+            )
+            .await?;
         // The pictures are kept even when another worker has taken the job
         // since: they are this entity's either way.
         if !jobs::close(&mut tx, entity, claim, closed, hash, jobs::now()).await? {

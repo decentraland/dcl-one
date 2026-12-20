@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { UpcomingEventCardProps } from '../events/types'
@@ -12,7 +12,10 @@ import {
   type CommunityListMore
 } from './CommunityLists'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 const more: CommunityListMore = {
   state: 'none',
@@ -184,6 +187,54 @@ describe('CommunityMembersList fades', () => {
     const scroller = scrolled(600)
     expect(scroller.dataset.fadeAbove).toBe('true')
     expect(scroller.dataset.fadeBelow).toBeUndefined()
+  })
+
+  it('fades the bottom again when a failed next page grows the footer under a reader at the end', async () => {
+    const scrollerRef = { current: null as HTMLDivElement | null }
+    const list = (footer: CommunityListMore) => (
+      <CommunityMembersList
+        total={20}
+        status="ready"
+        members={members}
+        onRetry={() => {}}
+        more={footer}
+        scrollerRef={scrollerRef}
+      />
+    )
+    // jsdom has no ResizeObserver: this one records what is observed and reports a resize of it on demand.
+    const observed = new Map<Element, () => void>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly report: () => void) {}
+        observe(target: Element) {
+          observed.set(target, this.report)
+        }
+        disconnect() {
+          for (const [target, report] of observed)
+            if (report === this.report) observed.delete(target)
+        }
+        unobserve() {}
+      }
+    )
+    const { rerender } = render(list({ ...more, state: 'loading' }))
+    const scroller = scrollerRef.current!
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 })
+    scroller.scrollTop = 600
+    fireEvent.scroll(scroller)
+    expect(scroller.dataset.fadeBelow).toBeUndefined()
+
+    // The error block is taller than the spinner it replaces; no scroll and no list resize follow.
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1100 })
+    rerender(list({ ...more, state: 'error' }))
+    const footer = screen.getByRole('alert')
+    expect(footer.textContent).toContain("We couldn't load more members")
+    // React keeps the footer's element and changes what it holds, so only the footer's own resize tells.
+    const report = observed.get(footer)
+    expect(report, 'the footer is observed').toBeDefined()
+    report!()
+    await waitFor(() => expect(scroller.dataset.fadeBelow).toBe('true'))
   })
 
   it('still hands the scroller to the caller, which the next page read watches', () => {

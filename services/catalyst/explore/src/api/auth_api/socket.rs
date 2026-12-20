@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use socketioxide::SocketIo;
 use socketioxide::extract::{AckSender, SocketRef, TryData};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     AppState, CreateRequestBody, CreateRequestResponse, DEFAULT_BODY_SIZE_BYTES,
@@ -57,27 +58,29 @@ struct Binding {
 impl SocketBindings {
     pub(crate) fn spawn(&self, state: &AppState, jobs: &Jobs) {
         let state = std::sync::Arc::downgrade(state);
-        jobs.spawn_periodic_with_local_wake(
-            "auth-api-socket-push",
-            PUSH_INTERVAL,
+        let cancel = jobs.root_token();
+        jobs.watch_local_activity(
+            crate::shared::notifications::wake::AUTH_OUTCOMES,
             self.bound.clone(),
-            move |ctx| {
+            PUSH_INTERVAL,
+            IDLE_CHECK,
+            move || {
                 let state = state.clone();
+                let cancel = cancel.clone();
                 async move {
                     if let Some(app) = state.upgrade()
                         && !app.auth_sockets.bindings.is_empty()
                     {
-                        app.auth_sockets.push(&app).await?;
-                        return Ok(PUSH_INTERVAL);
+                        app.auth_sockets.push(&app, &cancel).await?;
+                        return Ok(!app.auth_sockets.bindings.is_empty());
                     }
-                    ctx.progress("no socket bindings");
-                    Ok(IDLE_CHECK)
+                    Ok(false)
                 }
             },
         );
     }
 
-    pub(super) async fn push(&self, state: &AppState) -> sqlx::Result<()> {
+    async fn push(&self, state: &AppState, cancel: &CancellationToken) -> sqlx::Result<()> {
         let now = now_micros();
         self.bindings
             .retain(|_, binding| binding.expiration >= now && binding.socket.connected());
@@ -94,20 +97,25 @@ impl SocketBindings {
                 .iter()
                 .map(|(id, wanted)| (id.as_str(), *wanted))
                 .unzip();
-            let ready: Vec<(String, i16, bool, String)> = sqlx::query_as(
-            "SELECT request_id, code, requires_validation, status
-             FROM explore_api.auth_requests
-             JOIN unnest($1::text[], $3::boolean[]) AS bound(id, wants_validation) ON request_id=bound.id
-             WHERE expiration >= $2
-               AND ((requires_validation AND bound.wants_validation) OR status <> 'pending')",
-        )
-        .bind(&ids)
-        .bind(naive(now))
-        .bind(validation)
-        .fetch_all(&state.pool)
-        .await?;
+            let read = sqlx::query_as::<_, (String, i16, bool, String)>(
+                "SELECT request_id, code, requires_validation, status
+                 FROM explore_api.auth_requests
+                 JOIN unnest($1::text[], $3::boolean[]) AS bound(id, wants_validation) ON request_id=bound.id
+                 WHERE expiration >= $2
+                   AND ((requires_validation AND bound.wants_validation) OR status <> 'pending')",
+            )
+            .bind(&ids)
+            .bind(naive(now))
+            .bind(validation)
+            .fetch_all(&state.pool);
+            let Some(ready) = cancel.run_until_cancelled(read).await else {
+                return Ok(());
+            };
 
-            for (id, code, needs_validation, status) in ready {
+            for (id, code, needs_validation, status) in ready? {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
                 if status == "fulfilled" {
                     self.bindings.remove(&id);
                     continue;
@@ -127,7 +135,7 @@ impl SocketBindings {
                 if status == "signed" {
                     let socket = binding.socket.clone();
                     drop(binding);
-                    if let Err(error) = self.deliver_outcome(state, &id, &socket).await {
+                    if let Err(error) = self.deliver_outcome(state, &id, &socket, cancel).await {
                         tracing::warn!(%error, "auth relay socket outcome delivery failed");
                     }
                 }
@@ -141,9 +149,21 @@ impl SocketBindings {
         state: &AppState,
         id: &str,
         socket: &SocketRef,
+        cancel: &CancellationToken,
     ) -> sqlx::Result<()> {
-        let mut tx = state.pool.begin().await?;
-        if let Some(outcome) = claim_outcome(&mut *tx, id, now_micros()).await? {
+        // Before emit, dropping an uncommitted claim rolls it back. Once
+        // queued, finish the commit even if shutdown has started.
+        let Some(tx) = cancel.run_until_cancelled(state.pool.begin()).await else {
+            return Ok(());
+        };
+        let mut tx = tx?;
+        let Some(outcome) = cancel
+            .run_until_cancelled(claim_outcome(&mut *tx, id, now_micros()))
+            .await
+        else {
+            return Ok(());
+        };
+        if let Some(outcome) = outcome? {
             let outcome: Value =
                 serde_json::from_str(&outcome).map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
             if socket.emit("outcome", &outcome).is_err() {

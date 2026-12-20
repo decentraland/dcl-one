@@ -252,6 +252,7 @@ mod metrics_tests {
 // Install the wallet observer before a job can start the shared listener.
 fn serve_jobs(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<Arc<jobs::Jobs>> {
     let jobs = crate::settings::jobs_from_config(config, pool, config.node.runs_fleet_jobs())?
+        .with_hint_channels(comms::gatekeeper::streaming::AUTHORITY_CHANNELS)
         .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
             config.node.comms_cleanup_standby,
         ));
@@ -354,6 +355,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
+    if !config.marketplace.chain_rpc_observe_scope.is_empty()
+        || !config.marketplace.chain_rpc_observe_replica.is_empty()
+    {
+        tracing::warn!("CHAIN_RPC_OBSERVE settings apply only to the index process");
+    }
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
         tracing::info!("{line}");
     }
@@ -384,7 +390,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage = Arc::new(crate::settings::open_node_storage(&config.node.storage, &pool).await?);
+    let storage = Arc::new(
+        crate::settings::open_node_storage(&config.node.storage, config.node.fleet, &pool).await?,
+    );
     if let Some(badges) = crate::config::Config::non_empty(&config.social.badges_assets_dir) {
         crate::settings::refuse_tree_overlap(
             storage.layout(),
@@ -427,10 +435,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 
     // Before any limiter that reads the process-wide count is built. The
     // content and worlds settings read the count from `config` instead.
-    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
-    if config.node.fleet_api_processes > 1 {
+    crate::shared::fleet_share::set_api_processes(config.node.fleet.api_processes);
+    if config.node.fleet.api_processes > 1 {
         tracing::info!(
-            processes = config.node.fleet_api_processes,
+            processes = config.node.fleet.api_processes,
             "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
         );
     }
@@ -440,7 +448,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if !config.node.job_leases_enabled {
         tracing::info!("JOB_LEASES_ENABLED=false: fleet jobs run unconditionally in this process");
     }
-    if config.node.fleet_jobs_standby {
+    if config.node.fleet.jobs_standby {
         tracing::info!(
             comms_cleanup_standby = config.node.comms_cleanup_standby,
             "FLEET_JOBS_STANDBY=true: this API replica contends for every fleet job lease and runs the jobs it holds"
@@ -1627,12 +1635,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     presence.spawn_jobs(&jobs);
     social.notifications.spawn_jobs(&jobs);
     comms_stage.gatekeeper.spawn_jobs(&jobs);
-    authority::spawn(
-        &jobs,
-        &pool,
-        &comms_stage.gatekeeper,
-        stage5.scene_host.clone(),
-    );
+    authority::observe(&jobs, &comms_stage.gatekeeper, stage5.scene_host.clone());
     social.media.spawn_jobs(&jobs);
     social.profile_images.spawn_jobs(&jobs);
     samples
