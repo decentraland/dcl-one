@@ -1336,3 +1336,114 @@ describe("Discounts, issuance and the listing import", () => {
     expect(screen.queryByRole("link", { name: "Change price" })).toBeNull();
   });
 });
+
+describe("an email account's own store, signed in-app: everything there is gasless on Polygon", () => {
+  /** An email account's in-app wallet, with the page's real typed-data check; the factories confirm any collection. */
+  async function inApp() {
+    const { managedShopProvider } = await import("@/data/lib/auth/shop-wallet");
+    const { managedTypedDataCheck } = await import("@/data/lib/auth/managed-typed-data");
+    const wallet = fakeWallet();
+    const signed: string[] = [];
+    const factories = async () => `0x${"0".repeat(63)}1`;
+    const provider = managedShopProvider(
+      wallet.address,
+      async (typed) => {
+        signed.push(String((typed as { primaryType?: unknown }).primaryType));
+        return `0x${"1".repeat(130)}`;
+      },
+      managedTypedDataCheck(() => factories),
+    );
+    // Every method the page asks of it, a send included. Recorded on the same object: the in-app wallet's bound signer is
+    // registered for it, not for a wrapper.
+    const asked: string[] = [];
+    const request = provider.request.bind(provider);
+    provider.request = ((args: { method: string; params?: unknown }) => (asked.push(args.method), request(args as never))) as typeof provider.request;
+    return { wallet, provider, signed, asked };
+  }
+
+  async function renderInApp(node: React.ReactNode, wallet: ReturnType<typeof fakeWallet>, provider: unknown, routes: FakeRoute[]) {
+    const { setShopClient } = await import("@shop/api/document-client");
+    const { fakeShop } = await import("@/features/shop/market/testing");
+    const shop = fakeShop(routes, { signer: wallet.address });
+    setShopClient(shop.client);
+    onTestFinished(() => setShopClient(null));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <StoryShell who="web2" wallet={wallet} host={{ provider: () => provider as never }}>
+            {node}
+          </StoryShell>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => {});
+    return shop;
+  }
+
+  it("puts its own item on sale for credits, with no wallet to connect", async () => {
+    const { wallet, provider, signed } = await inApp();
+    const posted: unknown[] = [];
+    await renderInApp(<PrimaryListModal item={publishable} onClose={() => {}} />, wallet, provider, [
+      { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) },
+    ]);
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    // Email accounts pay MANA too: the price's note names no wallet.
+    expect(screen.getByLabelText("Price (Credits)")).toHaveAccessibleDescription(expect.stringContaining("Buyers pay with Credits or MANA; you are paid in MANA."));
+    fireEvent.change(screen.getByPlaceholderText("10"), { target: { value: "15" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
+    expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
+    expect(signed).toEqual(["Trade"]);
+    expect(posted[0]).toMatchObject({ signer: wallet.address.toLowerCase(), sent: [{ assetType: 4, itemId: "8" }], received: [{ beneficiary: wallet.address }] });
+  });
+
+  it("starts a discount, one signature and no transaction", async () => {
+    const { wallet, provider, signed, asked } = await inApp();
+    const shop = await renderInApp(
+      <SellerDiscountModal
+        collection={{ contractAddress: BOOK.collection, name: "Neon Nights", listedCount: 1, examplePriceCredits: 10, items: [{ key: "k", name: "x", thumbnail: "", priceCredits: 10, state: "discounted", remainingSupply: 1 }] }}
+        onClose={() => {}}
+      />,
+      wallet,
+      provider,
+      [{ method: "POST", path: /^\/v1\/coupons$/, reply: ({ body }) => ({ status: 201, body: { ok: true, data: { ...(body as object), id: "c-1", status: "active" } } }) }],
+    );
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(shop.requests.some((r) => r.method === "POST" && r.url.pathname.endsWith("/v1/coupons"))).toBe(true));
+    expect(signed).toEqual(["Coupon"]);
+    expect(asked).not.toContain("eth_sendTransaction");
+  });
+
+  it("words its steps for the signer the host has: a browser wallet the session can't vouch for still confirms, though it only relays", async () => {
+    const { useRelaysOnly, useSignsInApp } = await import("@/features/shop/market/components/kit");
+    const hosted = (walletKind: "web3" | "managed") => ({ children }: { children: React.ReactNode }) => (
+      <StoryShell who="web2" host={{ walletKind, web3Usable: false, provider: () => fakeWallet() as never }}>
+        {children}
+      </StoryShell>
+    );
+    const read = () => ({ inApp: useSignsInApp(), relayOnly: useRelaysOnly() });
+    expect(renderHook(read, { wrapper: hosted("web3") }).result.current).toEqual({ inApp: false, relayOnly: true });
+    expect(renderHook(read, { wrapper: hosted("managed") }).result.current).toEqual({ inApp: true, relayOnly: true });
+  });
+
+  it("issues copies through the relay, never sending them itself", async () => {
+    const { wallet, provider, signed, asked } = await inApp();
+    // The relay's request, over the page's own answers.
+    const relayed: string[] = [];
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (new URL(String(url), "http://x").pathname.endsWith("/transactions")) relayed.push(String(init?.body));
+      return answer(url, init);
+    }) as typeof fetch;
+    await renderInApp(<IssueModal item={publishable} onClose={() => {}} />, wallet, provider, []);
+    expect(screen.queryByTestId("shop-wallet-required")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("0x…"), { target: { value: BOOK.reseller } });
+    fireEvent.click(screen.getByRole("button", { name: "Issue" }));
+    expect(await screen.findByTestId("shop-issue-done")).toHaveTextContent("Issued 1 copy of “Cyber Boots”.");
+    expect(signed).toEqual(["MetaTransaction"]);
+    expect(relayed).toHaveLength(1);
+    expect(asked).not.toContain("eth_sendTransaction");
+  });
+});
