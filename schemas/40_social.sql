@@ -2634,9 +2634,8 @@ CREATE TABLE social.first_wear_cursor (
     CONSTRAINT first_wear_cursor_singleton_check CHECK (id = 1)
 );
 
--- The last published log position handled by the LAND transfer producer.
--- Seed at the newest published transfer. An empty page may advance through
--- a published tail containing only non-transfer logs.
+-- The last land_authz transfer event (chain position) the LAND-transfer
+-- producer handled; seeded at the newest published transfer on first run.
 CREATE TABLE social.land_transfer_cursor (
     id integer NOT NULL DEFAULT 1,
     block_number bigint NOT NULL,

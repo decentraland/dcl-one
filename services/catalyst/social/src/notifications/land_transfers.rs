@@ -54,6 +54,15 @@ struct ApprovalTail {
 }
 
 impl ApprovalTail {
+    fn take_for_owner(
+        cached: &mut Option<(Option<u64>, Self)>,
+        owner: Option<u64>,
+    ) -> Option<Self> {
+        cached
+            .take()
+            .and_then(|(held, hint)| (held == owner).then_some(hint))
+    }
+
     fn matches(&self, current: &Registries) -> bool {
         self.publication.network == current.network
             && self.publication.land_registry == current.land_registry
@@ -293,10 +302,7 @@ pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
             let cached = cached.clone();
             async move {
                 let owner = ctx.lease().map(|lease| lease.acquisition());
-                let mut tail = cached
-                    .lock()
-                    .take()
-                    .and_then(|(held, hint)| (held == owner).then_some(hint));
+                let mut tail = ApprovalTail::take_for_owner(&mut cached.lock(), owner);
                 let emitted = scan(&pool, &mut tail).await?;
                 *cached.lock() = tail.map(|hint| (owner, hint));
                 if emitted > 0 {
@@ -312,6 +318,30 @@ pub fn spawn(pool: PgPool, jobs: &crate::jobs::Jobs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_acquisition_discards_the_previous_owners_approval_tail() {
+        let hint = ApprovalTail {
+            publication: Registries {
+                network: "ethereum".into(),
+                rewrites: 1,
+                cursor_block: Some(100),
+                cursor_log: Some(0),
+                needs_page: false,
+                land_registry: "land".into(),
+                estate_registry: "estate".into(),
+                folded_block: 101,
+            },
+            cursor: (100, 0),
+            through: (101, 32),
+        };
+        let mut cached = Some((Some(7), hint));
+        let current = ApprovalTail::take_for_owner(&mut cached, Some(7)).unwrap();
+        assert!(cached.is_none());
+        cached = Some((Some(7), current));
+        assert!(ApprovalTail::take_for_owner(&mut cached, Some(8)).is_none());
+        assert!(cached.is_none());
+    }
 
     async fn wait_for_land_pass(jobs: &crate::jobs::Jobs, after: u64) -> u64 {
         tokio::time::timeout(Duration::from_secs(10), async {
