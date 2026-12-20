@@ -2569,6 +2569,12 @@ producer remains explicit: best-effort community/friendship notifications do
 not undo their preceding mutation; referral grant and accepted notification
 are one transaction.
 
+Social event notifications set transaction-local lock and statement timeouts
+together. Scans have two seconds per statement. Cleanup and delivery have
+500 ms per statement. All these transactions use a
+100 ms lock timeout. Empty occurrence scans skip intent and contribution
+inserts. Activation and delivery rotation still commit independently.
+
 Native ended-event metrics live in Social. `social.event_ended_occurrences`
 records one immutable fact per `(event_id, occurrence_start)`; its RSVP count
 comes from explicit local attendance, and its community must resolve to an
@@ -5378,9 +5384,19 @@ leases and retries. They need no wake subscription.
 
 The LAND indexer signals after the fenced publication commits and outside
 its publication deadline. The first Social pass seeds the singleton
-`social.land_transfer_cursor` at the newest published transfer. Each
-subsequent page reads at most 200 log positions. Just before committing
-a seed or a page with its notices, Social verifies the publication with
+`social.land_transfer_cursor` at the newest published transfer. On later
+passes the registry read checks up to 32 published logs after the last
+transfer or a locally scanned tail. A shorter result without a match skips
+the page transaction only when the network, registries, rewrite count and
+durable cursor still match and the tail remains published. A match, full
+probe or invalidated hint starts a locked page read from the durable cursor.
+Each page selects up to 200 registry transfers. Only a page with transfers
+advances durable progress. An empty page can remember the last actual log
+locally if the remaining range has no transfers from any registry. A new
+lease holder starts without that hint. A rewrite can therefore introduce
+a first delivery inside an approval-only tail.
+Before committing a seed or a page with notices, or caching a tail,
+Social verifies the publication with
 `FOR SHARE SKIP LOCKED` on `land_authz.index_cursor`. A concurrent writer
 or changed history rolls back that transaction. The next pass reads the
 current publication. An already delivered notice whose recipient changes
