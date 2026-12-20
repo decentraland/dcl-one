@@ -10479,6 +10479,42 @@ async fn enabled_roles_register_market_dispatchers() {
 }
 
 #[tokio::test]
+async fn each_sales_operation_starts_the_same_dispatcher_as_trade_listings() {
+    use crate::jobs::{Jobs, LeaseSettings};
+
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    let state = state_over(pool.clone(), "https://rpc.example.org/", settings, true);
+    // A group starts only when at least one operation is eligible. Allow one
+    // at a time so a listing operation cannot hide a separate sales dispatcher.
+    for allowed in [
+        None,
+        Some("trade-listing-legs"),
+        Some("sales-accounting-ethereum"),
+        Some("sales-accounting-matic"),
+    ] {
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(allowed.as_slice());
+        crate::market::chain_jobs::spawn_jobs(&state, &jobs, None);
+        jobs.root_token().cancel();
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "market-listings"),
+            allowed.is_some(),
+            "eligible operation {allowed:?}"
+        );
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
 async fn coupon_group_keeps_the_import_writer_gate() {
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
     for (writes, configured) in [(false, true), (true, true), (true, false)] {

@@ -10806,6 +10806,11 @@ operations, account listing build and recompute on mainnet, and receipt
 accounting for each enabled mainnet network with an RPC endpoint. The
 `sales-accounting-ethereum` and `sales-accounting-matic` leases stay separate.
 Chain ingestion and category cleanup run outside that scheduler.
+The `market-listings` report shows the first outstanding operation error.
+A sales RPC failure can appear there while listings continue to advance.
+Track each network's operation name for alerts and check both operation
+reports for concurrent failures. A shutdown timeout names the scheduler.
+
 The `market-imports` scheduler runs the configured trades, collection and item
 mirrors. Serving processes group coupon import and refresh
 under `market-coupons`. Each operation keeps its own eligibility, lease,

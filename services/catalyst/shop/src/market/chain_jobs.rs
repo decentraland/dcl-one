@@ -1746,8 +1746,8 @@ fn visit_projections(
     }
 }
 
-/// Schedule accounting alongside listings and category cleanup in expiry
-/// dispatch. Both require the same enabled network and RPC.
+/// Schedule accounting alongside listings. Register the matching category
+/// cleanup in expiry dispatch. Both require the same enabled network and RPC.
 fn register_sales(
     state: &Arc<MarketplaceState>,
     jobs: &Jobs,
