@@ -2,9 +2,9 @@
 // failure, so a part that keeps failing shows up without anyone reporting it. Nothing the error carries leaves the page
 // as it is: a wallet's or a relay's message, a name or a code can hold an address, an amount or an email. The event
 // sends a category, and a class name, a code and a chain only when they are on a fixed list. Nor does it carry the page:
-// its URL can name the item. It is pseudonymous, not anonymous: it goes with the site's session id. A write stopped
-// because its screen closed or changed (`ReviewEndedError`) is not a failure, and is not reported. Reporting never
-// throws and never changes what the user sees.
+// its URL can name the item. It is pseudonymous, not anonymous: it goes with the site's session id. A write that stopped
+// on purpose is not a failure, and is not reported (`STOPPED_ON_PURPOSE`). Reporting never throws and never changes what
+// the user sees.
 import { lookupSession } from "@/core/lib/telemetry/page-view";
 import { track } from "@/core/lib/telemetry/track";
 
@@ -69,6 +69,14 @@ const KNOWN_CHAINS = new Set([1, 137, 11155111, 80002]);
 const WRAPPERS = new Set(["GaslessCancelFailedError", "RelistFailedError", "StoreSaveError"]);
 const MAX_DEPTH = 3;
 
+/**
+ * Writes that stopped on purpose: the screen closed or changed before the step (`ReviewEndedError`), or the put-on-sale
+ * dialog went back to show the approval its press hadn't shown (`ApprovalNotShownHereError`). Looked for through the
+ * wrappers too, except `RelistFailedError`: there the old listing is already gone, a real partial failure whatever
+ * stopped the relist.
+ */
+const STOPPED_ON_PURPOSE = new Set(["ReviewEndedError", "ApprovalNotShownHereError"]);
+
 /** A field of a thrown value, or undefined when reading it throws (a getter can). */
 function field(value: unknown, key: string): unknown {
   try {
@@ -123,6 +131,14 @@ function reasonAt(error: unknown, depth: number): ShopFailureReason {
   return "unknown";
 }
 
+function stoppedOnPurpose(error: unknown, depth = 0): boolean {
+  const name = nameOf(error);
+  if (STOPPED_ON_PURPOSE.has(name)) return true;
+  if (!WRAPPERS.has(name) || name === "RelistFailedError" || depth >= MAX_DEPTH) return false;
+  const original = field(error, "original");
+  return original !== undefined && stoppedOnPurpose(original, depth + 1);
+}
+
 /** The category of a failure, from its class, its flags and its status. */
 export function shopFailureReason(error: unknown): ShopFailureReason {
   try {
@@ -165,7 +181,7 @@ type Session = () => Promise<{ sid: string } | null>;
  */
 export async function reportShopFailure(failure: ShopFailure, session: Session = lookupSession): Promise<void> {
   try {
-    if (nameOf(failure.error) === "ReviewEndedError") return;
+    if (stoppedOnPurpose(failure.error)) return;
     const props = failureProperties(failure);
     const found = await session();
     if (found) track("mk_action_failed", props, { sid: found.sid, source: "shop", minimalContext: true });

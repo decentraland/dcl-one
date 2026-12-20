@@ -155,9 +155,20 @@ describe("when a Shop action fails", () => {
     await expect(reportShopFailure({ flow: "import_listings", error: new Error("x") }, session)).resolves.toBeUndefined();
   });
 
-  it("should report nothing for a write stopped because its screen closed or changed", async () => {
-    await reportShopFailure({ flow: "make_offer", error: new ReviewEndedError() }, session);
+  it("should report nothing, and look up no session, for a write stopped on purpose, wrapped or not", async () => {
+    const lookups = vi.fn(session);
+    await reportShopFailure({ flow: "make_offer", error: new ReviewEndedError() }, lookups);
+    await reportShopFailure({ flow: "import_listings", error: new GaslessCancelFailedError(new ReviewEndedError()), chainId: 137, account: "web2" }, lookups);
+    await reportShopFailure({ flow: "store_settings", error: new StoreSaveError(new ReviewEndedError()) }, lookups);
+    await reportShopFailure({ flow: "put_on_sale", error: Object.assign(new Error("x"), { name: "ApprovalNotShownHereError" }) }, lookups);
+    expect(lookups).not.toHaveBeenCalled();
     expect(track).not.toHaveBeenCalled();
+  });
+
+  it("should still report a wrapped relay failure, and a relist that failed after the old listing came down", async () => {
+    await reportShopFailure({ flow: "import_listings", error: new GaslessCancelFailedError(new MetaTransactionError("bad gateway", "http_502", 502)), chainId: 137 }, session);
+    await reportShopFailure({ flow: "import_listings", error: new RelistFailedError(new ReviewEndedError()), chainId: 137 }, session);
+    expect(vi.mocked(track).mock.calls.map(([, props]) => (props as { reason: string; error_name: string }).error_name)).toEqual(["GaslessCancelFailedError", "RelistFailedError"]);
   });
 
   it("should name a store save failure by its class, and file it by its cause", async () => {
