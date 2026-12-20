@@ -173,6 +173,7 @@ pub async fn build_state_for_role(
 
 /// Watch connected-wallet bans on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
+    // During state construction, `feed::start` launches the publisher only on connector candidates.
     if state.primary {
         state.enforcement.spawn_jobs(jobs);
     }

@@ -413,9 +413,9 @@ impl Outbox {
         true
     }
 
-    /// Whether the link is configured and ready, a broker round trip confirmed on its current
-    /// connection: what a position needs to be queued, what the reconciliation cycle needs to
-    /// announce, and what `/stats/health` reports as `feed_connected`.
+    /// A broker round trip on the current connection confirms readiness.
+    /// `/stats/health` reports this as `feed_connected` on every replica.
+    /// Only connector candidates keep a position queue open for publication.
     pub fn is_linked(&self) -> bool {
         self.bus.is_enabled() && self.bus.is_ready()
     }
@@ -462,7 +462,7 @@ pub(crate) fn start(state: &AppState, jobs: &Jobs) {
         .collect();
     bus.connect();
     if !state.primary {
-        // This process never mounts sockets. Reject any accidental enqueue while
+        // This process never accepts sockets. Reject any accidental enqueue while
         // keeping the diagnostic subscriptions until connector shutdown.
         drop(rx);
         *state.diagnostic_subscriptions.lock() = subscriptions;
