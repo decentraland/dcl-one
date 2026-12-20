@@ -2,6 +2,49 @@
 
 The places routes answer the old places service (`decentraland/places@e660fbc2`) for the Explorer and its website; `tests/fixtures/explore_parity/README.md` describes the fixtures that pin them. This page covers what a node operator configures or runs for them.
 
+## Catalogue sources
+
+Genesis Places and Worlds use the node's held catalogue by default in every
+posture and development profile. Places and Worlds list mirrors require an
+explicit upstream URL and their own enable switch. An enabled mirror with no
+source URL refuses startup. Stored rows remain readable when the jobs are
+disabled. The catalogue stops receiving upstream additions and updates. If
+a previous pass completed, its `as_of` timestamp stays at that pass, and the
+response is marked stale once twice the configured refresh interval has elapsed.
+Missing details return 404, and lists exclude missing rows.
+
+The default derive scope covers this node's own Genesis deployments. A new
+peer-synced scene can appear as occupied in the native manifest while its Places
+record is absent. It then stays out of catalogue-backed discovery, and its place
+detail and signed `/comms-gatekeeper/scene-stream-access` return 404. Import
+wanted Places records and verify discovery, detail, and stream access as an
+authorized user on the isolated node. An operator can instead set
+`PLACES_DERIVE_FROM_CONTENT=true` to derive Places from all held Genesis scenes.
+Reconcile existing catalogue IDs first if they differ from the derived parcel IDs
+to avoid duplicate listings.
+
+With the Worlds catalogue follower disabled, a copied world needs an eligible
+held parent catalogue row for scene discovery, even on a new node. Its world
+scene listing and canonical scene detail return 404 without that row. Import
+the wanted parent listing and verify both routes. Existing catalogue denials,
+world blocks, and operator moderation still apply. Local deployments can be
+listed without a copied parent row.
+
+When isolating an existing deployment, set `PLACES_MIRROR_UPSTREAM=false` and
+`WORLDS_MIRROR_UPSTREAM=false`, and remove any overrides of the two catalogue
+URLs and `WORLD_MANIFEST_UPSTREAM_URL`. Use the
+[manual Places import](../../../tooling/migration/sources/places/MAPPING.md)
+for wanted catalogue rows, interactions and curation. Worlds content and
+permissions use their own [migration](../../../tooling/migration/sources/worlds-content-server/MAPPING.md).
+
+## World visibility
+
+A published world can appear in discovery without LAND or an active rental.
+The owner can opt out with `show_in_places`. Existing scene, blocking and
+moderation checks still apply. Storage allowance governs deployment size.
+Places removed the `/should-index` check in
+[Make All Worlds Discoverable](https://github.com/decentraland/places/pull/361).
+
 ## Places derived from scene deployments
 
 A Genesis City place this node derives from scene deployments serves the `owner` and `creator_address` its scene names, as the scene writes them: `owner` is the scene's `metadata.owner`, and `creator_address` is the creator the scene's `scene.json` names, else the entity metadata's `creator`. Where the scene names none (a missing, empty or blank value, or one longer than 256 bytes), the place serves the address that signed the deployment, lowercased; a deployment with no signer on record serves null. The 256-byte cap is a margin, not the limit: both values reach btree indexes whose entries cannot exceed about 2.7 KB, and one row over that fails its whole page and with it the derive pass. An address is 42 bytes and a name far shorter than 256, and the margin leaves room for lowercasing to grow a multibyte value. What a scene names is unauthenticated: any deployer can name any wallet. The derive pass recomputes both for every derived place on each pass, reading a `scene.json` again only when the deployment or its hash changed ([decision](../../../docs/adr/2026-12-04-place-served-and-signed-identities.md)).
@@ -11,6 +54,13 @@ The derived document also records the address that signed the deployment, lowerc
 The served values differ from the old service's where a scene names none: the old service serves null there, as `owner` or as `creator_address`, and this node serves the signer. Every row serves `owner` as its document's `owner`, else its `creator_address`, lowercased; a derived place's document holds an owner unless its deployment has no signer on record. The `owner` filter and the text search read the same value, so they find a derived place under its signer when its scene names no owner.
 
 The content check of the `/api/destinations` feed asks that somebody stands behind a Genesis City place: a non-empty `owner` in its document, or a contact name other than the SDK template's `sdk`. A derived place's document holds the owner its scene names, else its signer, so every derived place with a signer on record passes this part of the check. The old service leaves out a place whose scene names neither an owner nor such a contact; this node lists it. A derived place with no signer on record is listed only for such a contact name. A lookup (`positions`, `search`, `owner`, `creator_address`, ids, `only_highlighted`) answers a place the feed leaves out. The old service also stores no contact name for the scene template's `author-name`; this node keeps that name.
+
+A `GET /api/places` request with `names` includes visible scenes of the named worlds.
+World names match case-insensitively. The Discovery contract gives `names`
+precedence over `positions` for every row. Once a world has active scene
+identities, those bindings replace its older catalogue scenes in named searches.
+A named lookup observes the scene and parent listing rules of the world scenes
+endpoint. A world aggregate remains a separate destination.
 
 The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/destinations` matches, case-insensitively, any of three values: the row's `creator_address` column, `metadata_creator`, and the document's own `creator_address`. On a derived place the column and the document's `creator_address` are the creator its scene names, else its signer, and `metadata_creator` is the named creator alone: the filter finds a derived place under the creator its scene names, and under its signer only when the scene names none. On a mirrored place the column holds the old service's `owner` when it has one, else its `creator_address`, so the filter matches both the owner and the creator. Three indexes, `place_creator_idx`, `place_metadata_creator_idx` and `place_raw_creator_idx`, serve the filter.
 
@@ -87,7 +137,7 @@ Every answer of the explore router that reads the population also says how curre
 
 A place or world carries `likes`, `dislikes`, `like_rate` and `like_score` (the Wilson lower bound over the voters whose activity reaches 100). The mirror brings the old places service's aggregates, not its voters. A vote on this node is a fact in `explore.user_likes` with the wallet's voting power at vote time (asked of the Snapshot score API `SNAPSHOT_SCORE_URL` names: `NODE_POSTURE=mirror` sets `https://score.snapshot.org/`, island, journey and a node with no posture leave it empty; empty, every vote carries 0 and none qualifies: with user writes on, `catalyst serve` on a mirror refuses to start and any other node logs a startup warning), and the served rate is computed over the old service's qualified votes reconstructed from the mirrored aggregates plus this node's; it is stored on `explore.place_interaction_counts` once a local vote qualifies. In that reconstruction a wallet that voted there and here counts twice.
 
-Only a node with `DATA_WRITES_ENABLED` records local votes: without it every favorite and like write answers the writes-disabled error before Snapshot is asked. The mirror posture leaves `DATA_WRITES_ENABLED` off by default, so a stock mirror serves the mirrored aggregates and asks Snapshot for nothing; its `SNAPSHOT_SCORE_URL` default takes effect once the operator turns user writes on. A mirror started with `DATA_WRITES_ENABLED=true` and `SNAPSHOT_SCORE_URL` set empty is refused at startup, since every local vote would be stored unweighted: unset the variable to ask the default, or name another score API that answers. A placeholder URL passes the check, but a score request that fails stores the vote with 0 voting power, so it brings back unweighted votes. Turning `DATA_WRITES_ENABLED` off also starts the node, at a cost: it is the node's whole data-plane write switch, so besides favorites and likes it closes RSVPs, signed trades and rentals, among others. `catalyst serve --help` lists everything it gates under `DATA_WRITES_ENABLED` (its source is the switch's comment in [`config/src/node.rs`](../config/src/node.rs)). `catalyst index` records no vote and starts either way.
+Only a node with `DATA_WRITES_ENABLED` records local votes: without it every favorite and like write answers the writes-disabled error before Snapshot is asked. The mirror posture leaves `DATA_WRITES_ENABLED` off by default, so a stock mirror serves the held aggregates and asks Snapshot for nothing; its `SNAPSHOT_SCORE_URL` default takes effect once the operator turns user writes on. A mirror started with `DATA_WRITES_ENABLED=true` and `SNAPSHOT_SCORE_URL` set empty is refused at startup, since every local vote would be stored unweighted: unset the variable to ask the default, or name another score API that answers. A placeholder URL passes the check, but a score request that fails stores the vote with 0 voting power, so it brings back unweighted votes. Turning `DATA_WRITES_ENABLED` off also starts the node, at a cost: it is the node's whole data-plane write switch, so besides favorites and likes it closes RSVPs, signed trades and rentals, among others. `catalyst serve --help` lists everything it gates under `DATA_WRITES_ENABLED` (its source is the switch's comment in [`config/src/node.rs`](../config/src/node.rs)). `catalyst index` records no vote and starts either way.
 
 The old places service's own vote rows are the ground truth. Export them from the old places database and import them once:
 
@@ -124,9 +174,9 @@ the derive report intact.
 
 ## Visits
 
-A place's `user_visits` is the mirrored, network-wide figure when the place carries one. A place without one, such as a Genesis place derived from this node's content, answers the number of distinct wallets this node's presence archive saw in it over the last 30 days, or 0 when the archive never saw it. The `user_visits` order sorts on the same value. The `place-visits` job computes the local count every hour from `presence.scene_occupancy` into `explore.place_visits`. Each occupancy pointer counts for one enabled place: the place whose base position it is, or else one whose positions hold it. Ties go to the newest deployment, then to the smallest id. The mapping does not look at whether a place carries a mirrored figure: when a pointer maps to a mirrored place, that place keeps answering the mirrored figure and the local count is not shown, and a derived place on the same parcels gets no count and answers 0.
+A place's `user_visits` is the mirrored, network-wide figure when the place carries one. A place without one, such as a Genesis place derived from this node's content, answers the number of distinct wallets this node's presence archive saw in it over the last 30 days, or 0 when the archive never saw it. The `user_visits` order sorts on the same value. Each presence observation updates the latest sighting for each pointer and wallet. The archive refreshes totals for the affected places. Changes to parcel assignments refresh the previous and current owners. Reads join the totals and count distinct wallets again when the earliest possible expiry passes, even if the collector stops. Sorting applies the same deadline before pagination. Each occupancy pointer counts for one enabled place: the place whose base position it is, or else one whose positions hold it. Ties go to the newest deployment, then to the smallest id. The mapping does not look at whether a place carries a mirrored figure: when a pointer maps to a mirrored place, that place keeps answering the mirrored figure and the local count is not shown, and a derived place on the same parcels gets no count and answers 0.
 
-The local count covers only the population this node observes, not the whole network. That population is the scene rooms of this node's comms in the realm `PRESENCE_GENESIS_REALM` (`main`), for the 100 busiest scenes of each collector pass. A pass runs every `PRESENCE_SNAPSHOT_INTERVAL_SECS`, 300 s by default, so a visit shorter than the interval can fall between two passes. Worlds keep the mirrored figure, which is 0 upstream.
+The local count covers the 100 busiest Genesis City scenes on this node at each collector pass. The collector reads the Pulse population view and records the wallets on each scene’s parcels. A pass runs every `PRESENCE_SNAPSHOT_INTERVAL_SECS`, 60 s by default, so a visit shorter than the interval can fall between two passes. Worlds keep the mirrored figure, which is 0 upstream.
 
 The archive is written only while the presence collector runs: `DATA_WRITES_ENABLED`, or `PRESENCE_COLLECTOR_ENABLED` when set. No posture turns it on for a mirror or an island, so by default a derived place answers 0. A mirror can run the collector without changing the figure of any mirrored place. Keep `PRESENCE_RETENTION_DAYS` unset or at 30 or more; a shorter retention shortens the window.
 
@@ -200,8 +250,8 @@ Both catalogue legs (`explore.place`, `explore.place_world_local`) store the gua
 
 Which document a node serves follows `WORLD_MANIFEST_UPSTREAM_URL` ([decision](../../../docs/adr/2026-12-04-world-manifest-computed-natively.md), which also records who reads the manifest from somewhere other than a node):
 
-- **Unset** (the island and journey postures, or a mirror whose operator cleared it): the node computes the manifest from its own active scenes and its road list (`explorer-world-manifest`, a leased job that passes every 15 seconds). A deployment, an overwrite or an unpublish reaches the route at the next pass, or a minute after the previous change when that is later. A pass whose scene pointers, road list and held manifest are unchanged since the last one that had nothing to do repeats that result without composing the document again; it composes it at least every 5 minutes.
-- **Set** (the mirror posture): the node keeps copying the upstream document once a day and serves the copy. It also computes its own and compares the two without serving it. The copy is fetched with the explorer mirrors: with `EXPLORER_MIRRORS_ENABLED=false` the route serves a copy an earlier pass stored, or answers 503 without one, and `serve` warns about that combination at startup.
+- **Unset** (the default in every posture): the node computes the manifest from its own active scenes and its road list (`explorer-world-manifest`, a leased job that passes every 15 seconds). A deployment, an overwrite or an unpublish reaches the route at the next pass, or a minute after the previous change when that is later. A pass whose scene pointers, road list and held manifest are unchanged since the last one that had nothing to do repeats that result without composing the document again; it composes it at least every 5 minutes.
+- **Set** (an explicit copy source): the node keeps copying the upstream document once a day and serves the copy. It also computes its own and compares the two without serving it. The copy is fetched with the explorer mirrors: with `EXPLORER_MIRRORS_ENABLED=false` the route serves a copy an earlier pass stored, or answers 503 without one, and `serve` warns about that combination at startup.
 
 The computed document follows the old places service (`decentraland/places@2269acb`, `calculateGenesisCityManifestPositions`) with one difference:
 
@@ -239,7 +289,11 @@ On a node that keeps the copy, `GET /mirrors` reports the comparison as `worldMa
 }
 ```
 
-`onlyNative` counts the parcels only the computed document lists and `onlyCopy` those only the copy lists, per list; the two agree when all six are 0. The job logs the counts when they change (`computed world manifest compared with the copy`). `state` is `waiting`, with the reason in `detail`, while the node's scenes are not all here: no comparison is made then. The copy is fetched daily and the computation follows deployments, so a difference of a few parcels right after a deployment is expected.
+`onlyNative` counts the parcels only the computed document lists and `onlyCopy` those only the copy lists, per list; the two agree when all six are 0. The job logs the counts when they change (`computed world manifest compared with the copy`). `state` is `waiting`, with the reason in `detail`, while the node's scenes are not all here: no comparison is made then. A difference of a few parcels is expected between an upstream copy and local scene changes.
+
+The copy mirror checks the upstream daily by default. When it commits a new copy, `explorer-manifest-reload` wakes the comparer. The comparer also checks for local scene changes and missed hints every five minutes, or at the configured copy interval if shorter. With mirroring disabled, the standalone watcher checks every 15 seconds.
+
+If the comparer cannot read the copy, the `world-manifest-native` entry in `mirrors` reports the failure in `lastError`. The `worldManifestNative` field keeps the last successful report.
 
 On a computing node `mode` is `serve` and `state` says what the last pass did: `published`, `current`, `heldBack` (the one-minute floor), `shrinkHeld`, `withdrawn`, `empty`, `waiting`, or `overtaken` (another process wrote the row first).
 

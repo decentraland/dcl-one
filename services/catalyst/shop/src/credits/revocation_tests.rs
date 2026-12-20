@@ -137,6 +137,193 @@ fn random_key() -> String {
     format!("0x{}", hex::encode(PrivateKeySigner::random().to_bytes()))
 }
 
+fn economy(pool: &sqlx::PgPool, names_enabled: bool) -> crate::evm::SharedState {
+    let url = "http://127.0.0.1:1";
+    Arc::new(
+        crate::evm::State::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::evm::Settings {
+                eth_rpc_url: Some(url.into()),
+                polygon_rpc_url: Some(url.into()),
+                relayer_private_key: Some(random_key()),
+                meta_tx_broadcast_enabled: true,
+                names_signer_enabled: names_enabled,
+                ..crate::evm::Settings::for_tests()
+            },
+        )
+        .unwrap(),
+    )
+}
+
+fn writer(
+    pool: &sqlx::PgPool,
+    writes_enabled: bool,
+    sender: Option<Arc<Revoker>>,
+) -> super::SharedState {
+    let mut state = super::tests::test_state(
+        pool.clone(),
+        super::tests::StateCfg {
+            writes_enabled,
+            ..Default::default()
+        },
+    );
+    Arc::get_mut(&mut state).unwrap().revoker = sender;
+    state
+}
+
+#[tokio::test]
+async fn transaction_reconciliation_keeps_independent_signer_and_writer_gates() {
+    let pool = super::tests::lazy_pool();
+    for names in [false, true] {
+        let economy = economy(&pool, names);
+        for writes in [false, true] {
+            for signed in [false, true] {
+                let sender =
+                    signed.then(|| Arc::new(revoker(&pool, "http://127.0.0.1:1", &random_key())));
+                let state = writer(&pool, writes, sender);
+                for fleet in [false, true] {
+                    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(fleet);
+                    crate::spawn_transaction_reconciliation(&jobs, &economy, &state);
+                    // Registration is synchronous. Stop before any network or database access.
+                    jobs.root_token().cancel();
+                    let parents = jobs.report();
+                    let revocations = writes && signed;
+                    assert_eq!(parents.len(), usize::from(fleet && (names || revocations)));
+                    if let Some(parent) = parents.first() {
+                        assert_eq!(parent.name, "transaction-reconciliation");
+                        assert!(!parent.fleet_wide);
+                    }
+                    let group = jobs.group_reports();
+                    assert_eq!(group.len(), usize::from(names) + usize::from(revocations));
+                    assert!(group.iter().all(|op| op.fleet_wide));
+                    if !fleet {
+                        assert!(
+                            group
+                                .iter()
+                                .all(|op| op.state == crate::jobs::JobState::StoodDown)
+                        );
+                    }
+                    assert_eq!(group.iter().any(|op| op.name == "broker-reconcile"), names);
+                    assert_eq!(
+                        group
+                            .iter()
+                            .any(|op| op.name == super::settlement::JOB_NAME),
+                        revocations
+                    );
+                    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+                }
+            }
+        }
+    }
+}
+
+/// Only the revoker's database read fails. The independent report must
+/// finish successfully and the leased sender must expose its pass error.
+#[tokio::test]
+async fn a_configured_sender_reports_its_error_without_stopping_the_report() {
+    use super::settlement::{JOB_NAME, register_report};
+    use crate::jobs::{Jobs, LeaseSettings, Leases};
+
+    let Some(db) = OwnDatabase::create("revoke_jobs").await else {
+        return;
+    };
+    let closed = db.another_pool(1).await;
+    let sender = Arc::new(revoker(&closed, "http://127.0.0.1:1", &random_key()));
+    closed.close().await;
+    let expected = sender.run_pass(None).await.unwrap_err().to_string();
+    let settings = LeaseSettings {
+        poll: Duration::from_millis(100),
+        ..Default::default()
+    };
+    // The old replica holds both original leases and hands them off one at a time.
+    let peer = Arc::new(Leases::new(db.pool.clone(), settings.clone()));
+    let broker_lease = peer.try_acquire("broker-reconcile").await.unwrap().unwrap();
+    let revocation_lease = peer
+        .try_acquire("credits-settlement")
+        .await
+        .unwrap()
+        .unwrap();
+    let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
+    let state = writer(&db.pool, true, Some(sender));
+    crate::spawn_transaction_reconciliation(&jobs, &economy(&db.pool, true), &state);
+    register_report(
+        &jobs,
+        state.credits.clone(),
+        true,
+        Duration::from_secs(3600),
+    );
+    jobs.verify_lease_names().await.unwrap();
+    assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
+    jobs.start_expiry_dispatcher();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while jobs.expiry_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(jobs.leases().unwrap().held(), ["credits-settlement-report"]);
+    let group = jobs.group_reports();
+    assert_eq!(group.len(), 2);
+    for op in group {
+        assert_eq!(op.state, crate::jobs::JobState::Standby, "{op:?}");
+        assert_eq!(op.passes, 0, "{op:?}");
+    }
+    revocation_lease.release().await;
+    let sender = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let job = jobs
+                .group_reports()
+                .into_iter()
+                .find(|job| job.name == JOB_NAME)
+                .unwrap();
+            if job.passes > 0 {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(sender.fleet_wide);
+    assert!(
+        sender
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains(&expected))
+    );
+    assert!(jobs.expiry_reports()[0].last_error.is_none());
+    assert_eq!(
+        jobs.leases().unwrap().held(),
+        [JOB_NAME, "credits-settlement-report"]
+    );
+    broker_lease.release().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let broker = jobs
+                .group_reports()
+                .into_iter()
+                .find(|r| r.name == "broker-reconcile")
+                .unwrap();
+            if broker.passes > 0 {
+                assert!(broker.last_error.is_none(), "{broker:?}");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs.leases().unwrap().held(),
+        ["broker-reconcile", JOB_NAME, "credits-settlement-report"]
+    );
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    drop(peer);
+    db.drop().await;
+}
+
 fn credit_hash(n: u64) -> String {
     format!("0x{n:064x}")
 }

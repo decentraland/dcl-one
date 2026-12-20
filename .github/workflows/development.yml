@@ -19,6 +19,8 @@ on:
       - 'tooling/docker-hub-pull.sh'
       - 'tooling/tests/**'
       - 'tooling/migration/**'
+      - 'tooling/index-proof/**'
+      - '.github/workflows/index-verification.yml'
       - 'services/catalyst/**'
       # the node never links the scene CLI, but the workspace reads its manifest; sdk.yml lints its sources
       - 'apps/dcl-scene-cli/Cargo.toml'
@@ -54,7 +56,8 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: development-${{ github.ref }}
+  # Keep every main push, including those queued behind an earlier run.
+  group: development-${{ github.event_name == 'push' && github.run_id || github.ref }}
   # Main runs finish: they are the macOS check for source that PRs test on Linux only.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
@@ -62,29 +65,39 @@ env:
 jobs:
   changes:
     name: Changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 10
     outputs:
       run: ${{ steps.plan.outputs.run }}
       web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}
       rust: ${{ steps.plan.outputs.rust }}
+      index: ${{ steps.index.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          persist-credentials: false
+      - name: Select index verification
+        id: index
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: python3 tooling/index-proof/inputs.py "$BASE" HEAD >> "$GITHUB_OUTPUT"
       - name: Select the jobs
+        if: github.event_name == 'pull_request'
         id: plan
         env:
           CI_MACOS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
         run: python3 tooling/dev-ci.py plan
       - name: Select web unit coverage
+        if: github.event_name == 'pull_request'
         id: web-coverage
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tooling/dev-ci.py
       # These suites read files outside push.paths, so every pull request runs them.
       - name: Run the workflow tests
+        if: github.event_name == 'pull_request'
         run: python3 -m unittest tooling.tests.test_dev_workflow tooling.tests.test_ci_local tooling.tests.test_ui_gallery_receipt.WorkflowTest tooling.tests.test_image_cache.CompileWorkflowTest
   rust:
     name: Rust tests
@@ -126,6 +139,8 @@ jobs:
           fi
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/install-nix
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
         with:
@@ -189,6 +204,15 @@ jobs:
         with:
           version: v0.19.0
           disable_annotations: true
+      - name: Render the pull request base for rolling schema tests
+        if: github.event_name == 'pull_request'
+        run: |
+          base=$(git rev-parse HEAD^1)
+          if ! git diff --quiet "$base" HEAD -- schemas services/catalyst/db services/catalyst/tests/schema_rollout.rs tooling/catalyst-test-rollout-base.sh; then
+            bash tooling/catalyst-test-rollout-base.sh "$base" "$RUNNER_TEMP/rollout-base"
+            echo "CATALYST_TEST_ROLLOUT_REQUIRED=1" >> "$GITHUB_ENV"
+            echo "CATALYST_TEST_ROLLOUT_BASE=$RUNNER_TEMP/rollout-base" >> "$GITHUB_ENV"
+          fi
       - name: Run backend tests with PostgreSQL and isolated NATS
         timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
@@ -310,7 +334,7 @@ jobs:
       FOUNDATION_DEV_STARTUP_TIMEOUT: '5400'
       FOUNDATION_PLAY_WAIT_SECONDS: '5400'
       # PRs with unchanged engine inputs reuse main and have no dedicated build to wait for.
-      FOUNDATION_PLAY_REUSE_WAIT_SECONDS: '900'
+      FOUNDATION_PLAY_REUSE_WAIT_SECONDS: '1200'
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Reserve disk space for the Rust test build
@@ -468,11 +492,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [sites, play]
+        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the pinned docs integration-test diagram and the error-page art, background and Inter files the static pages embed
@@ -506,34 +530,34 @@ jobs:
           nix develop --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
-        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play'
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
-        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'sites'
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/sites test
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
-      # Both legs install both apps. Use the shorter Play leg so the two
-      # Sites suites can run concurrently without a third install.
+      # Run Sites browser tests alongside its unit tests on separate runners.
       - name: Run Sites browser tests
-        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/sites test:browser
       - name: Check the /play web host types
-        if: matrix.app == 'play'
+        id: play-types
+        if: matrix.app == 'play' || matrix.app == 'contracts'
         timeout-minutes: 15
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
       - name: Check Sites types and generated artifacts
-        if: matrix.app == 'sites'
+        if: ${{ !cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
           nix develop --command pnpm --dir apps/sites typecheck
@@ -541,18 +565,22 @@ jobs:
           for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
             nix develop --command pnpm --dir apps/sites "$check"
           done
-      # Both legs install Sites and Play and share a cache key.
+      # The single contracts job reuses the Sites and Play cache.
       - name: Save the pnpm store from main
         if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-  # The one check to mark required on main. It reports for active runs: green when the Changes, Rust, clippy, smoke, tooling
-  # and web jobs passed or were skipped, red when one failed, was cancelled or is missing.
+  index-verification:
+    needs: changes
+    if: needs.changes.outputs.index == 'true'
+    uses: ./.github/workflows/index-verification.yml
+  # Required on main. Index verification must succeed for selected PRs and main pushes.
+  # Other dependencies may pass or be skipped by the job plan.
   gate:
     name: CI gate
-    needs: [changes, rust, clippy, smoke, tooling, web]
+    needs: [changes, rust, clippy, smoke, tooling, web, index-verification]
     if: ${{ (!cancelled() || github.event_name != 'pull_request') }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
     timeout-minutes: 5
@@ -565,7 +593,15 @@ jobs:
           SMOKE: ${{ needs.smoke.result }}
           TOOLING: ${{ needs.tooling.result }}
           WEB: ${{ needs.web.result }}
+          INDEX_REQUIRED: ${{ needs.changes.outputs.index }}
+          INDEX_RESULT: ${{ needs.index-verification.result }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            case "$INDEX_REQUIRED:$INDEX_RESULT" in
+              true:success|false:skipped) ;;
+              *) echo "::error::Index verification required=$INDEX_REQUIRED result=$INDEX_RESULT"; exit 1 ;;
+            esac
+          fi
           echo "changes=$CHANGES rust=$RUST clippy=$CLIPPY smoke=$SMOKE tooling=$TOOLING web=$WEB"
           for result in "$CHANGES" "$RUST" "$CLIPPY" "$SMOKE" "$TOOLING" "$WEB"; do
             case "$result" in

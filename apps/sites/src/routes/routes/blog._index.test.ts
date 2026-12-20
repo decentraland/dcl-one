@@ -393,6 +393,29 @@ describe("blog meta", () => {
       });
     });
 
+    describe("and the author has a picture", () => {
+      it("should show it as a small square card", () => {
+        const tags = authorMeta({ matches: [root], location: { search: "" }, loaderData: listData({ kind: "author", title: "Jane", shareImage: "https://images.test/jane.png" }) } as never);
+        expect(content(tags, "og:image")).toEqual(["https://images.test/jane.png"]);
+        expect(content(tags, "twitter:card")).toEqual(["summary"]);
+      });
+    });
+
+    describe("and the author has no picture", () => {
+      it("should keep the large card over the blog's default image", () => {
+        const tags = authorMeta({ matches: [root], location: { search: "" }, loaderData: listData({ kind: "author", title: "Jane" }) } as never);
+        expect(content(tags, "twitter:card")).toEqual(["summary_large_image"]);
+      });
+    });
+
+    describe("and the author's picture is not an https address", () => {
+      it("should keep the large card over the blog's default image", () => {
+        const tags = authorMeta({ matches: [root], location: { search: "" }, loaderData: listData({ kind: "author", title: "Jane", shareImage: "http://images.test/jane.png" }) } as never);
+        expect(content(tags, "og:image")).not.toEqual(["http://images.test/jane.png"]);
+        expect(content(tags, "twitter:card")).toEqual(["summary_large_image"]);
+      });
+    });
+
     describe("and it is missing", () => {
       it("should answer the not-found head", () => {
         expect(authorMeta({ matches: [root], location: { search: "" }, loaderData: { state: "not-found", kind: "author" } } as never)).toEqual(notFoundMeta());

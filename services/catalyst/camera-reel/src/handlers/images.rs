@@ -1,4 +1,5 @@
 use std::io::Cursor;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -19,7 +20,7 @@ use crate::dto::{
     Image, Metadata, UpdateReview, UpdateVisibility, UploadResponse, UserDataResponse,
 };
 use crate::http::{ApiError, JsonBody};
-use crate::storage::StorageError;
+use crate::storage::{StorageError, gc};
 use crate::{SharedState, signed_path};
 
 pub const MAX_JSON_IMAGE_BYTES: usize = 15 * 1024 * 1024;
@@ -313,6 +314,46 @@ fn max_limit_reached(max_images: u64) -> ApiError {
     ))
 }
 
+// A database abort is safe to retry. Transport failures at commit may
+// have an unknown outcome and must not invite a second upload.
+fn upload_database_error(error: sqlx::Error, message: &str) -> ApiError {
+    if let sqlx::Error::Database(db) = &error
+        && matches!(
+            db.code().as_deref(),
+            Some("57014" | "55P03" | "40P01" | "40001")
+        )
+    {
+        tracing::warn!(%error, "image upload transaction interrupted");
+        return ApiError::RetryLater {
+            message: "the image store is busy; retry later".to_owned(),
+            after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+        };
+    }
+    tracing::error!(%error, "{message}");
+    ApiError::Internal(message.to_owned())
+}
+
+fn upload_store_error(error: gc::GcError) -> ApiError {
+    match error {
+        gc::GcError::LockTimeout => ApiError::RetryLater {
+            message: "the image store is being collected; retry later".to_owned(),
+            after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+        },
+        gc::GcError::Database(error) => upload_database_error(error, "failed to upload image"),
+        error if error.retryable_write() => {
+            tracing::warn!(%error, "image publication incomplete");
+            ApiError::RetryLater {
+                message: "the image store is busy; retry later".to_owned(),
+                after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
+            }
+        }
+        error => {
+            tracing::error!(%error, "failed to publish image");
+            ApiError::Internal("failed to upload image".to_owned())
+        }
+    }
+}
+
 async fn finalize_upload(
     state: &SharedState,
     address: &str,
@@ -368,14 +409,15 @@ async fn finalize_upload(
     let image = new_image.wire(&state.settings.api_url, Some(original_filename));
 
     // The row is the limit gate, so it is inserted before the blobs are written: a refused
-    // upload never touches the store. The row commits only once both blobs are in place, under
-    // the shared store lock, so an unlink batch either ran before the write (which then stores
-    // the bytes again) or sees the committed row. `store` keeps a blob already stored with the
-    // same length and restarts its age.
-    let mut tx = state.db.pool().begin().await.map_err(|e| {
-        tracing::error!("failed to store image metadata: {e}");
-        ApiError::Internal("failed to store image metadata".to_string())
-    })?;
+    // upload never touches the store. With views, compare both blobs before
+    // locking, then recheck their presence under one lock through commit.
+    // Single-tree writes still take the lock before the first store.
+    let mut tx = state
+        .db
+        .pool()
+        .begin()
+        .await
+        .map_err(|error| upload_database_error(error, "failed to store image metadata"))?;
     let current_images = crate::db::Database::insert_image_within_limit_on(
         &mut tx,
         &new_image,
@@ -384,71 +426,52 @@ async fn finalize_upload(
         Some(&content_type),
     )
     .await
-    .map_err(|e| {
-        tracing::error!("failed to store image metadata: {e}");
-        ApiError::Internal("failed to store image metadata".to_string())
-    })?
+    .map_err(|error| upload_database_error(error, "failed to store image metadata"))?
     .ok_or_else(|| max_limit_reached(max_images))?;
-    match crate::storage::gc::lock_store_shared_within(
-        &mut tx,
-        crate::storage::gc::SHARED_LOCK_WAIT,
-    )
-    .await
-    {
-        Ok(()) => {}
-        Err(crate::storage::gc::GcError::LockTimeout) => {
-            return Err(ApiError::ServiceUnavailable(
-                "the image store is being collected; retry later".to_owned(),
-            ));
-        }
-        Err(error) => {
-            tracing::error!(%error, "failed to lock the image store");
-            return Err(ApiError::Internal("failed to upload image".to_owned()));
-        }
-    }
-    for (hash, bytes, what) in [
-        (&new_image.image_hash, image_bytes, "image"),
-        (&new_image.thumbnail_hash, thumbnail, "thumbnail"),
-    ] {
-        match state.storage.store(hash, bytes).await {
-            Ok(()) => {}
-            Err(crate::storage::StorageError::NotRefreshed(error)) => {
-                tracing::warn!(%error, "a stored {what} could not be kept");
-                return Err(ApiError::RetryLater {
-                    message: "the image store is busy; retry later".to_owned(),
-                    after_secs: crate::storage::REFRESH_RETRY_AFTER_SECS,
-                });
-            }
-            Err(error) => {
-                tracing::error!(%error, "failed to store {what}");
-                return Err(ApiError::Internal("failed to upload image".to_owned()));
-            }
-        }
-    }
-    tx.commit().await.map_err(|error| {
-        tracing::error!(%error, "failed to store image metadata");
-        ApiError::Internal("failed to upload image".to_owned())
-    })?;
-
-    {
-        let _verdict = state.blob_verdict.lock().await;
-        let released = state
-            .db
-            .release_deleted_upload(new_image.id)
+    let views = state.storage.has_read_views();
+    if !views {
+        gc::lock_store_shared_within(&mut tx, gc::SHARED_LOCK_WAIT)
             .await
-            .map_err(|error| {
-                tracing::error!(%error, "failed to restore uploaded image availability");
-                ApiError::Internal("failed to upload image".to_owned())
-            })?;
-        state.apply_verdict(&released).await;
+            .map_err(upload_store_error)?;
+    }
+    let hashes = [
+        new_image.image_hash.as_str(),
+        new_image.thumbnail_hash.as_str(),
+    ];
+    let hashes = if views && hashes[0] == hashes[1] {
+        &hashes[..1]
+    } else {
+        &hashes[..]
+    };
+    let checks = gc::RowVerification::start();
+    for (&hash, bytes) in hashes.iter().zip([image_bytes, thumbnail]) {
+        checks
+            .run(&state.storage, state.storage.store(hash, bytes))
+            .await
+            .map_err(|error| upload_store_error(error.into()))?;
+    }
+    if views {
+        gc::lock_and_recheck(&mut tx, &state.storage, hashes)
+            .await
+            .map_err(upload_store_error)?;
+    }
+    let verdict = state
+        .db
+        .finish_upload_on(&mut tx, &new_image)
+        .await
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
+    tx.commit()
+        .await
+        .map_err(|error| upload_database_error(error, "failed to upload image"))?;
+
+    // The projection reads the current verdict after commit. Never wait for
+    // the local gate while holding a connection that its owner may need.
+    if !verdict.released.is_empty() {
+        let _verdict = state.blob_verdict.lock().await;
+        state.apply_verdict(&verdict).await;
     }
 
-    // PhotoTaken's counter handler is best-effort upstream. Retain the false
-    // publication marker on failure so the repair pass can retry after restart.
-    if let Err(error) = state.db.publish_ranking(new_image.id).await {
-        tracing::error!(%error, image_id=%new_image.id, "photo ranking publication deferred");
-    }
-
+    state.db.wake_photo_goals();
     let response = UploadResponse {
         image,
         user_data: UserDataResponse {
@@ -637,38 +660,34 @@ impl crate::State {
         Ok(progress)
     }
 
-    pub fn spawn_ranking_job(self: &std::sync::Arc<Self>, jobs: &crate::jobs::Jobs) {
+    /// Older writers can commit a pending photo after startup. Keep checking
+    /// the partial index under the same lease as the standalone repair loop.
+    pub fn register_ranking_repair(self: &Arc<Self>, jobs: &crate::jobs::Jobs) {
         let state = self.clone();
-        jobs.spawn_leased("camera-photo-ranking", move |ctx| {
-            let state = state.clone();
-            async move {
-                let mut schedule = RankingSchedule::new(Instant::now());
-                loop {
-                    let result = tokio::select! {
-                        _ = ctx.cancel.cancelled() => return Ok(()),
-                        result = state.repair_ranking_pass(
-                            &mut schedule, Instant::now() + RANKING_PASS_BUDGET,
-                        ) => result,
-                    };
-                    match result {
-                        Ok(progress) => ctx.progress(format!(
-                            "{} photo ranking publications repaired; {} pages, {} inspected, {} deferred, {} row errors; pass timed out: {}",
-                            progress.published, progress.pages, progress.inspected,
-                            progress.deferred, progress.errors, progress.timed_out,
-                        )),
-                        Err(error) => {
-                            ctx.error(error.to_string());
-                            tracing::error!(%error, "photo ranking repair pass failed");
-                        }
-                    }
-                    ctx.pass_done();
-                    tokio::select! {
-                        _ = ctx.cancel.cancelled() => return Ok(()),
-                        _ = tokio::time::sleep(RANKING_TICK) => {},
-                    }
+        let schedule = Arc::new(tokio::sync::Mutex::new(
+            RankingSchedule::new(Instant::now()),
+        ));
+        jobs.register_delivery(
+            "camera-photo-ranking",
+            crate::jobs::PeriodicCfg::every(RANKING_TICK),
+            move |ctx| {
+                let state = state.clone();
+                let schedule = schedule.clone();
+                async move {
+                    let mut schedule = schedule.lock().await;
+                    let progress = ctx.interruptible(state.repair_ranking_pass(
+                        &mut schedule,
+                        Instant::now() + RANKING_PASS_BUDGET,
+                    )).await??;
+                    ctx.progress(format!(
+                        "{} photo ranking publications repaired; {} pages, {} inspected, {} deferred, {} row errors; pass timed out: {}",
+                        progress.published, progress.pages, progress.inspected,
+                        progress.deferred, progress.errors, progress.timed_out,
+                    ));
+                    Ok(())
                 }
-            }
-        });
+            },
+        );
     }
 }
 

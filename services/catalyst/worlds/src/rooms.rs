@@ -18,6 +18,7 @@ use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::comms::interfaces::AvatarWorld;
@@ -590,10 +591,11 @@ impl SceneResolver {
 
     fn refresh_avatar_realms(&self, cache: &mut AvatarRealmCache) {
         let now = Instant::now();
-        if cache.refreshing || cache.retry_at.is_some_and(|at| now < at) {
+        if cache.refreshing.is_some() || cache.retry_at.is_some_and(|at| now < at) {
             return;
         }
-        cache.refreshing = true;
+        let finished = Arc::new(Notify::new());
+        cache.refreshing = Some(finished.clone());
         cache.retry_at = Some(now + AVATAR_REALM_REFRESH_INTERVAL);
         let cache = self.avatar_realms.clone();
         let pool = self.pool.clone();
@@ -606,14 +608,16 @@ impl SceneResolver {
             )
             .await;
             let mut cache = cache.lock();
-            cache.refreshing = false;
+            cache.refreshing = None;
             match refresh {
                 Ok(Ok(snapshot)) => cache.snapshot = Some(snapshot),
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "World avatar realm catalogue refresh failed")
+                Ok(Err(_)) => {
+                    tracing::warn!("World avatar realm catalogue refresh failed")
                 }
                 Err(_) => tracing::warn!("World avatar realm catalogue refresh timed out"),
             }
+            drop(cache);
+            finished.notify_waiters();
         });
     }
 }
@@ -625,8 +629,25 @@ const AVATAR_REALM_MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(6);
 #[derive(Default)]
 struct AvatarRealmCache {
     snapshot: Option<AvatarRealms>,
-    refreshing: bool,
+    refreshing: Option<Arc<Notify>>,
     retry_at: Option<Instant>,
+}
+
+impl AvatarRealmCache {
+    fn lookup(&self, realm: &str) -> Option<AvatarWorld> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|index| index.loaded.elapsed() < AVATAR_REALM_MAX_SNAPSHOT_AGE)?;
+        // A renamed Realm must not regain admission as a public realm after expiring.
+        Some(
+            snapshot
+                .aliases
+                .get(&avatar_label(realm))
+                .cloned()
+                .unwrap_or(AvatarWorld::Ambiguous),
+        )
+    }
 }
 
 struct AvatarRealms {
@@ -720,19 +741,25 @@ impl crate::comms::interfaces::SceneIdentity for SceneResolver {
         {
             return Ok(AvatarWorld::OtherRealm);
         }
-        let mut cache = self.avatar_realms.lock();
-        self.refresh_avatar_realms(&mut cache);
-        let snapshot = cache
-            .snapshot
-            .as_ref()
-            .filter(|index| index.loaded.elapsed() < AVATAR_REALM_MAX_SNAPSHOT_AGE)
-            .ok_or(ResolveError::AvatarCatalogueUnavailable)?;
-        // A renamed Realm must not regain admission as a public realm after expiring.
-        Ok(snapshot
-            .aliases
-            .get(&avatar_label(realm))
-            .cloned()
-            .unwrap_or(AvatarWorld::Ambiguous))
+        let finished = {
+            let mut cache = self.avatar_realms.lock();
+            self.refresh_avatar_realms(&mut cache);
+            if let Some(world) = cache.lookup(realm) {
+                return Ok(world);
+            }
+            // Subscribe under the lock so the refresh cannot finish between the
+            // freshness check and registration. Gatekeeper bounds this wait.
+            cache
+                .refreshing
+                .clone()
+                .ok_or(ResolveError::AvatarCatalogueUnavailable)?
+                .notified_owned()
+        };
+        finished.await;
+        self.avatar_realms
+            .lock()
+            .lookup(realm)
+            .ok_or(ResolveError::AvatarCatalogueUnavailable)
     }
 
     async fn classify_room(
@@ -846,6 +873,45 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn pulse_avatar_catalogue_never_serves_expired_aliases_after_refresh_failure() {
+        let pool = PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
+        pool.close().await;
+        let lookup = SceneResolver::new(pool);
+        let world = unique_world();
+        let mut aliases = HashMap::new();
+        register_avatar_alias(
+            &mut aliases,
+            &AvatarWorld::World(world.clone()),
+            world.key(),
+        );
+        {
+            let mut cache = lookup.avatar_realms.lock();
+            cache.snapshot = Some(AvatarRealms {
+                loaded: Instant::now(),
+                aliases,
+            });
+            cache.retry_at = Some(Instant::now() + AVATAR_REALM_REFRESH_INTERVAL);
+        }
+        let mut fresh = lookup.avatar_world(world.key());
+        assert!(matches!(
+            futures::poll!(&mut fresh),
+            std::task::Poll::Ready(Ok(AvatarWorld::World(_)))
+        ));
+        tokio::time::advance(AVATAR_REALM_MAX_SNAPSHOT_AGE).await;
+        let mut expired = lookup.avatar_world(world.key());
+        assert!(futures::poll!(&mut expired).is_pending());
+        assert!(matches!(
+            expired.await,
+            Err(ResolveError::AvatarCatalogueUnavailable)
+        ));
+        let mut retry = lookup.avatar_world(world.key());
+        assert!(matches!(
+            futures::poll!(&mut retry),
+            std::task::Poll::Ready(Err(ResolveError::AvatarCatalogueUnavailable))
+        ));
+    }
+
     #[tokio::test]
     async fn pulse_avatar_catalogue_matches_world_and_advertised_names() {
         let Some(pool) = crate::db::scratch::pool(4).await else {
@@ -869,17 +935,20 @@ mod tests {
             .await
             .unwrap();
         let lookup = SceneResolver::new(pool.clone()).with_avatar_realm_settings("genesis", true);
-        assert!(matches!(
-            lookup.avatar_world(world.key()).await,
-            Err(ResolveError::AvatarCatalogueUnavailable)
-        ));
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while lookup.avatar_realms.lock().snapshot.is_none() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        // The first requester can disconnect without cancelling the shared load.
+        let mut first = lookup.avatar_world(world.key());
+        assert!(futures::poll!(&mut first).is_pending());
+        drop(first);
+        let (canonical, advertised) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                lookup.avatar_world(world.key()),
+                lookup.avatar_world(&alias)
+            )
         })
         .await
         .unwrap();
+        assert_eq!(canonical.unwrap(), AvatarWorld::World(world.clone()));
+        assert_eq!(advertised.unwrap(), AvatarWorld::World(world.clone()));
         assert_eq!(
             lookup.avatar_world(world.key()).await.unwrap(),
             AvatarWorld::World(world.clone())
@@ -893,7 +962,7 @@ mod tests {
         );
         assert_eq!(
             lookup.avatar_world(&alias).await.unwrap(),
-            AvatarWorld::World(world)
+            AvatarWorld::World(world.clone())
         );
         assert_eq!(
             lookup.avatar_world("genesis").await.unwrap(),
@@ -902,6 +971,28 @@ mod tests {
         assert_eq!(
             lookup.avatar_world("unknown-test-realm").await.unwrap(),
             AvatarWorld::Ambiguous
+        );
+
+        let renamed = format!("renamed-{}", Uuid::new_v4().simple());
+        sqlx::query("UPDATE worlds.worlds SET realm_name_override=$2 WHERE name=$1")
+            .bind(world.key())
+            .bind(&renamed)
+            .execute(&pool)
+            .await
+            .unwrap();
+        {
+            let mut cache = lookup.avatar_realms.lock();
+            cache.snapshot.as_mut().unwrap().loaded =
+                Instant::now() - AVATAR_REALM_MAX_SNAPSHOT_AGE;
+            cache.retry_at = None;
+        }
+        assert_eq!(
+            lookup.avatar_world(&alias).await.unwrap(),
+            AvatarWorld::Ambiguous
+        );
+        assert_eq!(
+            lookup.avatar_world(&renamed).await.unwrap(),
+            AvatarWorld::World(world)
         );
     }
 

@@ -43,6 +43,20 @@ export function useShopProvider({ managed = false }: { managed?: boolean } = {})
   return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
 }
 
+/** Whether the host signs with the in-app signer (an email account's): nobody is asked to confirm, so no copy says so. */
+export function useSignsInApp(): boolean {
+  return useShopWallet().host?.walletKind === "managed";
+}
+
+/**
+ * Whether the account's writes go through the relay only (`marketplaceSession`'s web2): they never fall back to a
+ * transaction the wallet sends and pays for. A browser wallet the session can't vouch for is one too, and still asks.
+ */
+export function useRelaysOnly(): boolean {
+  const wallet = useShopWallet();
+  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web2";
+}
+
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <EnsureQueryClient>
@@ -90,16 +104,11 @@ export function WalletRequired({ what }: { what: string }) {
 }
 
 /**
- * A write signs with the wallet's CURRENT account, so it only proceeds when that is the signed-in account:
- * a web2 session is told to connect a wallet, and a wallet moved to another account is an explicit
- * switch (sign in again as it, or move the wallet back), never a silent signature for someone else.
+ * What stands in for a write's form when it cannot sign for the signed-in account; null when it can. A write signs with the
+ * wallet's CURRENT account, so it only proceeds when that is the signed-in account: a web2 session is told to connect a
+ * wallet, and a wallet moved to another account is an explicit switch (sign in again as it, or move the wallet back), never a
+ * silent signature for someone else.
  */
-export function WalletGate({ what, managed = false, children }: { what: string; managed?: boolean; children: ReactNode }) {
-  const block = useWalletBlock(what, { managed });
-  return <>{block ?? children}</>;
-}
-
-/** What stands in for a write's form when it cannot sign for the signed-in account; null when it can. */
 export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
   const provider = useShopProvider({ managed });
@@ -121,10 +130,12 @@ export function useWalletBlock(what: string, { managed = false }: { managed?: bo
   return null;
 }
 
-export function ManaAmount({ wei, network = "polygon", className, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; decimals?: number }) {
+/** `valueClassName`: styles the figure alone, such as a price that wraps. */
+export function ManaAmount({ wei, network = "polygon", className, valueClassName, decimals }: { wei: bigint; network?: "polygon" | "ethereum"; className?: string; valueClassName?: string; decimals?: number }) {
   return (
     <SharedManaAmount
       className={`mk-mana${className ? ` ${className}` : ""}`}
+      valueClassName={valueClassName}
       amount={formatMana(wei as ManaWei, { group: true, decimals })}
       network={network}
       iconSize={14}

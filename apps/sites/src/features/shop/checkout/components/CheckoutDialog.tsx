@@ -138,6 +138,11 @@ export function DialogShell(props: {
   tall?: boolean;
   /** The packs that finish a purchase need the design's wider card (791px). */
   wide?: boolean;
+  /**
+   * Drawn as Figma's web-modal with a title bar (the Modal's `titled` layout: the bar's line from edge to edge, the children
+   * 24px from the sides), as the offer dialogs are designed, instead of the purchase modal.
+   */
+  titled?: boolean;
   phase?: string;
   method?: boolean;
   /**
@@ -188,7 +193,7 @@ export function DialogShell(props: {
   }, [repair]);
   return (
     <Modal
-      layout="purchase"
+      layout={props.titled ? "titled" : "purchase"}
       title={
         <>
           {props.title}
@@ -202,7 +207,7 @@ export function DialogShell(props: {
       }
       titleIcon={props.titleIcon}
       subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
-      className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
+      className={[styles.shell, props.titled ? styles.titled : null, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}
@@ -578,7 +583,7 @@ export function LoadingBody() {
  * A purchase sent and not confirmed yet: the logo, what to expect, and the screen's buttons. `checking`: the dialog keeps
  * asking the network, and says so with a spinner in the logo's place.
  */
-export function PendingBody({ text, testId, checking = false, children }: { text: string; testId?: string; checking?: boolean; children: ReactNode }) {
+export function PendingBody({ text, testId, checking = false, children }: { text: ReactNode; testId?: string; checking?: boolean; children: ReactNode }) {
   return (
     <DialogBody testId={testId}>
       <div className={styles.outcome}>
@@ -646,17 +651,18 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
 }
 
 /**
- * Figma `shop-purchase-modal` error: the modal illustration, what failed and why (the generic line only when the cause is
- * unknown), and a retry when there is one to make; `link`, a page that can clear it (another item whose purchase holds
+ * Figma `shop-purchase-modal` error: the modal illustration, what failed (`headline`, a purchase unless said) and why (the
+ * generic line only when the cause is unknown), and a retry when there is one to make; `link`, a page that can clear it (another item whose purchase holds
  * this one, say).
  */
-export function ErrorBody({ message, onClose, onRetry, link }: { message: string | null; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
+/** `closeLabel`: what the button that closes the dialog says, "Cancel" unless the dialog names it otherwise. */
+export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">
         <img className={styles.illustration} src={shopModalIllustrationErrorUrl} alt="" width={60} height={60} />
         <p className={styles.outcomeText} role="alert">
-          <span>{TEXT.errorHeadline}</span> {message ?? (onRetry ? TEXT.errorBody : null)}
+          <span>{headline}</span> {message ?? (onRetry ? TEXT.errorBody : null)}
         </p>
         {link ? (
           <Link className={styles.errorLink} to={link.href} data-testid="buy-error-link">
@@ -666,7 +672,7 @@ export function ErrorBody({ message, onClose, onRetry, link }: { message: string
       </div>
       <DialogCtas>
         <DialogButton variant="secondary" onClick={onClose}>
-          {TEXT.cancel}
+          {closeLabel}
         </DialogButton>
         {onRetry ? (
           <DialogButton variant="primary" onClick={onRetry}>

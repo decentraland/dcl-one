@@ -36,7 +36,7 @@ use super::notice_cursor;
 use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::identity::Address;
 use crate::shared::notifications::format_mana;
-use crate::shared::notifications::{NewNotification, queue_notifications};
+use crate::shared::notifications::{NewNotification, queue_shop_notifications};
 
 pub const KIND: &str = notice_cursor::ROYALTIES_EARNED;
 /// MarketplaceV2 on Polygon, the one emitter whose sales carry royalties.
@@ -317,7 +317,7 @@ async fn drain(
                 })
             })
             .collect();
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
         emitted += added;
         let full = held.is_none() && rows.len() == crate::market::casts::page(PAGE_SIZE);
         let (to_block, to_log) = match (held, ready.last()) {

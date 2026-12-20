@@ -297,7 +297,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           <Modal
             isOpen={rejectedThumbnail !== null}
             onRequestClose={dismissRejectedThumbnail}
-            className="ImportAssetModal"
+            className="ImportAssetModal Modal--glow"
             overlayClassName="ImportAssetModalOverlay"
           >
             <ImportError

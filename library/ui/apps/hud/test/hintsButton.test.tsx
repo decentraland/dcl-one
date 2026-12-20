@@ -9,11 +9,10 @@ import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 describe('HintsButton', () => {
   const hints = [{ icon: <KeyCap label="E" />, text: 'Press E to open emotes.' }]
 
-  it('draws the HUD keyboard icon as a mask, and is no cancel layer while closed', () => {
+  it("draws the shared keyboard glyph, and is no cancel layer while closed", () => {
     render(<HintsButton hints={hints} />)
     const button = screen.getByRole('button', { name: 'Controls' })
-    expect(button.querySelector('svg')).toBeNull()
-    expect(button.firstElementChild?.getAttribute('style')).toContain('mask')
+    expect(button.querySelector('svg')).not.toBeNull()
     expect(dispatchCancelLayer()).toBe(false)
   })
 

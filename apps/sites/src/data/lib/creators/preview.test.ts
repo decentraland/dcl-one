@@ -98,6 +98,24 @@ describe('itemToDefinition', () => {
   })
 })
 
+describe('an item with changes never sent to review', () => {
+  const source = (unsentChanges: Item['unsentChanges']) => ({
+    kind: 'items' as const,
+    items: [{ ...wearable, unsentChanges }]
+  })
+
+  it('never goes by URL while the changes are what shows', () => {
+    expect(buildPreviewOptions(source('visible'), avatar, PreviewEmote.IDLE).base64s).toEqual([])
+    const drafts = { w1: { 'male/hat.glb': new Blob(['glb']) } }
+    const male = { ...avatar, bodyShape: BodyShape.MALE }
+    expect(buildPreviewOptions({ ...source('visible'), drafts }, male, PreviewEmote.IDLE).blobs).toHaveLength(1)
+  })
+
+  it('goes by URL as its approved version', () => {
+    expect(buildPreviewOptions(source('approved'), avatar, PreviewEmote.IDLE).base64s).toHaveLength(1)
+  })
+})
+
 describe('buildPreviewOptions', () => {
   it('sends the avatar, the dressed items and the chosen animation', () => {
     const options = buildPreviewOptions({ kind: 'items', items: [wearable] }, avatar, PreviewEmote.DANCE)

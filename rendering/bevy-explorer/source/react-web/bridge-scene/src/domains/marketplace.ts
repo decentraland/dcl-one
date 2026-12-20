@@ -1,6 +1,7 @@
 // Marketplace: shop deep links for on-chain collectibles (wearables and emotes alike).
 //   from: marketplace-api GET /v1/items?id=<contract>-<slug> (legacy collections-v1 item ids).
 import { getJson, serviceBase } from '../http'
+import type { Ctx } from '../bridge'
 
 // The shop link is /shop/item/<contract>/<numeric item id>. A collections-v2 (matic) urn already
 // ends in that item id, so it's built for free. Legacy collections-v1 (ethereum) items are
@@ -65,4 +66,36 @@ export async function resolveShopUrls(items: Array<{ urn: string; collectionAddr
     }
   }
   return out
+}
+
+// An item's creator, for the Backpack's info card: the shop's catalogue item by urn (`creator`, the address that
+// published its collection). Kept for the session: a published item's creator does not change. A failed lookup is
+// not kept, so the next selection asks again.
+const creatorByItemUrn = new Map<string, string | null>()
+
+async function itemCreator(urn: string): Promise<string | null> {
+  const known = creatorByItemUrn.get(urn)
+  if (known !== undefined) return known
+  const parts = urn.split(':')
+  if (parts[3] !== 'collections-v1' && parts[3] !== 'collections-v2') {
+    creatorByItemUrn.set(urn, null)
+    return null
+  }
+  const data = await serviceBase('marketplaceApi')
+    .then(async (api) => await getJson<{ data?: Array<{ urn?: string; creator?: string }> }>(`${api}/v1/items?urn=${encodeURIComponent(urn)}&first=1`))
+    .catch((e: unknown) => {
+      console.error('[marketplace] item creator lookup failed', e)
+      return undefined
+    })
+  if (data == null) return null
+  const creator = data.data?.find((it) => it.urn === urn)?.creator
+  const found = typeof creator === 'string' && /^0x[0-9a-fA-F]{40}$/.test(creator) ? creator.toLowerCase() : null
+  creatorByItemUrn.set(urn, found)
+  return found
+}
+
+export function registerItemCreators(ctx: Ctx): void {
+  ctx.on('getItemCreator', (msg) => {
+    void itemCreator(msg.urn).then((creator) => ctx.send({ kind: 'itemCreator', urn: msg.urn, creator }))
+  })
 }

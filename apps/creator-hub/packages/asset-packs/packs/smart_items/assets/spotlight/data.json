@@ -16,5 +16,6 @@
     "shine"
   ],
   "description": "A spotlight that can be used to illuminate a scene.",
-  "author": "Decentraland Foundation"
+  "author": "Decentraland Foundation",
+  "version": 1
 }
