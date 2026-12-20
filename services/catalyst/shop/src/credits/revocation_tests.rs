@@ -16,6 +16,7 @@ use super::settlement::{RevocationRow, RevocationStep, Revoker, release_dead_rev
 use super::store::Credits;
 use super::tests::OwnDatabase;
 use crate::evm::chain::ChainComponent;
+use crate::mana::tracker::tests::tracker_state;
 
 const CHAIN: i64 = 137;
 const MANAGER: &str = "0x0000000000000000000000000000000000000001";
@@ -170,31 +171,6 @@ fn writer(
     );
     Arc::get_mut(&mut state).unwrap().revoker = sender;
     state
-}
-
-pub(super) fn tracker_state(pool: &sqlx::PgPool, rpc: bool) -> crate::mana::SharedState {
-    let http = crate::http::Outbound::for_tests();
-    let market = Arc::new(crate::market::MarketplaceState::new(
-        pool.clone(),
-        http.clone(),
-        crate::market::Settings::for_tests(),
-    ));
-    let rentals = Arc::new(crate::rentals::State::new(
-        pool.clone(),
-        None,
-        crate::rentals::Settings {
-            writes_enabled: false,
-        },
-        None,
-    ));
-    Arc::new(crate::mana::State::with_venues(
-        pool.clone(),
-        http,
-        market,
-        rentals,
-        crate::mana::Settings::default(),
-        crate::mana::venues::Book::production(|_| rpc.then(|| "http://127.0.0.1:1".into())),
-    ))
 }
 
 #[tokio::test]

@@ -1410,7 +1410,7 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
                 &jobs,
                 &super::revocation_tests::economy(&pool, false),
                 &state,
-                &super::revocation_tests::tracker_state(&pool, false),
+                &crate::mana::tracker::tests::tracker_state(&pool, false),
             );
             jobs.root_token().cancel();
             let parents = jobs.report();
