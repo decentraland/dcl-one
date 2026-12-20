@@ -306,6 +306,10 @@ pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
             stall: shift(spec.stall),
             ..spec
         }),
+        observer_up: net.observer_up.map(|spec| LinkSpec {
+            stall: shift(spec.stall),
+            ..spec
+        }),
         ..*net
     }
 }
@@ -340,6 +344,7 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
             })),
             "timerMs": host.timer_ms,
         })),
+        "webtransport": spec.webtransport,
     })
 }
 
@@ -366,7 +371,8 @@ fn preset(impairment: &Impairment) -> &str {
 
 /// The conditions as `/net_impair` and the recording report them: `profile` (the profile and the
 /// options that set them), `preset` ([`preset`]), `name` (what the conditions are). `pulse` is the
-/// observer's Pulse hop and `senderPulse` the sender's when it differs (else null). `stall` is the
+/// observer's Pulse hop, `senderPulse` the sender's when it differs (else null) and `observerUp`
+/// the observer's way up for its resync requests when it is its own (else null). `stall` is the
 /// observer's stall in milliseconds after the conditions took effect, `stallEveryMs` how often it
 /// comes back and `senderFps` a weak sender's frame rates.
 pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
@@ -377,6 +383,7 @@ pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
         "name": net.name,
         "pulse": spec_json(&net.pulse),
         "senderPulse": net.sender_pulse.as_ref().map(spec_json),
+        "observerUp": net.observer_up.as_ref().map(spec_json),
         "livekit": spec_json(&net.livekit),
         "stall": net.observer_stall.map(|stall| [stall.at_ms, stall.at_ms + stall.ms]),
         "stallEveryMs": net.observer_stall.and_then(|stall| stall.every_ms),
@@ -612,16 +619,20 @@ mod tests {
             net.pulse,
             LinkSpec {
                 host: Some(HostPath::SERVER_TIMER),
+                webtransport: true,
                 ..LinkSpec::delay(5.0)
             }
         );
         assert_eq!(net.sender_hop().one_way_ms, 250.0);
+        assert_eq!(net.observer_up, Some(LinkSpec::delay(0.0)));
         // a stall at random times, placed from the run's seed, and reported with its spreads
         let wifi = impairment("wifi-spike", &none).unwrap();
         let reported = impairment_json(&wifi);
         assert_eq!(reported["stall"], json!([0.0, 300.0]));
         assert_eq!(reported["stallStartSpreadMs"], 8000.0);
         assert_eq!(reported["stallSpreadMs"], 4000.0);
+        assert_eq!(reported["observerUp"]["oneWayMs"], 0.0);
+        assert_eq!(reported["pulse"]["webtransport"], true);
         let net = from_now(&wifi.net, 10_000.0);
         assert_eq!(net.observer_stall.unwrap().at_ms, 10_000.0);
     }

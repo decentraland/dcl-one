@@ -1635,11 +1635,21 @@ fn every_network_of_the_cells_is_its_case_in_the_spec() {
             .unwrap_or_else(|| panic!("no case `{case}` in the spec"))
             .net()
             .unwrap_or_else(|error| panic!("{error}"));
-        // the cells run no host path under their network
+        // the cells run no host path under their network, and send the observer's resync
+        // requests up a hop of its downlink's conditions: the same clean way up as a live case's
+        // when that hop is clean and never stalls
+        let spec = spec.with_hosts(false);
+        assert!(
+            spec.observer_up.is_none()
+                || (spec.observer_up == Some(net.pulse) && net.observer_stall.is_none()),
+            "the cells' `{}` sends its resync requests up another way than the spec's `{case}`",
+            net.name
+        );
         assert_eq!(
             Net {
                 name: net.name,
-                ..spec.with_hosts(false)
+                observer_up: net.observer_up,
+                ..spec
             },
             net,
             "the cells' `{}` is not the spec's `{case}`",

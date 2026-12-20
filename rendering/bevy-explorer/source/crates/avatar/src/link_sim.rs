@@ -15,7 +15,8 @@
 //! timeout that doubles on each retry, and what follows it on that channel waits for it, as ENet's
 //! reliable channel does. A retry is a transmission of its own when its timeout runs out, so it
 //! meets the chain as the transmissions made meanwhile left it, not still inside the burst that
-//! lost the first try.
+//! lost the first try. Over WebTransport ([`LinkSpec::webtransport`]) the transport's own probes
+//! after a lost transmission are transmissions too, and step the chain as they go.
 //!
 //! It models each channel's delivery rather than running ENet's own wire, as the Pulse transport's
 //! seeded tests in `comms` do: a model is fast enough to replay many runs in a unit test, and it
@@ -82,6 +83,11 @@ pub struct LinkSpec {
     pub stall: Option<Stall>,
     /// The end host's own timing under the network: when a send leaves it for the path.
     pub host: Option<HostPath>,
+    /// The connection is WebTransport, as the live clients' Pulse connection is: when no other
+    /// transmission follows a lost one within [`Self::probe_timeout_ms`], QUIC sends a pair of
+    /// probes then, which carry nothing the channels deliver but take two steps of the loss chain,
+    /// so a burst spends itself on them. Without it the chain steps only on the channels' sends.
+    pub webtransport: bool,
 }
 
 /// When a path is blocked: from [`Self::at_ms`] for [`Self::ms`], and again every
@@ -208,6 +214,7 @@ impl LinkSpec {
             reorder_ms: None,
             stall: None,
             host: None,
+            webtransport: false,
         }
     }
 
@@ -223,7 +230,22 @@ impl LinkSpec {
     pub fn retransmit_timeout_ms(&self) -> f64 {
         (2.0 * self.one_way_ms + 4.0 * self.jitter_ms).max(30.0)
     }
+
+    /// How long a WebTransport connection waits after a lost transmission before it probes
+    /// ([`Self::webtransport`]): the round trip and QUIC's 25 ms acknowledgement delay. On the
+    /// live rig the server's probes follow a lost datagram by 67 to 77 ms at the median under a
+    /// 30 ms hop.
+    pub fn probe_timeout_ms(&self) -> f64 {
+        2.0 * self.one_way_ms + PROBE_ACK_DELAY_MS
+    }
 }
+
+/// QUIC's default maximum acknowledgement delay, which its probe timeout waits on top of the
+/// round trip.
+const PROBE_ACK_DELAY_MS: f64 = 25.0;
+
+/// How many probes a WebTransport connection sends when its probe timeout runs out.
+const PROBES: u64 = 2;
 
 /// How a channel delivers. A link carries at most one channel of each kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +270,8 @@ pub struct LinkStats {
     pub delivered: u64,
     /// Sends the sequenced channel dropped because a newer one arrived first.
     pub dropped_stale: u64,
+    /// Probes a WebTransport link sent after a lost transmission ([`LinkSpec::webtransport`]).
+    pub probes: u64,
 }
 
 struct InFlight<T> {
@@ -274,6 +298,9 @@ pub struct Link<T> {
     draws: SeededDraws,
     /// Whether the Gilbert-Elliott chain is in its losing state.
     losing: bool,
+    /// When a WebTransport link probes after its last transmission, which it lost; `None` once
+    /// another transmission or the probes went.
+    probe_at: Option<f64>,
     next_index: u64,
     /// The arrival of the last reliable send, which every later one waits for.
     last_reliable_arrival_ms: f64,
@@ -334,6 +361,7 @@ impl<T> Link<T> {
             spec,
             draws: SeededDraws::new(seed),
             losing: false,
+            probe_at: None,
             next_index: 0,
             last_reliable_arrival_ms: f64::NEG_INFINITY,
             reliable: VecDeque::new(),
@@ -388,8 +416,37 @@ impl<T> Link<T> {
         self.draws.draw()
     }
 
-    /// Whether the path loses the next transmission.
-    fn lose(&mut self) -> bool {
+    /// Whether the path loses the transmission made at `at_ms`. Over WebTransport the probes due
+    /// before it go first, and a lost one sets the next.
+    fn lose(&mut self, at_ms: f64) -> bool {
+        if !self.spec.webtransport {
+            return self.step();
+        }
+        self.probe(at_ms);
+        let lost = self.step();
+        if lost {
+            self.probe_at = Some(at_ms + self.spec.probe_timeout_ms());
+        }
+        lost
+    }
+
+    /// The probes due before a transmission at `at_ms`: those of a lost transmission that no
+    /// other followed within the probe timeout. A transmission sooner leaves none due.
+    fn probe(&mut self, at_ms: f64) {
+        if self
+            .probe_at
+            .take()
+            .is_some_and(|probe_at| probe_at < at_ms)
+        {
+            for _ in 0..PROBES {
+                self.step();
+            }
+            self.stats.probes += PROBES;
+        }
+    }
+
+    /// One step of the loss chain: whether it loses that transmission.
+    fn step(&mut self) -> bool {
         let loss = self.spec.loss.clamp(0.0, 0.999);
         if loss <= 0.0 {
             return false;
@@ -522,7 +579,7 @@ impl<T> Link<T> {
             let Some((i, (at, timeout))) = due else {
                 break;
             };
-            if self.lose() {
+            if self.lose(at) {
                 self.stats.retransmits += 1;
                 self.reliable[i].next_attempt = Some((at + timeout, timeout * 2.0));
             } else {
@@ -559,7 +616,7 @@ impl<T> Link<T> {
         self.next_index += 1;
         match delivery {
             Delivery::Unreliable | Delivery::UnreliableSequenced => {
-                if self.lose() {
+                if self.lose(now_ms) {
                     self.stats.lost += 1;
                     return;
                 }
@@ -584,13 +641,17 @@ impl<T> Link<T> {
     }
 
     /// An unreliable send at `now_ms` that the path loses whatever its draws: counted as sent and
-    /// lost, and taking its place in the channel's order as a lost send does. The draws are left
-    /// as they were.
+    /// lost, and taking its place in the channel's order as a lost send does. It draws nothing
+    /// itself; over WebTransport it is a lost transmission the probes follow.
     pub fn send_lost(&mut self, now_ms: f64) {
         self.advance(now_ms);
         self.stats.sent += 1;
         self.stats.lost += 1;
         self.next_index += 1;
+        if self.spec.webtransport {
+            self.probe(now_ms);
+            self.probe_at = Some(now_ms + self.spec.probe_timeout_ms());
+        }
     }
 
     /// Everything that has arrived by `now_ms`, with its arrival time, in arrival order.
@@ -648,6 +709,11 @@ pub struct Net {
     /// The sender's own Pulse hop, up to the server, when it differs from the observer's:
     /// `pulse` sets the observer's hop then. `None` sets both from `pulse`.
     pub sender_pulse: Option<LinkSpec>,
+    /// The way up from the observer to the server, which its resync requests take, when the
+    /// network impairs only the way down to it, as the live tools' relay does: then neither the
+    /// observer's stall nor `pulse` touches the requests. `None` sends them up a hop of `pulse`'s
+    /// conditions that stalls with the observer.
+    pub observer_up: Option<LinkSpec>,
 }
 
 impl Net {
@@ -659,6 +725,7 @@ impl Net {
             observer_stall: None,
             sender_fps: None,
             sender_pulse: None,
+            observer_up: None,
         }
     }
 
@@ -668,8 +735,9 @@ impl Net {
     }
 
     /// The network with the live rig's hosts under its Pulse hops, or without any: a browser's
-    /// send path on the sender's ([`HostPath::BROWSER`]) and the server's timer on the
-    /// observer's ([`HostPath::SERVER_TIMER`]). LiveKit's hops are left as they are.
+    /// send path on the sender's ([`HostPath::BROWSER`]), the server's timer on the
+    /// observer's ([`HostPath::SERVER_TIMER`]), and the WebTransport connection between them on
+    /// both ([`LinkSpec::webtransport`]). LiveKit's hops are left as they are.
     pub fn with_hosts(self, on: bool) -> Net {
         let (sender, server) = if on {
             (Some(HostPath::BROWSER), Some(HostPath::SERVER_TIMER))
@@ -678,10 +746,12 @@ impl Net {
         };
         let up = LinkSpec {
             host: sender,
+            webtransport: on,
             ..self.sender_hop()
         };
         let pulse = LinkSpec {
             host: server,
+            webtransport: on,
             ..self.pulse
         };
         Net {
@@ -764,6 +834,7 @@ impl Net {
         observer_stall: None,
         sender_fps: None,
         sender_pulse: None,
+        observer_up: None,
     };
     /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
     pub const N5_PULSE_LATE: Net = Net {
@@ -779,6 +850,7 @@ impl Net {
         observer_stall: None,
         sender_fps: None,
         sender_pulse: None,
+        observer_up: None,
     };
     /// N6: 150 ± 30 ms each hop.
     pub const N6: Net = Net::both(
@@ -1667,5 +1739,55 @@ mod tests {
         sent_hosted.sort_unstable();
         assert_eq!(sent, sent_hosted, "the same sends lost");
         assert_ne!(plain, hosted);
+    }
+
+    /// The share of `spec`'s sends lost, one every 100 ms for 10⁵ sends from seed 9, the mean
+    /// run of the losses in sends, and the probes the link sent.
+    fn losses_every_100_ms(spec: LinkSpec) -> (f64, f64, u64) {
+        let mut link = Link::new(spec, 9);
+        let delivered = run(&mut link, Delivery::Unreliable, 100.0, 10_000_000.0);
+        let mut got = vec![false; link.stats().sent as usize];
+        for (_, n) in delivered {
+            got[n as usize] = true;
+        }
+        let lost = got.iter().filter(|got| !**got).count() as f64;
+        let runs = got.split(|got| *got).filter(|run| !run.is_empty()).count() as f64;
+        (lost / got.len() as f64, lost / runs, link.stats().probes)
+    }
+
+    /// Over WebTransport a lost send that no other follows within the probe timeout is followed
+    /// by a pair of probes, two steps of the loss chain: a burst of 5 % in runs of 3 on a 30 ms
+    /// hop then loses fewer of the sends a tenth of a second apart, in shorter runs, as the live
+    /// rig's relay saw of the Pulse messages under that burst (2.89 % in runs of 1.59 and 2.97 %
+    /// in runs of 1.62). Under a 100 ms hop the timeout outlasts the gap to the next send, and
+    /// nothing probes.
+    #[test]
+    fn a_webtransport_link_spends_a_burst_on_its_probes() {
+        let burst = LinkSpec {
+            loss: 0.05,
+            burst_len: 3.0,
+            ..LinkSpec::delay(30.0)
+        };
+        let (share, run, probes) = losses_every_100_ms(burst);
+        assert!((0.045..0.055).contains(&share), "{share}");
+        assert!((2.7..3.3).contains(&run), "{run}");
+        assert_eq!(probes, 0);
+        let (share, run, probes) = losses_every_100_ms(LinkSpec {
+            webtransport: true,
+            ..burst
+        });
+        assert!((0.025..0.035).contains(&share), "{share}");
+        assert!((1.4..1.9).contains(&run), "{run}");
+        assert!(probes > 0);
+        let mobile = LinkSpec {
+            loss: 0.04,
+            burst_len: 2.0,
+            webtransport: true,
+            ..LinkSpec::delay(100.0)
+        };
+        let (share, run, probes) = losses_every_100_ms(mobile);
+        assert_eq!(probes, 0);
+        assert!((0.036..0.044).contains(&share), "{share}");
+        assert!((1.8..2.2).contains(&run), "{run}");
     }
 }

@@ -468,7 +468,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `local-harness/replication/cases.json` by name, which sets the sender's and the observer's Pulse
   hops apart, with any parameter changed (a Pulse change applies to both hops). `--hosts` puts
   the live rig's own timing under the Pulse hops, or takes it away: a browser's send path on the
-  sender's and the server's timer on the observer's, on by default for a case the live tools play
+  sender's, the server's timer on the observer's and the probes of their WebTransport connection
+  on both, on by default for a case the live tools play
   (`local-harness/replication/README.md`, "The cases").
   `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
   it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles

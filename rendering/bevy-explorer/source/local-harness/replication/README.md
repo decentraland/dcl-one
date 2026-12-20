@@ -38,9 +38,16 @@ live tools meet it under every case: a browser client hands each Pulse input to 
 milliseconds after the frame that made it (a Gaussian of σ 1.6 ms, and 11 % of the inputs held a
 further 6 ms on average), and the local Pulse server sends each tick's messages when its system
 timer wakes, up to 15.625 ms late. Both are measured from the relays' logs of five clean headed
-sessions (`crates/avatar/src/link_sim.rs`, `HostPath`). It is on for the cases the live tools
-play and off for the models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it
-in the self replica, where `clean` names the rig's profile, so the live case is `clean --hosts on`.
+sessions (`crates/avatar/src/link_sim.rs`, `HostPath`). The hosts also run their WebTransport
+connection: when no other datagram follows a lost one within the probe timeout (the round trip
+and 25 ms), QUIC sends two probes, and a burst of losses spends itself on them as the relay's
+loss chain meets every datagram. It is on for the cases the live tools play and off for the
+models' own (`scenarios`); `/net_impair <conditions> --hosts on|off` sets it in the self replica,
+where `clean` names the rig's profile, so the live case is `clean --hosts on`.
+
+The live tools' relay impairs only the way down to the observer, so in a case they play the
+models send the observer's resync requests up clean and unstalled; the models' own cases send
+them up a hop of the downlink's conditions, as the rig's cells do.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --

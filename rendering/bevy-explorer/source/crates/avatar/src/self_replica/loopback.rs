@@ -64,8 +64,10 @@ struct Hops {
 
 /// The conditions of each link of `net`, their stalls placed by the draws of the run's `seed`:
 /// the links of the observer's connection stall together, with the observer's stall, and the
-/// sender's connection stalls apart from them. A resync request leaves the observer's client by
-/// the host path the sender's inputs leave the sender's by.
+/// sender's connection stalls apart from them. Resync requests go up the observer's own uplink
+/// when the network sets one ([`Net::observer_up`]), else a hop of the downlink's conditions that
+/// stalls with it, and leave the observer's client by the host path the sender's inputs leave the
+/// sender's by.
 fn hops(net: &Net, seed: u64) -> Hops {
     let placed = |stall: Option<Stall>, hop: u64| {
         stall.map(|stall| Stall {
@@ -78,6 +80,13 @@ fn hops(net: &Net, seed: u64) -> Hops {
         ..spec
     };
     let sender = net.sender_hop();
+    let observer_up = net.observer_up.map_or_else(
+        || observer(net.pulse),
+        |up| LinkSpec {
+            stall: placed(up.stall, 1),
+            ..up
+        },
+    );
     Hops {
         inputs: LinkSpec {
             stall: placed(sender.stall, 0),
@@ -86,7 +95,7 @@ fn hops(net: &Net, seed: u64) -> Hops {
         down: observer(net.pulse),
         resyncs: LinkSpec {
             host: sender.host,
-            ..observer(net.pulse)
+            ..observer_up
         },
         livekit_up: net.livekit,
         livekit_down: observer(net.livekit),
@@ -847,8 +856,9 @@ mod tests {
         assert!(at.iter().any(|t| (5000.0..11_000.0).contains(t)));
     }
 
-    /// A stall of random times holds every link of the observer's connection at the same times,
-    /// placed by the run's seed, and the sender's connection at times of its own
+    /// A stall of random times holds the links down to the observer at the same times, placed by
+    /// the run's seed, and the sender's connection at times of its own. The live tools' relay
+    /// stalls only the way down, so the observer's resync requests go up unstalled
     #[test]
     fn the_links_of_a_connection_stall_together_where_the_run_places_them() {
         let wifi = crate::link_cases::find("wifi-spike")
@@ -870,7 +880,7 @@ mod tests {
         };
         let [down, resyncs, livekit, inputs] = stalls(&wifi, 3);
         assert!(down.len() >= 4, "{down:?}");
-        assert_eq!(down, resyncs);
+        assert!(resyncs.is_empty(), "{resyncs:?}");
         assert_eq!(down, livekit);
         assert!(inputs.is_empty());
         assert_eq!(stalls(&wifi, 3)[0], down);
@@ -879,5 +889,47 @@ mod tests {
         assert!(down.is_empty());
         assert!(!inputs.is_empty());
         assert_ne!(inputs, stalls(&wifi, 3)[0]);
+    }
+    /// The live tools' relay impairs only the way down to the observer: under a case they play,
+    /// each resync request reaches the server when the observer sends it, past the downlink's
+    /// delay, burst losses and stalls. Under the rig's own conditions it still crosses a hop of
+    /// the downlink's.
+    #[test]
+    fn a_resync_request_crosses_the_observers_uplink_not_its_downlink() {
+        let case = |name| {
+            crate::link_cases::find(name)
+                .unwrap()
+                .net()
+                .unwrap()
+                .with_hosts(false)
+        };
+        let requests = |loopback: &mut Loopback, at: &[f64]| {
+            for at in at {
+                loopback.resyncs.send(
+                    *at,
+                    Delivery::ReliableOrdered,
+                    pulse::ResyncRequest::default(),
+                );
+            }
+            loopback.resyncs.deliver(f64::INFINITY)
+        };
+        let sent: Vec<f64> = (0..2000).map(|i| i as f64 * 50.0).collect();
+        let mut burst = Loopback::new(&case("dl-burst"), Tier::Near, 1, WALLET, Instant::now());
+        let arrived: Vec<f64> = requests(&mut burst, &sent)
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(arrived, sent);
+        assert_eq!(burst.stats().resyncs_up.retransmits, 0);
+        // a request inside one of the observer's stalls goes up at once
+        let mut wifi = Loopback::new(&case("wifi-spike"), Tier::Near, 3, WALLET, Instant::now());
+        let (start, end) = wifi.down.stalls_before(60_000.0)[0];
+        let inside = (start + end) / 2.0;
+        assert_eq!(requests(&mut wifi, &[inside])[0].0, inside);
+        // the rig's own burst conditions delay and lose them as they do the deltas
+        let mut n2 = Loopback::new(&Net::N2, Tier::Near, 1, WALLET, Instant::now());
+        let arrived = requests(&mut n2, &sent);
+        assert!(arrived.iter().zip(&sent).all(|((at, _), sent)| *at > *sent));
+        assert!(n2.stats().resyncs_up.retransmits > 0);
     }
 }
