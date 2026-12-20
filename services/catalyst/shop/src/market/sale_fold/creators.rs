@@ -22,26 +22,26 @@ static CHANGED: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// The store mints of `$1` whose seller is unknown, with their verified sale line: those of the
-/// new window (`$2` < block ≤ `$3`), and up to 32 earlier ones whose check is due again. The
-/// earlier ones are all at or below `$2`, so the two sets never overlap. Each set is read on its
-/// own through `sale_asset_pkey`, never by scanning every asset of the network.
-const MINTS: &str = "WITH pending AS (
+/// Up to 32 store executions in the retained prefix are due for a creator retry.
+/// Read their unresolved assets by execution key, including only verified lines.
+const PENDING_MINTS: &str = "WITH pending AS (
        SELECT block_number,log_index FROM shop.sale_execution e WHERE network=$1 AND kind='store'
          AND NOT creator_checked AND block_number<=$2 AND (creator_attempted_at IS NULL OR creator_attempted_at<timezone('UTC',now())-interval '5 minutes')
-       ORDER BY creator_attempted_at NULLS FIRST,block_number LIMIT 32),
-     unresolved AS (
-       SELECT a.network,a.block_number,a.log_index,a.ordinal,a.contract_address FROM pending p
-       JOIN shop.sale_asset a ON a.network=$1 AND a.block_number=p.block_number AND a.log_index=p.log_index
-       WHERE a.seller IS NULL
-       UNION ALL
-       SELECT a.network,a.block_number,a.log_index,a.ordinal,a.contract_address FROM shop.sale_asset a
-       WHERE a.network=$1 AND a.block_number>$2 AND a.block_number<=$3 AND a.seller IS NULL)
+       ORDER BY creator_attempted_at NULLS FIRST,block_number LIMIT 32)
      SELECT a.block_number,a.log_index,a.ordinal,a.contract_address,l.issue_log
-     FROM unresolved a JOIN shop.verified_store_sale_line l ON (a.block_number,a.log_index,a.ordinal)=(l.block_number,l.bought_log,l.ordinal)
-     JOIN shop.sale_execution e ON (e.network,e.block_number,e.log_index)=(a.network,a.block_number,a.log_index)
-     WHERE e.kind='store'
+     FROM pending p JOIN shop.sale_asset a ON a.network=$1 AND a.block_number=p.block_number AND a.log_index=p.log_index
+     JOIN shop.verified_store_sale_line l ON (a.block_number,a.log_index,a.ordinal)=(l.block_number,l.bought_log,l.ordinal)
+     WHERE a.seller IS NULL
      ORDER BY a.block_number,a.contract_address,l.issue_log";
+
+/// New assets are unpublished. Match the verified Issue tokens selected by `legs.sql`.
+const WINDOW_MINTS: &str =
+    "SELECT l.block_number,l.bought_log,l.ordinal,l.contract_address,l.issue_log
+             FROM shop.verified_store_sale_line l JOIN shop.sale_event s
+               ON s.network=$1 AND s.block_number=l.block_number AND s.log_index=l.issue_log
+              AND s.tx_hash=l.tx_hash AND s.kind='mint'
+             WHERE l.block_number>$2 AND l.block_number<=$3 AND s.token_id IS NOT NULL
+             ORDER BY l.block_number,l.contract_address,l.issue_log";
 
 type Mint = (i64, i32, i32, String, i32);
 
@@ -91,28 +91,18 @@ pub(super) async fn prepare(
     }
     // Only the retained prefix exists before publication. Never take
     // candidates from an old suffix that the transaction will replace.
-    let mut mints: Vec<Mint> = sqlx::query_as(MINTS)
+    let mut mints: Vec<Mint> = sqlx::query_as(PENDING_MINTS)
         .bind(net.db_name())
-        .bind(from)
         .bind(from)
         .fetch_all(pool)
         .await?;
     if to > from {
-        // The new store assets in legs.sql are verified lines with an
-        // identified Issue token. Preserve the same order across both ranges.
-        let window: Vec<Mint> = sqlx::query_as(
-            "SELECT l.block_number,l.bought_log,l.ordinal,l.contract_address,l.issue_log
-             FROM shop.verified_store_sale_line l JOIN shop.sale_event s
-               ON s.network=$1 AND s.block_number=l.block_number AND s.log_index=l.issue_log
-              AND s.tx_hash=l.tx_hash AND s.kind='mint'
-             WHERE l.block_number>$2 AND l.block_number<=$3 AND s.token_id IS NOT NULL
-             ORDER BY l.block_number,l.contract_address,l.issue_log",
-        )
-        .bind(net.db_name())
-        .bind(from)
-        .bind(to)
-        .fetch_all(pool)
-        .await?;
+        let window: Vec<Mint> = sqlx::query_as(WINDOW_MINTS)
+            .bind(net.db_name())
+            .bind(from)
+            .bind(to)
+            .fetch_all(pool)
+            .await?;
         mints.extend(window);
     }
     let mut sellers = Vec::new();
@@ -255,11 +245,11 @@ pub(super) async fn write(
 
 #[cfg(test)]
 mod tests {
-    use super::MINTS;
+    use super::{PENDING_MINTS, WINDOW_MINTS};
     use crate::market::tests::support::OwnDb;
 
-    /// The query [`MINTS`] replaced: one scan of the network's assets for "in the window or
-    /// pending".
+    /// Reference scan over materialized assets. A new mint needs an Issue log.
+    /// The retained prefix uses the same capped retries as the staged read.
     const SCANNED_MINTS: &str = "WITH pending AS (
            SELECT block_number,log_index FROM shop.sale_execution e WHERE network=$1 AND kind='store'
              AND NOT creator_checked AND block_number<=$2 AND (creator_attempted_at IS NULL OR creator_attempted_at<timezone('UTC',now())-interval '5 minutes')
@@ -268,7 +258,7 @@ mod tests {
          FROM shop.sale_asset a JOIN shop.verified_store_sale_line l ON (a.block_number,a.log_index,a.ordinal)=(l.block_number,l.bought_log,l.ordinal)
          JOIN shop.sale_execution e ON (e.network,e.block_number,e.log_index)=(a.network,a.block_number,a.log_index)
          WHERE a.network=$1 AND e.kind='store' AND a.seller IS NULL AND
-           ((a.block_number>$2 AND a.block_number<=$3) OR (a.block_number,a.log_index) IN (SELECT * FROM pending))
+           ((a.block_number>$2 AND a.block_number<=$3 AND l.issue_log IS NOT NULL) OR (a.block_number,a.log_index) IN (SELECT * FROM pending))
          ORDER BY a.block_number,a.contract_address,l.issue_log";
 
     /// A verified collection, one created after every sale, and one never mirrored.
@@ -394,13 +384,23 @@ mod tests {
                 }
             }
         }
+        // Model the raw mints behind this fixture's unresolved store assets.
+        // The staged window query must recover them without using sale_asset.
+        sqlx::query(
+            "INSERT INTO shop.sale_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,item_id,buyer,tx_hash)
+             SELECT a.network,a.block_number,l.issue_log,l.block_time,'mint',a.contract_address,a.contract_address,
+                    a.ordinal,a.item_id,a.buyer,l.tx_hash
+             FROM shop.sale_asset a JOIN shop.sale_execution e USING(network,block_number,log_index)
+             JOIN shop.store_sale_line l ON (a.block_number,a.log_index,a.ordinal)=(l.block_number,l.bought_log,l.ordinal)
+             WHERE e.kind='store' AND a.seller IS NULL AND l.issue_log IS NOT NULL",
+        ).execute(pool).await.unwrap();
     }
 
-    /// The split read returns what the scan returned, in its order, for windows on both sides of
+    /// The staged reads match the ordered scan for windows on both sides of
     /// every boundary: an empty window, the window's own edges, pending retries due or not, more
     /// than 32 pending, and either network.
     #[tokio::test]
-    async fn the_split_read_returns_the_mints_the_scan_returned() {
+    async fn staged_mints_match_the_scan_of_materialized_assets() {
         let Some(db) = OwnDb::create("sale_creator_mints").await else {
             return;
         };
@@ -414,7 +414,13 @@ mod tests {
                         continue;
                     }
                     let scanned = mints(pool, SCANNED_MINTS, net, from, to).await;
-                    let split = mints(pool, MINTS, net, from, to).await;
+                    let mut split: Vec<Row> = sqlx::query_as(PENDING_MINTS)
+                        .bind(net)
+                        .bind(from)
+                        .fetch_all(pool)
+                        .await
+                        .unwrap();
+                    split.extend(mints(pool, WINDOW_MINTS, net, from, to).await);
                     let key = |r: &Row| (r.0, r.3.clone(), r.4.is_none(), r.4);
                     assert!(
                         split.windows(2).all(|w| key(&w[0]) <= key(&w[1])),

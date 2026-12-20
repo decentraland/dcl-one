@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use anyhow::{Context, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
-use tokio_util::sync::CancellationToken;
+
 use uuid::Uuid;
 
 use super::casts;
@@ -955,7 +955,9 @@ pub(super) async fn rollups(
 
 #[cfg(test)]
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
-    scheduled_pass(pool, rpc, net, &CancellationToken::new(), None).await
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = super::market_tests::job_ctx(&jobs).await;
+    scheduled_pass(pool, rpc, net, &ctx).await
 }
 
 #[cfg(test)]
@@ -964,25 +966,18 @@ pub(super) async fn pass_without_retry_budget(
     rpc: &Rpc<'_>,
     net: ChainNet,
 ) -> anyhow::Result<()> {
-    run_pass(
-        pool,
-        rpc,
-        net,
-        &CancellationToken::new(),
-        None,
-        std::time::Duration::ZERO,
-    )
-    .await
+    let jobs = crate::jobs::Jobs::new();
+    let ctx = super::market_tests::job_ctx(&jobs).await;
+    run_pass(pool, rpc, net, &ctx, std::time::Duration::ZERO).await
 }
 
 pub(super) async fn scheduled_pass(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     net: ChainNet,
-    cancel: &CancellationToken,
-    fence: Option<&crate::jobs::Fence>,
+    ctx: &crate::jobs::JobContext,
 ) -> anyhow::Result<()> {
-    run_pass(pool, rpc, net, cancel, fence, FoldReads::RETRY_BUDGET).await
+    run_pass(pool, rpc, net, ctx, FoldReads::RETRY_BUDGET).await
 }
 
 struct PreparedFold {
@@ -1168,8 +1163,7 @@ async fn run_pass(
     pool: &PgPool,
     rpc: &Rpc<'_>,
     net: ChainNet,
-    cancel: &CancellationToken,
-    fence: Option<&crate::jobs::Fence>,
+    ctx: &crate::jobs::JobContext,
     retry_budget: std::time::Duration,
 ) -> anyhow::Result<()> {
     let mana = listings::mana_token(net.chain_id()).context("missing MANA deployment")?;
@@ -1180,11 +1174,9 @@ async fn run_pass(
         };
         Ok::<_, anyhow::Error>(Some((plan, pool.acquire().await?)))
     };
-    let interrupted = || std::io::Error::from(std::io::ErrorKind::Interrupted);
-    let Some((plan, mut connection)) = cancel
-        .run_until_cancelled(tokio::time::timeout_at(deadline, stage))
-        .await
-        .ok_or_else(interrupted)?
+    let Some((plan, mut connection)) = ctx
+        .interruptible(tokio::time::timeout_at(deadline, stage))
+        .await?
         .context("sales accounting evidence timed out")??
     else {
         return Ok(());
@@ -1207,8 +1199,8 @@ async fn run_pass(
     let head = observation.height;
     let to_block = casts::to_u64(to)?;
     let check = || -> anyhow::Result<()> {
-        if cancel.is_cancelled() {
-            return Err(interrupted().into());
+        if ctx.is_cancelled() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
         ensure!(
             tokio::time::Instant::now() < deadline,
@@ -1495,7 +1487,7 @@ async fn run_pass(
         }
     }
     super::creator_rail::publish(&mut tx, net, super::creator_rail::Writer::Sales).await?;
-    crate::jobs::check_fence(fence, &mut tx).await?;
+    ctx.check_fence(&mut tx).await?;
     check()?;
     ensure!(
         !renew || observation.fresh(net, to_block),

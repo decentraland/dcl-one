@@ -1775,7 +1775,7 @@ fn register_sales(
                     async move {
                         let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
                         let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
-                        match super::sale_fold::scheduled_pass(&state.pool, &rpc, net, &ctx.cancel, ctx.fence()).await {
+                        match super::sale_fold::scheduled_pass(&state.pool, &rpc, net, &ctx).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
                                 Ok(())

@@ -3583,8 +3583,9 @@ async fn fold_many_receipts_stalled(
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let fold = crate::market::sale_fold::scheduled_pass(&db.pool, &rpc, net, &cancel, None);
+        let jobs = crate::jobs::Jobs::new();
+        let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+        let fold = crate::market::sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx);
         tokio::pin!(fold);
         tokio::select! {
             result = &mut fold => {
@@ -3622,7 +3623,7 @@ async fn fold_many_receipts_stalled(
             })
             .await
             .expect("a stalled provider must leave the pool and settlement point free");
-            cancel.cancel();
+            ctx.cancel.cancel();
             let error = tokio::time::timeout(std::time::Duration::from_secs(2), fold)
                 .await
                 .expect("the provider read should stop on lease loss")
@@ -4035,7 +4036,7 @@ async fn sales_receipts_of_refused_batches_are_read_alone_within_the_bound() {
     assert_many_receipts_settled(&out);
 }
 
-/// Provider waits no longer require extending the pool's idle bound.
+/// Publication uses the pool's normal idle limit after collecting provider evidence.
 #[tokio::test]
 async fn the_sales_fold_transaction_keeps_the_pool_idle_bound() {
     let Some(out) = fold_many_receipts(false).await else {
@@ -4063,7 +4064,7 @@ async fn the_sales_fold_transaction_keeps_the_pool_idle_bound() {
 /// payment because the publication transaction starts after the read.
 #[tokio::test]
 #[ignore = "slow: stalls one receipt read for 35 s of real time"]
-async fn slow_a_receipt_read_past_the_pool_idle_bound_keeps_the_sales_fold_session() {
+async fn slow_sales_publish_after_a_receipt_read_exceeds_the_pool_idle_bound() {
     let Some(out) = fold_many_receipts_stalled(
         false,
         Some(std::time::Duration::from_secs(35)),
