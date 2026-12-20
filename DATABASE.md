@@ -367,6 +367,14 @@ Invariants:
   `dcl_job_lease_session_faults_total{reason}` (`backend_changed`,
   `lock_missing`). A pooler that happens to keep the client on one backend
   passes until it moves it.
+- Cancelling a release before it gets the session leaves the keeper responsible
+  for that acquisition. Cancelling an in-flight lock change can leave its
+  outcome unknown. The process then drops that connection, signals loss to
+  all holders and counts `change_interrupted` on the same metric. A peer
+  can take each lease when PostgreSQL releases the old session's locks.
+  An idle backend releases them when it sees the disconnect. A backend
+  waiting to claim a generation can keep all of them until its statement
+  finishes or reaches the lock or statement timeout.
 - The session sets `statement_timeout` and `lock_timeout` to four fifths of the
   keepalive and `idle_in_transaction_session_timeout` to three keepalives. A
   control operation (a job's bounded statements on the session) whose statement
@@ -707,8 +715,16 @@ when assessing whether the sweeps keep up with writes.
 
 Workload: low-rate operator edits; one keyed sync-control read before a new peer
 fetch or snapshot pass and while waiting (one-second poll); one keyed cache-epoch
-read per process on a non-leased one-second tick, including API-only replicas; the existing 15-second snapshot tick reads its
-pending generation. Production rates and latency are unmeasured. Content owns
+read per process on a non-leased one-second tick, including API-only replicas.
+The 15-second snapshot tick reads the pending generation. While a ready
+generator waits out the interval after a successful pass, the same statement
+checks for a window with `outdated` set or a generation time at the epoch.
+Startup, sync waits, due work and failure cooldowns read intent alone. The
+restart check also sees marks in the saved windows it already loads.
+A lock timeout on the combined read leaves work pending and uses the rest
+of the client deadline to refresh the local request status. A request or
+mark committed after the read can wait until the next tick.
+Production rates and latency are unmeasured. Content owns
 `content.sync_control`, `content.snapshot_control` and
 `content.deployment_cache_control`, each a typed singleton with a primary key.
 The operator console updates them through passed transactions, committing the
@@ -721,6 +737,12 @@ Each singleton read sends the limits and its SELECT together in one PostgreSQL
 simple-query message. Its implicit transaction scopes the limits to that read.
 A lost COMMIT result is reported as unknown, with a status endpoint for reconciliation.
 The TS importer does not read or write these control tables.
+
+The `content-maintenance` dispatcher runs on replicas with eligible work.
+Snapshot generation, remote denylist fetches and history pruning keep
+independent leases, schedules and progress under `content-snapshots`,
+`content-denylist-remote` and `content-history-prune`. Every serving replica
+still follows the configured denylist revisions.
 
 Sync revision changes serialize on the singleton; force increments its generation
 and resumes. Fresh reads admit new work; already-admitted external work may
@@ -864,7 +886,11 @@ Limits that spend here, by scope (the key in parentheses):
 | `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
 | `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
-| `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type; refunded when the node failed to store it |
+| `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type except retries of the claimed hash. Refunded on local store failure |
+| `comms.report_evidence_rechecks` (report ID and content hash for uploads, separate key per report for filing) | three checks per 15 seconds | each retry of claimed evidence or filing with read views, before reading any files |
+| `comms.report_recheck_wallet` (reporter) | 10 files per 15 seconds | each file in a recheck or filing with read views |
+| `comms.report_recheck_source` (source address) | 20 files per 15 seconds | same, across reporters |
+| `comms.report_recheck_node` (node) | 40 files per 15 seconds | same, across all replicas |
 | `content.deploy.<entity type>` (pointer) | one per the type's window (`DEPLOYMENT_RATE_LIMIT_TTL_<TYPE>`: 3 s for a profile, a store or outfits, 20 s for a scene, a wearable or an emote) | a local deployment that passed validation, every pointer of its entity in one statement; released when nothing was stored |
 | `content.deploy.profile.unchanged` (pointer) | one per 300 s | the same deployment, in the same statement, when the profile's metadata equals the stored one |
 
@@ -2102,6 +2128,13 @@ blob, so an unlink batch's reference read keeps it. Every existence and age
 check these writers and the collector make under the store lock opens the
 file and reads the descriptor's metadata, because an NFS client can answer
 a path `stat` from its attribute cache after another host removed the file.
+
+With read views, writers store and compare the bytes of every file in the
+request before taking the shared GC lock. They reopen the verified files
+under the lock and check their presence and length until the row commits.
+Camera uploads still gate the write on the owner's quota first. Snapshot
+generation rebuilds a window with an incorrect hash instead of renaming
+the file under the lock.
 A candidate whose age the collector cannot read again under the lock is kept
 and counted in the run's `failed`.
 
@@ -3416,11 +3449,12 @@ default). Measurements are in METRICS.md, "Snapshot outdated probe".
 The generator's schedule is kept in `content.system_properties`, key
 `snapshot_pass_completed_at`: epoch ms on the database clock, raised with
 `GREATEST` at the end of each pass that saw windows and never lowered. A process
-that has run no pass reads it once, by primary key. When it is under one interval
-old and every saved window's file is in the store (one stat per window), that
-process's first pass waits out the rest of the interval. A process reads the
-mark only once: one that loses the lease and later takes it back keeps its own
-schedule, and may pass sooner than an interval after another process's pass.
+without a pending rebuild reads the key on its first ready tick. A recent
+pass lets it wait out the remaining interval only if all saved windows are
+current and visible on every configured reader. A forced first pass skips
+this check and verifies publication of the newly generated windows. A process
+that loses the lease during the startup check retries it on takeover. Once
+the schedule is established, the process retains it across lease changes.
 During a rolling deploy an older binary ignores the key and passes at its
 start, as before; it never writes the key. Measurements are in METRICS.md,
 "Snapshot pass at a restart".
@@ -15160,8 +15194,9 @@ escapes, both buckets that refill over a day, one of each for the node in
 `comms.report_evidence_slots` and `comms.report_evidence_kib`): 100 presigned slots (`SOURCE_SLOTS_PER_DAY`, four wallets'
 pending quotas, for the people one address stands for) and 500 MiB sent to
 the store (`SOURCE_KIB_PER_DAY`, those slots filled once at the file cap;
-every `PUT` of the declared size and type spends its size, also one the slot
-then refuses). Both refuse with `429`.
+each `PUT` of the declared size and type spends its size, including a
+conflicting body). A retry of the same slot and hash checks publication
+without spending the bytes again. Both budgets refuse with `429`.
 
 A sender with many addresses has as many budgets, and the buckets are
 disposable (a failover that loses them re-opens each once; while the store
@@ -15234,8 +15269,21 @@ complete evidence; the reason is one of the form's five values and the texts
 keep the form's 500-character limits; a slot takes one body: the claim sets
 `content_hash` only while it is empty and only the claiming `PUT` writes to
 the store, the same bytes again answer `200` (`409` until the first write
-ends), other bytes answer `409`, and a store that fails clears the claim, so
-the slot takes a `PUT` again in its 15 minutes. Slots whose client never files are deleted by the sweep
+ends), other bytes answer `409`. A failure before publication clears the
+claim and the slot accepts another `PUT` during its 15 minutes. When
+the local file is already written but a configured read view has yet to
+match, the claim stays bound to that hash. Retry the same bytes after
+the view catches up. Rechecking those bytes spends a shared token even if
+the check fails. A burst of three is allowed, then one every five seconds
+across all source addresses for that report and hash. Filing uses a separate
+budget per report at the same rate. Both operations charge attempts in
+order by report, wallet, source and node. Each spend is a conditional
+upsert. A later refusal retains earlier charges. A local-only receipt
+returns 503 and prevents file comparisons during a shared store outage.
+With read views, the server releases
+the slot locks and database connection during comparison. It locks the
+slots again and rechecks ownership, filing status, hashes, trees and file
+lengths before inserting the report. Slots whose client never files are deleted by the sweep
 above; the queue reads filed reports only. The
 bytes are content-addressed and rooted by `content_hash`
 (`services/catalyst/storage/src/gc.rs`), so two reports attaching the same

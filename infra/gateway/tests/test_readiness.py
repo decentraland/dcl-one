@@ -1,0 +1,378 @@
+"""Admission policy independent of the nginx process and the host resolver."""
+from concurrent.futures import Future, ThreadPoolExecutor
+import importlib.util
+import io
+from pathlib import Path
+import signal
+import socket
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, call, patch
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / (name + ".py"))
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+gateway = module("gateway")
+health = module("readiness")
+A, B = "192.0.2.1:5210", "192.0.2.2:5210"
+TABLE = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
+
+
+def config(**overrides):
+    return gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_APIS_UPSTREAMS": "a:1,b:1",
+                             "GATEWAY_PRIMARY_UPSTREAMS": "a:1", "GATEWAY_ACTIVE_READINESS": "true",
+                             **overrides})
+
+
+def records(*ips):
+    return [(None, None, None, None, (ip, 5210)) for ip in ips]
+
+
+class ReadinessTest(unittest.TestCase):
+    def test_reload_rejects_stale_worker_revision(self):
+        with patch.object(health, "HTTPConnection") as client, patch.object(socket, "socket"), \
+                patch.object(health.time, "monotonic", side_effect=[0, 1, 6]), \
+                patch.object(health.subprocess, "Popen") as nginx:
+            nginx.return_value.poll.return_value = None
+            client.return_value.getresponse.return_value.getheader.return_value = "1"
+            with self.assertRaisesRegex(RuntimeError, "did not activate"):
+                health.confirm("/gateway/status.sock", 2, nginx.return_value, threading.Event())
+
+    def test_quit_during_reload_confirmation_waits_for_draining_workers(self):
+        handlers = {}
+        with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
+                patch.object(signal, "signal", side_effect=handlers.__setitem__), patch.object(socket, "socket"), \
+                patch.object(health.Membership, "sample", return_value={"apis": [A]}), \
+                patch.object(health, "worker_count", return_value=2), patch.object(health, "HTTPConnection") as client:
+            nginx = popen.return_value
+            nginx.poll.return_value = None
+            nginx.wait.return_value = 0
+
+            def revision(_):
+                if not nginx.send_signal.called:
+                    return "0"
+                handlers[signal.SIGQUIT](signal.SIGQUIT, None)
+                raise ConnectionResetError
+
+            client.return_value.getresponse.return_value.getheader.side_effect = revision
+            self.assertEqual(health.supervise(config(), ["nginx"], Path(folder) / "nginx.conf",
+                                              lambda *_: "config"), 0)
+            self.assertEqual(nginx.send_signal.call_args_list, [call(signal.SIGHUP), call(signal.SIGQUIT)])
+            nginx.wait.assert_called_once_with()
+            nginx.terminate.assert_not_called()
+
+    def test_reload_batches_recoveries_and_uses_latest_members_during_cooldown(self):
+        rounds = [(0, [A, B]), (1, [A]), (2, [B]), (4, [A, B]), (11, [A, B]),
+                  (12, [A, B]), (13, []), (14, []), (15, [A]), (16, [A])]
+        published = []
+        with tempfile.TemporaryDirectory() as folder, patch.object(health.subprocess, "Popen") as popen, \
+                patch.object(signal, "signal"), patch.object(health, "confirm"), patch.object(health, "time") as clock, \
+                patch.object(health.Membership, "sample") as sample, patch.object(health, "threading") as events, \
+                patch.object(health, "worker_count", return_value=None) as children, \
+                patch.object(health.sys, "stderr", io.StringIO()) as log:
+            events.Event.return_value.is_set.return_value = False
+            popen.return_value.poll.side_effect = [None] * len(rounds) + [0, 0]
+            checks = iter(rounds)
+
+            def check(_):
+                clock.monotonic.return_value, peers = next(checks)
+                return {"apis": peers, "primary": [], "connector": []}
+
+            def render(members, _):
+                published.append((clock.monotonic(), members["apis"]))
+                return "config"
+
+            sample.side_effect = check
+            clock.monotonic.return_value = 0
+            health.supervise(config(), ["nginx"], Path(folder) / "nginx.conf", render)
+        children.assert_called_once_with(popen.return_value.pid)
+        self.assertEqual(log.getvalue().count("worker monitoring disabled"), 1)
+        self.assertEqual(published, [(0, [A, B]), (2, [B]), (12, [A, B]), (14, []), (16, [A])])
+
+    def test_invalid_modes_and_ambiguous_cast(self):
+        for overrides in [{"GATEWAY_ACTIVE_READINESS": "1"}, {"GATEWAY_MODE": "scene-storage"},
+                          {"GATEWAY_PRIMARY_UPSTREAMS": ""},
+                          {"GATEWAY_APIS_UPSTREAMS": ",".join(f"node{i}:1" for i in range(33))}]:
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                config(**overrides)
+
+    def test_initial_configuration_cannot_route_to_unchecked_processes(self):
+        initial = gateway.render(TABLE, config(), "/mime")
+        self.assertNotIn("server a:1", initial)
+        self.assertNotIn("server b:1", initial)
+        self.assertIn("server sites:5212 resolve", initial)
+        self.assertIn("server unix:/tmp/gateway/status.sock;", initial)
+        self.assertIn("proxy_hide_header X-Gateway-Revision;", initial)
+        self.assertIn("worker_shutdown_timeout 600s;", initial)
+        custom = gateway.render(TABLE, config(GATEWAY_WORKER_DRAIN_SECONDS="240"), "/mime")
+        self.assertIn("worker_shutdown_timeout 240s;", custom)
+        with self.assertRaises(ValueError):
+            config(GATEWAY_WORKER_DRAIN_SECONDS="0")
+        self.assertEqual(initial.count("location = /_gateway/ready"), 2)
+        default = gateway.render(TABLE, config(GATEWAY_ACTIVE_READINESS="false"), "/mime")
+        self.assertNotIn("status.sock", default)
+        self.assertNotIn("X-Gateway-Revision", default)
+        self.assertNotIn("worker_shutdown_timeout", default)
+        self.assertNotIn("/_gateway/ready", default)
+        self.assertIn("server a:1 resolve", default)
+
+    def test_refusal_and_recovery_are_independent_of_connector_and_dns(self):
+        membership = health.Membership(config())
+        addresses = {"a:1": A, "b:1": B}
+        results = {(ip, path): True for ip in (A, B) for path in (health.READY, health.REPORT)}
+        results[A, health.CONNECTOR] = True
+
+        def sample():
+            return membership.select(addresses, results.copy())
+
+        self.assertEqual(sample(), {"apis": [], "primary": [], "connector": []})
+        self.assertEqual(sample(), {"apis": [A, B], "primary": [A], "connector": [A]})
+        results[A, health.READY] = False
+        self.assertEqual(sample(), {"apis": [B], "primary": [], "connector": [A]})
+        results[A, health.READY] = True
+        self.assertEqual(sample()["apis"], [B])
+        self.assertEqual(sample()["apis"], [A, B])
+        addresses["a:1"] = "192.0.2.3:5210"
+        self.assertEqual(sample(), {"apis": [B], "primary": [], "connector": []})
+        del addresses["b:1"]
+        self.assertEqual(sample()["apis"], [])
+
+    def test_two_timeouts_withdraw_one_role_and_recovery_needs_two_passes(self):
+        membership = health.Membership(config())
+
+        def check(result):
+            samples = {(A, health.CONNECTOR): True, (A, health.REPORT): True}
+            if result != "pending":
+                samples[A, health.READY] = result
+            return membership.select({"a:1": A}, samples)
+
+        check(True)
+        ready = {"apis": [A], "primary": [A], "connector": [A]}
+        withdrawn = {"apis": [], "primary": [], "connector": [A]}
+        self.assertEqual(check(True), ready)
+        self.assertEqual(check(None), ready)
+        self.assertEqual(check(True), ready)
+        self.assertEqual(check("pending"), ready)
+        self.assertEqual(check("pending"), withdrawn)
+        self.assertEqual(check(True), withdrawn)
+        self.assertEqual(check(None), withdrawn)
+        self.assertEqual(check(True), withdrawn)
+        self.assertEqual(check(True), ready)
+        self.assertEqual(check(None), ready)
+        self.assertEqual(check(None), withdrawn)
+
+    def test_one_late_http_timeout_does_not_count_again_in_the_next_round(self):
+        late = Future()
+
+        def submit(_check, peer, _path):
+            if peer == A and not late.done():
+                return late
+            if peer == B:
+                # The first probe times out just after the next round starts.
+                late.set_result(None)
+            task = Future()
+            task.set_result(True)
+            return task
+
+        samples = health.Samples(Mock(submit=submit))
+        first, second = (A, health.READY), (B, health.READY)
+        self.assertEqual(samples.collect([first], health.probe, 0), {})
+        self.assertEqual(samples.collect([first, second], health.probe, 1), {first: True, second: True})
+
+    def test_late_explicit_refusal_is_honored(self):
+        late = Future()
+        executor = Mock()
+        executor.submit.return_value = late
+        samples = health.Samples(executor)
+        role = (A, health.READY)
+        self.assertEqual(samples.collect([role], health.probe, 0), {})
+        late.set_result(False)
+        self.assertEqual(samples.collect([role], health.probe, 1), {role: False})
+        executor.submit.assert_called_once()
+
+    def test_prefer_good_diagnostics_but_never_reinstate_a_refused_replica(self):
+        membership = health.Membership(config())
+        failed = set()
+
+        def sample(ready=(A, B)):
+            return membership.select({"a:1": A, "b:1": B}, {
+                **{(ip, health.READY): ip in ready for ip in (A, B)},
+                **{(ip, health.REPORT): ip not in failed for ip in (A, B)},
+            })["apis"]
+
+        sample()
+        failed.add(A)
+        self.assertEqual(sample(), [A, B])
+        self.assertEqual(sample(), [B])
+        failed.clear()
+        self.assertEqual(sample(), [B])
+        self.assertEqual(sample(), [A, B])
+        failed.update([A, B])
+        sample()
+        self.assertEqual(sample(), [A, B])
+        self.assertEqual(sample((A,)), [A])
+        self.assertEqual(sample(()), [])
+
+    def test_diagnostics_allow_standalone_and_require_a_connected_configured_bus(self):
+        with patch.object(health, "HTTPConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            for raw, expected in [
+                (b'{"details":{"postgres":{"status":"pass"}}}', True),
+                (b'{"details":{"postgres":{"status":"fail"}}}', False),
+                (b'{"details":{"postgres":{"status":"pass"},"nats":{"status":"fail"}}}', False),
+                (b'{"details":{"postgres":{"status":"pass"},"nats":{"status":"pass"}}}', True),
+                (b'{}', False), (b'not a snapshot', False)
+            ]:
+                response.read.return_value = raw
+                self.assertEqual(health.probe(A, health.REPORT), expected)
+            response.status = 503
+            self.assertIs(health.probe(A, health.READY), False)
+            http.return_value.request.side_effect = TimeoutError
+            self.assertIsNone(health.probe(A, health.READY))
+            http.return_value.request.side_effect = ConnectionRefusedError
+            self.assertIs(health.probe(A, health.READY), False)
+            http.return_value.close.assert_called()
+
+    def test_dns_pins_one_address_per_process_independently_of_order(self):
+        with patch.object(socket, "getaddrinfo") as lookup:
+            lookup.return_value = records("2001:db8::1", "2001:db8::1")
+            self.assertEqual(health.resolve("api:5210"), "[2001:db8::1]:5210")
+            lookup.return_value += records("192.0.2.1")
+            self.assertEqual(health.resolve("api:5210"), A)
+            lookup.return_value.reverse()
+            self.assertEqual(health.resolve("api:5210"), A)
+            lookup.return_value += records("2001:db8::2")
+            self.assertIs(health.resolve("api:5210"), health.ResolutionError.AMBIGUOUS)
+
+    def test_temporary_dns_failures_keep_probing_but_missing_or_ambiguous_names_withdraw(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="a:5210", GATEWAY_PRIMARY_UPSTREAMS="a:5210"))
+        with ThreadPoolExecutor(max_workers=4) as executor, patch.object(health, "probe", return_value=True) as probe, \
+                patch.object(socket, "getaddrinfo") as lookup, patch.object(health.sys, "stderr", io.StringIO()) as log:
+            samples = health.Samples(executor)
+            lookup.return_value = records("192.0.2.1")
+            self.assertEqual(membership.sample(samples)["apis"], [])
+            self.assertEqual(membership.sample(samples)["apis"], [A])
+            for error in (socket.gaierror(socket.EAI_AGAIN, "retry"), TimeoutError()):
+                lookup.side_effect = error
+                self.assertEqual(membership.sample(samples)["apis"], [A])
+            probe.side_effect = lambda _, path: path != health.READY
+            self.assertEqual(membership.sample(samples), {"apis": [], "primary": [], "connector": [A]})
+            probe.side_effect = None
+            lookup.side_effect = socket.gaierror(socket.EAI_NONAME, "missing")
+            self.assertEqual(membership.sample(samples)["connector"], [])
+            self.assertIn("a:5210: no DNS address", log.getvalue())
+            lookup.side_effect = TimeoutError
+            self.assertEqual(membership.sample(samples)["connector"], [])
+            self.assertEqual(membership.sample(samples)["connector"], [])
+            lookup.side_effect = None
+            membership.sample(samples)
+            self.assertEqual(membership.sample(samples)["apis"], [A])
+            lookup.return_value = records("192.0.2.1", "192.0.2.2")
+            self.assertEqual(membership.sample(samples)["apis"], [])
+            self.assertIn("a:5210: multiple addresses", log.getvalue())
+
+    def test_cast_grace_survives_a_resolver_restart_independently_of_nginx_dns_cache(self):
+        cfg = config(GATEWAY_APIS_UPSTREAMS="a:1", GATEWAY_DNS_VALID_SECONDS="2")
+        membership = health.Membership(cfg)
+        samples = Mock()
+        healthy = {(A, path): True for path in (health.READY, health.REPORT, health.CONNECTOR)}
+        lookup = {("a:1",): A}
+        with patch.object(health, "time") as clock, patch.object(health.sys, "stderr", io.StringIO()):
+            for now, expected in [(0, []), (1, [A]), (16, [A]), (60, [A]), (61, [])]:
+                clock.monotonic.return_value = now
+                samples.collect.side_effect = [lookup if now < 2 else {}, healthy]
+                self.assertEqual(membership.sample(samples)["primary"], expected)
+        with self.assertRaisesRegex(ValueError, "GATEWAY_CAST_DNS_GRACE_SECONDS"):
+            config(GATEWAY_CAST_DNS_GRACE_SECONDS="0")
+
+    def test_stale_primary_expires_without_losing_api_or_connector(self):
+        for primary in ["a:1", ""]:
+            cfg = config(GATEWAY_APIS_UPSTREAMS="a:1", GATEWAY_PRIMARY_UPSTREAMS=primary,
+                         GATEWAY_CAST_DNS_GRACE_SECONDS="5")
+            membership = health.Membership(cfg)
+            lookup = {("a:1",): A}
+            pending = {}
+            failed = {("a:1",): health.ResolutionError.TEMPORARY}
+            healthy = {(A, path): True for path in (health.READY, health.REPORT, health.CONNECTOR)}
+            samples = Mock()
+            with self.subTest(primary=primary), patch.object(health, "time") as clock, \
+                    patch.object(health.sys, "stderr", io.StringIO()) as log:
+                for now, answer, expected in [(0, lookup, []), (1, lookup, [A]), (5, pending, [A]),
+                                              (6, failed, []), (7, pending, []), (8, lookup, [A])]:
+                    clock.monotonic.return_value = now
+                    samples.collect.side_effect = [answer, healthy]
+                    result = membership.sample(samples)
+                    self.assertEqual(result["primary"], expected)
+                    if now:
+                        self.assertEqual(result["apis"], [A])
+                        self.assertEqual(result["connector"], [A])
+                self.assertEqual(log.getvalue().count("DNS answer expired"), 1)
+                stale = {"apis": [A], "primary": [], "connector": [A]}
+                rendered = gateway.render(TABLE, cfg, "/mime", stale)
+                self.assertIn("upstream primary { zone primary 64k; server unix:/tmp/gateway/status.sock;", rendered)
+                self.assertIn("proxy_pass http://primary;", rendered)
+
+    def test_worker_alert_rearms_after_old_workers_exit(self):
+        with patch.object(health, "worker_count", side_effect=[2, 10, 15, 16, None, 17, 2, 18]), \
+                patch.object(health.sys, "stderr", io.StringIO()) as log:
+            watch = health.WorkerWatch(123)
+            for _ in range(2):
+                watch.sample()
+            self.assertEqual(log.getvalue(), "")
+            for _ in range(5):
+                watch.sample()
+            self.assertEqual(log.getvalue().count("nginx worker count high"), 2)
+            self.assertIn("workers=16 startup=2", log.getvalue())
+            self.assertIn("workers=18 startup=2", log.getvalue())
+
+    def test_worker_count_tolerates_missing_procfs(self):
+        with patch("builtins.open", side_effect=FileNotFoundError):
+            self.assertIsNone(health.worker_count(123))
+        for count, reason in [(None, "procfs unavailable"), (0, "zero workers at startup")]:
+            with patch.object(health, "worker_count", return_value=count) as read, \
+                    patch.object(health.sys, "stderr", io.StringIO()) as log:
+                watch = health.WorkerWatch(123)
+                watch.sample()
+                watch.sample()
+                read.assert_called_once_with(123)
+                self.assertEqual(log.getvalue().count("worker monitoring disabled"), 1)
+                self.assertIn(reason, log.getvalue())
+        with patch("builtins.open", return_value=io.BytesIO(b"101 202 303 ")):
+            self.assertEqual(health.worker_count(123), 3)
+
+    def test_pending_lookup_keeps_last_address_and_late_answer_is_consumed_once(self):
+        membership = health.Membership(config(GATEWAY_APIS_UPSTREAMS="a:1"))
+        late = Future()
+        answers = iter([A, A, late, B])
+        probed = []
+
+        def submit(check, *args):
+            task = Future()
+            if check is health.resolve:
+                answer = next(answers)
+                if answer is late:
+                    return late
+                task.set_result(answer)
+            else:
+                if args[1] == health.READY:
+                    probed.append(args[0])
+                task.set_result(True)
+            return task
+
+        samples = health.Samples(Mock(submit=submit))
+        with patch.object(health, "INTERVAL", 0):
+            self.assertEqual(membership.sample(samples)["apis"], [])
+            self.assertEqual(membership.sample(samples)["apis"], [A])
+            self.assertEqual(membership.sample(samples)["apis"], [A])
+            self.assertEqual(membership.sample(samples)["apis"], [A])
+            late.set_result(B)
+            self.assertEqual(membership.sample(samples)["apis"], [])
+            self.assertEqual(membership.sample(samples)["apis"], [B])
+        self.assertEqual(probed, [A, A, A, A, B, B])

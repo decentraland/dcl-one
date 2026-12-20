@@ -7,7 +7,7 @@ import { useId, useState } from "react";
 
 import { Button, FieldError, GeneralVerified, InputWebCreatorTools, Modal } from "@dcl/one-ui";
 import type { ChainId } from "@shop/model/chain";
-import { useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
+import { useRelaysOnly, useShopProvider, useSignsInApp, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
 import type { PublishableItem } from "@shop/market/collections";
 import { isIssueValid, isValidIssueAddress, totalToIssue, type IssueEntry } from "@shop/market/issueBatch";
 import { issueTokens } from "../lib/issue";
@@ -29,8 +29,11 @@ export function IssueModal({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
-  const provider = useShopProvider();
-  const block = useWalletBlock("Issuing copies");
+  // Issued through the relay: an email account's in-app signer issues them too, and never sends them itself.
+  const provider = useShopProvider({ managed: true });
+  const block = useWalletBlock("Issuing copies", { managed: true });
+  const inApp = useSignsInApp();
+  const relayOnly = useRelaysOnly();
   const formId = useId();
   const [rows, setRows] = useState<IssueEntry[]>(() => (initialRecipients?.length ? initialRecipients.map((address) => ({ address, amount: 1 })) : [{ address: "", amount: 1 }]));
   const write = useWrite();
@@ -91,8 +94,8 @@ export function IssueModal({
         onSubmit={(e) => {
           e.preventDefault();
           if (!valid || write.busy) return;
-          void write.run("Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
-            const hash = await issueTokens({ provider, review, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId });
+          void write.run(inApp ? "Issuing the copies…" : "Confirm in your wallet (no gas needed)…", "Issued.", async (_progress, review) => {
+            const hash = await issueTokens({ provider, review, contractAddress: item.contractAddress, chainId, entries: rows, itemId: item.blockchainItemId, relayOnly });
             await qc.invalidateQueries({ queryKey: ["store-catalogue"] });
             return hash;
           });

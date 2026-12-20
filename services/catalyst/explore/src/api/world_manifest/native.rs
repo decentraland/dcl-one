@@ -684,14 +684,10 @@ impl Watcher {
                 // The row names these bytes and this process does not serve
                 // them: the store may have lost them, and no other pass
                 // would bring them back.
-                let mut tx = state
-                    .pool
-                    .begin()
-                    .await
-                    .context("restoring the manifest blob")?;
-                crate::storage::gc::store_for_row(&mut tx, storage, &row.cid, body)
-                    .await
-                    .context("restoring the manifest blob")?;
+                let (tx, _) =
+                    crate::storage::gc::begin_for_rows(&state.pool, storage, &[(&row.cid, body)])
+                        .await
+                        .context("restoring the manifest blob")?;
                 tx.commit().await.context("restoring the manifest blob")?;
                 state.world_manifest.load(&state.pool, storage).await?;
             }
@@ -787,14 +783,13 @@ impl Watcher {
         }
         // A transaction of the pool, not the lease's session; the fence
         // check keeps what that session gave.
-        let mut tx = state
-            .pool
-            .begin()
-            .await
-            .context("storing explore.world_manifest")?;
-        crate::storage::gc::store_for_row(&mut tx, storage, &native.blob, body.clone())
-            .await
-            .context("storing the manifest blob")?;
+        let (mut tx, _) = crate::storage::gc::begin_for_rows(
+            &state.pool,
+            storage,
+            &[(&native.blob, body.clone())],
+        )
+        .await
+        .context("storing the manifest blob")?;
         // No validators: a copy pass that takes the row over fetches
         // unconditionally.
         let stored = sqlx::query(
