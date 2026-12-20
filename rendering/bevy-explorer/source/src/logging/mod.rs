@@ -70,9 +70,18 @@ impl Logging {
             set_global(subscriber);
         }
         #[cfg(target_arch = "wasm32")]
-        set_global(subscriber.with(tracing_wasm::WASMLayer::new(
-            tracing_wasm::WASMLayerConfig::default(),
-        )));
+        {
+            use bevy::log::tracing_subscriber::{filter::filter_fn, Layer};
+
+            // User Timing entries live for the lifetime of each worker. The
+            // config controls events only, so exclude spans from this output too.
+            let config = tracing_wasm::WASMLayerConfigBuilder::new()
+                .set_report_logs_in_timings(false)
+                .build();
+            let console = tracing_wasm::WASMLayer::new(config)
+                .with_filter(filter_fn(|metadata| metadata.is_event()));
+            set_global(subscriber.with(console));
+        }
 
         app.insert_resource(LogFilter {
             current: startup_directives.clone(),
