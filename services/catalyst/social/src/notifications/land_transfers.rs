@@ -110,8 +110,8 @@ impl Registries {
 /// One pass: every published transfer after the cursor, a page at a time.
 /// Returns the notifications inserted.
 pub async fn run_once(pool: &PgPool) -> anyhow::Result<u64> {
-    // A full prefix is inconclusive. The locked page checks the remaining
-    // published range and can advance past a tail containing only non-transfers.
+    // Keep count(*) = 32 and LIMIT 32 in sync. A full prefix cannot rule
+    // out transfers farther ahead, so it must trigger a locked page read.
     let registries: Option<Registries> = sqlx::query_as(
         "SELECT i.network, i.rewrites, i.land_registry, i.estate_registry, i.folded_block,
                 c.id IS NOT NULL AS has_cursor,
