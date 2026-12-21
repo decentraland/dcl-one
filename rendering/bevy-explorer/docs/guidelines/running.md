@@ -404,10 +404,12 @@ State, in every build:
   at full rate and return to full rate on leaving preview. With sampling enabled, the
   remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default
   the nearest 100 eligible avatars qualify and selected avatars stay through rank 110.
-  A crowd of 100 or fewer eligible avatars stays at full rate. Only rigs outside the
-  selection use distance bands. The last completed camera and IK pass sets the next
-  frame's limits of 30 Hz from 10 m, 15 Hz from 25 m and 8 Hz from 50 m. Moving back
-  within 9, 22.5 or 45 m restores the next faster rate.
+  The same camera ranking sets the next frame's pose rates. The next 100 rigs
+  run at up to 30 Hz, the following 100 at up to 15 Hz and the rest at up to 8 Hz.
+  Each group keeps its faster rate until it passes its cutoff by 10% (by default
+  through ranks 110, 220 and 330). Use `/ik crowd limit 10` to protect the nearest
+  ten in a close crowd and shift the other cutoffs to 110 and 210. A limit of
+  zero keeps all poses at full rate.
   Photo mode, cinematic views and active scene texture cameras restore full rate for
   all avatars without changing the switch. The reply gives the requested switch in
   `enabled`. For the last completed frame, `active` says whether the camera permits
@@ -775,8 +777,13 @@ Movement:
 
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
-  and its height over it, and whether a tap of the walk key toggled walking on (`walkToggled`) (the
-  debug panel's Locomotion section).
+  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), and, of
+  the last 600 frames a scene's reply moved the player, how many applied a reply from an earlier
+  frame (`reusedReplies`: `[reused, frames]`) and the longest run of them (`longestReusedRun`)
+  (the debug panel's Locomotion section). The run is how many frames late the slowest reply was. A
+  late reply counts as reused on each frame it misses and not on the frame it arrives, so half the
+  frames reused with a longest run of 1 means every reply is a frame late. That depends on the
+  machine's load: on web, read it beside the Scene Loop section's last loop budget.
 - `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
   [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
   `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping

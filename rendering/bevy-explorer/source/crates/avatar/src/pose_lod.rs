@@ -1,5 +1,5 @@
-//! Hold distant bone poses between samples. Players, transitions and root events run every frame.
-use crate::remote_ik::{RemoteDistance, RemoteIk};
+//! Hold remote bone poses between samples. Players, transitions and root events run every frame.
+use crate::remote_ik::RemoteIk;
 use bevy::{
     animation::{animate_targets, AnimationTarget, AnimationTargetId},
     prelude::*,
@@ -51,10 +51,10 @@ impl Plugin for PoseLodPlugin {
             .add_preview_debug_inputs(DebugSection {
                 title: "Avatar pose frequency",
                 query: "/avatar_pose_lod",
-                fields: &[],
+                fields: &[("Sampling active", "active"), ("Held poses", "held")],
                 actions: &[],
                 inputs: &[DebugInput {
-                    label: "Reduce distant pose updates",
+                    label: "Reduce crowd pose updates",
                     field: "enabled",
                     command: "/avatar_pose_lod {value}",
                     kind: DebugInputKind::Toggle,
@@ -64,14 +64,14 @@ impl Plugin for PoseLodPlugin {
 }
 
 #[derive(Resource, Default, serde::Serialize)]
-struct PoseLod {
+pub(super) struct PoseLod {
     enabled: bool,
-    // Observations from the last completed selection, independent of the requested switch.
-    active: bool,
+    // The camera guards can suspend an enabled preview for the frame.
+    pub(super) active: bool,
     held: usize,
 }
 
-/// Read the distance policy or enable it in preview mode.
+/// Read the crowd policy or enable it in preview mode.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/avatar_pose_lod")]
 struct PoseCommand {
@@ -101,7 +101,7 @@ pub(super) struct PoseCadence {
 
 impl Default for PoseCadence {
     fn default() -> Self {
-        // Newly collected targets can reach IK before the first distance decision.
+        // Newly collected targets can reach IK before the first ranking.
         Self {
             bones: Vec::new(),
             band: Band::Full,
@@ -113,7 +113,7 @@ impl Default for PoseCadence {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Band {
+pub(super) enum Band {
     #[default]
     Full,
     Near,
@@ -122,24 +122,6 @@ enum Band {
 }
 
 impl Band {
-    fn at(squared: f32, previous: Self) -> Self {
-        const NEAR: f32 = 10.;
-        const MID: f32 = 25.;
-        const FAR: f32 = 50.;
-        // Re-enter at 90% of the boundary to suppress camera bob.
-        for (band, distance) in [(Self::Far, FAR), (Self::Mid, MID), (Self::Near, NEAR)] {
-            let beyond = if previous >= band {
-                squared > (distance * 0.9).powi(2)
-            } else {
-                squared >= distance * distance
-            };
-            if beyond {
-                return band;
-            }
-        }
-        Self::Full
-    }
-
     fn hz(self) -> u8 {
         match self {
             Self::Full => 0,
@@ -213,7 +195,7 @@ fn choose_poses(
     mut avatars: Query<(
         Entity,
         &mut PoseCadence,
-        Option<(&RemoteDistance, &RemoteIk)>,
+        Option<&RemoteIk>,
         Has<crate::head_ik::HeadIkRig>,
         Has<crate::foot_ik::FootIkRig>,
         Has<PausedAnimation>,
@@ -245,19 +227,18 @@ fn choose_poses(
             pose.elapsed = 0.;
             continue;
         }
-        // Read distance and IK admission from the same completed frame. A loading
-        // avatar has no rig and is unselected even when the crowd fits the limit.
+        // The last completed IK pass sets the band. A missing rank or a
+        // camera override must refresh any held pose immediately.
         let band = rank
-            .filter(|(_, ik)| {
+            .filter(|_| {
                 settings.active
                     && remote
                     && !local
                     && (head || feet)
-                    && !ik.selected
                     && !crate::foot_ik::is_display_only(layers)
             })
-            .and_then(|(distance, _)| distance.0)
-            .map_or(Band::Full, |d| Band::at(d, pose.band));
+            .and_then(|ik| ik.band)
+            .unwrap_or_default();
         pose.tick(band, time.delta_secs(), entity.index());
         settings.held += usize::from(pose.delta.is_none());
     }
@@ -314,23 +295,9 @@ mod tests {
     }
 
     #[test]
-    fn bands_keep_their_rate_until_the_inner_boundary() {
-        use Band::*;
-        for (outer, inner, near, far) in [
-            (10., 9., Full, Near),
-            (25., 22.5, Near, Mid),
-            (50., 45., Mid, Far),
-        ] {
-            assert_eq!(Band::at(outer * outer, near), far);
-            assert_eq!(Band::at(inner * inner + 0.01, far), far);
-            assert_eq!(Band::at(inner * inner, far), near);
-        }
-    }
-
-    #[test]
     fn staggered_samples_keep_elapsed_time_across_frame_rates() {
-        for (distance, hz) in [(9., 0), (10., 30), (25., 15), (50., 8)] {
-            let band = Band::at(distance * distance, Band::Full);
+        use Band::*;
+        for (band, hz) in [(Full, 0), (Near, 30), (Mid, 15), (Far, 8)] {
             assert_eq!(band.hz(), hz);
             for fps in [20, 60, 144] {
                 let mut pose = PoseCadence::default();
@@ -439,6 +406,77 @@ mod tests {
     }
 
     #[test]
+    fn preview_ranks_even_when_the_visibility_cap_would_skip_ik_ranking() {
+        let (mut app, _) = crowd();
+        app.insert_resource(AppConfig::default());
+        let id = app
+            .world_mut()
+            .spawn((
+                ForeignAvatar,
+                test_rig(),
+                GlobalTransform::default(),
+                PoseCadence::default(),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<RemoteIk>(id).unwrap().band,
+            Some(Band::Full)
+        );
+        app.world_mut().resource_mut::<PoseLod>().enabled = false;
+        app.update();
+        let state = app.world().get::<RemoteIk>(id).unwrap();
+        assert!(state.selected);
+        assert_eq!(state.band, None);
+    }
+
+    #[test]
+    fn packed_crowd_uses_the_lowered_limit_and_retains_each_band() {
+        let (mut app, _) = crowd();
+        app.insert_resource(IkLimit(10));
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .max_avatars_unlimited = false;
+        let at = |rank: f32| GlobalTransform::from_xyz(rank / 100., 0., 0.);
+        let players: Vec<_> = (1..=240)
+            .map(|i| {
+                app.world_mut()
+                    .spawn((
+                        ForeignAvatar,
+                        test_rig(),
+                        at(i as f32),
+                        PoseCadence::default(),
+                    ))
+                    .id()
+            })
+            .collect();
+        app.update();
+        app.update();
+        let band = |app: &App, id| app.world().get::<PoseCadence>(id).unwrap().band;
+        for (cut, faster, slower) in [
+            (10_usize, Band::Full, Band::Near),
+            (110, Band::Near, Band::Mid),
+            (210, Band::Mid, Band::Far),
+        ] {
+            let id = players[cut - 1];
+            assert_eq!(band(&app, id), faster);
+            assert_eq!(band(&app, players[cut]), slower);
+            let exit = (cut + cut.div_ceil(10)) as f32;
+            for (position, expected) in [
+                (exit + 0.5, faster),
+                (exit + 1.5, slower),
+                (exit + 0.5, slower),
+                (cut as f32, faster),
+            ] {
+                app.world_mut().entity_mut(id).insert(at(position));
+                app.update();
+                app.update();
+                assert_eq!(band(&app, id), expected);
+            }
+        }
+    }
+
+    #[test]
     fn a_thousand_remote_players_stagger_updates_and_respect_overrides() {
         let (mut app, camera) = crowd();
         let players: Vec<_> = (0..1000)
@@ -472,8 +510,8 @@ mod tests {
         for _ in 0..60 {
             app.update();
             let count = sampled(&app);
-            // 100 protected plus roughly 8/60 of the other 900.
-            assert!((210..=230).contains(&count));
+            // 100 full, 50 near, 25 mid and roughly 8/60 of the remaining 700.
+            assert!((258..=278).contains(&count));
             assert_eq!(
                 serde_json::json!(app.world().resource::<PoseLod>()),
                 serde_json::json!({"enabled":true,"active":true,"held":1000-count})
@@ -876,8 +914,10 @@ mod tests {
             .spawn((
                 ForeignAvatar,
                 test_rig(),
-                RemoteIk::default(),
-                RemoteDistance(Some(3600.)),
+                RemoteIk {
+                    selected: false,
+                    band: Some(Band::Far),
+                },
             ))
             .id();
         let build = |app: &mut App| {

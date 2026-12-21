@@ -385,6 +385,12 @@ pub(crate) const WEBHOOK_PENDING_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const WEBHOOK_PARKED_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_parked_receipts",
+    "Database-wide unfinished webhook receipts at or above the recovery limit without a live claim.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WEBHOOK_OLDEST_PENDING_AGE_SECONDS: GaugeFamily<0> = GaugeFamily::new(
     "comms_webhook_oldest_pending_age_seconds",
     "Seconds since the oldest unfinished webhook receipt was created, zero when none are pending.",
@@ -417,6 +423,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WEBHOOK_RESERVED_BYTES.descriptor,
     WEBHOOK_RECEIPTS.descriptor,
     WEBHOOK_PENDING_RECEIPTS.descriptor,
+    WEBHOOK_PARKED_RECEIPTS.descriptor,
     WEBHOOK_OLDEST_PENDING_AGE_SECONDS.descriptor,
     WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
     WEBHOOK_COMPACTED_RECEIPTS.descriptor,

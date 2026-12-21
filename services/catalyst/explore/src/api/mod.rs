@@ -225,6 +225,9 @@ pub struct Settings {
     /// in `<ab_cdn_cache_dir>/satellite-maps` (2 GiB), apart from the bundles'.
     pub satellite_maps_cache_max_bytes: u64,
     pub satellite_maps_published_dir: Option<std::path::PathBuf>,
+    /// `SATELLITE_MAPS_BASE_SOURCE_URL` and `_VERSION`: the base chunks this node reads itself, until the tile source
+    /// names a set of its own ([`satellite_maps::BaseSource`]).
+    pub satellite_maps_base: satellite_maps::BaseSource,
     /// `ASSET_BUNDLES_DIR`: the durable publications beside the cache;
     /// `None` keeps fetched objects in the cache alone.
     pub ab_cdn_publication_dir: Option<std::path::PathBuf>,
@@ -347,6 +350,10 @@ impl Settings {
             ab_cdn_cache_max_bytes: config.explore.ab_cdn_cache_max_bytes,
             satellite_maps_cache_max_bytes: config.explore.satellite_maps_cache_max_bytes,
             satellite_maps_published_dir: config.explore.satellite_maps_published_dir.clone(),
+            satellite_maps_base: satellite_maps::BaseSource::new(
+                &config.ab_cdn.satellite_maps_base_source_url,
+                &config.ab_cdn.satellite_maps_base_source_version,
+            ),
             ab_cdn_publication_dir: config.explore.asset_bundles_dir.clone(),
             ab_cdn_results: value_or(
                 config.admin.abgen_result_cdn.as_deref().unwrap_or(""),
@@ -458,6 +465,7 @@ impl Settings {
             ab_cdn_cache_max_bytes: u64::MAX,
             satellite_maps_cache_max_bytes: u64::MAX,
             satellite_maps_published_dir: None,
+            satellite_maps_base: satellite_maps::BaseSource::default(),
             ab_cdn_publication_dir: None,
             ab_cdn_results: String::new(),
             ab_cdn_store_on_request: true,
@@ -525,7 +533,14 @@ impl Settings {
                 );
             }
         }
+        self.satellite_maps_base.check()?;
+        let base_sample = self.satellite_maps_base.sample_url();
         let statics = [
+            (
+                satellite_maps::BaseSource::URL_KEY,
+                base_sample.as_deref(),
+                false,
+            ),
             (
                 "SATELLITE_MIRROR_UPSTREAM_URL",
                 self.satellite_upstream.as_deref(),
@@ -700,6 +715,7 @@ pub struct State {
     /// per network and per replica.
     pub contract_checks: auth_api::ContractChecks,
     pub(crate) auth_sockets: auth_api::SocketBindings,
+    pub(crate) receipt_limits: auth_api::ReceiptLimits,
     /// The LAND index, attached after construction (`attach_land_authz`):
     /// the LAND and estates the tile grid is built from, and the Estate
     /// metadata of estates the grid no longer holds.
@@ -773,6 +789,7 @@ impl State {
             eip1654: std::sync::OnceLock::new(),
             contract_checks: Default::default(),
             auth_sockets: Default::default(),
+            receipt_limits: Default::default(),
             land_authz: std::sync::OnceLock::new(),
             land_market: std::sync::OnceLock::new(),
             world_layouts: std::sync::OnceLock::new(),

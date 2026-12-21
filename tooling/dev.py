@@ -693,6 +693,10 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
             # The dcl-dev satellite map's KTX2 tiles, served as JPEG for the HUD and Shop's LAND map.
             'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps',
+            # The map's base chunks, until that tile source names a set: the community repository's, at the
+            # commit `catalyst posture show mirror` names.
+            'SATELLITE_MAPS_BASE_SOURCE_URL': 'https://media.githubusercontent.com/media/genesis-city/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg',
+            'SATELLITE_MAPS_BASE_SOURCE_VERSION': '62a56381989c6db753198e7e3e544e82a47050ab',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',

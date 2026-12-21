@@ -1688,9 +1688,30 @@ async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
     assert_eq!(submissions.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
+#[tokio::test]
+async fn a_read_only_relay_keeps_approval_recovery_without_refreshing_accounts() {
+    let state = state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some("http://127.0.0.1:1".into()),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            data_writes_enabled: false,
+            ops_writes_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    assert!(state.transaction.has_oz_relayer());
+    let jobs = crate::jobs::Jobs::new();
+    super::spawn_jobs(&state, &jobs);
+    assert!(jobs.report().is_empty());
+    assert_eq!(jobs.delivery_names(), ["approval-settlement-recovery"]);
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
 /// The `relayer-accounts` job reads the OZ relayer's list on its own, before any relay request.
 #[tokio::test]
-async fn the_relayer_accounts_job_reads_the_list_at_start() {
+async fn the_relayer_accounts_job_warms_once_even_when_fleet_jobs_are_disabled() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = reads.clone();
@@ -1717,16 +1738,24 @@ async fn the_relayer_accounts_job_reads_the_list_at_start() {
             ..Settings::for_tests()
         },
     );
-    let jobs = crate::jobs::Jobs::new();
+    let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
     super::spawn_jobs(&state, &jobs);
+    assert_eq!(
+        jobs.delivery_reports()[0].state,
+        crate::jobs::JobState::StoodDown
+    );
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while reads.load(Ordering::SeqCst) == 0 {
+        while jobs.report()[0].passes == 0 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("the job reads the list");
-    jobs.shutdown(std::time::Duration::from_secs(5)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(3500)).await;
+    assert_eq!(jobs.report()[0].passes, 1);
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
 }
 
 /// A user that is not a listed relayer account passes that step and reaches the OZ relayer.

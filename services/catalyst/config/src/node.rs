@@ -49,11 +49,27 @@ pub struct FleetTopology {
         value_parser = clap::value_parser!(u32).range(1..=1024)
     )]
     pub api_processes: u32,
+
+    /// Additional serve processes that can overlap during replacement.
+    /// Used for the peak connection budget without changing per-client quotas.
+    #[arg(long = "fleet-api-surge", env = "FLEET_API_SURGE", default_value_t = 0,
+        value_parser = clap::value_parser!(u32).range(0..=1024))]
+    pub api_surge: u32,
+
+    /// Peak number of serve processes running or standing by for general
+    /// fleet jobs, including replacements. Leave unset when unknown.
+    #[arg(long = "fleet-jobs-processes", env = "FLEET_JOBS_PROCESSES", value_parser = clap::value_parser!(u32).range(0..=2048))]
+    pub jobs_processes: Option<u32>,
+
+    /// Peak number of serve processes with a sync pool, including replacements.
+    /// Set for mixed roles. By default assume peers have this process's settings.
+    #[arg(long = "fleet-sync-processes", env = "FLEET_SYNC_PROCESSES", value_parser = clap::value_parser!(u32).range(0..=2048))]
+    pub sync_processes: Option<u32>,
 }
 
 impl FleetTopology {
     pub fn is_multi_instance(&self) -> bool {
-        self.jobs_standby || self.api_processes > 1
+        self.jobs_standby || self.api_processes > 1 || self.api_surge > 0
     }
 }
 
@@ -410,14 +426,14 @@ impl NodeConfig {
         self.sync_enabled && self.runs_fleet_jobs()
     }
 
+    fn serve_connection_budget(&self, apis: u32, sync_pools: u32) -> u64 {
+        let base = u64::from(self.pg_pool_size) + u64::from(SERVE_CONNECTIONS_BESIDE_POOLS);
+        u64::from(apis) * base + u64::from(sync_pools) * u64::from(self.sync_pool_size())
+    }
+
     /// The most PostgreSQL connections this `serve` holds at once.
-    pub fn serve_pg_connections(&self) -> u32 {
-        let sync = if self.opens_sync_pool() {
-            self.sync_pool_size()
-        } else {
-            0
-        };
-        self.pg_pool_size + sync + SERVE_CONNECTIONS_BESIDE_POOLS
+    pub fn serve_pg_connections(&self) -> u64 {
+        self.serve_connection_budget(1, u32::from(self.opens_sync_pool()))
     }
 
     /// The most PostgreSQL connections a `catalyst index` holds at once.
@@ -425,21 +441,67 @@ impl NodeConfig {
         self.pg_pool_size + PG_CONNECTIONS_BESIDE_POOLS
     }
 
-    /// What to log when the API processes of the node can ask PostgreSQL for
-    /// more connections than it admits: `own` for this process and a replica's
-    /// share for each of the other `FLEET_API_PROCESSES`, which are taken to
-    /// set the same `PG_POOL_SIZE`. `admitted` is `db::connection_limit`.
-    pub fn pg_budget_warning(&self, own: u32, admitted: u32) -> Option<String> {
-        let replica = self.pg_pool_size + SERVE_CONNECTIONS_BESIDE_POOLS;
-        let others = self.fleet.api_processes.saturating_sub(1);
-        let needed = u64::from(own) + u64::from(others) * u64::from(replica);
+    pub fn peak_api_processes(&self) -> u32 {
+        self.fleet.api_processes + self.fleet.api_surge
+    }
+
+    /// Validate declared peak counts independently of the steady-state
+    /// request limits. A lone unleased worker can serve multiple API peers.
+    pub(crate) fn validate_fleet_counts(&self) -> anyhow::Result<()> {
+        let peak = self.peak_api_processes();
+        if let Some(jobs) = self.fleet.jobs_processes {
+            anyhow::ensure!(
+                jobs >= u32::from(self.runs_fleet_jobs())
+                    && jobs <= peak - u32::from(!self.runs_fleet_jobs()),
+                "FLEET_JOBS_PROCESSES must fit the peak API count and include this process's role"
+            );
+        }
+        if let Some(sync) = self.fleet.sync_processes {
+            anyhow::ensure!(
+                sync >= u32::from(self.opens_sync_pool())
+                    && sync <= peak - u32::from(!self.opens_sync_pool())
+                    && sync
+                        <= self.fleet.jobs_processes.unwrap_or(peak)
+                            - u32::from(self.runs_fleet_jobs() && !self.opens_sync_pool()),
+                "FLEET_SYNC_PROCESSES cannot exceed FLEET_JOBS_PROCESSES or the peak API count and must include this process's role"
+            );
+        }
+        if peak > 1 && self.runs_fleet_jobs() && !self.job_leases_enabled {
+            anyhow::ensure!(
+                self.fleet.jobs_processes == Some(1),
+                "fleet workers require JOB_LEASES_ENABLED=true unless FLEET_JOBS_PROCESSES=1 explicitly declares a single worker"
+            );
+        }
+        Ok(())
+    }
+
+    /// Use the local pool sizes across the fleet. The explicit sync count
+    /// lets a plain API account for peers that also run sync.
+    pub fn peak_serve_pg_connections(&self) -> u64 {
+        let peak = self.peak_api_processes();
+        let sync = self.fleet.sync_processes.unwrap_or_else(|| {
+            if self.sync_enabled {
+                self.fleet
+                    .jobs_processes
+                    .unwrap_or(if self.runs_fleet_jobs() { peak } else { 0 })
+            } else {
+                0
+            }
+        });
+        self.serve_connection_budget(peak, sync)
+    }
+
+    pub fn pg_budget_warning(&self, admitted: u32) -> Option<String> {
+        let needed = self.peak_serve_pg_connections();
         (needed > u64::from(admitted)).then(|| {
             format!(
                 "the node's API processes can open {needed} PostgreSQL connections \
-                 ({own} here, {replica} in each of {others} more) and the server admits \
-                 {admitted}: past that a connection is refused and the request waits out \
-                 the pool's acquire timeout. Lower PG_POOL_SIZE or raise max_connections; \
-                 the index, Pulse and the message router need theirs too"
+                 ({} here, {} processes at peak including {} extra) and the server admits \
+                 {admitted}. Lower PG_POOL_SIZE or raise max_connections. Allow room for \
+                 the index, Pulse and the message router too",
+                self.serve_pg_connections(),
+                self.peak_api_processes(),
+                self.fleet.api_surge
             )
         })
     }
@@ -738,18 +800,18 @@ mod tests {
         };
         assert!(!jobs.hosts_cast() && jobs.runs_fleet_jobs());
         assert_eq!(replica.index_pg_connections(), 64);
-        // One primary and three replicas: 81 + 3 * 65.
-        let primary = super::NodeConfig {
-            fleet: super::FleetTopology {
-                api_processes: 4,
-                ..primary.fleet
-            },
-            ..primary
-        };
-        assert_eq!(primary.pg_budget_warning(81, 276), None);
-        let warning = primary.pg_budget_warning(81, 97).unwrap();
+        // Unknown roles default to identical peers. Declare a single sync
+        // pool for a primary and three API-only replicas.
+        let mut primary = primary;
+        primary.fleet.api_processes = 4;
+        assert_eq!(primary.peak_serve_pg_connections(), 324);
+        assert!(primary.pg_budget_warning(276).is_some());
+        primary.fleet.sync_processes = Some(1);
+        assert_eq!(primary.peak_serve_pg_connections(), 276);
+        assert_eq!(primary.pg_budget_warning(276), None);
+        let warning = primary.pg_budget_warning(97).unwrap();
         assert!(warning.contains("can open 276") && warning.contains("admits 97"));
-        assert_eq!(cli.node.pg_budget_warning(65, 97), None);
+        assert_eq!(cli.node.pg_budget_warning(97), None);
         assert_eq!(cli.node.job_lease_namespace, "catalyst");
         assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
         assert_eq!(cli.node.job_lease_poll_ms, 15000);

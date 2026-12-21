@@ -218,12 +218,14 @@ back to what they were.
 ## Remote pose sampling
 
 Use live remote players. Query `/avatar_pose_lod` and toggle
-`/avatar_pose_lod false` then `/avatar_pose_lod true` in preview mode. Compare at 10, 25
-and 50 m on approach and departure. Record motion and check hide, reveal and preview exit.
+`/avatar_pose_lod false` then `/avatar_pose_lod true` in preview mode. With Unlimited Avatars,
+cross ranks 100, 200 and 300 in both directions. Check that a faster rate persists
+through ranks 110, 220 and 330 respectively. Try 50 nearby remotes with
+`/ik crowd limit 10`, then restore `/ik crowd limit 100`. Record motion and check hide, reveal and preview exit.
 Try a 10° photo, a cinematic virtual camera and an active scene texture camera
 separately. After a frame, expect `enabled` true, `active` false and `held` zero.
 When the view closes or the texture camera becomes inactive, expect `active` true
-and some distant poses held again. Ordinary demo avatars stay at full rate.
+and some poses held again when the crowd exceeds the limit. Ordinary demo avatars stay at full rate.
 
 ## Loading-time check
 

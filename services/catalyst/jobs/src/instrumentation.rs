@@ -13,7 +13,7 @@ const LEASES: GaugeFamily<0> = GaugeFamily::new(
 );
 const SESSION_FAULTS: CounterFamily<1> = CounterFamily::new(
     "dcl_job_lease_session_faults_total",
-    "Times the lease session was found on another backend or without a lock it took.",
+    "Lease sessions discarded after backend changes, missing locks or interrupted lock changes.",
     None,
     &["reason"],
 );
@@ -78,7 +78,7 @@ pub(super) fn cache_fallback() {
     CACHE_FALLBACKS.handle([]).increment(1);
 }
 
-/// `reason`: `backend_changed` or `lock_missing`.
+/// `reason`: `backend_changed`, `lock_missing` or `change_interrupted`.
 pub(super) fn session_fault(reason: &'static str) {
     SESSION_FAULTS.handle([reason]).increment(1);
 }
