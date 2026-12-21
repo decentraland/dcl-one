@@ -6462,6 +6462,38 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     );
 }
 
+#[tokio::test]
+async fn world_manifest_registers_once_as_a_fleet_job_with_mirrors_disabled() {
+    let config = crate::config::Config::parse_for_tests(&[
+        "x",
+        "--database-url",
+        "postgres:///catalyst",
+        "--explorer-mirrors-enabled",
+        "false",
+    ])
+    .unwrap();
+    let settings = Settings::from_config(&config, Sources::from_config(&config));
+    assert!(!settings.mirrors_enabled);
+    assert!(settings.sources.all().iter().all(|(_, url)| url.is_empty()));
+    let node = node_without_db(settings).await;
+    let jobs = Jobs::new();
+    node.state.spawn_jobs(&jobs);
+
+    let reports = jobs.report();
+    let mut publishers = reports
+        .iter()
+        .filter(|job| job.name == world_manifest::native::JOB);
+    assert!(
+        publishers
+            .next()
+            .expect("the manifest publisher is registered")
+            .fleet_wide
+    );
+    assert!(publishers.next().is_none(), "only one publisher per node");
+    assert!(!reports.iter().any(|job| job.name == "explorer-mirrors"));
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+}
+
 /// With the mirrors on but no source named (no posture, or an island), no
 /// mirror job runs and nothing reaches an upstream: a blank source is none,
 /// never a built-in decentraland.org endpoint.
