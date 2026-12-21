@@ -28,7 +28,7 @@ import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFr
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { splitName } from '@explorer-core/lib/identity'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
-import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
+import { AvatarDragSurface, type ZoomPreview } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
 import { ShopShell } from '@hud/features/shop/ShopShell'
 import type { ProfileState, ShopState, TravelOutcome } from '@hud/features/session/useEngineSession'
@@ -118,7 +118,7 @@ export interface InWorldShopProps {
   rotate: (degrees: number) => void
   /** Zooms the preview avatar's camera to this many times its framing, keeping the height `anchor` of its view
    *  in place (the wheel over it). */
-  zoom: (zoom: number, anchor: number) => void
+  zoom: ZoomPreview
   /** No engine draws the avatar (the UI-only mock): the stage shows whole, without the avatar's window. */
   noEngine?: boolean
   /** Over the lobby: a modal with its own close and no menu bar, as the Backpack opens there. */

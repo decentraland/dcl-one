@@ -108,7 +108,7 @@ async function openShop(framing: 'names' | 'catalog' | null, overLobby = false) 
   const handlers = new Map<string, (msg: PageToScene) => void>()
   const systems: ((dt: number) => void)[] = []
   const ctx = {
-    send: () => undefined,
+    send: vi.fn(),
     on: (kind: string, handler: (msg: PageToScene) => void) => handlers.set(kind, handler),
     push: (s: (dt: number) => void) => systems.push(s)
   } as unknown as Ctx
@@ -131,7 +131,7 @@ async function openShop(framing: 'names' | 'catalog' | null, overLobby = false) 
   if (framing != null) emit({ kind: 'previewStage', rect: STAGE, framing } as PageToScene)
   frame()
   frame()
-  return { emit, frame, camera, height }
+  return { emit, frame, camera, height, send: ctx.send }
 }
 
 // The Backpack's framings (avatarPreview's FRAMING): the whole body, the upper body and the head.
@@ -161,6 +161,109 @@ describe('camera timing when a wearable changes', () => {
     report(1, 4)
     return { ...preview, wear, zoom, report }
   }
+
+  const requestFit = (page: Awaited<ReturnType<typeof dressed>>): void =>
+    page.emit({ kind: 'previewZoom', zoom: PREVIEW_MIN_ZOOM, anchor: 0.5, fit: { requestId: 7, panel: WINDOW, inset: 32 } } as PageToScene)
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+  const wide = { radius: 2.5, top: 4, bottom: -0.1 }
+
+  it.each([null, 'catalog'] as const)('fits a measured turn once per look and waits for the replacement (stage %s)', async (stage) => {
+    const page = await dressed(stage)
+    const measure = vi.fn().mockResolvedValueOnce(wide).mockResolvedValue({ ...wide, radius: 0.6, top: 3 })
+    api.getAvatarTurnBounds = measure
+    try {
+      const initial = page.camera()
+      requestFit(page)
+      await tick()
+      const fitted = page.camera()
+      expect(fitted).toBeCloseTo((WINDOW.height * wide.radius) / (WINDOW.width / 2 - 32))
+      expect(page.send).toHaveBeenCalledWith({ kind: 'previewFitted', requestId: 7, zoom: expect.closeTo(initial / fitted) })
+      page.emit({ kind: 'previewRotate', degrees: 90 } as PageToScene)
+      requestFit(page)
+      await tick()
+      expect(page.camera()).toBe(fitted)
+      expect(measure).toHaveBeenCalledTimes(1)
+
+      page.wear('urn:coat')
+      page.zoom(1)
+      page.report(2, 1)
+      requestFit(page)
+      await tick()
+      expect(measure).toHaveBeenCalledTimes(1)
+      expect(page.camera()).toBe(fitted)
+      page.report(3, 4)
+      await tick()
+      expect(measure).toHaveBeenCalledTimes(2)
+      expect(page.camera()).toBe(initial)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('ignores a measurement that arrives after another zoom or a change of outfit', async () => {
+    const page = await dressed('catalog')
+    let finish!: (bounds: typeof wide) => void
+    api.getAvatarTurnBounds = () => new Promise((resolve) => { finish = resolve })
+    try {
+      requestFit(page)
+      page.zoom(2)
+      const manual = page.camera()
+      finish(wide)
+      await tick()
+      expect(page.camera()).toBe(manual)
+      requestFit(page)
+      page.wear('urn:coat')
+      await tick()
+      expect(page.send).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'previewFitted' }))
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('can fit beyond the ordinary wheel limit and zoom back in smoothly', async () => {
+    const page = await dressed('catalog')
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue({ ...wide, radius: 8 })
+    try {
+      const initial = page.camera()
+      requestFit(page)
+      await tick()
+      const fitted = page.camera()
+      expect(initial / fitted).toBeLessThan(PREVIEW_MIN_ZOOM)
+      page.zoom(1.05 * initial / fitted)
+      expect(page.camera()).toBeCloseTo(fitted / 1.05)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it.each(['close', 'resize'] as const)('drops an outstanding fit on %s', async (change) => {
+    const page = await dressed(null)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValue(wide)
+    try {
+      requestFit(page)
+      const rect = change === 'close' ? null : { ...WINDOW, width: 450 }
+      page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect, dpr: 1 } as PageToScene)
+      await tick()
+      expect(page.send).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'previewFitted' }))
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
+
+  it('uses the fallback for unavailable geometry and retries on the next click', async () => {
+    const page = await dressed(null)
+    api.getAvatarTurnBounds = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(wide)
+    try {
+      requestFit(page)
+      await tick()
+      expect(page.camera()).toBeCloseTo(BODY / PREVIEW_MIN_ZOOM)
+      requestFit(page)
+      await tick()
+      expect(page.camera()).toBeLessThan(BODY / PREVIEW_MIN_ZOOM)
+    } finally {
+      delete api.getAvatarTurnBounds
+    }
+  })
 
   it.each([null, 'catalog'] as const)('keeps the old size and position until the new look finishes (stage %s)', async (stage) => {
     const page = await dressed(stage)

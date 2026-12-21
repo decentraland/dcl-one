@@ -13954,7 +13954,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "157e8a54e0aeec9155a3b1d839a0cb74e00d7cddaf6c18aef4d6179d1e1f2715"
+      "sha256": "b9d42a71e0ea058d6699548cf25e75d3362182d7f2b29c979eb52de59d44a9b1"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -13982,7 +13982,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "3aa01cb621985ee67bd7261d5f9591f0d68c71d8e61849aab103a5d7a8e65ef7"
+      "sha256": "66a5ec6d77cbf1dc9b90f2d4253703baacb424ae4a66426d67f8d5cc64bd4c29"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -14086,7 +14086,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/previewView.ts",
-      "sha256": "b65c48167b3e13ae86c840f2f8cb1e41c209359ff66da77dfb3567fffad6def3"
+      "sha256": "338154990730e9bf8305cc362f8c9f200318cfff862d467777a0097ff035e2af"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
@@ -14330,7 +14330,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
-      "sha256": "5dcaf0ed7722993a6ed9b2c55c2016e346e5f6ddb7ca9e419079a1615a48c334"
+      "sha256": "0b7f99dfd26e9df3158e3325adfb89e6468823c2f9a0d550e234cf9b3506fb4e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -14902,7 +14902,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "d664a4eec04eb6c1702206c099cd48ed4a227156d428e53d94767d44dc44a9de"
+      "sha256": "d1fd3073f6db86565c98a0ee2857d8fabbb7bd0cb0b9e7133753ec11b7214858"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -17818,7 +17818,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "e859c6b0ee7cd78a8b5b10ed5e0f34f612f0d77df96c74d05cecbb7e1e0b8bb5"
+      "sha256": "61b4ba861874a4d81ce45283232267706e4989bac41ec76d06122b8a83a6e437"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -18678,7 +18678,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fcbb2f9b63e81665064e2205a1ba0928690daceebc1269b8b1f099423597aab0"
+      "sha256": "17609f20e2c2a51ac9b86fb8440daa26296972929d41130740cec2b997d647ab"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19014,7 +19014,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",
-      "sha256": "5aa8d65b3b5c01a698e9710e94ec59dfba6ccc9bb024085efedb3c255287a5c6"
+      "sha256": "421b409a9495e74130e191d4498778e2c4b3e27691beb24b2a2d4e62a3d3d732"
     },
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",

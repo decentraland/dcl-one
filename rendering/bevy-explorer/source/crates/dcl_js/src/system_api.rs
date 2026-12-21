@@ -751,6 +751,23 @@ pub fn op_set_avatar_shape_nametag(
         .unwrap();
 }
 
+pub async fn op_get_avatar_turn_bounds(
+    state: Rc<RefCell<impl State>>,
+    entity: u32,
+    pitch_degrees: f32,
+) -> Result<Option<system_bridge::AvatarTurnBounds>, anyhow::Error> {
+    let (reply, rx) = RpcResultSender::channel();
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetAvatarTurnBounds {
+            entity,
+            pitch_degrees,
+            reply,
+        })?;
+    Ok(rx.await?)
+}
+
 pub async fn op_get_chat_reaction_stream(state: Rc<RefCell<impl State>>) -> u32 {
     let (sx, rx) = RpcStreamSender::channel();
     let rid = open_stream(&mut *state.borrow_mut(), rx);

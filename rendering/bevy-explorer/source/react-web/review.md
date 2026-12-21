@@ -311,9 +311,10 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       (the hold is released) and a failed trip returns to the lobby.
 - [ ] **Backpack and Shop previews**. Check the full pages and the lobby modals with large wings.
       The sides fade before the controls. Hover over the lower-right button to see “Fit avatar in view”.
-      Press it twice and check that the second press keeps the same full-body view. Rotate the
-      avatar and check that the zoom stays fixed. Equip another wearable and check that normal
-      framing returns, even when the wings extend past the edges. In Backpack, changing categories
+      Check that a sweater stays at normal size, a dog skin fits more closely than large wings,
+      and a second press keeps the same view. Rotate through a full turn and check that the
+      zoom stays fixed. Equip another wearable and check that normal framing returns when the
+      new look appears, even when the wings extend past the edges. In Backpack, changing categories
       or scrolling inward after fitting restores category framing. Closing the page resets the zoom.
       The Shop backdrop covers the preview
       until the engine signals readiness or the three-second fallback expires. Switching menu

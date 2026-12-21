@@ -13,7 +13,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { Button, Tooltip } from '@dcl/one-ui'
 import { releasePointerFocus } from '../../lib/pressedWith'
 import fitAvatarIcon from '../../assets/backpack/fit-avatar-view.png'
-import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
+import { type ScreenRect, PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
 import { createAvatarTurner, type AvatarTurner } from './avatarTurner'
 import styles from './AvatarDragSurface.module.css'
 
@@ -31,6 +31,12 @@ const cancelFrame = (id: number): void => {
   else clearTimeout(id)
 }
 
+export type ZoomPreview = (zoom: number, anchor: number, fit?: {
+  panel: ScreenRect
+  inset: number
+  applied: (zoom: number) => void
+}) => void
+
 export function AvatarDragSurface({
   onRotate,
   onZoom,
@@ -46,10 +52,10 @@ export function AvatarDragSurface({
   onRotate: (degrees: number) => void
   /** Zooms the camera to this many times the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the height
    *  `anchor` of the camera's view (0 its top, 1 its bottom) where it is (the scene widens a zoomed-out view about the feet). */
-  onZoom?: (zoom: number, anchor: number) => void
+  onZoom?: ZoomPreview
   /** Supply the position of the fit button to show it. */
   fitClassName?: string
-  /** Fit a built-in look at whole-body scale and leave ordinary wheel and pan controls available. */
+  /** Use whole-body scale for built-in looks when the engine cannot measure the outfit. */
   fitAtNormalSize?: boolean
   /** The worn items, independent of catalogue refreshes and selection. */
   lookKey?: string
@@ -70,6 +76,7 @@ export function AvatarDragSurface({
   const drag = useRef<{ pointer: number; x: number; y: number; pan: boolean } | null>(null)
   // A Shop wheel event can reach the same zoom without a fit request.
   const fitted = useRef(false)
+  const fitting = useRef(false)
   // Unmounting resets the last zoom sent, even when a newer wheel event is queued.
   const zoom = useRef(1)
   const sent = useRef(1)
@@ -88,6 +95,7 @@ export function AvatarDragSurface({
     const p = pending.current
     p.frame = 0
     if (p.zoom != null) {
+      fitting.current = false
       handlers.current.onZoom?.(p.zoom, p.anchor)
       fitted.current = false
       zoom.current = sent.current = p.zoom
@@ -112,7 +120,8 @@ export function AvatarDragSurface({
       turn?.stop()
       const turned = turn?.turned() ?? 0
       if (turned !== 0) handlers.current.onRotate(-turned)
-      if (sent.current !== 1) handlers.current.onZoom?.(1, 0.5)
+      if (sent.current !== 1 || fitting.current) handlers.current.onZoom?.(1, 0.5)
+      fitting.current = false
     },
     []
   )
@@ -127,7 +136,8 @@ export function AvatarDragSurface({
     clearCameraInput()
     fitted.current = false
     zoom.current = 1
-    if (sent.current !== 1) handlers.current.onZoom?.(1, 0.5)
+    if (sent.current !== 1 || fitting.current) handlers.current.onZoom?.(1, 0.5)
+    fitting.current = false
     sent.current = 1
     framePreview?.(false)
   }, [lookKey, framePreview])
@@ -139,7 +149,26 @@ export function AvatarDragSurface({
     fitted.current = !fitAtNormalSize
     framePreview?.(true)
     zoom.current = sent.current = scale
-    onZoom?.(scale, 0.5)
+    const surface = self.current
+    const panel = surface?.getBoundingClientRect()
+    if (!surface?.offsetHeight || !panel?.width || !panel.height) {
+      onZoom?.(scale, 0.5)
+      return
+    }
+    const unit = panel.height / surface.offsetHeight
+    const top = Math.max(0, panel.top)
+    const bottom = Math.min(panel.bottom, event.currentTarget.getBoundingClientRect().top, window.innerHeight)
+    fitting.current = true
+    onZoom?.(scale, 0.5, {
+      panel: { x: panel.left, y: top, width: panel.width, height: bottom - top },
+      inset: 32 * unit,
+      applied: (value) => {
+        if (!fitting.current) return
+        fitting.current = false
+        fitted.current = value < 1
+        zoom.current = sent.current = value
+      }
+    })
   }
 
   const surface = (
@@ -197,8 +226,11 @@ export function AvatarDragSurface({
         }
         // Backpack tabs without scene scrolling leave the wheel alone.
         if (onZoom == null || onScroll === null) return
-        const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
+        // A measured outfit can be wider than the wheel's ordinary limit.
+        const minimum = Math.min(PREVIEW_MIN_ZOOM, zoom.current)
+        const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(minimum, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
         if (next === zoom.current) return
+        fitting.current = false
         zoom.current = next
         const box = self.current?.getBoundingClientRect() ?? null
         pending.current.anchor = box != null && box.height > 0 ? Math.min(1, Math.max(0, (e.clientY - box.top) / box.height)) : 0.5

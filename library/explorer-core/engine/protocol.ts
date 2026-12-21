@@ -2709,6 +2709,9 @@ export interface PreviewZoomRequest {
   kind: 'previewZoom'
   zoom: number
   anchor: number
+  /** Fit the rendered avatar inside this panel, above the controls. The inset clears
+   *  the edge fade in CSS pixels. Use zoom as a fallback on an older renderer. */
+  fit?: { requestId: number; panel: ScreenRect; inset: number }
 }
 
 /** The wheel over the Backpack's preview avatar: `delta` is how far it turned, PREVIEW_SCROLL_PER_NOTCH a
@@ -3228,6 +3231,7 @@ export type SceneToPage =
   | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
+  | { kind: 'previewFitted'; requestId: number; zoom: number }
   | PassportPreviewStateMessage
   | MinimapReadyMessage
   | GalleryMessage

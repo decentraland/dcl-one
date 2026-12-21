@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
+import type { ZoomPreview } from '../engine/AvatarDragSurface'
 import { isBaseWearable } from '@explorer-core/engine/outfitRandomizer'
 import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
@@ -322,7 +323,7 @@ export interface BackpackState {
   rotate: (degrees: number) => void
   /** Zoom the preview avatar's camera: `zoom` × the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the
    *  height `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it); zoomed out, about the feet. */
-  zoom: (zoom: number, anchor: number) => void
+  zoom: ZoomPreview
   /** The wheel over the Backpack's preview avatar (previewScroll). */
   scroll: (delta: number) => void
   /** The right button's drag over the Backpack's preview avatar (previewPan). */
@@ -1735,6 +1736,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ kind: 'getCommunities' })
   }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
+  const fitReply = useRef<{ requestId: number; applied: (value: number) => void } | null>(null)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
   const previewReadyFallback = useFallbackTimer(AVATAR_PREVIEW_READY_TIMEOUT_MS)
@@ -3288,6 +3290,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'passportPreviewState':
           setPassportPreviewState({ id: msg.id, state: msg.state })
+          break
+        case 'previewFitted':
+          if (fitReply.current?.requestId === msg.requestId) {
+            fitReply.current.applied(msg.zoom)
+            fitReply.current = null
+          }
           break
         case 'avatarPreviewReady':
           previewReadyFallback.clear()
@@ -5119,8 +5127,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const turnLobbyAvatar = useCallback((degrees: number) => {
     driverRef.current?.send({ kind: 'previewRotate', degrees, stage: 'lobby' })
   }, [])
-  const zoomPreview = useCallback((zoom: number, anchor: number) => {
-    driverRef.current?.send({ kind: 'previewZoom', zoom, anchor })
+  const zoomPreview = useCallback<ZoomPreview>((zoom, anchor, fit) => {
+    if (fit != null) {
+      const requestId = nextRequestId()
+      fitReply.current = { requestId, applied: fit.applied }
+      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor, fit: { requestId, panel: fit.panel, inset: fit.inset } })
+    } else {
+      fitReply.current = null
+      driverRef.current?.send({ kind: 'previewZoom', zoom, anchor })
+    }
   }, [])
   const scrollPreview = useCallback((delta: number) => {
     driverRef.current?.send({ kind: 'previewScroll', delta })
@@ -5748,6 +5763,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       if (region === 'avatarPreview') {
         setAvatarPreviewRect(rect)
         if (rect == null) {
+          fitReply.current = null
           previewOpen.current = false
           setPreviewIsBase(null)
           previewReadyFallback.clear()

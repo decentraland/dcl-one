@@ -90,6 +90,24 @@ describe('AvatarDragSurface', () => {
     expect(onZoom).toHaveBeenCalledTimes(2)
   })
 
+  it('fits above the controls in screen pixels and continues wheeling from the measured scale', async () => {
+    const { el, onZoom, view } = surface()
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    Object.defineProperty(el, 'offsetHeight', { value: 800 })
+    el.getBoundingClientRect = () => new DOMRect(10, 60, 250, 400)
+    fit.getBoundingClientRect = () => new DOMRect(230, 420, 20, 20)
+    fireEvent.click(fit)
+    const request = onZoom.mock.calls[0][2]
+    expect(request.panel).toEqual({ x: 10, y: 60, width: 250, height: 360 })
+    expect(request.inset).toBe(16)
+    request.applied(0.67)
+    fireEvent.wheel(el, { deltaY: -10 })
+    await frame()
+    const zoom = onZoom.mock.calls[1][0]
+    expect(zoom).toBeGreaterThan(0.67)
+    expect(zoom).toBeLessThan(0.7)
+  })
+
   it('fits the avatar on every click and cancels a queued wheel zoom', async () => {
     const { el, onZoom, view } = surface()
     const fit = view.getByRole('button', { name: 'Fit avatar in view' })

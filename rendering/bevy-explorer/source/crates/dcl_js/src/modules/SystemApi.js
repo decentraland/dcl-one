@@ -406,6 +406,10 @@ module.exports.setChatBubbleText = function(messageId, message) {
     Deno.core.ops.op_set_chat_bubble_text(messageId, message)
 }
 
+module.exports.getAvatarTurnBounds = async function(entity, pitchDegrees) {
+    return await Deno.core.ops.op_get_avatar_turn_bounds(entity, pitchDegrees)
+}
+
 // put the engine's nametag on one of this scene's avatars (an AvatarShape entity), or take it away (null)
 // type AvatarShapeNametag = {
 //   name: string,

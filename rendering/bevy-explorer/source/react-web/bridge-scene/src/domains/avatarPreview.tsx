@@ -19,13 +19,13 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { getPlayer } from '@dcl/sdk/players'
 import type { Entity } from '@dcl/ecs'
 import type { Ctx } from '../bridge'
-import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, type EngineViewportRequest, type FeatureFlag, type PreviewFocus, type PreviewNametag, type PreviewStageTheme } from '@explorer-core/engine/protocol'
+import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, type EngineViewportRequest, type FeatureFlag, type PreviewFocus, type PreviewNametag, type PreviewStageTheme, type PreviewZoomRequest } from '@explorer-core/engine/protocol'
 import { currentLook } from './avatarDraft'
 import { visibleWearables } from './wearables'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, chosenStagePreset, offeredStagePresets } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
-import { FLAT_PREVIEW_AMBIENT, SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin } from './previewView'
+import { FLAT_PREVIEW_AMBIENT, SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin, turnZoom } from './previewView'
 
 type Rect = { x: number; y: number; width: number; height: number }
 
@@ -181,6 +181,10 @@ let previewClip: Rect | null = null
 // Bumped for every emote the Shop plays: the engine plays a trigger whose timestamp is new.
 let emoteTrigger = 0
 let lastShapeKey = ''
+// One measurement for this look, shared by repeated Fit clicks. A later camera
+// command can cancel application without changing the measured geometry.
+let pendingFit: PreviewZoomRequest['fit']
+let measuredTurn: ReturnType<NonNullable<typeof BevyApi.getAvatarTurnBounds>> | null = null
 let cheerPending = false
 // The lobby stage swaps between two avatars, one on show and one standing by, so that a new look
 // loads out of sight and the one on show never goes missing: a look wanted on the stage goes on
@@ -616,6 +620,8 @@ function fitCamera(): void {
 }
 
 function clearPreview(): void {
+  pendingFit = undefined
+  measuredTurn = null
   avatarEntity = null
   standbyEntity = null
   cameraEntity = null
@@ -645,6 +651,8 @@ export function syncShape(): void {
   const shape = shapeOf(current, previewUrns)
   const key = shapeKey(shape)
   if (key === lastShapeKey) return
+  pendingFit = undefined
+  measuredTurn = null
   lastShapeKey = key
   if (key === shownKey && stage === 'lobby' && AvatarShape.has(avatarEntity)) {
     // the look on show again (a change taken back before its swap): it turns back to the front
@@ -659,7 +667,7 @@ export function syncShape(): void {
     // A hidden replacement or a no-op force-render edit changes the draft, but the
     // renderer emits no load report for an unchanged appearance.
     const before = AvatarShape.getOrNull(avatarEntity)
-    const watching = shownLoaded && region === 'avatarPreview' && (zoom !== 1 || userView || showLoad?.holdReset)
+    const watching = shownLoaded && region === 'avatarPreview' && (BevyApi.getAvatarTurnBounds != null || zoom !== 1 || userView || showLoad?.holdReset)
     const changed = watching && before != null && (
       before.bodyShape !== shape.bodyShape ||
       JSON.stringify(visibleWearables(before.wearables, before.bodyShape, before.forceRender ?? [])) !==
@@ -804,10 +812,42 @@ export function deliverNametag(
   return { avatar, tag }
 }
 
+async function fitAvatar(ctx: Ctx, request: NonNullable<PreviewZoomRequest['fit']>, fallback: number): Promise<void> {
+  syncShape()
+  const avatar = avatarEntity
+  if (avatar == null || rect == null || region !== 'avatarPreview' || disposeIn > 0) return
+  pendingFit = request
+  const current = (): boolean => pendingFit === request && avatar === avatarEntity
+  let value = fallback
+  if (BevyApi.getAvatarTurnBounds != null) {
+    // The old build can still be visible. Wait for the same report as an equip reset.
+    while (current() && showLoad != null) await waitFrames(1)
+    if (!current()) return
+    try {
+      measuredTurn ??= BevyApi.getAvatarTurnBounds(avatar, CAMERA_PITCH)
+      const bounds = await measuredTurn
+      if (!current()) return
+      if (bounds != null) value = turnZoom(bounds, framingTo, CAMERA_PITCH, rect, fit, request) ?? fallback
+      else measuredTurn = null
+    } catch {
+      if (!current()) return
+      measuredTurn = null
+    }
+  }
+  pendingFit = undefined
+  resetView(framingTo)
+  zoom = value
+  zoomShift = 0
+  applyFraming(framing)
+  ctx.send({ kind: 'previewFitted', requestId: request.requestId, zoom })
+}
+
 // A later camera command takes precedence over the outfit reset. The first load still
 // owns the opening cover, even if the page or viewport has changed.
 function cancelReplacement(): void {
-  if (shownLoaded) showLoad = null
+  pendingFit = undefined
+  // A new Fit can still need the load report after a wheel event or resize.
+  if (shownLoaded && showLoad != null) showLoad.holdReset = false
 }
 
 export function registerAvatarPreview(ctx: Ctx): void {
@@ -923,6 +963,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
   ctx.on('previewFocus', (msg) => {
     if (stage !== 'backpack' || region === 'signin' || shopStage != null) return
     const to = FRAMING[msg.focus] ?? FRAMING.body
+    pendingFit = undefined
     if (to === framingTo && !userView) return
     // Randomize and undo can change the draft between the regular shape polls.
     if (userView) {
@@ -1031,7 +1072,13 @@ export function registerAvatarPreview(ctx: Ctx): void {
   })
   ctx.on('previewZoom', (msg) => {
     if (stage !== 'backpack') return
-    const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, Number.isFinite(msg.zoom) ? msg.zoom : 1))
+    const minimum = msg.fit != null ? PREVIEW_MIN_ZOOM : Math.min(zoom, PREVIEW_MIN_ZOOM)
+    const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(minimum, Number.isFinite(msg.zoom) ? msg.zoom : 1))
+    if (msg.fit != null) {
+      void fitAvatar(ctx, msg.fit, next)
+      return
+    }
+    pendingFit = undefined
     if (next === 1 && zoom !== 1) {
       syncShape()
       if (shownLoaded && showLoad != null) showLoad.holdReset = true

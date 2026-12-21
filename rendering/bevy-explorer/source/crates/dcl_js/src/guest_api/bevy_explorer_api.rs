@@ -118,6 +118,7 @@ const ANSWERED_LATER: &[&str] = &[
     "op_get_analytics_event_stream",
     "op_read_analytics_event_stream",
     "op_get_avatar_modifiers",
+    "op_get_avatar_turn_bounds",
     "op_get_friendship_event_stream",
     "op_read_friendship_event_stream",
     "op_get_friends",
@@ -361,6 +362,10 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
                 system_api::op_set_chat_bubble_text(state, message_id, message);
                 done()
             }
+        }
+        "op_get_avatar_turn_bounds" => {
+            let (entity, pitch) = given(args, 2)?;
+            answered(system_api::op_get_avatar_turn_bounds(state, entity, pitch).await)
         }
         "op_set_avatar_shape_nametag" => {
             let (entity, nametag) = given(args, 2)?;
