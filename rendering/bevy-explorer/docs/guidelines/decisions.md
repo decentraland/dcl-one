@@ -1583,17 +1583,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     direction as the ground does. The view blends toward the slope normal higher up
     the blades to keep highlights steady as the camera turns. Flowers and reeds use
     the slope normal throughout.
-  - Three waves in world space vary tuft height (0.56–1.24×) and width (0.72–1.16×)
+  - Three waves in world space vary tuft height (0.76–1.44×) and width (0.78–1.22×)
     together across parcel boundaries. Patches of shorter and taller grass break
-    up the grid without moving roots or changing the number of tufts. The scatter
-    sets the size once so mesh bounds, depth and motion all use the same shape.
+    up the grid without moving roots or changing the number of tufts. The height
+    multiplier averages about 1.1 to offset the 4 cm inset on a typical 40 cm tuft.
+    The width multiplier averages 1. The scatter sets the size once so mesh
+    bounds, depth and motion all use the same shape.
   - Each side of a grass card samples the ground and sand textures at the terrain's
     tiling, averaged over 25 cm under the local splat weights. The vertex shader samples
     before wind displacement so the colour stays fixed as the blades sway. The tips
-    vary in warmth and brightness by patch, tuft and position across the card to
-    distinguish individual blades without outlining their roots. Unity leaves hue
-    variation off. Flowers and reeds sample all three textures at the splat's 1024 m
-    tiling and blend toward that colour by 0.241 over their lowest 0.178.
+    darken by patch, tuft and position across the card to distinguish individual
+    blades while keeping the ground hue and blending the roots into the terrain.
+    Unity leaves hue variation off. Flowers and reeds sample all three textures at
+    the splat's 1024 m tiling and blend toward that colour by 0.241 over their
+    lowest 0.178.
   - Flowers and reeds use the grass material's wind; the flower material's own wind values act
     through the package's shader, whose meaning is not known here.
   - Until the splat and both ground textures have loaded, and for good if one fails, no flowers

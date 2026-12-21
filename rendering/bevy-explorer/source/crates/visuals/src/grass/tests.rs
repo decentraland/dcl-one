@@ -74,7 +74,36 @@ fn scatter_is_deterministic() {
     );
 }
 
-/// Thinning a parcel keeps the same size and tip colour for every surviving tuft.
+/// Across a field, a typical card is about 96 cm wide and 44 cm tall before
+/// the shader sinks its base. Check the sizes the mesh actually receives.
+#[test]
+fn patches_keep_average_card_size_at_each_density() {
+    let tuft = blade_mesh();
+    let width = tuft.positions[0].distance(tuft.positions[1]);
+    let height = tuft.positions[2].y;
+    for setting in [
+        ParcelGrassSetting::Low,
+        ParcelGrassSetting::Mid,
+        ParcelGrassSetting::High,
+    ] {
+        let mut sum = Vec2::ZERO;
+        let mut count = 0;
+        for x in -4..=4 {
+            for y in -4..=4 {
+                let set = scatter(IVec2::new(x, y), setting.per_parcel, None);
+                for blade in set.blades {
+                    sum += Vec2::new(width * blade.scale.x, height * blade.scale.y);
+                    count += 1;
+                }
+            }
+        }
+        let mean = sum / count as f32;
+        assert!((0.94..=0.98).contains(&mean.x), "{setting:?} width {mean}");
+        assert!((0.43..=0.46).contains(&mean.y), "{setting:?} height {mean}");
+    }
+}
+
+/// Thinning a parcel keeps the same size and tip brightness for every surviving tuft.
 #[test]
 fn patch_growth_survives_density_changes() {
     let parcel = IVec2::new(-7, 12);

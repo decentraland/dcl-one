@@ -1,4 +1,4 @@
-// Grass tufts, flowers and reeds. Each tuft follows the slope under its root,
+// Grass tufts, flowers and reeds. Each side of a grass card follows the slope beneath it,
 // leans with the wind by its height above the root, and shrinks toward the root with distance
 // from the camera, so far instances need no blending. A tuft is two crossed cards, cut out by
 // the blade mask and coloured as its patch of ground (landscape_ground.wgsl's `scatter_colour`);
@@ -7,7 +7,7 @@
 // Mesh: uv is the instance's root (x/z from the parcel's centre), uv_b its height share (0 at the
 // root, 1 at the top) and its part (grass/geometry.rs PART_*), colour (x, y) for the blade mask
 // and z for the patch weight. To the fragment, uv carries the mask position, uv_b the height
-// share and the part, and colour the ground RGB and a tip tint weight. The vertex stage reads
+// share and the part, and colour the ground RGB and a tip brightness weight. The vertex stage reads
 // the ground textures, which the fragment stage has no binding left for.
 
 #import bevy_pbr::{
@@ -77,10 +77,9 @@ const NORMAL_REACH: f32 = 4.0;
 const ROOT_DEPTH: f32 = 0.04;
 // Blend from root to tip across this fraction of the blade height.
 const TIP_BLEND = vec2(0.2, 0.92);
-// Mix patch colour with per-tuft variation, then vary brightness along each card.
-const TUFT_TINT_SHARE: f32 = 0.55;
-const TIP_GAIN_LOW = vec3(0.96, 0.94, 0.98);
-const TIP_GAIN_HIGH = vec3(1.6, 1.95, 1.25);
+// Mix patch brightness with per-tuft variation, then vary brightness along each card.
+const TUFT_BRIGHTNESS_SHARE: f32 = 0.55;
+const TIP_GAIN = vec2(0.50, 0.86);
 const STREAKS_PER_CARD: f32 = 13.0;
 const STREAK_GAIN = vec2(0.86, 1.14);
 // Keep the lighting view vector just short of unit length. Bevy raises
@@ -180,8 +179,8 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 #endif
 #else
     out.world_normal = terrain_slope_normal(xz, reach);
-    let tint = mix(vertex.color.z, random, TUFT_TINT_SHARE);
-    out.color = vec4(scatter_colour(xz, blade), select(1.0, tint, blade));
+    let brightness = mix(vertex.color.z, random, TUFT_BRIGHTNESS_SHARE);
+    out.color = vec4(scatter_colour(xz, blade), select(1.0, brightness, blade));
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
@@ -287,9 +286,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if part == 0u {
         // Vary the albedo across a card as well as between tufts, leaving the roots untouched.
         let streak = abs(fract(in.uv.x * STREAKS_PER_CARD + in.color.a) * 2.0 - 1.0);
-        let gain = mix(TIP_GAIN_LOW, TIP_GAIN_HIGH, in.color.a)
+        let gain = mix(TIP_GAIN.x, TIP_GAIN.y, in.color.a)
             * mix(STREAK_GAIN.x, STREAK_GAIN.y, streak);
-        albedo = min(ground * mix(vec3(1.0), gain, tip), vec3(1.0));
+        albedo = ground * mix(1.0, gain, tip);
     } else {
         let colour_map = FLOWER_COLOUR_MAP_STRENGTH
             * (1.0 - smoothstep(0.0, FLOWER_COLOUR_MAP_HEIGHT, height));

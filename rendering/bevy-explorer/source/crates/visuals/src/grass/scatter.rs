@@ -1,5 +1,6 @@
 //! Where a parcel's grass blades, flowers and reeds stand, worked out on the CPU once per parcel.
-//! A cell hash places the roots. Their world positions set the height and width of patches.
+//! A cell hash places the roots. World position sets patch height and width, so a parcel
+//! always scatters the same way for the same density and ground.
 
 use bevy::math::{IVec2, Vec2, Vec3};
 
@@ -10,8 +11,8 @@ const PARCEL_METRES: i32 = 16;
 /// Instances per parcel at full density: the blade grid has one cell per metre.
 pub(crate) const FULL_DENSITY: u32 = 256;
 /// Width and height multipliers before the per-tuft jitter of 1–2×.
-pub(super) const PATCH_SCALE_MIN: Vec3 = Vec3::new(0.72, 0.56, 0.72);
-pub(super) const PATCH_SCALE_MAX: Vec3 = Vec3::new(1.16, 1.24, 1.16);
+pub(super) const PATCH_SCALE_MIN: Vec3 = Vec3::new(0.78, 0.76, 0.78);
+pub(super) const PATCH_SCALE_MAX: Vec3 = Vec3::new(1.22, 1.44, 1.22);
 /// Flower and reed slots per parcel, on a 4 by 4 grid of 4 m cells.
 const SPARSE_SLOTS: u32 = 16;
 const SPARSE_AXIS: i32 = 4;
@@ -30,7 +31,7 @@ pub(crate) struct Placement {
     pub(crate) yaw: f32,
     /// Final mesh scale, including the patch size for grass.
     pub(crate) scale: Vec3,
-    /// The same patch weight colours the tips of both cards.
+    /// The same patch weight sets tip brightness on both cards.
     pub(crate) growth: f32,
 }
 
@@ -97,7 +98,7 @@ pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGree
         let jitter = hash(corner + cell);
         let offset = Vec2::new(jitter, hash(-corner + cell)) + cell.as_vec2();
         let world = corner.as_vec2() + offset;
-        let growth = grass_growth(Vec2::new(world.x, -world.y));
+        let growth = grass_growth(world);
         let scale = PATCH_SCALE_MIN.lerp(PATCH_SCALE_MAX, growth);
         set.blades.push(Placement {
             offset,
