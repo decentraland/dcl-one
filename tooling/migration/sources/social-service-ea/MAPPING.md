@@ -224,7 +224,9 @@ Legacy login state outside PostgreSQL is not imported. At cutover, in this order
    `rejected_ip_match`. Skipped, those invitees count again from the node's own days.
 
 Before step 1 ends, the legacy consumer still grants. Keep `SOCIAL_WRITES_ENABLED` off until
-step 2: with it off, neither `client-login` nor the `/ws` handshake credits a login. With it on,
+step 3 completes: the final `referral_progress` import must finish and the saved login days
+must be merged before this node starts granting. With it off, neither `client-login` nor the
+`/ws` handshake credits a login. With it on,
 a login for an invitee an earlier `referral_progress` import already brought in counts here,
 and the same invitee can be granted on both sides, with two accepted notifications and two
 reward requests. Invitees not yet imported have no progress row and are not counted.
