@@ -26,7 +26,6 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use futures::{StreamExt, stream};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -40,7 +39,7 @@ use crate::auth::{AuthChain, AuthError, Eip1654Validator, hash_bytes, hash_bytes
 use crate::land_authz::LandAuthzState;
 use crate::shared::fleet_limit;
 use crate::storage::Storage;
-use crate::storage::upload_spool::{SpooledFile, names_bytes};
+use crate::storage::upload_spool::{SpooledFile, UploadMode, names_bytes, store_uploads};
 use crate::validator::types::UploadedFile;
 
 /// The local write decision, separate from its unchanged wire message.
@@ -130,13 +129,13 @@ impl From<Bytes> for Upload {
 /// link, or a copy when the spool is on another filesystem), bytes as they are.
 pub(crate) async fn store_uploaded(
     storage: &Storage,
-    hash: &str,
-    file: UploadedFile,
-) -> Result<(), crate::storage::StorageError> {
+    (hash, file): (String, UploadedFile),
+) -> Result<(), (String, crate::storage::StorageError)> {
     match file {
-        UploadedFile::Spooled { path, .. } => storage.store_file(hash, &path).await,
-        UploadedFile::Bytes(bytes) => storage.store(hash, bytes).await,
+        UploadedFile::Spooled { path, .. } => storage.store_file(&hash, &path).await,
+        UploadedFile::Bytes(bytes) => storage.store(&hash, bytes).await,
     }
+    .map_err(|error| (hash, error))
 }
 
 /// A deployed entity as a partial replay checks it
@@ -271,22 +270,15 @@ async fn store_deployment_files(
     storage: &Storage,
     files: HashMap<String, UploadedFile>,
 ) -> Result<(), String> {
-    let mut writes = stream::iter(files.into_iter().map(|(hash, file)| async move {
-        store_uploaded(storage, &hash, file)
-            .await
-            .map_err(|e| format!("failed to store deployment file {hash}: {e}"))
-    }))
-    .buffer_unordered(8);
-    let mut first_error = None;
-    while let Some(result) = writes.next().await {
-        if let Err(error) = result {
-            first_error.get_or_insert(error);
-        }
-    }
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    let writes = files.into_iter().map(|file| store_uploaded(storage, file));
+    let mode = if storage.has_read_views() {
+        UploadMode::Concurrent
+    } else {
+        UploadMode::Drain
+    };
+    store_uploads(writes, mode)
+        .await
+        .map_err(|(hash, error)| format!("failed to store deployment file {hash}: {error}"))
 }
 
 #[cfg(test)]
@@ -1347,13 +1339,14 @@ impl WriteDeployer {
         auth_chain: Value,
         context: &str,
     ) -> Result<i64, DeployFailure> {
-        self.deploy_entity_anchored(files, entity_id, auth_chain, context, None)
+        self.deploy_entity_anchored(files, entity_id, auth_chain, context, None, None)
             .await
     }
 
     /// [`Self::deploy_entity`] with the request TTLs measured from
     /// `ttl_anchor_ms` instead of now: a partial upload's publication
-    /// measures them from the upload's first batch.
+    /// measures them from the upload's first batch. Only files checked in
+    /// this request count as verified, never receipts from earlier batches.
     pub(crate) async fn deploy_entity_anchored(
         &self,
         files: Vec<impl Into<Upload>>,
@@ -1361,6 +1354,7 @@ impl WriteDeployer {
         auth_chain: Value,
         context: &str,
         ttl_anchor_ms: Option<i64>,
+        verified: Option<&HashSet<&str>>,
     ) -> Result<i64, DeployFailure> {
         let files: Vec<Upload> = files.into_iter().map(Into::into).collect();
         let mut deployed = self.deploying.lock(entity_id).await;
@@ -1373,7 +1367,14 @@ impl WriteDeployer {
             return Ok(creation_ts);
         }
         let result = self
-            .deploy_entity_unlocked(files, entity_id, auth_chain, context, ttl_anchor_ms)
+            .deploy_entity_unlocked(
+                files,
+                entity_id,
+                auth_chain,
+                context,
+                ttl_anchor_ms,
+                verified,
+            )
             .await;
         if let Ok(creation_ts) = result {
             *deployed = Some(creation_ts);
@@ -1457,6 +1458,7 @@ impl WriteDeployer {
         auth_chain: Value,
         context: &str,
         ttl_anchor_ms: Option<i64>,
+        verified: Option<&HashSet<&str>>,
     ) -> Result<i64, DeployFailure> {
         let started = Instant::now();
         let uploads = hash_uploads(files)
@@ -1668,7 +1670,14 @@ impl WriteDeployer {
             }
         };
         let persisted = match self
-            .persist(&entity, &entity_bytes, &uploads, &auth_chain, context)
+            .persist(
+                &entity,
+                &entity_bytes,
+                &uploads,
+                &auth_chain,
+                context,
+                verified,
+            )
             .await
         {
             Ok(persisted) => persisted,
@@ -1874,6 +1883,26 @@ pub(crate) fn deploy_function_call(name: &str) -> String {
     )
 }
 
+fn check_deployment_files(
+    named: &[&str],
+    stored: &HashMap<String, bool>,
+) -> Result<(), DeployFailure> {
+    let mut gone: Vec<&str> = named
+        .iter()
+        .copied()
+        .filter(|h| !stored.get(*h).copied().unwrap_or(false))
+        .collect();
+    if !gone.is_empty() {
+        gone.sort_unstable();
+        // Validation saw them: a collection raced the deploy, so a retry re-uploads them.
+        return Err(DeployFailure::Unavailable(vec![format!(
+            "Content files were removed from the store during the deployment, please retry: {}",
+            gone.join(", ")
+        )]));
+    }
+    Ok(())
+}
+
 impl WriteDeployer {
     async fn persist(
         &self,
@@ -1882,6 +1911,7 @@ impl WriteDeployer {
         uploads: &[HashedUpload],
         auth_chain: &AuthChain,
         context: &str,
+        verified: Option<&HashSet<&str>>,
     ) -> Result<Persisted, DeployFailure> {
         let unavailable = |e: String| deploy_error(&entity.id, &e);
         let metadata = crate::entity::deployment_metadata(
@@ -1891,12 +1921,37 @@ impl WriteDeployer {
         .and_then(|metadata| serde_json::to_string(&metadata))
         .map_err(|e| unavailable(e.to_string()))?;
         let started = Instant::now();
-        store_deployment_files(
-            &self.storage,
-            deployment_files(entity, entity_bytes, uploads),
-        )
-        .await
-        .map_err(unavailable)?;
+        let hashes: Vec<String> = entity.content.iter().map(|c| c.hash.clone()).collect();
+        let named: Vec<&str> = hashes
+            .iter()
+            .map(String::as_str)
+            // A local refresh cannot reset the age on a different collector's mount.
+            .chain(self.storage.has_read_views().then_some(entity.id.as_str()))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let mut files = deployment_files(entity, entity_bytes, uploads);
+        if self.storage.has_read_views() {
+            if let Some(verified) = verified {
+                files.retain(|hash, _| !verified.contains(hash.as_str()));
+            }
+            let reused: Vec<_> = named
+                .iter()
+                .copied()
+                .filter(|hash| {
+                    !files.contains_key(*hash) && !verified.is_some_and(|v| v.contains(*hash))
+                })
+                .collect();
+            let published = self
+                .storage
+                .published_multiple(&reused)
+                .await
+                .map_err(|e| unavailable(format!("checking stored content: {e}")))?;
+            check_deployment_files(&reused, &published)?;
+        }
+        store_deployment_files(&self.storage, files)
+            .await
+            .map_err(unavailable)?;
 
         let storage_us = crate::shared::casts::micros(started.elapsed());
         let db_started = Instant::now();
@@ -1915,7 +1970,6 @@ impl WriteDeployer {
         };
         let auth_chain_json =
             serde_json::to_value(auth_chain).map_err(|e| unavailable(e.to_string()))?;
-        let hashes: Vec<String> = entity.content.iter().map(|c| c.hash.clone()).collect();
         let keys: Vec<String> = entity.content.iter().map(|c| c.file.clone()).collect();
 
         let local_provenance = context == "LOCAL" && records_provenance(entity.entity_type);
@@ -1963,29 +2017,12 @@ impl WriteDeployer {
             .execute(&mut *tx)
             .await
             .map_err(write_failed)?;
-        let named: Vec<&str> = hashes
-            .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
         let stored = self
             .storage
-            .exist_multiple(&named)
+            .present_on_views_multiple(&named)
             .await
             .map_err(|e| unavailable(format!("checking stored content: {e}")))?;
-        let mut gone: Vec<&str> = named
-            .into_iter()
-            .filter(|h| !stored.get(*h).copied().unwrap_or(false))
-            .collect();
-        if !gone.is_empty() {
-            gone.sort_unstable();
-            // Validation saw them: a collection raced the deploy, so a retry re-uploads them.
-            return Err(DeployFailure::Unavailable(vec![format!(
-                "Content files were removed from the store during the deployment, please retry: {}",
-                gone.join(", ")
-            )]));
-        }
+        check_deployment_files(&named, &stored)?;
         let outcome = query.fetch_one(&mut *tx).await.map_err(|e| {
             if is_unstorable_text(&e) {
                 info!(entity_id = %entity.id, error = %e, "deployment refused: unstorable text");

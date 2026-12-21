@@ -17,6 +17,74 @@ opens the same paths it always has. The upload spools keep their names under
 the scratch root: `content-uploads`, `worlds-uploads` and `item-videos`.
 `UPLOAD_SPOOL_FOLDER` still overrides the content upload spool.
 
+### Runtime availability checks
+
+Storage checks are required by default when `FLEET_API_PROCESSES` plus
+`FLEET_API_SURGE` exceeds one or `FLEET_JOBS_STANDBY=true`. Set both counts on every
+replica, profile image worker and maintenance command. A single process
+without a standby role keeps the diagnostic check and automatic directory
+creation. The process count must be configured explicitly.
+
+For a single process without a broker, keep `FLEET_API_SURGE=0`, use
+`STORAGE_REQUIRE_AVAILABLE=true` to enforce storage checks, and avoid overlap.
+A rolling overlap with `FLEET_API_SURGE=1` requires shared `NATS_URL` even
+when `SERVE_STANDALONE=true`. When declaring peak roles, keep
+`FLEET_SYNC_PROCESSES` at or below `FLEET_JOBS_PROCESSES`.
+An explicit `STORAGE_REQUIRE_AVAILABLE=false` disables protection even in a fleet. Reserve this
+override for a managed rollback. Use the same policy everywhere.
+Before upgrading a fleet, provision content and item files directories
+and any configured report evidence directory.
+Opening these trees has a five-second deadline. A missing directory stops
+startup. Writers can create shards but cannot recreate the tree root.
+
+With protection enabled each process shares one check across readiness,
+blob mutations and collection. Set `STORAGE_PROBE_TIMEOUT_MS` to the total
+deadline across all roots (100–10000 ms, default 1000). The check lists each root and creates,
+writes, syncs and removes a unique one-byte `.storage-probe-*` file there.
+The server samples immediately and again 2–2.499 seconds after each check.
+Readiness uses the last pass for at most 2.5 seconds plus the deadline.
+An error or timeout invalidates it immediately. The HTTP handlers never
+wait on a guarded filesystem probe.
+
+Mutations reuse results for at most 250 ms from completion. Reusing a blob
+for a new row and publishing a staged upload both require a check.
+On guarded Unix stores, a failed directory sync after publication can
+leave local bytes behind. Verify the outcome before retrying the write.
+Collection probes before taking the exclusive lock for each unlink batch.
+A failure revokes the batch even if storage recovers. A guarded collector
+stops on a file error. The 250 ms hold budget
+is checked between keys, so a stalled filesystem call can keep the
+fleet-wide lock held past that budget.
+History pruning also checks storage before committing each deletion batch.
+Worlds can release expired reservations that need no file removed while
+storage is unavailable. A failed storage check defers the rest of the run.
+`storage_probe_duration_seconds` records one observation per probe
+with outcome `ok`, `error` or `timeout`. Compare `storage_tree_probe_duration_seconds`
+by `tree` for completed checks, including late completions.
+Alert on `storage_available == 0`
+per replica for ongoing outages. The gauge appears after the first guarded
+probe and stays at zero after an error or timeout until a fresh probe passes.
+A blocked probe keeps its slot until the filesystem call returns, so it
+records only one timeout even during a long outage. A failure or timeout
+makes `/health/storage` and `/health/ready` return 503 and refuses new mutations and collection.
+`/health` includes the required storage check in its one-second snapshot.
+Liveness stays independent. After storage recovers the next successful
+check restores admission automatically.
+
+Route WebSocket upgrades using `/health/connector` independently of HTTP
+readiness. The connector lease holder can still accept sockets during a
+blob outage. That probe skips storage while retaining listener readiness,
+the other required checks and the connector term and broker checks.
+
+The node fails closed on the first failure. If all full API peers are
+withdrawn, the [active gateway](../../../infra/gateway/README.md#rolling-pods-with-a-headless-service)
+can keep selected routes on peers that explicitly advertise them.
+See the [storage fault isolation decision](../../../docs/adr/2026-12-20-storage-fault-isolation.md).
+The probe cannot
+verify volume identity, prevent a failure after admission or cancel an
+in-flight filesystem call. Scratch spools have separate capacity and
+cleanup policies.
+
 The report-evidence tree exists only when `STORAGE_REPORT_EVIDENCE_DIR` names
 it. New player-report attachments then go there, and only the moderator
 evidence route reads them, so knowing a CID reveals nothing through the
@@ -72,14 +140,143 @@ meanwhile; where they do not (`EMLINK` on these claims) the path is probed
 again right before the rename. A window read that ends before the
 file's size is an error, never a short answer.
 
+## Verifying replicated storage
+
+Use the same configuration on every replica behind one load balancer.
+The operator chooses and maintains the storage topology. Scratch and upload
+spools can stay local on each process. Keep the PostgreSQL database shared.
+
+- For a shared filesystem with immediate cross-node visibility, leave the
+  read views unset. Verify publication and failover on the actual mounts.
+- For asynchronously replicated trees, mount each additional serving copy
+  read-only on every writer and name its path below. A read view is a
+  directory of sharded files, just like the corresponding writable tree.
+  Include a gateway copy when the gateway serves files from a separate
+  mount. Only name copies of that same namespace.
+
+| Writable tree | Optional comma-separated read views |
+| --- | --- |
+| Content | `STORAGE_CONTENT_READ_VIEWS` |
+| Private Builder files | `STORAGE_ITEM_FILES_READ_VIEWS` |
+| Restricted report evidence | `STORAGE_REPORT_EVIDENCE_READ_VIEWS` |
+
+For example, two replicas can both use the settings below. On each one
+the operator mounts the local writable copy at `/data/content` and the
+other replica's read-only copy at `/views/peer`. A gateway with its own
+read path gets a separate content view.
+
+```sh
+FLEET_API_PROCESSES=2
+STORAGE_ROOT_FOLDER=/data/content
+STORAGE_CONTENT_READ_VIEWS=/views/peer/contents,/views/gateway/contents
+STORAGE_ITEM_FILES_READ_VIEWS=/views/peer/item-files
+STORAGE_REPORT_EVIDENCE_DIR=/data/evidence
+STORAGE_REPORT_EVIDENCE_READ_VIEWS=/views/peer/evidence
+```
+
+Each setting accepts up to eight absolute paths without `..` or symlinks.
+Keep them disjoint from each other, scratch, all writer trees and any
+directory served as static files. Evidence views require a restricted
+evidence directory. Give the gateway access only to public content.
+Each writer needs the same view policy, including workers and maintenance
+commands. The corresponding CLI options are `--storage-content-read-views`,
+`--storage-item-files-read-views` and `--storage-report-evidence-read-views`.
+
+Opening the store checks read view paths for overlap without contacting
+the peers. Publication checks reject symlinks along the path to each
+file. A missing or unreachable view can block writes while local downloads,
+collection and HTTP readiness continue. Strict generator confinement
+separately inspects the filesystems of protected paths, including read
+views, when starting an imposter baker.
+
+Before a store returns success, Catalyst compares the local file with the
+supplied data and every configured copy. Reusing an existing CID also
+requires a byte comparison. Missing paths get up to 750 ms to appear
+across all views. Writers that recheck verified CIDs under the shared
+store lock reopen the files and check their lengths without reading bytes
+or waiting for replication. This recheck has 32 independent slots per tree
+and a two-second deadline per CID. A batch gets two seconds plus 10 ms per
+additional group of 32 files, up to ten seconds in total.
+
+Each process runs up to eight full comparisons per tree, with two 64 KiB
+buffers per comparison. Waiting for a slot has a separate 30-second limit.
+Once a slot is available, Catalyst allows five seconds to open and size the
+local file. The full deadline from that same start is five seconds plus
+the aggregate bytes to compare divided by `STORAGE_READ_VIEW_MIN_BYTES_PER_SECOND`,
+rounded up to whole seconds. Set a positive rate in the environment or
+with `--storage-read-view-min-bytes-per-second`. The default is 8388608
+(8 MiB/s).
+Count the local file, each read view and any supplied source. For example,
+a 256 MiB upload with two views gets 133 seconds at the default rate.
+Reusing that CID without a supplied source gets 101 seconds.
+
+With read views, Camera Reel imports, Shop uploads, profile images, event
+posters and world manifests verify the files before acquiring a database
+connection for the new rows. The transaction rechecks metadata under the GC lock.
+Writers that have already opened a row transaction, including photo uploads,
+allow up to 20 seconds in total for verification and queueing before the GC
+lock. This keeps the transaction within the database's 30-second idle limit.
+Large scene and video uploads verify before starting the row transaction.
+
+Retries of the same report evidence file share a budget across replicas.
+Three immediate checks are allowed per report and file hash, with one
+check restored every five seconds. A 429 asks the client to wait before
+retrying. The retry does not spend the upload byte budget again. Filing
+uses a separate per-report bucket at the same rate. Both paths also charge
+one token per file against shared 15-second budgets of 10 per wallet,
+20 per source address and 40 across the node. Each process admits two
+concurrent evidence rechecks. A failed shared budget check or exhausted
+concurrency returns 503 before reading the files.
+
+A mismatch, read error or timeout fails publication. HTTP writers return
+a retryable error. Honor `Retry-After` and retry the same upload. The
+local file may already exist. A blocked filesystem call keeps its slot
+until it returns. Test the largest supported uploads under load and lower
+the configured rate if comparisons need more time.
+
+The check witnesses bytes at publication time. Replication, atomic file
+replacement, durability, deletion ordering, protection against stale
+copies returning, and mount selection remain the operator's responsibility.
+Replicate immutable files independently of database publication so a
+writer never waits on a copy that requires its own transaction to commit.
+Reconcile existing data before enabling new readers. Where the writer
+cannot observe the other serving trees, use synchronous storage or keep
+those copies out of the serving pool until they have caught up.
+
+### Exercising two paths
+
+From `services/catalyst`, point `CATALYST_TEST_DATABASE_URL` at a disposable
+PostgreSQL cluster with database creation privileges. Use two distinct
+absolute paths to the same empty writable test directory through independent
+mounts. The suite creates a fresh child directory per test and deletes it
+afterward. Keep production trees out of these tests.
+
+```sh
+CATALYST_TEST_STORAGE_A=/test/mount-a \
+CATALYST_TEST_STORAGE_B=/test/mount-b \
+cargo test --locked -p catalyst --test node_3 -- storage_two_processes:: --test-threads=1
+```
+
+Omit both paths for a local temporary-directory run. The suite alternates
+signed upload batches between processes, kills the final writer, verifies
+downloads through the survivor, resumes an interrupted download, exercises
+collection and tests retry after delayed or incorrect copies. On Unix one
+test removes one process's path to check independent withdrawal. Separately
+repeat the exercise across actual hosts. Check the bytes immediately
+through each serving endpoint, including every file-serving gateway,
+and confirm that a real mount outage withdraws only the affected replica.
+
 ## Commands that open the store
 
-`serve`, `storage gc`, `storage migrate-report-evidence`, `camera-reel import`
-and `content repair-profile-snapshots` read the same five settings, as
+`serve`, `profile-images`, `storage gc`, `storage migrate-report-evidence`,
+`camera-reel import` and `content repair-profile-snapshots` read the same
+directory settings, as
 variables or as `--storage-root-folder`, `--storage-content-dir`,
 `--storage-item-files-dir`, `--storage-report-evidence-dir` and
-`--storage-scratch-dir`. Run maintenance with the environment `serve` uses, so
-it opens the same trees.
+`--storage-scratch-dir`. The same commands accept `--fleet-api-processes`,
+`--fleet-jobs-standby`, `--storage-require-available` and
+`--storage-probe-timeout-ms`. Run maintenance
+with the environment `serve` uses, so it opens the same trees.
 
 ## Moving existing report attachments
 
@@ -340,8 +537,12 @@ Profile pictures are drawn by the separate `catalyst profile-images` worker,
 not by `serve`; it scales by its job backlog and keeps its render work in its
 own container. It opens the blob store from the same `STORAGE_*` settings as
 `serve` and stores pictures through the same store lock, so set the same
-`STORAGE_*_DIR` values on both. `GENERATOR_CONFINEMENT` does not apply to the
-worker's renderer; confining it is a follow-up.
+`STORAGE_*_DIR` values and fleet settings on both. With storage checks
+enabled, a failed probe makes the worker unready and pauses claims. It
+retries the probe every five seconds. If storage fails during an image
+read or write, a failed probe returns the outstanding jobs to the queue
+immediately without charging a retry. `GENERATOR_CONFINEMENT` does not
+apply to the worker's renderer. Confining it is a follow-up.
 
 Each caller keeps its existing ownership lock through execution, reading the
 result and publication. The child and its descendants receive write access only

@@ -75,10 +75,8 @@ use tiles::{Tile, TileType};
 pub const MIRROR: &str = "map-grid";
 /// The leased job that builds the grid.
 pub const JOB: &str = "explorer-map-grid";
-/// The job, in every process, that reloads a grid another process built.
-pub const RELOAD_JOB: &str = "explorer-map-grid-reload";
-/// How often every process looks for a newer stored grid ([`follow`]).
-pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(10);
+/// The shared cache topic for grid rows and the builder's pass marker.
+const RELOAD_TOPIC: &str = "explorer-map-grid-reload";
 /// How often the build job reads the marks of its inputs ([`Watcher`]).
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// A build even when the marks did not move, for any change they miss.
@@ -568,8 +566,17 @@ pub(super) struct PassInputs {
     market: Arc<LandMarketSnapshot>,
 }
 
+#[derive(Clone, Copy)]
+struct ReloadFailure {
+    stamp: i64,
+    retry_at: Instant,
+    delay: Duration,
+}
+
 pub struct MapState {
     grid: RwLock<Option<Arc<Grid>>>,
+    /// A failed body load delays only another attempt at that revision.
+    reload_failure: parking_lot::Mutex<Option<ReloadFailure>>,
     /// The source the last pass found unpublished, and why: what the map
     /// routes name while no grid is held.
     waiting: parking_lot::Mutex<Option<(Source, String)>>,
@@ -630,6 +637,7 @@ impl MapState {
     pub fn new() -> Self {
         Self {
             grid: RwLock::new(None),
+            reload_failure: Default::default(),
             waiting: parking_lot::Mutex::new(None),
             checked_at: Default::default(),
             held_until: parking_lot::Mutex::new(None),
@@ -796,9 +804,16 @@ impl MapState {
 
 /// The stored grid, inflated and parsed; `None` before the first build.
 pub async fn fetch_stored(pool: &PgPool) -> anyhow::Result<Option<Grid>> {
+    fetch_revision(pool, None).await
+}
+
+// A publication between observation and download supersedes this attempt.
+// Let its own hint or the next probe fetch it with independent backoff.
+async fn fetch_revision(pool: &PgPool, expected: Option<i64>) -> anyhow::Result<Option<Grid>> {
     let row: Option<(i64, Option<String>, Vec<u8>, NaiveDateTime)> = sqlx::query_as(
-        "SELECT last_updated_at, etag, body_gzip, fetched_at FROM explore_api.map_grid WHERE id = 1",
+        "SELECT last_updated_at, etag, body_gzip, fetched_at FROM explore_api.map_grid WHERE id = 1 AND ($1::bigint IS NULL OR last_updated_at=$1)",
     )
+    .bind(expected)
     .fetch_optional(pool)
     .await
     .context("reading explore_api.map_grid")?;
@@ -935,7 +950,7 @@ where
 /// commits only while the job's lease is the latest claim
 /// ([`JobContext::check_fence`]), and the time noted for `/v2/tiles/info`
 /// when this process serves that revision.
-async fn confirm_current(
+pub(super) async fn confirm_current(
     state: &Shared,
     ctx: &JobContext,
     rev: &Current,
@@ -953,6 +968,9 @@ async fn confirm_current(
     tx.commit()
         .await
         .context("recording the map grid checked")?;
+    if confirmed {
+        crate::jobs::shared_cache::hint(&state.pool, RELOAD_TOPIC);
+    }
     if confirmed && state.map.last_updated_at() == rev.stamp {
         state.map.note_checked(at.and_utc().timestamp_millis());
     }
@@ -974,17 +992,99 @@ async fn reload_past(state: &Shared, stored: Option<i64>) -> anyhow::Result<bool
     if stored.is_none_or(|stamp| stamp <= state.map.last_updated_at()) {
         return Ok(false);
     }
-    Ok(fetch_stored(&state.pool)
+    Ok(fetch_revision(&state.pool, stored)
         .await?
         .is_some_and(|grid| state.map.install_newer(grid)))
 }
 
-/// The `explorer-map-grid-reload` job's pass, in every process: one
-/// primary-key read of the stored revision's stamp and `checked_at`, a
-/// reload when it is newer than the held grid, and the check time when it is
-/// the served one; then what the last build waits for, as
-/// `explore_api.mirror_passes` records it, so a process that does not hold
-/// the build's lease names the same source while no grid exists.
+// The shared probe reads PostgreSQL text records. Keep a non-null final
+// field so an absent error cannot look like an incomplete record.
+type GridHead = (Option<i64>, Option<NaiveDateTime>, String);
+
+#[derive(PartialEq, Debug)]
+enum GridAction {
+    Keep,
+    Check(i64),
+    Load(i64),
+}
+
+fn grid_action(
+    installed: i64,
+    checked_ms: i64,
+    revision: Option<i64>,
+    checked: Option<NaiveDateTime>,
+) -> GridAction {
+    match revision {
+        Some(stamp) if stamp > installed => GridAction::Load(stamp),
+        Some(stamp) if stamp == installed => checked
+            .map(|at| at.and_utc().timestamp_millis())
+            .filter(|ms| *ms > checked_ms)
+            .map_or(GridAction::Keep, GridAction::Check),
+        _ => GridAction::Keep,
+    }
+}
+
+/// Compare against the installed grid. A failed or interrupted load leaves
+/// its stamp behind and the same observation will retry the read.
+pub(super) fn observe(state: &Shared, jobs: &crate::jobs::Jobs, every: Duration) {
+    let replica = state.clone();
+    jobs.watch_cache(
+        &state.pool,
+        RELOAD_TOPIC,
+        // Keep the static SQL literal aligned with MIRROR.
+        "(SELECT ROW(g.last_updated_at, g.checked_at, COALESCE(p.last_error, '')) FROM (VALUES (1)) v(id)
+          LEFT JOIN explore_api.map_grid g ON g.id = v.id
+          LEFT JOIN explore_api.mirror_passes p ON p.mirror = 'map-grid')",
+        every,
+        move |head: Option<GridHead>| {
+            let state = replica.clone();
+            async move {
+                if let Some((revision, checked, error)) = head
+                    && grid_action(state.map.last_updated_at(), state.map.checked_at(), revision, checked) == GridAction::Keep
+                    && *state.map.waiting.lock() == recorded_wait(&error)
+                {
+                    return Ok(());
+                }
+                // This observer runs independently. Await the whole decode so
+                // slow blocking work cannot be abandoned and retried in parallel.
+                follow(&state).await
+            }
+        },
+    );
+}
+
+/// None suppresses an early hint for the same broken revision. Otherwise
+/// return the delay to record if the next attempt also fails.
+fn grid_retry_delay(previous: Option<ReloadFailure>, stamp: i64, now: Instant) -> Option<Duration> {
+    match previous {
+        Some(failure) if failure.stamp == stamp && now < failure.retry_at => None,
+        Some(failure) if failure.stamp == stamp => {
+            Some((failure.delay * 2).min(Duration::from_secs(60)))
+        }
+        _ => Some(Duration::from_secs(2)),
+    }
+}
+
+/// The follower retries corrupt or unavailable bodies on a bounded backoff.
+/// New revisions bypass an older failure. Stagger body downloads across replicas.
+async fn reload_observed(state: &Shared, stamp: i64) -> anyhow::Result<()> {
+    let previous = *state.map.reload_failure.lock();
+    let Some(delay) = grid_retry_delay(previous, stamp, Instant::now()) else {
+        anyhow::bail!("map grid revision {stamp} waiting to retry after a failed load");
+    };
+    tokio::time::sleep(Duration::from_millis(u64::from(rand::random::<u8>()))).await;
+    let result = reload_past(state, Some(stamp)).await;
+    *state.map.reload_failure.lock() = result.is_err().then(|| ReloadFailure {
+        stamp,
+        retry_at: Instant::now() + delay,
+        delay,
+    });
+    result.map(|_| ())
+}
+
+/// A hint, changed observation or failed probe triggers an independent read.
+/// Apply check times only for the served revision. Retain the last good
+/// grid and update the reason for a missing grid independently.
 pub async fn follow(state: &Shared) -> anyhow::Result<()> {
     // Each half runs whatever the other did; the first failure is reported.
     let stored = sqlx::query_as::<_, (i64, Option<NaiveDateTime>)>(
@@ -994,14 +1094,27 @@ pub async fn follow(state: &Shared) -> anyhow::Result<()> {
     .await
     .context("reading explore_api.map_grid's revision");
     let reloaded = match &stored {
-        Ok(row) => reload_past(state, row.map(|(stamp, _)| stamp)).await,
-        Err(_) => Ok(false),
+        Ok(Some((stamp, checked))) => match grid_action(
+            state.map.last_updated_at(),
+            state.map.checked_at(),
+            Some(*stamp),
+            *checked,
+        ) {
+            GridAction::Load(revision) => reload_observed(state, revision).await,
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     };
-    // A check of the served revision, never of one this process has not loaded.
-    if let Ok(Some((stamp, Some(at)))) = &stored
-        && *stamp == state.map.last_updated_at()
+    // Recheck after loading. A concurrent publication may already have won.
+    if let Ok(Some((stamp, checked))) = &stored
+        && let GridAction::Check(ms) = grid_action(
+            state.map.last_updated_at(),
+            state.map.checked_at(),
+            Some(*stamp),
+            *checked,
+        )
     {
-        state.map.note_checked(at.and_utc().timestamp_millis());
+        state.map.note_checked(ms);
     }
     let marker = sqlx::query_scalar::<_, Option<String>>(
         "SELECT last_error FROM explore_api.mirror_passes WHERE mirror = $1",
@@ -1085,7 +1198,7 @@ fn next_stamp(stored: Option<i64>, now_ms: i64) -> i64 {
 /// also reads its inputs' marks ([`read_marks`]) in the snapshot, for the
 /// [`Watcher`].
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
-    mirror::run(&state.pool, MIRROR, ctx, || async {
+    let result = mirror::run(&state.pool, MIRROR, ctx, || async {
         let (land, market) = match (state.land_authz.get(), state.land_market.get()) {
             (Some(land), Some(market)) => (land.clone(), market.clone()),
             (None, _) => {
@@ -1246,7 +1359,10 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         .context("grid build task")?;
         publish(state, ctx, expected, tiles, estate_documents, body, digest, now).await
     })
-    .await
+    .await;
+    // The pass marker commits after the grid and can change even on failure.
+    crate::jobs::shared_cache::hint(&state.pool, RELOAD_TOPIC);
+    result
 }
 
 /// Stores and serves a built grid against `expected`, the revision its input
@@ -1736,6 +1852,94 @@ pub fn routes() -> Router<Shared> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_installed_grid_can_receive_a_new_check_time() {
+        let time = Some(
+            chrono::DateTime::from_timestamp_millis(12)
+                .unwrap()
+                .naive_utc(),
+        );
+        assert_eq!(grid_action(5, 10, Some(4), time), GridAction::Keep);
+        assert_eq!(grid_action(5, 10, Some(5), time), GridAction::Check(12));
+        assert_eq!(grid_action(5, 12, Some(5), time), GridAction::Keep);
+        assert_eq!(grid_action(5, 12, Some(6), time), GridAction::Load(6));
+        assert_eq!(MIRROR, "map-grid");
+    }
+
+    #[test]
+    fn map_grid_backoff_suppresses_repeated_hints_but_allows_new_revisions() {
+        let mut previous = None;
+        let mut now = Instant::now();
+        for seconds in [2, 4, 8, 16, 32, 60, 60] {
+            let delay = grid_retry_delay(previous, 42, now).unwrap();
+            assert_eq!(delay, Duration::from_secs(seconds));
+            previous = Some(ReloadFailure {
+                stamp: 42,
+                retry_at: now + delay,
+                delay,
+            });
+            assert_eq!(grid_retry_delay(previous, 42, now), None);
+            assert_eq!(
+                grid_retry_delay(previous, 43, now),
+                Some(Duration::from_secs(2))
+            );
+            now += delay;
+        }
+    }
+
+    #[tokio::test]
+    async fn map_grid_backoff_only_decodes_the_observed_revision() {
+        use crate::api::{Settings, Sources, tests::node_with_db_state};
+        let Some(db) = crate::api::tests::scratch_database().await else {
+            return;
+        };
+        let state =
+            node_with_db_state(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+        let checked = chrono::Utc::now().naive_utc();
+        let stamp = checked.and_utc().timestamp_millis();
+        assert!(
+            store_guarded(&db.pool, None, stamp, "grid", 0, b"invalid", checked)
+                .await
+                .unwrap()
+        );
+        assert!(
+            fetch_revision(&db.pool, Some(stamp - 1))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(fetch_revision(&db.pool, Some(stamp)).await.is_err());
+
+        // Publish between observation and the staggered download. The stale
+        // observation should neither install a grid nor start a backoff.
+        let observed = stored_revision(&db.pool).await.unwrap().unwrap();
+        let body = gzip(
+            br#"{"ok":true,"data":{"0,0":{"id":"0,0","x":0,"y":0,"type":"road",
+            "top":false,"left":false,"topLeft":false}}}"#,
+        )
+        .unwrap();
+        assert!(
+            store_guarded(
+                &db.pool,
+                Some(&observed),
+                stamp + 1,
+                "replacement",
+                1,
+                &body,
+                checked
+            )
+            .await
+            .unwrap()
+        );
+        reload_observed(&state, observed.stamp).await.unwrap();
+        assert!(state.map.reload_failure.lock().is_none());
+        assert!(!state.map.is_ready());
+        follow(&state).await.unwrap();
+        assert_eq!(state.map.last_updated_at(), stamp + 1);
+        drop(state);
+        db.teardown().await;
+    }
 
     // What the tests of this crate ask a grid's tiles, kept out of the
     // serving code: the tiles as the map a grid is made from, and the tile

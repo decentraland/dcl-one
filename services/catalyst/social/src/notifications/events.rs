@@ -124,10 +124,7 @@ async fn scan_kind(
     ahead: i32,
     now: NaiveDateTime,
 ) -> anyhow::Result<u64> {
-    let mut tx = timed_transaction(pool).await?;
-    sqlx::query("SET LOCAL statement_timeout = '2s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = timed_transaction(pool, Budget::Scan).await?;
     let rows: Vec<Occurrence> = sqlx::query_as(sqlx::AssertSqlSafe(SCAN_SQL.as_str()))
         .bind(kind)
         .bind(ahead)
@@ -136,6 +133,10 @@ async fn scan_kind(
         .bind(PAGE)
         .fetch_all(&mut *tx)
         .await?;
+    if rows.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
     let ids: Vec<Uuid> = rows
         .iter()
         .map(|row| occurrence_id(&row.event_id, row.starts_at, kind))
@@ -343,18 +344,30 @@ fn metadata(intent: &Intent, recipient: &Recipient, links: &Links) -> Value {
     metadata
 }
 
+/// The statement timeout for each kind of notification transaction.
+pub(super) enum Budget {
+    Scan,
+    Delivery,
+}
+
 /// PostgreSQL cancels blocked or slow statements even if the Rust future is
-/// dropped. SET LOCAL is transaction-scoped and never leaks into pooled users.
+/// dropped. The final argument to `set_config` scopes both timeouts to this
+/// transaction so later pool users keep their own settings.
 pub(super) async fn timed_transaction(
     pool: &PgPool,
+    budget: Budget,
 ) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '500ms'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL lock_timeout = '100ms'")
-        .execute(&mut *tx)
-        .await?;
+    // Apply the final timeouts together, scoped to this transaction.
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', '100ms', true)",
+    )
+    .bind(match budget {
+        Budget::Scan => "2s",
+        Budget::Delivery => "500ms",
+    })
+    .execute(&mut *tx)
+    .await?;
     Ok(tx)
 }
 
@@ -370,7 +383,7 @@ async fn dispatch_page(
 ) -> anyhow::Result<Option<u64>> {
     // Commit fair rotation separately from delivery. If a later page times out
     // or rolls back, another intent gets the next turn instead of starvation.
-    let mut claim = timed_transaction(pool).await?;
+    let mut claim = timed_transaction(pool, Budget::Delivery).await?;
     let id: Option<Uuid> = sqlx::query_scalar(
         "UPDATE social.event_notification_intents SET dispatch_at=timezone('UTC', clock_timestamp())
          WHERE id=(SELECT id FROM social.event_notification_intents WHERE processed_at IS NULL
@@ -378,7 +391,7 @@ async fn dispatch_page(
     ).fetch_optional(&mut *claim).await?;
     claim.commit().await?;
     let Some(id) = id else { return Ok(None) };
-    let mut tx = timed_transaction(pool).await?;
+    let mut tx = timed_transaction(pool, Budget::Delivery).await?;
     let intent: Option<Intent> = sqlx::query_as(
         "SELECT id,event_id,kind,event,local_event,occurrence_start,occurred_at,recipient_after
          FROM social.event_notification_intents WHERE id=$1 AND processed_at IS NULL FOR UPDATE SKIP LOCKED",
@@ -523,7 +536,7 @@ fn stale_occurrence(intent: &Intent, now: NaiveDateTime) -> bool {
 }
 
 async fn cleanup(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<()> {
-    let mut tx = timed_transaction(pool).await?;
+    let mut tx = timed_transaction(pool, Budget::Delivery).await?;
     // Pending work is never purged. Completed keys outlive the one-hour scan
     // window by 30 days, so cleanup cannot make an eligible occurrence new again.
     sqlx::query(
@@ -686,6 +699,55 @@ mod tests {
     async fn count(pool: &PgPool, event: &str, kind: &str, address: &str) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM social.notifications WHERE metadata->>'eventId'=$1 AND type=$2 AND address=$3")
             .bind(event).bind(kind).bind(address).fetch_one(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn scan_and_delivery_timeouts_stay_local_to_each_transaction() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let settings =
+            "SELECT current_setting('statement_timeout'), current_setting('lock_timeout')";
+        let baseline: (String, String) = sqlx::query_as(settings).fetch_one(&pool).await.unwrap();
+        for (budget, expected) in [(Budget::Scan, "2s"), (Budget::Delivery, "500ms")] {
+            let mut tx = timed_transaction(&pool, budget).await.unwrap();
+            let (statement, lock): (String, String) =
+                sqlx::query_as(settings).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(statement, expected);
+            assert_eq!(lock, "100ms");
+            tx.commit().await.unwrap();
+            let restored: (String, String) =
+                sqlx::query_as(settings).fetch_one(&pool).await.unwrap();
+            assert_eq!(restored, baseline);
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_event_scans_do_not_submit_inserts_after_activation() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let now = Utc::now().naive_utc();
+        let ended = super::super::event_ended::run_once;
+        assert_eq!(ended(&pool, now).await.unwrap(), 0);
+        // Statement triggers catch even an INSERT from an empty UNNEST.
+        sqlx::raw_sql(
+            "CREATE FUNCTION social.reject_empty_scan() RETURNS trigger LANGUAGE plpgsql AS
+                $$ BEGIN RAISE EXCEPTION 'unexpected insert on %', TG_TABLE_NAME; END $$;
+             CREATE TRIGGER reject_empty BEFORE INSERT ON social.event_notification_intents
+                FOR EACH STATEMENT EXECUTE FUNCTION social.reject_empty_scan();
+             CREATE TRIGGER reject_empty BEFORE INSERT ON social.event_ended_occurrences
+                FOR EACH STATEMENT EXECUTE FUNCTION social.reject_empty_scan();
+             CREATE TRIGGER reject_empty BEFORE INSERT ON social.community_event_metrics
+                FOR EACH STATEMENT EXECUTE FUNCTION social.reject_empty_scan();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (kind, ahead) in [("events_starts_soon", 3600), ("events_started", 0)] {
+            assert_eq!(scan_kind(&pool, kind, ahead, now).await.unwrap(), 0);
+        }
+        assert_eq!(ended(&pool, now + Span::seconds(1)).await.unwrap(), 0);
     }
 
     #[tokio::test]
@@ -1864,7 +1926,7 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap();
-        let mut tx = timed_transaction(pool).await.unwrap();
+        let mut tx = timed_transaction(pool, Budget::Delivery).await.unwrap();
         let error = sqlx::query("SELECT pg_sleep(2)")
             .execute(&mut *tx)
             .await

@@ -37,6 +37,7 @@ pub(super) use crate::chain_index::runtime::ScanRange;
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
+use crate::chain_index::runtime::walker::{VerifiedWindow, check_coverage, read_window};
 
 /// One positional UNNEST parameter per field. Text and JSON borrow the
 /// event payload until SQLx encodes the column. Keep NULLs in their slots.
@@ -189,24 +190,31 @@ impl ChainNet {
         }
     }
 
+    // The bounds require whole blocks per second and whole seconds per block.
+    const fn block_intervals(self) -> (u64, u64) {
+        const fn checked(min: u64, max: u64) -> (u64, u64) {
+            assert!(min > 0 && 1000_u64.is_multiple_of(min));
+            assert!(max >= min && max.is_multiple_of(1000));
+            (min, max)
+        }
+        match self {
+            Self::Ethereum => const { checked(1_000, 30_000) },
+            Self::Matic => const { checked(500, 6_000) },
+        }
+    }
+
     /// The fewest milliseconds two blocks are apart on average over a span:
     /// `block_at_or_before` never lands after a timestamp when it divides
     /// by this.
-    pub fn min_block_ms(self) -> u64 {
-        match self {
-            ChainNet::Ethereum => 1_000,
-            ChainNet::Matic => 500,
-        }
+    pub const fn min_block_ms(self) -> u64 {
+        self.block_intervals().0
     }
 
     /// The most milliseconds two blocks are apart on average over a span:
     /// `time_at_most` never lands before the real block time with it (a
     /// longer halt is caught by the late-contract check with exact times).
-    pub fn max_block_ms(self) -> u64 {
-        match self {
-            ChainNet::Ethereum => 30_000,
-            ChainNet::Matic => 6_000,
-        }
+    pub const fn max_block_ms(self) -> u64 {
+        self.block_intervals().1
     }
 }
 
@@ -233,6 +241,8 @@ pub struct IndexSettings {
     pub collections_owned: Vec<ChainNet>,
     /// `MARKETPLACE_INDEX_INTERVAL_SECS` (5; 30 under the mirror posture): pause between passes.
     pub interval: Duration,
+    /// `MARKETPLACE_INDEX_IDLE_BACKOFF` enables bounded backoff for eligible idle projections.
+    pub idle_backoff: bool,
     /// `MARKETPLACE_INDEX_REQUESTS_PER_PASS` (100): `eth_getLogs` calls one
     /// network's pass may make before it yields with its cursor durable.
     pub requests_per_pass: usize,
@@ -260,7 +270,7 @@ pub struct IndexSettings {
     pub chain_id_ethereum: i64,
     pub chain_id_matic: i64,
     /// `ACCOUNT_LISTINGS` (serve): what the index role does with the Account
-    /// on-sale rows (`account_listing::spawn_build`).
+    /// on-sale rows (`account_listing::register_build`).
     pub account_listings: super::account_listing::Switch,
 }
 
@@ -276,6 +286,7 @@ impl Default for IndexSettings {
             collections_enabled: false,
             collections_owned: Vec::new(),
             interval: Duration::from_secs(5),
+            idle_backoff: false,
             requests_per_pass: 100,
             window_blocks: 10_000,
             address_chunk: 1_000,
@@ -684,8 +695,8 @@ impl Spent {
     ) -> anyhow::Result<BlockHeader> {
         let after = source.header(block).await?;
         self.read(after.requests);
-        anyhow::ensure!(before == after.value, "chain changed {operation}");
-        if after.value.hash != stored {
+        anyhow::ensure!(before.same_block(&after.value), "chain changed {operation}");
+        if !after.value.hash.eq_ignore_ascii_case(stored) {
             return Err(Diverged {
                 block,
                 stored: stored.to_string(),
@@ -766,7 +777,7 @@ impl<'a> Backfill<'a> {
         let window = self.source.window(from, to, groups, self.chunk).await?;
         self.spent.window(&window);
         self.source.lane_read();
-        ScanRange { from, to }.check_prefix(window.reached)?;
+        check_coverage(from, to, window.reached, &window.logs)?;
         let times = self.source.block_times(&window.logs).await?;
         self.spent.read(times.requests);
         if let Some((cursor, before)) = bracket {
@@ -1422,12 +1433,13 @@ pub fn is_ready_on(c: &Cursor, chain_id: i64, now: DateTime<Utc>) -> bool {
 pub(crate) fn fresh_fold_on(c: &Cursor, chain_id: i64, now: DateTime<Utc>) -> Option<i64> {
     let age = now.naive_utc().signed_duration_since(c.folded_at?);
     c.folded_block.filter(|folded| {
-        c.full_history
-            && *folded <= c.last_block
-            && c.chain_id == Some(chain_id)
-            && c.quarantined_at.is_none()
-            && age >= -MAX_CLOCK_SKEW
-            && age <= READY_WINDOW
+        super::publication::eligible(
+            c.full_history,
+            *folded <= c.last_block,
+            c.chain_id == Some(chain_id),
+            c.quarantined_at.is_some(),
+            age >= -MAX_CLOCK_SKEW && age <= READY_WINDOW,
+        )
     })
 }
 
@@ -1644,9 +1656,10 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
         return block;
     }
     // `t < time`, so the gap is positive.
-    let gap = u128::try_from(time - t).unwrap_or(0);
-    let blocks =
-        u64::try_from((gap * 1000).div_ceil(u128::from(net.min_block_ms()))).unwrap_or(u64::MAX);
+    let gap = u128::from(time.abs_diff(t));
+    // Both configured minimum intervals divide one second exactly.
+    let rate = 1000 / net.min_block_ms();
+    let blocks = u64::try_from(gap * u128::from(rate)).unwrap_or(u64::MAX);
     block.saturating_sub(blocks)
 }
 
@@ -1654,9 +1667,12 @@ pub fn block_at_or_before(net: ChainNet, anchor: (u64, i64), t: i64) -> u64 {
 /// at or before it: `anchor.timestamp + (block - anchor.number) * max_block`.
 pub fn time_at_most(net: ChainNet, anchor: (u64, i64), block: u64) -> i64 {
     let (at, time) = anchor;
-    let blocks = i64::try_from(block.saturating_sub(at)).unwrap_or(i64::MAX);
-    let max_block_ms = i64::try_from(net.max_block_ms()).unwrap_or(i64::MAX);
-    time + blocks.saturating_mul(max_block_ms) / 1000
+    // The entire u64 height range times either network bound fits in i128.
+    // Saturate only after conversion to seconds and addition of the anchor.
+    let blocks = i128::from(block.saturating_sub(at));
+    // Both maximum intervals are whole seconds.
+    let seconds = blocks * i128::from(net.max_block_ms() / 1000);
+    i64::try_from(i128::from(time) + seconds).unwrap_or(i64::MAX)
 }
 
 /// A pass's outcome, for the job trace, the tests and the measurement.
@@ -1664,6 +1680,8 @@ pub fn time_at_most(net: ChainNet, anchor: (u64, i64), block: u64) -> i64 {
 pub struct PassOutcome {
     pub network: &'static str,
     pub head: u64,
+    /// Both heads remained unchanged and the cursor reached the safe head.
+    pub stable_tip: bool,
     pub from_block: i64,
     pub indexed_to: i64,
     pub requests: usize,
@@ -1684,6 +1702,10 @@ pub struct PassOutcome {
 }
 
 impl PassOutcome {
+    fn at_stable_tip(&self, safe: u64, latest: u64, latest_safe: u64) -> bool {
+        self.head == latest && safe == latest_safe && u64::try_from(self.indexed_to) == Ok(safe)
+    }
+
     pub fn blocks(&self) -> i64 {
         self.indexed_to
             .saturating_sub(self.from_block)
@@ -1878,6 +1900,11 @@ pub trait ChainIndex: Send + Sync {
         upto: i64,
         owner: &Owner,
     ) -> anyhow::Result<bool>;
+    /// An optional maximum polling interval after consecutive idle passes.
+    /// Jobs with repair work or time-sensitive side effects keep their cadence.
+    fn idle_delay_cap(&self) -> Option<std::time::Duration> {
+        None
+    }
     /// Opt in to publishing with a single fenced cursor update. This skips
     /// [`Self::publish`], so implementations that override that hook must keep
     /// the default here. Post-commit hooks still run on either path.
@@ -2002,7 +2029,7 @@ async fn bind(
             .await
             .context("the cursor block's header, to prove its history")?;
         out.requests += header.requests;
-        if header.value.hash == stored {
+        if header.value.hash.eq_ignore_ascii_case(stored) {
             Ok(())
         } else {
             Err(format!(
@@ -2169,7 +2196,7 @@ async fn rebuild(
                     .await
                     .context("the cursor block's header, to prove the history a rebuild clears")?;
                 out.requests += header.requests;
-                (header.value.hash != stored).then(|| {
+                (!header.value.hash.eq_ignore_ascii_case(stored)).then(|| {
                     format!(
                         "block {} is {} on chain {}, but its history stored {stored}",
                         cur.last_block, header.value.hash, owner.chain_id
@@ -2565,7 +2592,7 @@ pub(crate) async fn open(
         // One read on another hash may be an endpoint answering from
         // another node: the cursor is taken as diverged only when a fresh
         // read of its block agrees.
-        let header = if header.hash == stored {
+        let header = if header.hash.eq_ignore_ascii_case(stored) {
             header
         } else {
             let again = source
@@ -2573,7 +2600,7 @@ pub(crate) async fn open(
                 .await
                 .context("eth_getBlockByNumber at the cursor, read again")?;
             out.requests += again.requests;
-            if again.value.hash == stored {
+            if again.value.hash.eq_ignore_ascii_case(stored) {
                 tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
                 if shared {
                     // The shared walk read that header once for every member
@@ -2585,7 +2612,7 @@ pub(crate) async fn open(
             }
             again.value
         };
-        if header.hash != stored {
+        if !header.hash.eq_ignore_ascii_case(stored) {
             tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, chain = %header.hash, "marketplace index: the cursor block's hash changed (a reorg past the confirmation depth); its publication is withdrawn");
             withdraw(
                 pool,
@@ -2658,7 +2685,15 @@ pub(crate) async fn recover(
             .await
             .with_context(|| format!("the header at recovery point {block}"))?;
         out.requests += header.requests;
-        if header.value.hash == hash {
+        anyhow::ensure!(
+            header.value.number == casts::to_u64(block)?,
+            "recovery header height mismatch"
+        );
+        if super::checkpoint::matches(
+            block >= cur.start_block,
+            block < cur.last_block,
+            header.value.hash.eq_ignore_ascii_case(&hash),
+        ) {
             found = Some((block, hash, time));
             break;
         }
@@ -2784,113 +2819,6 @@ pub(crate) async fn safe_head(
     .await?;
     anyhow::ensure!(safe <= head, "safe head exceeds latest head");
     Ok((head, safe, finalized))
-}
-
-/// The end hash is accepted only after the closing witness. A stable window
-/// on a different predecessor requires withdrawal by each affected owner.
-pub(super) struct VerifiedWindow {
-    pub window: Window,
-    pub times: HashMap<i64, i64>,
-    pub header: BlockHeader,
-    pub requests: usize,
-    pub diverged: bool,
-}
-
-/// Logs at the window end can use the opening header's timestamp when
-/// they name its hash. The closing check still has to confirm that header.
-/// Keep the original logs intact for routing and shadow comparisons.
-pub(super) async fn window_times(
-    source: &dyn LogSource,
-    logs: &[RpcLog],
-    opening: &BlockHeader,
-) -> anyhow::Result<Read<HashMap<i64, i64>>> {
-    let mut pending = logs;
-    let height = casts::to_i64(opening.number)?;
-    while let Some((log, rest)) = pending.split_last() {
-        if log.block_timestamp.is_some()
-            || crate::chain_index::rpc::hex_to_i64(&log.block_number) != Some(height)
-            || !log
-                .block_hash
-                .as_ref()
-                .is_some_and(|hash| hash.eq_ignore_ascii_case(&opening.hash))
-        {
-            break;
-        }
-        pending = rest;
-    }
-    let mut times = source.block_times(pending).await?;
-    if pending.len() < logs.len() {
-        // A different log at this height may have supplied its own time.
-        times.value.entry(height).or_insert(opening.timestamp);
-    }
-    Ok(times)
-}
-
-/// The solo and shared walks require the same chain evidence. An endpoint
-/// must answer from one branch between equal headers at `to`. The finalized
-/// header can open that bracket only at the very same height. A narrowed
-/// range needs its own end header inside the original bracket.
-pub(super) async fn read_window(
-    source: &dyn LogSource,
-    from: u64,
-    to: u64,
-    groups: &[LogGroup],
-    chunk: &mut usize,
-    finalized: &mut Option<BlockHeader>,
-    checkpoint: Option<(i64, &str)>,
-) -> anyhow::Result<VerifiedWindow> {
-    anyhow::ensure!(from <= to, "inverted scan range");
-    let mut requests = 0;
-    // A shortened window can ask for the same upper bound again after
-    // committing a prefix. Open the next bracket with a fresh header.
-    let before = match finalized.take_if(|f| f.number == to) {
-        Some(f) => f,
-        None => {
-            let read = source.header(to).await?;
-            requests += read.requests;
-            read.value
-        }
-    };
-    anyhow::ensure!(before.number == to, "window opening header mismatch");
-    let window = source
-        .window(from, to, groups, chunk)
-        .await
-        .with_context(|| format!("eth_getLogs [{from}, {to}]"))?;
-    requests += window.requests;
-    ScanRange { from, to }.check_prefix(window.reached)?;
-    let times = window_times(source, &window.logs, &before)
-        .await
-        .context("block times")?;
-    requests += times.requests;
-    let reached = if window.reached == to {
-        None
-    } else {
-        let read = source.header(window.reached).await?;
-        requests += read.requests;
-        Some(read.value)
-    };
-    let diverged = if let Some((number, hash)) = checkpoint {
-        let read = source.header(casts::to_u64(number)?).await?;
-        requests += read.requests;
-        read.value.hash != hash
-    } else {
-        false
-    };
-    let after = source.header(to).await?;
-    requests += after.requests;
-    anyhow::ensure!(before == after.value, "chain changed while fetching window");
-    let header = reached.unwrap_or(after.value);
-    anyhow::ensure!(
-        header.number == window.reached,
-        "window end header mismatch"
-    );
-    Ok(VerifiedWindow {
-        window,
-        times: times.value,
-        header,
-        requests,
-        diverged,
-    })
 }
 
 /// Only a successful database commit produces a receipt. Shared readers
@@ -3362,6 +3290,7 @@ pub(crate) async fn close(
             .handle([ix.indexer(), net.db_name()])
             .increment(1);
     }
+    out.stable_tip = out.at_stable_tip(close.safe_head, latest, read_safe);
     let latest_safe = read_safe.max(close.safe_head);
     let held_short = stop.is_some_and(|s| s < latest_safe);
     let indexed = u64::try_from(out.indexed_to).ok();
@@ -3819,6 +3748,45 @@ mod tests {
     }
 
     #[test]
+    fn time_bounds_cover_the_full_timestamp_and_height_ranges() {
+        for net in [ChainNet::Ethereum, ChainNet::Matic] {
+            assert_eq!(block_at_or_before(net, (1, i64::MAX), i64::MIN), 0);
+            assert_eq!(time_at_most(net, (0, i64::MAX), 1), i64::MAX);
+            assert_eq!(time_at_most(net, (0, i64::MIN), u64::MAX), i64::MAX);
+        }
+        assert_eq!(
+            time_at_most(ChainNet::Matic, (0, 0), 1_000_000_000_000_000_000),
+            6_000_000_000_000_000_000
+        );
+    }
+
+    #[test]
+    fn window_coverage_rejects_invalid_bounds_and_positions() {
+        assert!(check_coverage(0, u64::MAX, u64::MAX, &[]).is_err());
+        assert!(check_coverage(9, 12, 8, &[]).is_err());
+        assert!(check_coverage(9, 12, 13, &[]).is_err());
+        assert!(check_coverage(9, 12, 10, &[]).is_ok());
+        let log = |block: &str, index: &str| RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: block.into(),
+            log_index: index.into(),
+            block_timestamp: None,
+            block_hash: None,
+            transaction_hash: None,
+        };
+        assert!(check_coverage(9, 12, 10, &[log("0x9", "0x80000000")]).is_err());
+        let a = log("0x9", "0x0");
+        let b = log("0x9", "0x1");
+        assert!(check_coverage(9, 12, 10, &[a.clone(), b.clone()]).is_ok());
+        assert!(check_coverage(9, 12, 10, &[a.clone(), a.clone()]).is_err());
+        assert!(check_coverage(9, 12, 10, &[b, a]).is_err());
+        assert!(check_coverage(9, 12, 10, &[log("0xb", "0x0")]).is_err());
+        assert!(check_coverage(9, 12, 10, &[log("0x9", "bad-index")]).is_err());
+    }
+
+    #[test]
     fn the_target_keeps_the_confirmation_depth_and_the_stop_block() {
         assert_eq!(target_block(1_000, None), 1_000);
         assert_eq!(target_block(1_000, Some(500)), 500);
@@ -3830,17 +3798,80 @@ mod tests {
     #[test]
     fn the_ready_sql_is_the_rust_rule() {
         let sql = ready_sql("c", "$9");
-        assert!(
-            sql.contains("c.full_history")
-                && sql.contains("c.folded_block = c.last_block")
-                && sql.contains("interval '30 minutes'"),
-            "{sql}"
+        for condition in [
+            "c.full_history",
+            "c.folded_block = c.last_block",
+            "c.chain_id = CASE c.network",
+            "c.quarantined_at IS NULL",
+            "c.folded_at <= $9 + interval '600 seconds'",
+            "c.folded_at >= $9 - interval '30 minutes'",
+        ] {
+            assert!(sql.contains(condition), "{sql}");
+        }
+        assert_eq!(READY_WINDOW, ChronoDuration::minutes(30));
+        assert_eq!(MAX_CLOCK_SKEW, ChronoDuration::seconds(600));
+    }
+
+    #[tokio::test]
+    async fn publication_rule_agrees_with_postgres() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        // Use the cursor's canonical network names. NULL, like false, cannot
+        // select a row in a reader's WHERE clause.
+        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let sql = format!(
+            "SELECT network, chain_id, folded_block, folded_at, full_history, quarantined_at,
+                    ({}) IS TRUE
+             FROM (SELECT *, 100::bigint AS last_block
+                   FROM unnest(ARRAY['matic','ethereum']) n(network)
+                   CROSS JOIN unnest(ARRAY[1,137,80002,NULL]::bigint[]) i(chain_id)
+                   CROSS JOIN unnest(ARRAY[99,100,101,NULL]::bigint[]) h(folded_block)
+                   CROSS JOIN unnest($2::timestamp[]) t(folded_at)
+                   CROSS JOIN unnest(ARRAY[true,false]) f(full_history)
+                   CROSS JOIN unnest(ARRAY[NULL,$1::timestamp]) q(quarantined_at)) c",
+            ready_sql("c", "$1")
         );
-        assert_eq!(
-            READY_WINDOW,
-            ChronoDuration::minutes(30),
-            "ready_sql spells the window out"
-        );
+        let tick = ChronoDuration::microseconds(1);
+        let times = [
+            None,
+            Some(now - READY_WINDOW - tick),
+            Some(now - READY_WINDOW),
+            Some(now),
+            Some(now + MAX_CLOCK_SKEW),
+            Some(now + MAX_CLOCK_SKEW + tick),
+        ]
+        .map(|t| t.map(|x| x.naive_utc()));
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(now.naive_utc())
+            .bind(times.to_vec())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 768);
+        for row in rows {
+            use sqlx::Row;
+            let mut cursor = cursor_row(100, row.get(2), None, row.get(4));
+            cursor.network = row.get(0);
+            cursor.chain_id = row.get(1);
+            cursor.folded_at = row.get(3);
+            cursor.quarantined_at = row.get(5);
+            assert_eq!(is_ready(&cursor, now), row.get::<bool, _>(6), "{cursor:?}");
+        }
+    }
+
+    #[test]
+    fn a_head_change_during_the_fold_prevents_idle_backoff() {
+        let pass = PassOutcome {
+            head: 100,
+            indexed_to: 98,
+            ..Default::default()
+        };
+        assert!(pass.at_stable_tip(98, 100, 98));
+        assert!(!pass.at_stable_tip(98, 101, 98));
+        assert!(!pass.at_stable_tip(98, 100, 99));
+        assert!(!pass.at_stable_tip(98, 100, 97));
+        assert!(!pass.at_stable_tip(99, 100, 99));
     }
 
     #[test]

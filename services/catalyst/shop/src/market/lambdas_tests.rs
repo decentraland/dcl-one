@@ -337,7 +337,7 @@ async fn get(state: &SharedState, uri: &str) -> (StatusCode, Value) {
     get_via(router(state.clone()), uri).await
 }
 
-async fn deploy(
+pub(super) async fn deploy(
     pool: &PgPool,
     entity_id: &str,
     entity_type: &str,
@@ -620,6 +620,47 @@ async fn seed_indexes(pool: &PgPool) {
         std::time::Duration::ZERO,
     )
     .await;
+}
+
+#[tokio::test]
+async fn third_party_collection_errors_distinguish_unresolved_and_wrong_type_before_paging() {
+    let state = super::tests::support::state_without_db();
+    for id in [
+        "not-a-urn",
+        "urn:decentraland:matic:collections-thirdparty:",
+        "urn:decentraland:ethereum:collections-thirdparty:tp:collection",
+        "urn:decentraland:polygon:collections-thirdparty:tp",
+        "urn:decentraland:matic:collections-thirdparty:%E0%A4",
+        "urn:decentraland:unknown:collections-v2:0xabc",
+        "urn:decentraland:matic:collections-v2:bad",
+    ] {
+        let path = format!(
+            "/lambdas/users/{OWNER}/third-party-wearables/{}?pageSize=-1",
+            urlencoding::encode(id)
+        );
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":format!("Invalid collection id: {id} not a valid URN")})
+        );
+    }
+    for id in [
+        "urn:decentraland:off-chain:base-avatars:eyes_00",
+        "urn:decentraland:entity:bafyprofile",
+        "urn:decentraland:ethereum:collections-v1:0xabc",
+        "urn:decentraland:matic:collections-v2:0xabc:1:2",
+        "urn:decentraland:ethereum:LAND:1,2",
+    ] {
+        let path = format!("/lambdas/users/{OWNER}/third-party-wearables/{id}?pageSize=-1");
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":"Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN"}),
+            "{id}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -923,6 +964,19 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     for (filter, total) in [
         (format!("thirdPartyCollectionId={tp_collection}"), 1),
         (
+            "thirdPartyCollectionId=urn:decentraland:ethereum:collections-thirdparty:tp".into(),
+            0,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:MUMBAI:collections-thirdparty:tp:c1".into(),
+            1,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:ma%2574ic:collections-thirdparty:t%2570"
+                .into(),
+            1,
+        ),
+        (
             format!(
                 "thirdPartyCollectionId={tp_collection}&thirdPartyCollectionId=urn:decentraland:amoy:collections-thirdparty:tp"
             ),
@@ -1072,7 +1126,10 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     assert_eq!(body["totalAmount"], 1);
     assert_eq!(body["elements"][0]["urn"], TP_URN);
     assert!(body["elements"][0]["definition"].is_object(), "{body}");
+    let (status, decoded) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:ma%2574ic:collections-thirdparty:t%2570:c1")).await;
+    assert_eq!(status, StatusCode::OK, "{decoded}");
     let (_, body) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:matic:collections-thirdparty:tp")).await;
+    assert_eq!(decoded, body);
     assert_eq!(body["totalAmount"], 1, "{body}");
     for uri in [
         format!("/lambdas/users/{OWNER}/third-party-wearables?pageSize=5000"),
@@ -3941,5 +3998,64 @@ async fn the_faces_route_applies_the_current_denylist_on_every_call() {
     denylist.set_remote("https://registry.example/denylist", Vec::<String>::new());
     let (_, faces) = post_faces(&listed, &ids).await;
     assert_eq!(addresses(&faces), [OWNER, NAMED_ELSEWHERE], "{faces}");
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_committed_mirror_page_is_visible_before_the_pass_finishes() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    seed(&db.pool).await;
+    seed_indexes(&db.pool).await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = true")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let settings = Settings {
+        matic_collections_subgraph_url: Some(serve_graph(matic_collections).await),
+        market: MarketSettings {
+            catalog_cache_ttl: std::time::Duration::from_secs(60),
+            ..MarketSettings::default()
+        },
+        ..Settings::for_tests()
+    };
+    let state = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        super::owned_items::test_support::walking(settings),
+    ));
+    let catalog = format!("/v1/catalog?network=MATIC&id={COFFEE}-1");
+    for (collection, item, count) in [("Coffee", "Hat", 1), ("Tea", "Cap", 0)] {
+        let (status, body) = get(&state, "/lambdas/collections").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["collections"][2]["name"], collection, "{body}");
+        let (status, body) = get(&state, "/lambdas/collections/emotes?textSearch=dance").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["emotes"].as_array().unwrap().len(), count, "{body}");
+        let (status, body) = get_via(
+            super::market_router(state.clone()),
+            "/v1/contracts?network=MATIC",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["name"], collection, "{body}");
+        let (status, body) = get_via(super::market_router(state.clone()), &catalog).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"][0]["name"], item, "{body}");
+        if count == 1 {
+            // Each mirror commits rows before advancing its last complete pass.
+            sqlx::query("UPDATE shop.collections SET name='Tea'")
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE shop.items SET name=CASE WHEN item_id=1 THEN 'Cap' ELSE 'Wave' END",
+            )
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+    }
     db.drop().await;
 }

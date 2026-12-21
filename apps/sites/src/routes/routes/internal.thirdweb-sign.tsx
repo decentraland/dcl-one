@@ -1,6 +1,7 @@
 import { data } from "react-router";
 
 import {
+  requireWalletForToken,
   signMessageEnclave,
   signTypedDataEnclave,
   ThirdwebError,
@@ -31,6 +32,11 @@ export async function action({ request }: Route.ActionArgs) {
   if (request.method !== "POST") {
     return data({ error: "method not allowed" }, { status: 405 });
   }
+  // Only this site's pages call the proxy. A browser marks every fetch; a request without the mark is not a browser's.
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null && site !== "same-origin") {
+    return data({ error: "cross-site request" }, { status: 403 });
+  }
   const secretKey = thirdwebSecretKey();
   if (!secretKey) {
     return data(
@@ -52,35 +58,46 @@ export async function action({ request }: Route.ActionArgs) {
     return data({ error: "missing token/from" }, { status: 400 });
   }
 
-  try {
-    let signature: string;
-    if (body.kind === "message") {
-      if (typeof body.message !== "string") {
-        return data({ error: "missing message" }, { status: 400 });
-      }
-      signature = await signMessageEnclave(
-        body.token,
-        body.from,
-        body.message,
-        body.chainId ?? LOGIN_CHAIN_ID,
-        request.signal,
-        secretKey,
-      );
-    } else if (body.kind === "typedData") {
-      if (!body.typedData || typeof body.chainId !== "number") {
-        return data({ error: "missing typedData/chainId" }, { status: 400 });
-      }
-      signature = await signTypedDataEnclave(
-        body.token,
-        body.from,
-        body.typedData,
-        body.chainId,
-        request.signal,
-        secretKey,
-      );
-    } else {
-      return data({ error: "unknown sign kind" }, { status: 400 });
+  if (body.kind === "message") {
+    if (typeof body.message !== "string") {
+      return data({ error: "missing message" }, { status: 400 });
     }
+  } else if (body.kind === "typedData") {
+    if (!body.typedData || typeof body.chainId !== "number") {
+      return data({ error: "missing typedData/chainId" }, { status: 400 });
+    }
+  } else {
+    return data({ error: "unknown sign kind" }, { status: 400 });
+  }
+
+  try {
+    // The vendor call carries the server's secret key, so it must not be trusted to tie `from` to the token:
+    // sign only for the wallet the token itself belongs to.
+    let owner: string | null;
+    try {
+      owner = await requireWalletForToken(body.token, request.signal);
+    } catch (err) {
+      if (err instanceof ThirdwebError && (err.status === 401 || err.status === 403)) owner = null;
+      else throw err;
+    }
+    if (!owner) {
+      return data({ error: "invalid session" }, { status: 401 });
+    }
+    if (owner !== body.from.toLowerCase()) {
+      return data({ error: "from does not match the session's wallet" }, { status: 403 });
+    }
+
+    const signature =
+      body.kind === "message"
+        ? await signMessageEnclave(
+            body.token,
+            body.from,
+            body.message,
+            body.chainId ?? LOGIN_CHAIN_ID,
+            request.signal,
+            secretKey,
+          )
+        : await signTypedDataEnclave(body.token, body.from, body.typedData, body.chainId, request.signal, secretKey);
     return { signature };
   } catch (err) {
     if (err instanceof ThirdwebError) {

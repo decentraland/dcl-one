@@ -286,12 +286,16 @@ export default function RentPage(props: RentPageProps) {
             <LandTokenHighlights result={result} tiles={tiles.data?.tiles ?? null} />
             <section className="shop-land-box" aria-labelledby="shop-rent-title">
               {!open ? (
-                <p>
-                  {isRentalExecuted(rental) && rental && rentalEndDate(rental)
-                    ? `Rented until ${shortDateText(rentalEndDate(rental)!.getTime())}. It is not listed for rent right now.`
-                    : "This LAND is not listed for rent right now."}{" "}
-                  <Link to={tokenHref}>See its page</Link>
-                </p>
+                <>
+                  <p>
+                    {isRentalExecuted(rental) && rental && rentalEndDate(rental)
+                      ? `Rented until ${shortDateText(rentalEndDate(rental)!.getTime())}. It is not listed for rent right now.`
+                      : "This LAND is not listed for rent right now."}{" "}
+                    <Link to={tokenHref}>See its page</Link>
+                  </p>
+                  {/* What stopped the tenant's rental, such as the listing expiring, stays once the page reads it again. */}
+                  {phase.kind === "outcome" && phase.outcome.kind === "failed" ? <p>{phase.outcome.text}</p> : null}
+                </>
               ) : partOfEstate ? (
                 <p>It's not possible to rent a parcel that belongs to an Estate. Rent the Estate instead from its page.</p>
               ) : isOwner ? (

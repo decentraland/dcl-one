@@ -98,13 +98,3 @@
     border-left: 0;
   }
 }
-
-.portraitViewer {
-  position: absolute;
-  inset: 0;
-  visibility: hidden;
-}
-
-.portraitViewer[data-ready] {
-  visibility: visible;
-}

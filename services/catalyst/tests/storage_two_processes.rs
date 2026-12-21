@@ -1,6 +1,8 @@
-//! Two `catalyst serve` processes over one database and one content directory: the blob
-//! collector on one process against writers, staging files, handoff pins and downloads of the
-//! other.
+//! Two `catalyst serve` processes over one database and one shared store.
+//! To exercise a deployment, set both CATALYST_TEST_STORAGE_A and CATALYST_TEST_STORAGE_B
+//! to absolute paths to the same disposable parent through independent writable mounts.
+//! Each test creates a fresh child through A. Process homes and upload spools stay local.
+//! With neither variable set the two processes share a local temporary directory.
 //!
 //! The writer is the camera-reel upload. The collector's age floor is at least an hour, so a
 //! freshly written blob never is a candidate; each race reuses blobs that are already aged and
@@ -11,13 +13,11 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use crate::serve::FleetDb;
 use alloy::signers::local::PrivateKeySigner;
 use bytes::Bytes;
-use catalyst::{
-    db::scratch::{OwnedDatabase, Schema},
-    shared::signed_fetch::test_support::signed_headers_by,
-};
-use catalyst_storage::Storage;
+use catalyst::{auth::hash_bytes_v1, shared::signed_fetch::test_support::signed_headers_by};
+use catalyst_storage::{Storage, StorageLayout};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
@@ -38,7 +38,7 @@ struct Node {
 
 /// A serve process whose content directory is `content`, shared with the other process.
 async fn start(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     content: &Path,
@@ -48,7 +48,7 @@ async fn start(
 }
 
 async fn start_on(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     content: &Path,
@@ -69,11 +69,15 @@ async fn start_on(
         .env("ENCRYPTION_KEY", "07".repeat(32))
         .env("SESSION_SECRET", uuid::Uuid::new_v4().simple().to_string())
         .env("SERVE_UNSYNCED", "true")
-        .env("SERVE_STANDALONE", "true")
+        // These two isolated processes are authoritative for their signed deployments.
+        .env("SYNC_SOURCE", "")
+        .env("NATS_URL", &db.nats_url)
+        .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
         .env("FLEET_API_PROCESSES", "2")
         .env("JOB_LEASE_NAMESPACE", db.name())
         .env("AB_CDN_CACHE_DIR", home.join("cdn"))
         .env("STORAGE_ROOT_FOLDER", content)
+        .env("STORAGE_SCRATCH_DIR", home.join("scratch"))
         .env("BVIMPOSTERS_STORE_ROOT", home.join("imposters"))
         .env("PROFILE_IMAGES_CACHE_DIR", home.join("profiles"))
         .env("CATALYRST_WORLDS_ADMIN_TOKEN", ADMIN_TOKEN)
@@ -98,9 +102,69 @@ fn client() -> reqwest::Client {
         .unwrap()
 }
 
-/// A scratch database and a shared content directory, or `None` without a database.
-async fn fixture(tag: &str) -> Option<(OwnedDatabase, PathBuf, PathBuf, Storage)> {
-    let Some(db) = OwnedDatabase::new(tag, Schema::Full, 4).await else {
+struct ScratchRoot(PathBuf);
+
+impl ScratchRoot {
+    fn new(parent: &Path, tag: &str) -> Self {
+        let path = parent.join(format!("{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl std::ops::Deref for ScratchRoot {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("removing {}: {error}", self.0.display());
+            assert!(std::thread::panicking(), "scratch cleanup failed");
+        }
+    }
+}
+
+struct Views {
+    a: ScratchRoot,
+    b: PathBuf,
+}
+
+fn mount_parents() -> Option<(PathBuf, PathBuf)> {
+    let a = std::env::var_os("CATALYST_TEST_STORAGE_A").map(PathBuf::from);
+    let b = std::env::var_os("CATALYST_TEST_STORAGE_B").map(PathBuf::from);
+    match (a, b) {
+        (None, None) => None,
+        (Some(a), Some(b)) => {
+            for path in [&a, &b] {
+                assert!(
+                    path.is_absolute() && path.is_dir(),
+                    "expected an existing absolute directory: {}",
+                    path.display()
+                );
+            }
+            assert_ne!(
+                a.canonicalize().unwrap(),
+                b.canonicalize().unwrap(),
+                "use two distinct mount paths"
+            );
+            Some((a, b))
+        }
+        _ => panic!("set both CATALYST_TEST_STORAGE_A and CATALYST_TEST_STORAGE_B"),
+    }
+}
+
+async fn fixture(tag: &str) -> Option<(FleetDb, ScratchRoot, Views, Storage)> {
+    let mounts = mount_parents();
+    let Some(db) = FleetDb::new(tag, 4).await else {
+        assert!(
+            mounts.is_none(),
+            "mount tests require CATALYST_TEST_DATABASE_URL and an isolated NATS broker"
+        );
         assert_ne!(
             std::env::var("GITHUB_ACTIONS").as_deref(),
             Ok("true"),
@@ -109,18 +173,28 @@ async fn fixture(tag: &str) -> Option<(OwnedDatabase, PathBuf, PathBuf, Storage)
         eprintln!("SKIP: two serve processes need CATALYST_TEST_DATABASE_URL");
         return None;
     };
-    let root = std::env::temp_dir().join(format!("{tag}-{}", uuid::Uuid::new_v4().simple()));
-    let content = root.join("shared");
-    std::fs::create_dir_all(&content).unwrap();
-    let storage = Storage::from_config(&content).await.unwrap();
-    Some((db, root, content, storage))
+    let root = ScratchRoot::new(&std::env::temp_dir(), tag);
+    let (a, b) = mounts.unwrap_or_else(|| (std::env::temp_dir(), std::env::temp_dir()));
+    let a = ScratchRoot::new(&a, tag);
+    let b = b.join(a.file_name().unwrap());
+    for tree in ["contents", "item-files", "evidence"] {
+        std::fs::create_dir(a.join(tree)).unwrap();
+        assert!(
+            b.join(tree).is_dir(),
+            "B cannot see the fresh {tree} directory created through A"
+        );
+    }
+    let storage = Storage::open_layout(StorageLayout::legacy(&a), true)
+        .await
+        .unwrap();
+    Some((db, root, Views { a, b }, storage))
 }
 
 /// A metrics listener can take the selected port before serve binds its HTTP
 /// listener. Its health check succeeds even though it has no upload route.
 #[tokio::test]
 async fn a_healthy_listener_on_the_chosen_port_cannot_satisfy_startup() {
-    let Some((db, root, content, _)) = fixture("storage-port-race").await else {
+    let Some((db, root, views, _)) = fixture("storage-port-race").await else {
         return;
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -129,12 +203,12 @@ async fn a_healthy_listener_on_the_chosen_port_cannot_satisfy_startup() {
         let app = axum::Router::new().route("/health", axum::routing::get(|| async { "OK" }));
         axum::serve(listener, app).await.unwrap();
     });
-    let node = start_on(&db, &root, "a", &content, &[], addr.port()).await;
+    let node = start_on(&db, &root, "a", &views.a, &[], addr.port()).await;
     assert_ne!(node.url, format!("http://{addr}"));
     upload(&node.url, &PrivateKeySigner::random(), &png(51, 14, 6)).await;
     drop(node);
     metrics.abort();
-    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
 }
 
 fn png(width: u32, height: u32, seed: u8) -> Vec<u8> {
@@ -182,21 +256,25 @@ fn multipart(image: &[u8], owner: &str) -> (Vec<u8>, String) {
     (body, format!("multipart/form-data; boundary={boundary}"))
 }
 
+async fn upload_once(base: &str, wallet: &PrivateKeySigner, image: &[u8]) -> reqwest::Response {
+    let owner = format!("{:#x}", wallet.address());
+    let timestamp = chrono::Utc::now().timestamp_millis().to_string();
+    let headers = signed_headers_by(wallet, "post", UPLOAD_PATH, "{}", true, &timestamp).await;
+    let (body, content_type) = multipart(image, &owner);
+    client()
+        .post(format!("{base}{UPLOAD_PATH}"))
+        .headers(headers)
+        .header("content-type", content_type)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
 /// One camera-reel upload, retried while it answers 503 (the store lock busy past its wait).
 async fn upload(base: &str, wallet: &PrivateKeySigner, image: &[u8]) -> Value {
-    let owner = format!("{:#x}", wallet.address());
     for _ in 0..10 {
-        let timestamp = chrono::Utc::now().timestamp_millis().to_string();
-        let headers = signed_headers_by(wallet, "post", UPLOAD_PATH, "{}", true, &timestamp).await;
-        let (body, content_type) = multipart(image, &owner);
-        let resp = client()
-            .post(format!("{base}{UPLOAD_PATH}"))
-            .headers(headers)
-            .header("content-type", content_type)
-            .body(body)
-            .send()
-            .await
-            .unwrap();
+        let resp = upload_once(base, wallet, image).await;
         let status = resp.status();
         let text = resp.text().await.unwrap();
         if status == StatusCode::SERVICE_UNAVAILABLE {
@@ -230,13 +308,13 @@ async fn gc(base: &str, query: &str) -> Value {
 }
 
 /// `catalyst storage gc` over the shared directory; its report is the last JSON line.
-async fn gc_cli(db: &OwnedDatabase, content: &Path, delete: bool) -> Value {
+async fn gc_cli(db: &FleetDb, content: &Path, delete: bool) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.args(["storage", "gc"])
         .env_clear()
         .env("DATABASE_URL", &db.url)
         .env("STORAGE_ROOT_FOLDER", content)
-        .env("TMPDIR", content.parent().unwrap());
+        .env("TMPDIR", std::env::temp_dir());
     if delete {
         cmd.arg("--delete");
     }
@@ -275,7 +353,7 @@ async fn aged_orphan(storage: &Storage, bytes: &[u8]) -> String {
     hash
 }
 
-async fn row_hashes(db: &OwnedDatabase, id: &str) -> (String, String) {
+async fn row_hashes(db: &FleetDb, id: &str) -> (String, String) {
     sqlx::query_as("SELECT image_hash, thumbnail_hash FROM camera_reel.images WHERE id = $1::uuid")
         .bind(id)
         .fetch_one(&db.pool)
@@ -284,7 +362,7 @@ async fn row_hashes(db: &OwnedDatabase, id: &str) -> (String, String) {
 }
 
 /// Every key a committed camera-reel row names is stored.
-async fn every_row_is_stored(db: &OwnedDatabase, storage: &Storage) {
+async fn every_row_is_stored(db: &FleetDb, storage: &Storage) {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT image_hash, thumbnail_hash FROM camera_reel.images")
             .fetch_all(&db.pool)
@@ -297,16 +375,391 @@ async fn every_row_is_stored(db: &OwnedDatabase, storage: &Storage) {
     }
 }
 
+/// The fleet size alone must activate the storage check. Each process
+/// receives the same pre-provisioned trees, even after a replacement.
+async fn start_guarded(db: &FleetDb, root: &Path, name: &str, content: &Path) -> Node {
+    start(
+        db,
+        root,
+        name,
+        content,
+        &[(
+            "STORAGE_REPORT_EVIDENCE_DIR",
+            content.join("evidence").to_str().unwrap(),
+        )],
+    )
+    .await
+}
+
+/// Read both objects through the public HTTP path and verify the bytes against the
+/// committed hashes, including the thumbnail generated by the uploading process.
+async fn check_photo(db: &FleetDb, node: &Node, receipt: &Value, original: &[u8]) {
+    let id = receipt["image"]["id"].as_str().unwrap();
+    let (image, thumbnail) = row_hashes(db, id).await;
+    assert_eq!(image, catalyst::auth::hash_bytes_v1(original));
+    for hash in [image, thumbnail] {
+        let response = client()
+            .get(format!("{}/camera-reel-service/api/files/{hash}", node.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.bytes().await.unwrap();
+        assert_eq!(catalyst::auth::hash_bytes_v1(&bytes), hash);
+    }
+}
+
+/// Read once immediately after killing each writer. The local default shares
+/// a page cache and cannot establish durability across host or power loss.
+#[tokio::test]
+async fn guarded_upload_failover_smoke_test() {
+    let Some((db, root, views, _)) = fixture("storage-replacement").await else {
+        return;
+    };
+    let mut writer = start_guarded(&db, &root, "writer", &views.a).await;
+    let mut survivor = start_guarded(&db, &root, "survivor", &views.b).await;
+    let wallet = PrivateKeySigner::random();
+    let first = png(43, 27, 5);
+    let receipt = upload(&writer.url, &wallet, &first).await;
+    writer.child.kill().await.unwrap();
+    check_photo(&db, &survivor, &receipt, &first).await;
+
+    let mut replacement = start_guarded(&db, &root, "replacement", &views.a).await;
+    wait_for_storage(&replacement, true).await;
+    let second = png(41, 25, 7);
+    let next = upload(&survivor.url, &wallet, &second).await;
+    survivor.child.kill().await.unwrap();
+    check_photo(&db, &replacement, &next, &second).await;
+    check_photo(&db, &replacement, &receipt, &first).await;
+    replacement.child.kill().await.unwrap();
+    db.drop().await;
+}
+
+async fn partial_batch(node: &Node, id: &str, file: &[u8], expected: StatusCode) -> Value {
+    let chain = serde_json::to_string(&crate::auth::signed_chain(id).await).unwrap();
+    let boundary = format!("partial-{}", uuid::Uuid::new_v4());
+    let mut body = Vec::new();
+    for (name, value) in [("entityId", id), ("authChain", &chain), ("partial", "true")] {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    let hash = hash_bytes_v1(file);
+    body.extend_from_slice(format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"{hash}\"; filename=\"{hash}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    ).as_bytes());
+    body.extend_from_slice(file);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let response = client()
+        .post(format!("{}/content/entities?partial=true", node.url))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, expected, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Only the first process sees the manifest in its request body. Each later
+/// batch must find the signed upload despite the private spools.
+#[tokio::test]
+async fn signed_partial_upload_alternates_replicas_and_survives_the_final_writer() {
+    let Some((db, root, views, _)) = fixture("storage-partial").await else {
+        return;
+    };
+    let mut a = start_guarded(&db, &root, "a", &views.a).await;
+    let mut b = start_guarded(&db, &root, "b", &views.b).await;
+    let main = b"export function main() {}";
+    let data = b"shared scene data";
+    let code_hash = hash_bytes_v1(main);
+    let data_hash = hash_bytes_v1(data);
+    let manifest = serde_json::to_vec(&json!({
+        "version": "v3",
+        "type": "scene",
+        "pointers": ["41,27"],
+        "timestamp": chrono::Utc::now().timestamp_millis(),
+        "content": [
+            { "file": "bin/index.js", "hash": code_hash },
+            { "file": "data.bin", "hash": data_hash }
+        ],
+        "metadata": {
+            "display": { "title": "Replica upload" },
+            "main": "bin/index.js",
+            "scene": { "base": "41,27", "parcels": ["41,27"] }
+        }
+    }))
+    .unwrap();
+    let id = hash_bytes_v1(&manifest);
+    let first = partial_batch(&a, &id, &manifest, StatusCode::ACCEPTED).await;
+    assert_eq!(first["missing"], json!([code_hash, data_hash]));
+    let second = partial_batch(&b, &id, main, StatusCode::ACCEPTED).await;
+    assert_eq!(second["missing"], json!([data_hash]));
+    let receipt = partial_batch(&a, &id, data, StatusCode::OK).await;
+    assert!(receipt["creationTimestamp"].is_number());
+    a.child.kill().await.unwrap();
+    for bytes in [data.as_slice(), main.as_slice(), manifest.as_slice()] {
+        let hash = hash_bytes_v1(bytes);
+        let response = client()
+            .get(format!("{}/content/contents/{hash}", b.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{hash}");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), bytes);
+    }
+    let replay = partial_batch(&b, &id, data, StatusCode::OK).await;
+    assert_eq!(replay, receipt);
+    b.child.kill().await.unwrap();
+    db.drop().await;
+}
+
+/// An independent reader sees the original and thumbnail at different times.
+/// A retry can find both files locally before the read view has caught up.
+#[tokio::test]
+async fn camera_upload_waits_for_matching_bytes_in_the_read_view() {
+    let Some((db, root, views, storage)) = fixture("storage-lag").await else {
+        return;
+    };
+    let replica = root.join("replica");
+    serve::provision_store(&replica);
+    let contents = replica.join("contents");
+    let mut reader = start(
+        &db,
+        &root,
+        "reader",
+        &replica,
+        &[(
+            "STORAGE_CONTENT_READ_VIEWS",
+            storage.root().to_str().unwrap(),
+        )],
+    )
+    .await;
+    let mut writer = start(
+        &db,
+        &root,
+        "writer",
+        &views.a,
+        &[("STORAGE_CONTENT_READ_VIEWS", contents.to_str().unwrap())],
+    )
+    .await;
+    let wallet = PrivateKeySigner::random();
+    let image = png(57, 31, 13);
+    let hash = catalyst::auth::hash_bytes_v1(&image);
+    let original = catalyst_storage::resolve_file_path(&contents, &hash).unwrap();
+    let blocked = || async {
+        let response = upload_once(&writer.url, &wallet, &image).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["retry-after"], "5");
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM camera_reel.images")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "a lagging reader must prevent publication");
+    };
+
+    blocked().await;
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::copy(storage.file_path(&hash).await.unwrap().unwrap(), &original).unwrap();
+    blocked().await;
+
+    let mut files = storage.all_file_ids(None);
+    let mut copied = 0;
+    while let Some(id) = files.next().await.unwrap() {
+        if id != hash {
+            let thumb = catalyst_storage::resolve_file_path(&contents, &id).unwrap();
+            std::fs::create_dir_all(thumb.parent().unwrap()).unwrap();
+            std::fs::copy(storage.file_path(&id).await.unwrap().unwrap(), &thumb).unwrap();
+            copied += 1;
+        }
+    }
+    assert_eq!(copied, 1, "the writer also stored the thumbnail");
+    let mut stale = image.clone();
+    stale[0] ^= 1;
+    std::fs::write(&original, stale).unwrap();
+    blocked().await;
+
+    std::fs::write(&original, &image).unwrap();
+    let response = upload_once(&writer.url, &wallet, &image).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt = response.json().await.unwrap();
+    check_photo(&db, &writer, &receipt, &image).await;
+    writer.child.kill().await.unwrap();
+    check_photo(&db, &reader, &receipt, &image).await;
+    // The survivor must enforce the same publication policy in reverse.
+    // A duplicate upload cannot acknowledge an absent thumbnail on A.
+    let (_, thumb) = row_hashes(&db, receipt["image"]["id"].as_str().unwrap()).await;
+    let path = storage.file_path(&thumb).await.unwrap().unwrap();
+    let hidden = path.with_extension("offline");
+    std::fs::rename(&path, &hidden).unwrap();
+    let refused = upload_once(&reader.url, &wallet, &image).await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::rename(&hidden, &path).unwrap();
+    age(&original);
+    let report = gc(&reader.url, "").await;
+    assert_eq!(report["failed"], 0);
+    check_photo(&db, &reader, &receipt, &image).await;
+    let accepted = upload_once(&reader.url, &wallet, &image).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    reader.child.kill().await.unwrap();
+    db.drop().await;
+}
+
+async fn wait_for_storage(node: &Node, available: bool) {
+    let http = client();
+    let expected = if available {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let verdict = if available { "pass" } else { "fail" };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let health = http
+                .get(format!("{}/health", node.url))
+                .send()
+                .await
+                .unwrap();
+            let code = health.status();
+            let report: Value = health.json().await.unwrap();
+            let ready = http
+                .get(format!("{}/health/ready", node.url))
+                .send()
+                .await
+                .unwrap();
+            if report["details"]["storage"]["status"] == verdict
+                && ready.status() == expected
+                && code == expected
+            {
+                assert_eq!(report["details"]["storage"]["required"], true);
+                assert_eq!(ready.headers()["x-catalyst-core-ready"], "1");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("storage readiness did not converge");
+    assert_eq!(
+        http.get(format!("{}/health/storage", node.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        expected
+    );
+    assert_eq!(
+        http.get(format!("{}/health/live", node.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+}
+
+/// Move away each required tree while both listeners keep running. No
+/// writer may silently create a private replacement under the vacated path.
+#[tokio::test]
+async fn running_replicas_withdraw_and_recover_when_each_required_tree_returns() {
+    let Some((db, root, views, _)) = fixture("storage-recovery").await else {
+        return;
+    };
+    let mut a = start_guarded(&db, &root, "a", &views.a).await;
+    let mut b = start_guarded(&db, &root, "b", &views.b).await;
+    let wallet = PrivateKeySigner::random();
+    let first = png(40, 24, 9);
+    let receipt = upload(&a.url, &wallet, &first).await;
+    tokio::join!(wait_for_storage(&a, true), wait_for_storage(&b, true));
+    let offline = views.a.join("offline");
+    let second = png(42, 26, 11);
+    for tree in ["contents", "item-files", "evidence"] {
+        let path = views.a.join(tree);
+        std::fs::rename(&path, &offline).unwrap();
+        tokio::join!(wait_for_storage(&a, false), wait_for_storage(&b, false));
+
+        for node in [&a, &b] {
+            let response = upload_once(&node.url, &wallet, &second).await;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let gc = client()
+                .post(format!("{}/worlds-content-server/gc", node.url))
+                .bearer_auth(ADMIN_TOKEN)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(gc.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(gc.headers().contains_key("retry-after"));
+            assert!(!path.try_exists().unwrap());
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM camera_reel.images")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1, "a failed upload must not commit metadata");
+
+        std::fs::rename(&offline, &path).unwrap();
+        tokio::join!(wait_for_storage(&a, true), wait_for_storage(&b, true));
+        check_photo(&db, &b, &receipt, &first).await;
+    }
+    let next = upload(&b.url, &wallet, &second).await;
+    check_photo(&db, &a, &next, &second).await;
+    a.child.kill().await.unwrap();
+    b.child.kill().await.unwrap();
+    db.drop().await;
+}
+
+/// Remove only A's local path to the store, leaving the actual mounts untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn losing_one_mount_path_withdraws_only_its_replica() {
+    let Some((db, root, views, _)) = fixture("storage-one-path").await else {
+        return;
+    };
+    let alias = root.join("a-mount");
+    std::os::unix::fs::symlink(&views.a.0, &alias).unwrap();
+    let mut a = start_guarded(&db, &root, "a", &alias).await;
+    let mut b = start_guarded(&db, &root, "b", &views.b).await;
+    tokio::join!(wait_for_storage(&a, true), wait_for_storage(&b, true));
+    let wallet = PrivateKeySigner::random();
+    let first = png(44, 24, 9);
+    let receipt = upload(&a.url, &wallet, &first).await;
+    std::fs::remove_file(&alias).unwrap();
+    wait_for_storage(&a, false).await;
+    wait_for_storage(&b, true).await;
+    check_photo(&db, &b, &receipt, &first).await;
+
+    let second = png(45, 26, 11);
+    let refused = upload_once(&a.url, &wallet, &second).await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!alias.try_exists().unwrap());
+    let next = upload(&b.url, &wallet, &second).await;
+    wait_for_storage(&b, true).await;
+    std::os::unix::fs::symlink(&views.a.0, &alias).unwrap();
+    wait_for_storage(&a, true).await;
+    check_photo(&db, &a, &next, &second).await;
+    a.child.kill().await.unwrap();
+    b.child.kill().await.unwrap();
+    db.drop().await;
+}
+
 /// Uploads on A race destructive collections on B over keys that are aged and unreferenced
 /// when each round starts: every committed row keeps its blobs, an aged referenced blob stays
 /// and an aged orphan goes.
 #[tokio::test]
 async fn gc_on_one_process_keeps_what_the_other_uploads() {
-    let Some((db, root, content, storage)) = fixture("storage-two-gc-race").await else {
+    let Some((db, root, views, storage)) = fixture("storage-two-gc-race").await else {
         return;
     };
-    let a = start(&db, &root, "a", &content, &[]).await;
-    let b = start(&db, &root, "b", &content, &[]).await;
+    let a = start(&db, &root, "a", &views.a, &[]).await;
+    let b = start(&db, &root, "b", &views.b, &[]).await;
     let wallet = PrivateKeySigner::random();
 
     let kept = upload(&a.url, &wallet, &png(21, 11, 3)).await;
@@ -356,18 +809,18 @@ async fn gc_on_one_process_keeps_what_the_other_uploads() {
         every_row_is_stored(&db, &storage).await;
     }
     drop((a, b));
-    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
 }
 
 /// Camera-reel uploads on both processes while each runs destructive collections: every row
 /// that commits names stored blobs.
 #[tokio::test]
 async fn uploads_on_both_processes_survive_collections_on_both() {
-    let Some((db, root, content, storage)) = fixture("storage-two-gc-burst").await else {
+    let Some((db, root, views, storage)) = fixture("storage-two-gc-burst").await else {
         return;
     };
-    let a = start(&db, &root, "a", &content, &[]).await;
-    let b = start(&db, &root, "b", &content, &[]).await;
+    let a = start(&db, &root, "a", &views.a, &[]).await;
+    let b = start(&db, &root, "b", &views.b, &[]).await;
     let wallets = [PrivateKeySigner::random(), PrivateKeySigner::random()];
     upload(&a.url, &wallets[0], &png(30, 12, 9)).await;
 
@@ -403,22 +856,22 @@ async fn uploads_on_both_processes_survive_collections_on_both() {
     }
     every_row_is_stored(&db, &storage).await;
     drop((a, b));
-    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
 }
 
 /// `catalyst storage gc` is a dry run unless `--delete`; `POST /gc` deletes unless
 /// `dry_run=true`.
 #[tokio::test]
 async fn gc_dry_run_defaults_of_the_cli_and_the_endpoint() {
-    let Some((db, root, content, storage)) = fixture("storage-two-gc-dry").await else {
+    let Some((db, root, views, storage)) = fixture("storage-two-gc-dry").await else {
         return;
     };
-    let a = start(&db, &root, "a", &content, &[]).await;
+    let a = start(&db, &root, "a", &views.a, &[]).await;
     // A reference, so the collector does not refuse an empty reference set.
     upload(&a.url, &PrivateKeySigner::random(), &png(40, 13, 7)).await;
     let orphan = aged_orphan(&storage, b"the dry-run orphan").await;
 
-    let cli = gc_cli(&db, &content, false).await;
+    let cli = gc_cli(&db, &views.b, false).await;
     assert_eq!(cli["dryRun"], true, "{cli}");
     assert_eq!(
         (cli["candidates"].as_u64(), cli["removed"].as_u64()),
@@ -443,12 +896,12 @@ async fn gc_dry_run_defaults_of_the_cli_and_the_endpoint() {
     assert!(!storage.exist(&orphan).await.unwrap());
 
     let second = aged_orphan(&storage, b"the second orphan").await;
-    let deleting = gc_cli(&db, &content, true).await;
+    let deleting = gc_cli(&db, &views.b, true).await;
     assert_eq!(deleting["dryRun"], false, "{deleting}");
     assert_eq!(deleting["removed"].as_u64(), Some(1));
     assert!(!storage.exist(&second).await.unwrap());
     drop(a);
-    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
 }
 
 /// Spawns this test binary as a process that claims a staging name for `hash` and holds it
@@ -522,18 +975,18 @@ async fn staging_claim_holder() {
 /// a third process takes it.
 #[tokio::test]
 async fn the_staging_sweep_of_one_process_keeps_the_live_staging_of_another() {
-    let Some((db, root, content, storage)) = fixture("storage-two-staging").await else {
+    let Some((db, root, views, storage)) = fixture("storage-two-staging").await else {
         return;
     };
     let live_hash = catalyst::auth::hash_bytes_v1(b"live staging");
     let dead_hash = catalyst::auth::hash_bytes_v1(b"dead staging");
-    let (mut live, live_staging, live_owner) = hold_staging(&content, &live_hash, &root).await;
-    let (mut dead, dead_staging, dead_owner) = hold_staging(&content, &dead_hash, &root).await;
+    let (mut live, live_staging, live_owner) = hold_staging(&views.a, &live_hash, &root).await;
+    let (mut dead, dead_staging, dead_owner) = hold_staging(&views.a, &dead_hash, &root).await;
     dead.kill().await.unwrap();
     dead.wait().await.unwrap();
 
     // The sweep job is leased; a process that runs fleet jobs takes its first pass at startup.
-    let mut b = start(&db, &root, "b", &content, &[("FLEET_JOBS_ENABLED", "true")]).await;
+    let mut b = start(&db, &root, "b", &views.b, &[("FLEET_JOBS_ENABLED", "true")]).await;
     // The whole pass, not only the dead writer's shard: the job logs its first pass.
     let log = root.join("b/serve.log");
     let passed = tokio::time::timeout(Duration::from_secs(60), async {
@@ -568,25 +1021,25 @@ async fn the_staging_sweep_of_one_process_keeps_the_live_staging_of_another() {
     live.wait().await.unwrap();
     assert_eq!(storage.sweep_stale_staging().await, 1);
     assert!(!live_staging.exists() && !live_owner.exists());
-    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
 }
 
 /// A handoff pin taken by A for an `X-Accel-Redirect` answer keeps an aged orphan from B's
 /// collection until the pin expires.
 #[tokio::test]
 async fn a_handoff_pin_on_one_process_holds_off_collection_on_the_other() {
-    let Some((db, root, content, storage)) = fixture("storage-two-pins").await else {
+    let Some((db, root, views, storage)) = fixture("storage-two-pins").await else {
         return;
     };
     let a = start(
         &db,
         &root,
         "a",
-        &content,
+        &views.a,
         &[("STORAGE_X_ACCEL_BASE", "/x-accel/")],
     )
     .await;
-    let b = start(&db, &root, "b", &content, &[]).await;
+    let b = start(&db, &root, "b", &views.b, &[]).await;
     upload(&a.url, &PrivateKeySigner::random(), &png(50, 14, 5)).await;
     let pinned = aged_orphan(&storage, b"a pinned orphan").await;
 
@@ -626,7 +1079,45 @@ async fn a_handoff_pin_on_one_process_holds_off_collection_on_the_other() {
     assert_eq!(taken["removed"].as_u64(), Some(1), "{taken}");
     assert!(!storage.exist(&pinned).await.unwrap());
     drop((a, b));
-    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
+}
+
+async fn resume_interrupted_download(a: &mut Node, b: &Node, hash: &str, blob: &[u8]) {
+    let http = client();
+    let mut response = http
+        .get(format!("{}/content/contents/{hash}", a.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let prefix = response.chunk().await.unwrap().unwrap();
+    let offset = prefix.len();
+    assert!(offset > 0 && offset < blob.len());
+    assert!(prefix.as_ref() == &blob[..offset]);
+    a.child.kill().await.unwrap();
+    assert!(
+        response.bytes().await.is_err(),
+        "the initial download must be interrupted"
+    );
+
+    let mut resumed = http
+        .get(format!("{}/content/contents/{hash}", b.url))
+        .header("range", format!("bytes={offset}-"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resumed.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        resumed.headers()["content-range"],
+        format!("bytes {offset}-{}/{}", blob.len() - 1, blob.len())
+    );
+    let mut remaining = &blob[offset..];
+    while let Some(chunk) = resumed.chunk().await.unwrap() {
+        remaining = remaining
+            .strip_prefix(chunk.as_ref())
+            .expect("range bytes changed after failover");
+    }
+    assert!(remaining.is_empty(), "the resumed body was truncated");
 }
 
 /// A slow download from A, which streams the file itself, while B collects: the stream pin A
@@ -634,11 +1125,11 @@ async fn a_handoff_pin_on_one_process_holds_off_collection_on_the_other() {
 /// byte, and once the body has ended and its row expired B takes the file.
 #[tokio::test]
 async fn a_download_on_one_process_outlives_a_collection_on_the_other() {
-    let Some((db, root, content, storage)) = fixture("storage-two-stream").await else {
+    let Some((db, root, views, storage)) = fixture("storage-two-stream").await else {
         return;
     };
-    let a = start(&db, &root, "a", &content, &[]).await;
-    let b = start(&db, &root, "b", &content, &[]).await;
+    let mut a = start(&db, &root, "a", &views.a, &[]).await;
+    let b = start(&db, &root, "b", &views.b, &[]).await;
     upload(&a.url, &PrivateKeySigner::random(), &png(51, 14, 6)).await;
     // Far past what the sockets between A and the client buffer, so A still holds the body.
     let mut blob = format!("a streamed orphan {}", uuid::Uuid::new_v4()).into_bytes();
@@ -677,6 +1168,8 @@ async fn a_download_on_one_process_outlives_a_collection_on_the_other() {
         read.extend_from_slice(&chunk);
     }
     assert!(read == blob, "the whole body, {} bytes", read.len());
+    drop(read);
+    resume_interrupted_download(&mut a, &b, &streamed, &blob).await;
 
     sqlx::query(
         "UPDATE ops.blob_handoff_pins SET expires_at = timezone('UTC', now()) - interval '1 hour'
@@ -690,5 +1183,5 @@ async fn a_download_on_one_process_outlives_a_collection_on_the_other() {
     assert_eq!(taken["removed"].as_u64(), Some(1), "{taken}");
     assert!(!storage.exist(&streamed).await.unwrap());
     drop((a, b));
-    let _ = std::fs::remove_dir_all(&root);
+    db.drop().await;
 }

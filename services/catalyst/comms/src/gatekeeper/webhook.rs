@@ -251,6 +251,15 @@ impl ValidatedEvent {
         }
     }
 
+    fn cast_audience(&self) -> bool {
+        self.room
+            .as_deref()
+            .is_some_and(|room| room.starts_with("cast-view:"))
+            || self.participant().is_some_and(|p| {
+                p.identity.starts_with("watch:") && crate::rooms::parse_room(&p.room).is_some()
+            })
+    }
+
     pub(in crate::gatekeeper) fn joined(&self) -> bool {
         matches!(self.kind, EventKind::ParticipantJoined(_))
     }
@@ -319,7 +328,12 @@ pub async fn livekit_webhook(
     {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
-    if matches!(event.kind, EventKind::Ignored) {
+    // A hidden internal reader is never a player, presenter or attendance event.
+    if event
+        .participant()
+        .is_some_and(|p| p.identity.starts_with("cast-reader:"))
+        || matches!(event.kind, EventKind::Ignored)
+    {
         return Ok(axum::http::StatusCode::OK.into_response());
     }
     tokio::time::timeout(
@@ -388,7 +402,9 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
         )
         .await?;
     }
-    if receipt.superseded {
+    // The audience carries broadcast media only. Run the join guard without
+    // initializing scene metadata or treating the relay as a scene presenter.
+    if receipt.superseded || event.cast_audience() {
         if let EventKind::ParticipantJoined(p) = &event.kind
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "cast_guard", false).await?
@@ -518,7 +534,7 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
 
 async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
     use crate::protocol::bus::room_events::RoomEvent;
-    if receipt.event.participant().is_none() {
+    if receipt.event.participant().is_none() || receipt.event.cast_audience() {
         return Ok(());
     }
     let saved =
@@ -574,46 +590,42 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
     Ok(())
 }
 
-pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    let pool = state.pool.clone();
+pub(super) fn register_compaction(pool: sqlx::PgPool, jobs: &crate::jobs::Jobs) {
     let cadence = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5));
     let compact = move |ctx: crate::jobs::JobContext| {
         let pool = pool.clone();
         async move { durable::compact_pass(&pool, ctx.fence()).await }
     };
     if jobs.leases().is_some() {
-        jobs.spawn_periodic_leased_with_delay(
-            super::WEBHOOK_COMPACTION_JOB,
-            cadence.clone(),
-            compact,
-        );
+        jobs.register_expiry_with_delay(super::WEBHOOK_COMPACTION_JOB, cadence, compact);
     } else {
-        // Unleased reader-only deployments still need to reclaim their admission budget.
-        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), move |ctx| {
+        // Reclaim admission capacity independently of room work. Only the
+        // lease holder retries early after four full batches.
+        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence, move |ctx| {
             let pass = compact(ctx);
             async move { pass.await.map(drop) }
         });
     }
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "comms-webhook-recovery",
-        cadence,
-        move |_ctx| {
-            let state = state.clone();
-            async move {
-                let mut failures = 0;
-                for _ in 0..8 {
-                    let Some(receipt) = durable::claim_due(&state.pool).await? else { break };
-                    if let Err(error) = process_receipt(&state, &receipt).await {
-                        failures += 1;
-                        tracing::warn!(event_id=receipt.event.id,%error,"webhook recovery remains pending");
-                    }
-                }
-                anyhow::ensure!(failures == 0, "{failures} webhook deliveries remain pending");
-                Ok(())
-            }
-        },
+}
+
+pub(super) const RECOVERY: &str = "comms-webhook-recovery";
+
+pub(super) async fn recover(state: SharedState) -> anyhow::Result<()> {
+    let mut failures = 0;
+    for _ in 0..8 {
+        let Some(receipt) = durable::claim_due(&state.pool).await? else {
+            break;
+        };
+        if let Err(error) = process_receipt(&state, &receipt).await {
+            failures += 1;
+            tracing::warn!(event_id=receipt.event.id,%error,"webhook recovery remains pending");
+        }
+    }
+    anyhow::ensure!(
+        failures == 0,
+        "{failures} webhook deliveries remain pending"
     );
+    Ok(())
 }
 
 /// The participant event the store and the sink consume, with one resolved

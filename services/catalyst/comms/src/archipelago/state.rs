@@ -6,6 +6,7 @@ use crate::archipelago::enforcement::Enforcement;
 use crate::archipelago::feed::{FeedCache, Outbox};
 use crate::archipelago::registry::PeersRegistry;
 use crate::deny_list::DenyList;
+use crate::gatekeeper::bus::NatsSubscription;
 use std::sync::Arc;
 
 crate::shared::send_sync_once! {
@@ -13,6 +14,7 @@ crate::shared::send_sync_once! {
         #[cfg(feature = "test-support")]
         pub ws_ping_gate: super::ws::assignment_test_support::PingGate,
         pub settings: Settings,
+        /// True for every configured connector candidate, including standbys between lease terms.
         pub(super) primary: bool,
         pub sockets: Arc<tokio::sync::Semaphore>,
         /// Sockets that have not completed the handshake; released at the welcome.
@@ -22,9 +24,12 @@ crate::shared::send_sync_once! {
         pub sockets_per_ip: Arc<IpSlots>,
         pub handlers: Arc<tokio::sync::Semaphore>,
         pub restart: Restart,
+        pub(super) upgrade_probe: tokio::sync::Mutex<Option<UpgradeProbe>>,
         pub enforcement: Arc<Enforcement>,
         pub statistics: Arc<crate::stats::Reader>,
-        pub(crate) _statistics_subscription: crate::gatekeeper::bus::NatsSubscription,
+        pub(crate) _statistics_subscription: NatsSubscription,
+        /// Non-candidates retain these until connector shutdown.
+        pub(super) diagnostic_subscriptions: parking_lot::Mutex<Vec<NatsSubscription>>,
         pub started_at: std::time::Instant,
         pub(super) started_unix_secs: u64,
         pub started: std::sync::atomic::AtomicBool,
@@ -48,7 +53,100 @@ crate::shared::send_sync_once! {
 
 pub type AppState = Arc<AppStateInner>;
 
+/// Fixed log categories only. Database diagnostics may contain private data.
+#[derive(Debug)]
+pub(super) enum RegistrationError {
+    TermClosed,
+    StaleGeneration,
+    DatabaseUnavailable,
+}
+
+pub(super) struct UpgradeProbe {
+    generation: i64,
+    stale: bool,
+    checked: tokio::time::Instant,
+}
+
 impl AppStateInner {
+    fn broker_ready(&self) -> bool {
+        !self.gatekeeper.bus.is_enabled() || self.gatekeeper.bus.is_ready()
+    }
+
+    /// Probe handlers check candidacy and listener readiness separately.
+    pub async fn connector_ready(&self) -> bool {
+        self.can_upgrade().await && self.broker_ready()
+    }
+
+    /// Coalesce unauthenticated requests and probes per term. An idle connection
+    /// can detect a takeover before the lease keeper notices. On pool pressure
+    /// rely on local cancellation. Registration always rechecks under lock.
+    pub(super) async fn can_upgrade(&self) -> bool {
+        use std::time::Duration;
+        use tokio::time::Instant;
+
+        if self.restart.is_cancelled() {
+            return false;
+        }
+        let Some(role) = self.gatekeeper.connector_term.get() else {
+            return true;
+        };
+        // Direct upgrades can race a gateway withdrawal. A leased owner
+        // requires the same broker readiness as its admission probe.
+        if !self.broker_ready() {
+            return false;
+        }
+        // Either wait below can outlive a broker connection. Only the SQL
+        // generation check is cached.
+        let still_ready = || !self.restart.is_cancelled() && self.broker_ready();
+        let mut cached = self.upgrade_probe.lock().await;
+        let Some(fence) = role.lock().clone() else {
+            return false;
+        };
+        let generation = fence.generation();
+        if let Some(probe) = cached.as_ref()
+            && probe.generation == generation
+            && (probe.stale || probe.checked.elapsed() < Duration::from_millis(200))
+        {
+            return !probe.stale && still_ready();
+        }
+        let stale = if let Some(mut conn) = self.gatekeeper.pool.try_acquire() {
+            matches!(
+                tokio::time::timeout(Duration::from_millis(200), fence.check(&mut conn)).await,
+                Ok(Err(error)) if error.is_fenced()
+            )
+        } else {
+            false
+        };
+        *cached = Some(UpgradeProbe {
+            generation,
+            stale,
+            checked: Instant::now(),
+        });
+        !stale && still_ready()
+    }
+
+    /// Keep the shared generation lock through synchronous registry insertion.
+    /// Dropping the read-only transaction releases it before any socket I/O.
+    pub(super) async fn lock_registration(
+        &self,
+    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, RegistrationError> {
+        let Some(role) = self.gatekeeper.connector_term.get() else {
+            return Ok(None);
+        };
+        let fence = role.lock().clone().ok_or(RegistrationError::TermClosed)?;
+        let mut tx = self
+            .gatekeeper
+            .pool
+            .begin()
+            .await
+            .map_err(|_| RegistrationError::DatabaseUnavailable)?;
+        fence.check(&mut tx).await.map_err(|error| match error {
+            crate::jobs::FenceError::Fenced { .. } => RegistrationError::StaleGeneration,
+            crate::jobs::FenceError::Database(_) => RegistrationError::DatabaseUnavailable,
+        })?;
+        Ok(Some(tx))
+    }
+
     /// The serve listener has started and has not begun draining.
     pub fn listener_ready(&self) -> bool {
         self.started.load(std::sync::atomic::Ordering::Acquire) && !self.restart.shutting_down()

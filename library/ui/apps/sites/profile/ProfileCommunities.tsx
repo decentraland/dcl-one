@@ -1,13 +1,10 @@
+import { Button, CommunityCard, CopyFeedback, EmptyState, JumpInCTA, Tag } from '../../../index'
 import {
-  Button,
-  CommunityCard,
-  CopyFeedback,
-  EmptyState,
-  JumpInCTA,
-  Spinner,
-  Tag
-} from '../../../index'
-import { GeneralCheck, GeneralCopy, NavbarCommunities } from '../../../foundations/icons'
+  GeneralCheck,
+  GeneralCopy,
+  MenusCommunity,
+  NavbarCommunities
+} from '../../../foundations/icons'
 
 import styles from './ProfileCommunities.module.css'
 
@@ -81,6 +78,9 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
   )
 }
 
+/** One desktop row of the five-column grid. */
+const LOADING_CARDS = 5
+
 export function ProfileCommunities({
   own,
   communities,
@@ -97,15 +97,17 @@ export function ProfileCommunities({
   exploreHref: string
 }) {
   const empty = !failed && communities?.length === 0
+  const loading = !failed && !communities
   return (
     <div className={styles.root}>
       {/* One live region, always mounted, so a screen reader hears how loading ended. */}
-      <p className={communities?.length ? styles.count : styles.status} role="status">
+      <p className={communities?.length || loading ? styles.count : styles.status} role="status">
         {failed ? (
           'Communities are unavailable right now.'
         ) : !communities ? (
           <>
-            <Spinner variant="light" className={styles.spinner} aria-hidden="true" />
+            {/* The line the count takes once loaded, so the grid does not move when it arrives. */}
+            <span aria-hidden="true">{'\u00a0'}</span>
             <span className={styles.visuallyHidden}>Loading communities</span>
           </>
         ) : communities.length > 0 ? (
@@ -128,12 +130,21 @@ export function ProfileCommunities({
         <EmptyState
           size="lg"
           iconWash
-          icon={<NavbarCommunities size={48} />}
+          icon={<MenusCommunity size={48} />}
           title={OWNER_EMPTY_TITLE}
           titleAnnouncedSeparately
           subtitle="Jump into Decentraland and join the community that better aligns with you. You can also create your own!"
           actions={<JumpInCTA href={exploreHref} size="lg" label="Explore communities" />}
         />
+      ) : null}
+      {loading ? (
+        <ul className={styles.grid} aria-hidden="true">
+          {Array.from({ length: LOADING_CARDS }, (_, index) => (
+            <li key={index}>
+              <CommunityCard loading />
+            </li>
+          ))}
+        </ul>
       ) : null}
       {communities?.length ? (
         <ul className={styles.grid}>

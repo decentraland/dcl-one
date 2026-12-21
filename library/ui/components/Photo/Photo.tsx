@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEventHandler } from 'react'
 import { GeneralImage, GeneralLock, GeneralMenu } from '../../foundations/icons'
+import { Checkbox } from '../Checkbox/Checkbox'
 import { Skeleton } from '../Skeleton/Skeleton'
 import styles from './Photo.module.css'
 
@@ -27,6 +28,18 @@ export type PhotoProps = {
     expanded?: boolean
     onClick: MouseEventHandler<HTMLButtonElement>
   }
+  /**
+   * A checkbox in the top-left corner that picks the photo for a selection (Figma photo-entry, context gallery). With
+   * `shown` (select mode) it is always drawn; otherwise it shows with the hover outline, as the menu trigger does. A
+   * picked photo is dimmed and keeps its outline. While `shown`, the photo itself leaves the tab order and the
+   * accessibility tree: pressing it with a pointer still reaches `onOpen`, and the checkbox is the control.
+   */
+  pick?: {
+    label: string
+    checked: boolean
+    onChange: (checked: boolean) => void
+    shown?: boolean
+  }
 }
 
 /** A photo thumbnail with an optional photo viewer and a separate options trigger. */
@@ -45,7 +58,8 @@ function PhotoContent({
   selected,
   onOpen,
   waitForImage,
-  menu
+  menu,
+  pick
 }: PhotoProps) {
   const imageRef = useRef<HTMLImageElement>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -83,7 +97,15 @@ function PhotoContent({
 
   return (
     <div
-      className={[styles.root, ready && styles.ready, menu?.expanded && styles.menuOpen, selected && styles.selected, className]
+      className={[
+        styles.root,
+        ready && styles.ready,
+        menu?.expanded && styles.menuOpen,
+        (selected || pick?.checked) && styles.selected,
+        pick?.checked && styles.picked,
+        pick?.shown && styles.picking,
+        className
+      ]
         .filter(Boolean)
         .join(' ')}
       style={style}
@@ -97,6 +119,9 @@ function PhotoContent({
             className={styles.open}
             aria-label={accessibleName}
             disabled={!src || (waitForImage && !ready)}
+            // While picking, the photo is a pointer shortcut to its checkbox, which is the control assistive tech gets.
+            tabIndex={pick?.shown ? -1 : undefined}
+            aria-hidden={pick?.shown ? true : undefined}
             onClick={onOpen}
           >
             {image}
@@ -105,6 +130,17 @@ function PhotoContent({
           <div role="img" aria-label={accessibleName} className={styles.open}>
             {image}
           </div>
+        )}
+        {pick?.checked && <span className={styles.pickedPlate} aria-hidden="true" />}
+        {pick && (
+          <Checkbox
+            className={styles.pick}
+            variant="filled"
+            size="lg"
+            aria-label={pick.label}
+            checked={pick.checked}
+            onCheckedChange={pick.onChange}
+          />
         )}
         {privateLabel && (
           <span className={styles.privateBadge} aria-hidden="true">
