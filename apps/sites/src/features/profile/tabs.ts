@@ -1,4 +1,4 @@
-import { profileCopy, type ProfileTabCopy } from "@dcl/one-ui";
+import type { ProfileTabCopy } from "@dcl/one-ui";
 
 import { normalizeAddress } from "@/data/lib/catalyst/social/profile";
 
@@ -38,14 +38,13 @@ const OWN_TABS: readonly TabSpec[] = [
 /** What decides a tab beyond whose profile it is: Referral Rewards is shown only while its rollout flag is on. */
 export type ProfileTabOptions = { referral?: boolean };
 
-/** The tabs this viewer gets, named in `names` (the site language's tab names; English by default). */
-export function profileTabs(
-  own: boolean,
-  { referral = false }: ProfileTabOptions = {},
-  names: ProfileTabCopy = profileCopy.en.tabs,
-): readonly TabEntry[] {
-  const specs = !own ? MEMBER_TABS : referral ? OWN_TABS : OWN_TABS.filter((tab) => tab.id !== "referral-rewards");
-  return specs.map(({ id, label, menuLabel }) => ({
+function visibleTabs(own: boolean, { referral }: ProfileTabOptions): readonly TabSpec[] {
+  if (!own) return MEMBER_TABS;
+  return referral ? OWN_TABS : OWN_TABS.filter((tab) => tab.id !== "referral-rewards");
+}
+
+export function profileTabs(own: boolean, options: ProfileTabOptions, names: ProfileTabCopy): readonly TabEntry[] {
+  return visibleTabs(own, options).map(({ id, label, menuLabel }) => ({
     id,
     label: names[label],
     ...(menuLabel ? { menuLabel: names[menuLabel] } : {}),
@@ -73,7 +72,7 @@ export function readProfileTab(
   const raw = tabSegment(segment);
   if (raw === "") return "overview";
   const id = Object.hasOwn(LEGACY_TAB_IDS, raw) ? LEGACY_TAB_IDS[raw] : raw;
-  return profileTabs(own, options).some((tab) => tab.id === id) ? (id as ProfileTab) : null;
+  return visibleTabs(own, options).find((tab) => tab.id === id)?.id ?? null;
 }
 
 /** Overview lives at the profile's root; every other tab is a path segment. */
