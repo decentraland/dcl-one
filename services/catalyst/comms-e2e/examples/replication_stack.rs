@@ -88,6 +88,10 @@ fn api(front: SocketAddr) -> Router {
 }
 
 #[tokio::main]
+#[allow(
+    clippy::print_stdout,
+    reason = "the fixture reports bound addresses on the terminal"
+)]
 async fn main() -> Result<()> {
     let args = Arguments::parse();
     args.validate()?;
