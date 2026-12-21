@@ -8,8 +8,7 @@ export function createCube(transformProps: Partial<TransformType>, feedback: boo
   TextShape.create(textEntity, {
     fontSize: 2,
     textColor: Color4.Yellow(),
-    text: `HIGHLIGHT: ${(feedback && highlight) ? 'ON' : 'OFF'}
-        \nHOVER TEXT: ${(defaultExplorerTextUsed || (feedback && useHoverText && text !== '')) ? 'ON' : 'OFF'}`
+    text: `HIGHLIGHT: ${(feedback && highlight) ? 'ON' : 'OFF'}\nHOVER TEXT: ${(defaultExplorerTextUsed || (feedback && useHoverText && text !== '')) ? 'ON' : 'OFF'}`
   })
   const cubeEntity = engine.addEntity()
   Transform.create(cubeEntity, transformProps)

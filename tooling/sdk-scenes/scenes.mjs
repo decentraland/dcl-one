@@ -95,6 +95,7 @@ export function stage(scene, output, world, revision, pin = {}) {
   }
   symlinkSync(join(home, 'node_modules'), join(dir, 'node_modules'), 'junction')
   const requested = readJson(join(dir, 'package.json')).devDependencies['@dcl/sdk']
+  // Local SDK PR previews use the aliases documented in library/js-sdk-toolchain/README.md.
   const version = requested.replace(/^npm:@dcl-regenesislabs\/sdk@/, '')
   for (const name of ['sdk', 'sdk-commands']) {
     assert.equal(readJson(join(dir, 'node_modules/@dcl', name, 'package.json')).version, version)
@@ -136,7 +137,10 @@ export async function current(scene, world, request = fetch) {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ coordinates }), signal: AbortSignal.timeout(15000)
   })
-  assert(response.ok, 'World scene lookup failed with HTTP ' + response.status)
+  if (!response.ok) {
+    await response.body?.cancel()
+    assert.fail('World scene lookup failed with HTTP ' + response.status)
+  }
   const { scenes, total } = await response.json()
   if (total === 0 && scenes.length === 0) return null
   assert(total === 1 && scenes.length === 1, 'Overlapping deployments in ' + world)

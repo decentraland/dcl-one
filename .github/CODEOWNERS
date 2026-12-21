@@ -69,6 +69,8 @@
 # UNASSIGNED /library/hashing/
 # UNASSIGNED /.github/workflows/sdk.yml
 # UNASSIGNED /.github/workflows/sdk-release.yml
+# UNASSIGNED /.github/workflows/sdk-scenes.yml
+# UNASSIGNED /tooling/sdk-scenes/
 
 # database
 /schemas/ @decentraland/apis

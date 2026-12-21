@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { candidates, catalogue, chooseVersion, covered, current, publishIfNeeded, receipt, releaseVersion, schedule, worldUrl } from './scenes.mjs'
+import { candidates, catalogue, chooseVersion, covered, current, home, publishIfNeeded, receipt, releaseVersion, schedule, worldUrl } from './scenes.mjs'
 
 const scene = { id: '3,-2-example', metadata: { scene: { base: '3,-2', parcels: ['3,-2', '4,-2'] } } }
 const world = 'test.dcl.eth'
@@ -107,7 +108,11 @@ test('checks every occupied parcel before deploying', async () => {
   await assert.rejects(lookup([entry, entry]), /Overlapping/)
   await assert.rejects(lookup([{ ...entry, parcels: ['3,-2'] }]), /Occupied/)
   await assert.rejects(lookup([{ ...entry, entity: { metadata: scene.metadata } }]), /unmanaged/)
-  await assert.rejects(current(scene, world, async () => new Response('', { status: 503 })), /503/)
+  let cancelled = false
+  const body = new ReadableStream({ cancel() { cancelled = true } })
+  await assert.rejects(current(scene, world, async () => new Response(body, { status: 503 })), /503/)
+  assert.equal(cancelled, true)
+  await assert.rejects(current(scene, world, async () => new Response(null, { status: 404 })), /404/)
   assert.throws(() => worldUrl('../example.dcl.eth'))
 })
 
@@ -162,4 +167,45 @@ test('lookup failures stop preflight, but confirmation retries without a second 
   await assert.rejects(publishIfNeeded(() => count++ ? error() : null, upload, () => {}), /503/)
   assert.equal(count, 7)
   assert.equal(uploads, 2)
+})
+
+test('pin and prepare keep the frozen signing CLI and reject a mismatched build', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sdk-staging-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const out = join(dir, 'runner')
+  const project = join(dir, 'scenes', scene.id)
+  const json = (path, value) => writeFileSync(path, JSON.stringify(value))
+  const read = path => JSON.parse(readFileSync(path, 'utf8'))
+  for (const file of ['publish.mjs', 'scenes.mjs', 'package.json', '.dclignore', 'tsconfig.json']) {
+    copyFileSync(join(home, file), join(dir, file))
+  }
+  mkdirSync(join(project, 'src'), { recursive: true })
+  writeFileSync(join(project, 'src/index.ts'), '')
+  json(join(project, 'scene.json'), { ...scene.metadata, main: 'bin/index.js' })
+  const pkg = join(dir, 'package.json')
+  const frozen = read(pkg)
+  const run = command => execFileSync(process.execPath, [join(dir, 'publish.mjs'), command], {
+    stdio: 'pipe',
+    env: { ...process.env, SCENE: scene.id, WORLD: world, RUNNER_TEMP: out, REVISION: revision,
+      VERSION: version, GITHUB_OUTPUT: join(dir, 'outputs') }
+  })
+  run('pin')
+  assert.equal(read(pkg).devDependencies['@dcl/sdk'], version)
+  const bundle = join(out, 'bundle')
+  mkdirSync(join(bundle, 'bin'), { recursive: true })
+  writeFileSync(join(bundle, 'bin/index.js'), 'throw new Error("must not run")')
+  json(join(bundle, 'package.json'), frozen)
+  assert.throws(() => run('prepare'), /Bundle SDK differs/)
+  copyFileSync(pkg, join(bundle, 'package.json'))
+  json(pkg, frozen)
+  for (const [name, version] of Object.entries(frozen.devDependencies)) {
+    const module = join(dir, 'node_modules', name)
+    mkdirSync(module, { recursive: true })
+    json(join(module, 'package.json'), { version })
+  }
+  run('prepare')
+  const staged = join(out, scene.id)
+  assert.equal(read(join(staged, 'scene.json')).sdkVersion, version)
+  assert.deepEqual(read(join(staged, 'package.json')), frozen)
+  assert.equal(readFileSync(join(staged, 'bin/index.js'), 'utf8'), 'throw new Error("must not run")')
 })

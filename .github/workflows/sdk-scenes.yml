@@ -53,11 +53,11 @@ jobs:
         github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: sdk-test-scenes
     permissions:
       actions: read
       contents: read
     outputs:
+      world: ${{ vars.SDK_SCENES_WORLD }}
       attempt: ${{ github.run_attempt }}
       include: ${{ steps.select.outputs.include }}
       revision: ${{ steps.select.outputs.revision }}
@@ -141,7 +141,7 @@ jobs:
       VERSION: ${{ matrix.version }}
       REVISION: ${{ matrix.source }}
       SDK_REVISION: ${{ matrix.sdkRevision }}
-      WORLD: ${{ vars.SDK_SCENES_WORLD }}
+      WORLD: ${{ needs.plan.outputs.world }}
     steps:
       - *checkout
       - *node

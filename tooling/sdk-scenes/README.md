@@ -75,17 +75,40 @@ deploys from a PR. Main pushes select only scene folders with changes.
 
 ### Enable deployment
 
-Use a dedicated mainnet NAME on a write-enabled node. Confirm the wallet
-has deployment permission for every selected parcel. Configure a protected
-GitHub environment named `sdk-test-scenes` restricted to `main`, with
-`SDK_SCENES_WORLD` set to the lowercase full NAME and the signing wallet's
-`DCL_PRIVATE_KEY` stored as an environment secret. Set the repository variable
-`SDK_SCENES_ENABLED` to `true` to enable the jobs.
+Use a dedicated mainnet NAME on a write-enabled node. Grant a separate
+deployer wallet permission for the example parcels. Keep the NAME owner's
+key out of GitHub.
+
+1. Set the repository variable `SDK_SCENES_WORLD` to the lowercase full NAME.
+2. Create the `sdk-test-scenes` environment. Under **Deployment branches and
+   tags**, choose **Selected branches and tags** and add only the branch
+   `main`. Store the deployer wallet's `DCL_PRIVATE_KEY` as an environment
+   secret. Only the deploy job uses this environment.
+3. Set the repository variable `SDK_SCENES_ENABLED` to `true`. To publish
+   existing examples for the first time, include each in a scene-only PR.
+   For example, update each `scene.json` description with its test steps.
+   Changing the variable alone starts no workflow.
+
+### Recovery and retirement
 
 A planning failure identifies the affected scene or push in the log.
 Other selected scenes can still deploy. Rerun failed jobs while the SDK
-release artifact is available (seven days). Keep both Actions histories
-until publication. A full rerun creates a new plan and needs fresh builds.
-The signer refuses a stale build, an occupied parcel belonging to another
-scene or a changed footprint. A confirmed revision and SDK need no second
-upload. A link proves publication. Check behavior in Explorer separately.
+release artifact is available (seven days). A full rerun creates a new plan
+and needs fresh builds. The signer refuses a stale build, an occupied parcel
+belonging to another scene or a changed footprint. A confirmed revision and
+SDK need no second upload. A link proves publication. Check behavior in
+Explorer separately.
+
+Keep the scene and release Actions runs until publication. The planner reads
+the push range from the scene run title and fetches both commits. If a run,
+commit or SDK artifact is unavailable, check the active entity and its SDK
+pin before retrying. When the live pin is correct, a fresh scene-only edit
+can reuse it. If the scene needs an unpublished API, include the scene with
+the next SDK change that supplies it. Verify the receipt before sharing
+the parcel link.
+
+A folder name is the deployed scene ID. Before renaming or moving a scene,
+pause publication for that example. Have the World administrator remove only
+the old entity and verify that its parcels are free. Then publish the new
+folder with its intended parcels. For a deletion, retire the old entity
+separately. The workflow never removes World content.
