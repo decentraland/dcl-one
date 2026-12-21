@@ -76,6 +76,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   if (pixelRatio) Object.defineProperty(window, 'devicePixelRatio', pixelRatio)
   else delete (window as { devicePixelRatio?: number }).devicePixelRatio
@@ -111,24 +112,29 @@ describe('the minimap satellite detail', () => {
   })
 
   it('pressed again while it eases, commits one zoom and asks for no level on the way', async () => {
-    // 150 m is 25.6 px a parcel, the base level; a step in reaches the next
+    // the frame clock is fake, so the second press lands at a known point of the first ease
+    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+    // 150 m is 25.6 px a parcel, the base level
     saveZoom(150)
     await renderMinimap()
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(25.6))
+    act(() => vi.advanceTimersByTime(100))
+    expect(lastView()?.pxPerParcel).toBe(25.6)
     detail.state.views = []
     zooms.length = 0
 
     const zoomIn = screen.getByRole<HTMLButtonElement>('button', { name: 'Zoom in' })
     fireEvent.click(zoomIn)
-    await new Promise((resolve) => setTimeout(resolve, 80))
-    // the second press picks up the first ease where it stands and alone carries it on
+    act(() => vi.advanceTimersByTime(80))
+    // the first ease, which would settle on 100 m, stands about two fifths of the way there
     fireEvent.click(zoomIn)
-    await waitFor(() => expect(zooms).toHaveLength(1))
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    act(() => vi.advanceTimersByTime(1000))
+    // the second press carries on from where it stood, alone: one zoom past 100 m, a level finer
     expect(zooms).toHaveLength(1)
-    // where the first ease stood depends on the host's frame clock, so only the commit is pinned
+    expect(zooms[0]).toBeGreaterThan(80)
+    expect(zooms[0]).toBeLessThan(100)
     const settledPx = (240 / zooms[0]) * 16
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(settledPx))
+    expect(levelFor(settledPx)).toBe(DETAIL_BASE_LEVEL + 1)
+    expect(lastView()?.pxPerParcel).toBe(settledPx)
     for (const view of detail.state.views) {
       if (view != null) expect(view.pxPerParcel).toBe(settledPx)
     }

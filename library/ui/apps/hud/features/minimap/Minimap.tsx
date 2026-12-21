@@ -275,6 +275,7 @@ export const Minimap = memo(function Minimap({
 
   // Zoom: ease in log space so +/- feels uniform across the range, and only commit (render +
   // persist) at the end — the frames in between ride the RAF loop through zoomRef.
+  // An ease still running when the minimap unmounts finishes and saves the zoom that was pressed.
   const zoomBy = useCallback((factor: number) => {
     const from = zoomRef.current
     const to = Math.min(MAX_VISIBLE_METERS, Math.max(MIN_VISIBLE_METERS, from * factor))
