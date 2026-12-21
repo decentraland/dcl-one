@@ -1,4 +1,5 @@
 import { useContext } from 'react'
+import type { PlaceDetailPanelLabels } from '../../../components/PlaceDetailPanel/PlaceDetailPanel'
 import type { FriendCTALabels } from '../../../components/FriendCTA/FriendCTA'
 import { SitesLocaleContext, type SitesLocale } from '../chrome/sites-locale'
 
@@ -22,6 +23,22 @@ export type ProfileTabCopy = {
 }
 
 export type ProfileCopy = {
+  placeDetail: {
+    close: string
+    jumpIn: string
+    copied: string
+    createdBy: string
+    scene: string
+    rate: string
+    like: string
+    dislike: string
+    favorite: string
+    loading: string
+    share: (title: string) => string
+    shareOnX: string
+    copyLink: string
+    panel: PlaceDetailPanelLabels
+  }
   /** The BCP 47 tag dates are formatted with. */
   dateLocale: string
   tabs: ProfileTabCopy
@@ -297,6 +314,47 @@ export type ReferralsCopy = {
 
 export const profileCopy: Record<SitesLocale, ProfileCopy> = {
   en: {
+    placeDetail: {
+      close: 'Close',
+      jumpIn: 'Jump in',
+      copied: 'Copied!',
+      createdBy: 'created by',
+      scene: 'Scene',
+      rate: 'Rate and save this place',
+      like: 'Like',
+      dislike: 'Dislike',
+      favorite: 'Favorite',
+      loading: 'Loading saved place actions',
+      share: (title: string) => `Share ${title}`,
+      shareOnX: 'Share on X',
+      copyLink: 'Copy link',
+      panel: {
+        live: 'Live',
+        online: (count: number) => `${count} online`,
+        visits: 'Visits',
+        likeRate: 'Like rate',
+        details: 'Place details',
+        description: 'DESCRIPTION',
+        empty: 'No description.',
+        categories: 'CATEGORIES',
+        location: 'LOCATION',
+        parcels: 'PARCELS',
+        favorites: 'FAVORITES',
+        updated: 'UPDATED',
+        categoryNames: {
+          featured: 'Featured',
+          social: 'Social',
+          game: 'Game',
+          music: 'Music',
+          art: 'Art',
+          fashion: 'Fashion',
+          sports: 'Sports',
+          education: 'Education',
+          business: 'Business',
+          shop: 'Shop'
+        }
+      }
+    },
     dateLocale: 'en-US',
     tabs: {
       overview: 'Overview',
@@ -619,6 +677,47 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     }
   },
   es: {
+    placeDetail: {
+      close: 'Cerrar',
+      jumpIn: 'Entrar',
+      copied: '¡Copiado!',
+      createdBy: 'creado por',
+      scene: 'Escena',
+      rate: 'Valorar y guardar este lugar',
+      like: 'Me gusta',
+      dislike: 'No me gusta',
+      favorite: 'Favorito',
+      loading: 'Cargando acciones del lugar guardado',
+      share: (title: string) => `Compartir ${title}`,
+      shareOnX: 'Compartir en X',
+      copyLink: 'Copiar enlace',
+      panel: {
+        live: 'En vivo',
+        online: (count: number) => `${count} en línea`,
+        visits: 'Visitas',
+        likeRate: 'Porcentaje de Me gusta',
+        details: 'Detalles del lugar',
+        description: 'DESCRIPCIÓN',
+        empty: 'Sin descripción.',
+        categories: 'CATEGORÍAS',
+        location: 'UBICACIÓN',
+        parcels: 'PARCELAS',
+        favorites: 'FAVORITOS',
+        updated: 'ACTUALIZADO',
+        categoryNames: {
+          featured: 'Destacado',
+          social: 'Social',
+          game: 'Juego',
+          music: 'Música',
+          art: 'Arte',
+          fashion: 'Moda',
+          sports: 'Deportes',
+          education: 'Educación',
+          business: 'Negocios',
+          shop: 'Tienda'
+        }
+      }
+    },
     dateLocale: 'es-ES',
     tabs: {
       overview: 'Resumen',
@@ -949,6 +1048,47 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     }
   },
   fr: {
+    placeDetail: {
+      close: 'Fermer',
+      jumpIn: 'Entrer',
+      copied: 'Copié !',
+      createdBy: 'créé par',
+      scene: 'Scène',
+      rate: 'Évaluer et enregistrer ce lieu',
+      like: 'J’aime',
+      dislike: 'Je n’aime pas',
+      favorite: 'Favori',
+      loading: 'Chargement des actions du lieu enregistré',
+      share: (title: string) => `Partager ${title}`,
+      shareOnX: 'Partager sur X',
+      copyLink: 'Copier le lien',
+      panel: {
+        live: 'En direct',
+        online: (count: number) => `${count} en ligne`,
+        visits: 'Visites',
+        likeRate: 'Taux de mentions J’aime',
+        details: 'Détails du lieu',
+        description: 'DESCRIPTION',
+        empty: 'Aucune description.',
+        categories: 'CATÉGORIES',
+        location: 'EMPLACEMENT',
+        parcels: 'PARCELLES',
+        favorites: 'FAVORIS',
+        updated: 'MIS À JOUR',
+        categoryNames: {
+          featured: 'À la une',
+          social: 'Social',
+          game: 'Jeu',
+          music: 'Musique',
+          art: 'Art',
+          fashion: 'Mode',
+          sports: 'Sports',
+          education: 'Éducation',
+          business: 'Affaires',
+          shop: 'Boutique'
+        }
+      }
+    },
     dateLocale: 'fr-FR',
     tabs: {
       overview: 'Aperçu',
@@ -1280,6 +1420,47 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     }
   },
   zh: {
+    placeDetail: {
+      close: '关闭',
+      jumpIn: '进入',
+      copied: '已复制！',
+      createdBy: '创作者',
+      scene: '场景',
+      rate: '评价并收藏此地点',
+      like: '赞',
+      dislike: '踩',
+      favorite: '收藏',
+      loading: '正在加载已收藏地点的操作',
+      share: (title: string) => `分享${title}`,
+      shareOnX: '分享到 X',
+      copyLink: '复制链接',
+      panel: {
+        live: '直播中',
+        online: (count: number) => `${count} 人在线`,
+        visits: '访问量',
+        likeRate: '好评率',
+        details: '地点详情',
+        description: '描述',
+        empty: '暂无描述。',
+        categories: '类别',
+        location: '位置',
+        parcels: '地块',
+        favorites: '收藏数',
+        updated: '更新时间',
+        categoryNames: {
+          featured: '精选',
+          social: '社交',
+          game: '游戏',
+          music: '音乐',
+          art: '艺术',
+          fashion: '时尚',
+          sports: '运动',
+          education: '教育',
+          business: '商业',
+          shop: '商店'
+        }
+      }
+    },
     dateLocale: 'zh-CN',
     tabs: {
       overview: '概览',
@@ -1587,6 +1768,47 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     }
   },
   ko: {
+    placeDetail: {
+      close: '닫기',
+      jumpIn: '입장',
+      copied: '복사했습니다!',
+      createdBy: '제작자',
+      scene: '장면',
+      rate: '장소 평가 및 저장',
+      like: '좋아요',
+      dislike: '싫어요',
+      favorite: '즐겨찾기',
+      loading: '저장한 장소의 작업을 불러오는 중',
+      share: (title: string) => `${title} 공유`,
+      shareOnX: 'X에 공유',
+      copyLink: '링크 복사',
+      panel: {
+        live: '라이브',
+        online: (count: number) => `${count}명 온라인`,
+        visits: '방문 수',
+        likeRate: '좋아요 비율',
+        details: '장소 세부 정보',
+        description: '설명',
+        empty: '설명이 없습니다.',
+        categories: '카테고리',
+        location: '위치',
+        parcels: '필지',
+        favorites: '즐겨찾기',
+        updated: '업데이트',
+        categoryNames: {
+          featured: '추천',
+          social: '소셜',
+          game: '게임',
+          music: '음악',
+          art: '예술',
+          fashion: '패션',
+          sports: '스포츠',
+          education: '교육',
+          business: '비즈니스',
+          shop: '상점'
+        }
+      }
+    },
     dateLocale: 'ko-KR',
     tabs: {
       overview: '개요',
@@ -1898,6 +2120,47 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     }
   },
   ja: {
+    placeDetail: {
+      close: '閉じる',
+      jumpIn: '入る',
+      copied: 'コピーしました！',
+      createdBy: '制作者',
+      scene: 'シーン',
+      rate: 'この場所を評価して保存',
+      like: 'いいね',
+      dislike: 'よくないね',
+      favorite: 'お気に入り',
+      loading: '保存した場所の操作を読み込み中',
+      share: (title: string) => `${title}を共有`,
+      shareOnX: 'Xで共有',
+      copyLink: 'リンクをコピー',
+      panel: {
+        live: 'ライブ',
+        online: (count: number) => `${count}人がオンライン`,
+        visits: '訪問数',
+        likeRate: '高評価率',
+        details: '場所の詳細',
+        description: '説明',
+        empty: '説明はありません。',
+        categories: 'カテゴリー',
+        location: '位置',
+        parcels: '区画',
+        favorites: 'お気に入り',
+        updated: '更新日',
+        categoryNames: {
+          featured: '注目',
+          social: '交流',
+          game: 'ゲーム',
+          music: '音楽',
+          art: 'アート',
+          fashion: 'ファッション',
+          sports: 'スポーツ',
+          education: '教育',
+          business: 'ビジネス',
+          shop: 'ショップ'
+        }
+      }
+    },
     dateLocale: 'ja-JP',
     tabs: {
       overview: '概要',

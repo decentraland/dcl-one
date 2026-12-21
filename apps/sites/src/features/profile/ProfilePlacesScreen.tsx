@@ -47,7 +47,7 @@ export type ProfilePlacesScreenProps = {
 };
 
 function ProfilePlaceDialog({ place, href, sid, playBase, close }: { place: ProfilePlace; href: string; sid: string; playBase?: string; close: () => void }) {
-  const screens = useProfileCopy().screens;
+  const { screens, placeDetail, dateLocale } = useProfileCopy();
   const { identity, isConnected } = useAuth();
   const viewer = usePlaceDetailViewer(isConnected ? identity : null, place.id);
   const creator = usePlaceDetailCreator({ title: place.title, contact_name: place.contactName ?? null, owner: place.owner ?? null });
@@ -64,6 +64,7 @@ function ProfilePlaceDialog({ place, href, sid, playBase, close }: { place: Prof
   return (
     <PlaceDetail
       overlayShareUrl={new URL(href, window.location.origin).href}
+      overlayLabels={{ ...placeDetail, locale: dateLocale === "en-US" ? undefined : dateLocale }}
       mobileBackLabel={screens.backToProfile}
       place={{
         id: place.id,

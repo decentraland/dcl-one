@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
+import { profileCopy } from '../profile/profile-copy'
 import { PlaceDetail } from './PlaceDetail'
 import modalStyles from './JumpInModal.module.css'
 
@@ -36,6 +37,33 @@ describe('PlaceDetail', () => {
     expect(dialog).toHaveClass(modalStyles.overList)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
     expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('uses the profile labels for a place opened over the list', () => {
+    mount({
+      overlayShareUrl: 'https://example.test/places/p1',
+      overlayLabels: profileCopy.es.placeDetail,
+      place: { ...place, description: '', categories: ['music'], visits: 12 },
+      scenePicker: {
+        value: 'a',
+        options: [
+          { value: 'a', label: 'A' },
+          { value: 'b', label: 'B' }
+        ],
+        onChange: vi.fn()
+      },
+      onLike: vi.fn(),
+      onFavorite: vi.fn()
+    })
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('Sin descripción.')).toBeInTheDocument()
+    expect(dialog.getByText('MÚSICA')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Visitas')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Escena')).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Me gusta' })).toBeInTheDocument()
+    expect(dialog.getByRole('link', { name: 'Entrar' })).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Compartir Meta GamiMall' }))
+    expect(screen.getByRole('menuitem', { name: 'Copiar enlace' })).toBeInTheDocument()
   })
 
   it('shares the canonical place URL when the address bar still shows the list', () => {
