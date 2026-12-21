@@ -424,9 +424,10 @@ impl Loopback {
 }
 
 /// The sender's clock at `now_ms`, as `PlayerStateInput.sample_ms` carries it: whole
-/// milliseconds, modulo 2^16, as the client reads its own monotonic clock.
+/// milliseconds, modulo 2^16. Rounded as the server's model rounds an arrival ([`Server`]), so a
+/// hop of a whole delay takes the same time for every send, as on a real clock.
 fn sample_ms(now_ms: f64) -> u32 {
-    (now_ms.max(0.0) as u64 % (1 << 16)) as u32
+    (now_ms.max(0.0).round() as u64 % (1 << 16)) as u32
 }
 
 #[cfg(test)]
@@ -724,10 +725,10 @@ mod tests {
     #[test]
     fn the_deliveries_of_a_seed_are_as_recorded() {
         let recorded: [(&Net, u64, usize, u64); 4] = [
-            (&Net::N1, 1, 200, 16251655952047974411),
-            (&Net::N2, 7, 181, 9875121982408798376),
+            (&Net::N1, 1, 200, 11749385240553297327),
+            (&Net::N2, 7, 181, 13730228156752899575),
             (&Net::N3, 2, 153, 15908799120732407616),
-            (&Net::N4, 3, 197, 7031771501435600295),
+            (&Net::N4, 3, 197, 8954079377879199187),
         ];
         let mut got = Vec::new();
         for (net, seed, _, _) in recorded {

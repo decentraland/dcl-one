@@ -475,13 +475,13 @@ fn the_cases_reach_what_they_are_for() {
     // the subject stops while the observer is far: the far tier sends the new velocity
     let far = START + 2_000..START + 3_200;
     assert!(
-        deltas(&tiers())
+        deltas(&self::tiers())
             .iter()
             .any(|(now, _, velocity)| far.contains(now) && *velocity),
         "no far delta with a velocity"
     );
     // the input sampled 1.2 s in came 41 ms late, and goes out at its sample time
-    let times: Vec<u32> = deltas(&near()).iter().map(|delta| delta.1).collect();
+    let times: Vec<u32> = deltas(&self::near()).iter().map(|delta| delta.1).collect();
     assert!(
         times.contains(&(START + 1_200)) && !times.contains(&(START + 1_241)),
         "{times:?}"
