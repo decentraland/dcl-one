@@ -101,7 +101,11 @@ pub(crate) struct Case {
     /// The one-way delay of the production path, milliseconds, that a case played as the live
     /// tools play it ([`Case::net_live`]) adds to every hop it crosses: the sender's Pulse uplink,
     /// the observer's downlink, the observer's uplink that its resync requests take, and both
-    /// LiveKit hops. Absent, none. The rig's cells never take it.
+    /// LiveKit hops. Absent, none. The rig's cells never take it. On the way down the path comes
+    /// before the observer's own network ([`LinkSpec::path_ms`]): a stall of that network holds
+    /// a send once it has crossed the path and releases it after the hop's own delay, so the
+    /// path lengthens no hole. On the way up it comes after the client's network and adds to the
+    /// hop's delay.
     pub path_ms: Option<f64>,
     /// Whether the models run the live rig's sending browser under the case's network: its send
     /// path on the sender's uplink and the WebTransport connection on both Pulse hops
@@ -205,6 +209,7 @@ impl Hop {
             .transpose()?;
         Ok(LinkSpec {
             one_way_ms: self.delay_ms,
+            path_ms: 0.0,
             jitter_ms: self.jitter_ms,
             jitter_shape: self.jitter,
             tail,
@@ -306,13 +311,20 @@ impl Case {
         } else {
             0.0
         };
-        let over_path = |spec: LinkSpec| LinkSpec {
+        // up, the path comes after the client's own network and any stall of it; down, before
+        // it, so a stall of the observer's network holds a send only once it has crossed the path
+        // and releases it after the hop's own delay ([`LinkSpec::path_ms`])
+        let up_over_path = |spec: LinkSpec| LinkSpec {
             one_way_ms: spec.one_way_ms + path,
             ..spec
         };
-        let mut up = over_path(self.up.spec().map_err(fail)?);
+        let down_over_path = |spec: LinkSpec| LinkSpec {
+            path_ms: path,
+            ..spec
+        };
+        let mut up = up_over_path(self.up.spec().map_err(fail)?);
         up.stall = self.up.stall().map_err(fail)?;
-        let down = over_path(self.down.spec().map_err(fail)?);
+        let down = down_over_path(self.down.spec().map_err(fail)?);
         let mut observer = self.down.stall().map_err(fail)?;
         if let Some(hold) = &self.hold {
             let steps = SPEC
@@ -337,8 +349,8 @@ impl Case {
                     "a LiveKit stall: the observer's stall holds LiveKit with Pulse".into(),
                 ))
             }
-            Some(hop) => over_path(hop.spec().map_err(fail)?),
-            None if live => LinkSpec::delay(path),
+            Some(hop) => down_over_path(hop.spec().map_err(fail)?),
+            None if live => down_over_path(LinkSpec::delay(0.0)),
             None => down,
         };
         Ok(Net {
@@ -524,7 +536,7 @@ mod tests {
         assert_eq!(burst.observer_up, Some(LinkSpec::delay(64.0)));
         let wifi = find("wifi-spike").unwrap().net().unwrap();
         assert!(wifi.observer_stall.is_some());
-        assert_eq!(wifi.observer_up, Some(LinkSpec::delay(0.0)));
+        assert_eq!(wifi.observer_up, Some(LinkSpec::delay(64.0)));
         assert_eq!(find("n9").unwrap().net().unwrap().observer_up, None);
     }
 
@@ -585,38 +597,55 @@ mod tests {
             }
         );
         let live = n3.net_live().unwrap();
-        for hop in [live.pulse, live.sender_hop()] {
-            assert_eq!((hop.one_way_ms, hop.loss), (94.0, 0.1));
-        }
-        assert_eq!(live.livekit, LinkSpec::delay(64.0));
+        // down, ahead of the observer's network; up, after the sender's
+        let ahead = |path_ms| LinkSpec {
+            path_ms,
+            ..LinkSpec::delay(0.0)
+        };
+        assert_eq!(
+            (live.pulse.path_ms, live.pulse.one_way_ms, live.pulse.loss),
+            (64.0, 30.0, 0.1)
+        );
+        let up = live.sender_hop();
+        assert_eq!((up.path_ms, up.one_way_ms, up.loss), (0.0, 94.0, 0.1));
+        assert_eq!(live.livekit, ahead(64.0));
         assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)));
         let mobile = find("mobile-4g-both").unwrap().net().unwrap();
-        assert_eq!(mobile.pulse.one_way_ms, 164.0);
+        assert_eq!(mobile.pulse.delay_ms(), 164.0);
         assert_eq!(mobile.sender_hop().one_way_ms, 164.0);
-        assert_eq!(mobile.livekit, LinkSpec::delay(64.0));
+        assert_eq!(mobile.livekit, ahead(64.0));
         for case in &spec().cases {
             let Ok(live) = case.net_live() else {
                 continue;
             };
             let path = case.path_ms.unwrap_or(0.0);
+            let down = live.pulse;
             assert_eq!(
-                live.pulse.one_way_ms,
-                case.down.delay_ms + path,
+                (down.path_ms, down.one_way_ms),
+                (path, case.down.delay_ms),
                 "{}",
                 case.name
             );
+            let up = live.sender_hop();
             assert_eq!(
-                live.sender_hop().one_way_ms,
-                case.up.delay_ms + path,
+                (up.path_ms, up.one_way_ms),
+                (0.0, case.up.delay_ms + path),
                 "{}",
                 case.name
             );
             let livekit = case.livekit.as_ref().map_or(0.0, |hop| hop.delay_ms);
-            assert_eq!(live.livekit.one_way_ms, livekit + path, "{}", case.name);
+            assert_eq!(
+                (live.livekit.path_ms, live.livekit.one_way_ms),
+                (path, livekit),
+                "{}",
+                case.name
+            );
         }
-        // a stall without loss has no path: it gives the lag alone
-        for name in ["clean", "wifi-spike"] {
-            assert_eq!(find(name).unwrap().path_ms, None, "{name}");
-        }
+        // without losses or outages the path gives the lag alone; a stall's hole it leaves as it
+        // is, ahead of the observer's network
+        assert_eq!(find("clean").unwrap().path_ms, None);
+        let wifi = find("wifi-spike").unwrap().net().unwrap();
+        assert_eq!((wifi.pulse.path_ms, wifi.pulse.one_way_ms), (64.0, 20.0));
+        assert!(wifi.observer_stall.is_some());
     }
 }

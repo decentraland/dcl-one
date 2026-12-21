@@ -1178,11 +1178,11 @@ mod tests {
         assert_eq!(path, 64.0);
         assert_eq!(arrived, sent.iter().map(|at| at + path).collect::<Vec<_>>());
         assert_eq!(burst.stats().resyncs_up.retransmits, 0);
-        // a request inside one of the observer's stalls goes up at once
+        // a request inside one of the observer's stalls goes up at once, over the path alone
         let mut wifi = Loopback::new(&case("wifi-spike"), Tier::Near, 3, WALLET, Instant::now());
         let (start, end) = wifi.down.stalls_before(60_000.0)[0];
         let inside = (start + end) / 2.0;
-        assert_eq!(requests(&mut wifi, &[inside])[0].0, inside);
+        assert_eq!(requests(&mut wifi, &[inside])[0].0, inside + path);
         // the rig's own burst conditions delay and lose them as they do the deltas
         let mut n2 = Loopback::new(&Net::N2, Tier::Near, 1, WALLET, Instant::now());
         let arrived = requests(&mut n2, &sent);

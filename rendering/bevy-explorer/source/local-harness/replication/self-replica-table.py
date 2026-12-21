@@ -161,7 +161,8 @@ class Recording:
 
     def pulse(self, net=None):
         pulse = ((net or self.header.get("net") or {}).get("pulse") or {})
-        return float(pulse.get("oneWayMs") or 0.0), float(pulse.get("jitterMs") or 0.0)
+        one_way = float(pulse.get("oneWayMs") or 0.0) + float(pulse.get("pathMs") or 0.0)
+        return one_way, float(pulse.get("jitterMs") or 0.0)
 
 
 def fit_shift(gt, go, src, sel):

@@ -38,12 +38,16 @@ case runs in both. A field the file does not define fails the parse.
 deployed server, for a case whose losses or outages make the observer resync, where the round
 trip decides how long a lost state stays lost. A play of the case as the live tools play it adds
 it to the sender's uplink, the observer's downlink, the observer's uplink that its resync
-requests take, and both LiveKit hops; the rig's cells never take it. The cases with losses or
-outages take 64 ms, half the round trip of about 130 ms to a deployed Pulse server. `wifi-spike`
-and the cases without losses take none: there the path gives only lag, and a comparison with a
+requests take, and both LiveKit hops; the rig's cells never take it. On the way down the path
+comes before the observer's own network: a send reaches the hop's stall only after crossing it,
+and the stall releases it after the hop's own delay, so the path delays the stream but
+lengthens no hole (`LinkSpec::path_ms` in the link model). On the way up it comes after the
+client's network and adds to the hop's delay. The cases with losses or outages, and
+`wifi-spike`, take 64 ms, half the round trip of about 130 ms to a deployed Pulse server. The
+cases without losses or stalls take none: there the path gives only lag, and a comparison with a
 deployed server shifts the lag instead. Live sessions on a local server play it on their relays,
-delaying each client's way up and down to the server by it; on a deployed server the path is
-real and they add nothing.
+each client's way down ahead of its relay's stall and its way up after it; on a deployed server
+the path is real and they add nothing.
 
 `hosts` runs the live rig's sending browser and its connection under a case's network in the
 models, as the live tools meet them under every case: a browser client hands each Pulse input to

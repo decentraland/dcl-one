@@ -164,6 +164,7 @@
         "stall": { "ms": 300, "every_ms": 8000, "spread_ms": 4000 }
       },
       "livekit": {},
+      "path_ms": 64,
       "tier": "near",
       "distance_m": 17,
       "script": "s62"

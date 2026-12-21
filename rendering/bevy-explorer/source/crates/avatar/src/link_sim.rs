@@ -64,6 +64,12 @@ pub struct Tail {
 pub struct LinkSpec {
     /// The delay every send takes, before jitter.
     pub one_way_ms: f64,
+    /// A delay ahead of the stretch the rest of the spec impairs: a send reaches it this long
+    /// after it is made, so a stall ([`Self::stall`]) holds a send only once it has come this
+    /// far and releases it after [`Self::one_way_ms`] alone. The production path between a
+    /// deployed server and the observer's own network, which a stall of that network comes
+    /// after. Without a stall it adds to the delay as [`Self::one_way_ms`] does.
+    pub path_ms: f64,
     /// How far each send's delay varies: the bound either way under [`Jitter::Uniform`], the
     /// standard deviation under [`Jitter::NonReordering`].
     pub jitter_ms: f64,
@@ -206,6 +212,7 @@ impl LinkSpec {
     pub const fn delay(one_way_ms: f64) -> Self {
         Self {
             one_way_ms,
+            path_ms: 0.0,
             jitter_ms: 0.0,
             jitter_shape: Jitter::Uniform,
             tail: None,
@@ -217,6 +224,12 @@ impl LinkSpec {
             host: None,
             webtransport: false,
         }
+    }
+
+    /// The delay every send takes before jitter, the path ahead included
+    /// ([`Self::path_ms`]).
+    pub fn delay_ms(&self) -> f64 {
+        self.path_ms + self.one_way_ms
     }
 
     /// How long a reordered send is held back beyond its delay: [`Self::reorder_ms`], or by
@@ -234,9 +247,9 @@ impl LinkSpec {
     /// twice as long as the one before, as ENet's and QUIC's backoffs do.
     pub fn retransmit_timeout_ms(&self) -> f64 {
         if self.webtransport {
-            return self.probe_timeout_ms() + self.one_way_ms;
+            return self.probe_timeout_ms() + self.delay_ms();
         }
-        (2.0 * self.one_way_ms + 4.0 * self.jitter_ms).max(30.0)
+        (2.0 * self.delay_ms() + 4.0 * self.jitter_ms).max(30.0)
     }
 
     /// How long a WebTransport connection waits after a lost transmission before it probes
@@ -244,7 +257,7 @@ impl LinkSpec {
     /// live rig the server's probes follow a lost datagram by 67 to 77 ms at the median under a
     /// 30 ms hop.
     pub fn probe_timeout_ms(&self) -> f64 {
-        2.0 * self.one_way_ms + PROBE_ACK_DELAY_MS
+        2.0 * self.delay_ms() + PROBE_ACK_DELAY_MS
     }
 }
 
@@ -496,9 +509,10 @@ impl<T> Link<T> {
     }
 
     /// When a transmission made at `made_ms` that the path does not lose arrives. Transmissions
-    /// come in time order.
+    /// come in time order. A stall holds it from when it has crossed the path ahead
+    /// ([`LinkSpec::path_ms`]), and releases it the hop's own delay before it arrives.
     fn arrival(&mut self, made_ms: f64) -> f64 {
-        let sent_ms = self.depart(made_ms);
+        let sent_ms = self.depart(made_ms) + self.spec.path_ms;
         let jitter = match self.spec.jitter_shape {
             Jitter::Uniform => (self.draw() * 2.0 - 1.0) * self.spec.jitter_ms,
             Jitter::NonReordering => truncated_gaussian(&mut self.draws) * self.spec.jitter_ms,
@@ -798,7 +812,7 @@ impl Net {
     /// The mean time the Pulse path takes over both hops, seconds.
     #[cfg(test)]
     pub fn pulse_delay(&self) -> f64 {
-        (self.sender_hop().one_way_ms + self.pulse.one_way_ms) / 1000.0
+        (self.sender_hop().delay_ms() + self.pulse.delay_ms()) / 1000.0
     }
 
     /// No delay, jitter or loss on either path.
@@ -1161,6 +1175,53 @@ mod tests {
             link.deliver(f64::INFINITY),
             vec![(90.0, 0), (620.0, 1), (620.0, 2), (620.0, 3)]
         );
+    }
+
+    /// a path ahead of a stall delays a stream but leaves the hole the stall makes in it as it
+    /// is: a send reaches the stall the path's delay after it is made and leaves it the hop's own
+    /// delay before it arrives. Ten sends a second across a 300 ms stall on a 20 ms hop behind a
+    /// 64 ms path arrive with the gaps they have without the path, at most the stall, the hop and
+    /// a send interval, whatever the stream's phase against the stall; stacked into the hop's
+    /// delay, the path holds every send the stall releases for its whole delay again
+    #[test]
+    fn a_path_ahead_of_a_stall_leaves_its_hole_as_it_is() {
+        let gaps = |path_ms: f64, one_way_ms: f64| {
+            let (mut shortest, mut longest) = (f64::INFINITY, 0.0_f64);
+            for phase in 0..100 {
+                let start = 1000.0 + f64::from(phase);
+                let spec = LinkSpec {
+                    path_ms,
+                    stall: Some(Stall::once(start, start + 300.0)),
+                    ..LinkSpec::delay(one_way_ms)
+                };
+                let delivered = run(&mut Link::new(spec, 1), Delivery::Unreliable, 100.0, 3000.0);
+                assert_eq!(delivered.len(), 30);
+                let gap = delivered
+                    .windows(2)
+                    .map(|pair| pair[1].0 - pair[0].0)
+                    .fold(0.0, f64::max);
+                shortest = shortest.min(gap);
+                longest = longest.max(gap);
+            }
+            (shortest, longest)
+        };
+        assert_eq!(gaps(0.0, 20.0), (321.0, 420.0));
+        assert_eq!(gaps(64.0, 20.0), gaps(0.0, 20.0));
+        assert_eq!(gaps(0.0, 84.0), (385.0, 484.0));
+        // without a stall the path adds to the delay as the hop's own does
+        let spec = LinkSpec {
+            path_ms: 64.0,
+            ..LinkSpec::delay(20.0)
+        };
+        let delivered = run(&mut Link::new(spec, 1), Delivery::Unreliable, 100.0, 1000.0);
+        let plain = run(
+            &mut Link::new(LinkSpec::delay(84.0), 1),
+            Delivery::Unreliable,
+            100.0,
+            1000.0,
+        );
+        assert_eq!(delivered, plain);
+        assert_eq!(spec.retransmit_timeout_ms(), 168.0);
     }
 
     #[test]

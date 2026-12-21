@@ -327,6 +327,7 @@ pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
 fn spec_json(spec: &LinkSpec) -> serde_json::Value {
     json!({
         "oneWayMs": spec.one_way_ms,
+        "pathMs": spec.path_ms,
         "jitterMs": spec.jitter_ms,
         "jitterShape": match spec.jitter_shape {
             Jitter::Uniform => "uniform",
@@ -624,7 +625,13 @@ mod tests {
         assert_eq!(net.name, "mobile-4g-both");
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
         // the production path's 64 ms on LiveKit, which the live tools leave otherwise unimpaired
-        assert_eq!(net.livekit, LinkSpec::delay(64.0));
+        assert_eq!(
+            net.livekit,
+            LinkSpec {
+                path_ms: 64.0,
+                ..LinkSpec::delay(0.0)
+            }
+        );
         let net = impairment("bloat-up", &none).unwrap().net;
         assert_eq!(
             net.pulse,
@@ -642,7 +649,8 @@ mod tests {
         assert_eq!(reported["stall"], json!([0.0, 300.0]));
         assert_eq!(reported["stallStartSpreadMs"], 8000.0);
         assert_eq!(reported["stallSpreadMs"], 4000.0);
-        assert_eq!(reported["observerUp"]["oneWayMs"], 0.0);
+        assert_eq!(reported["observerUp"]["oneWayMs"], 64.0);
+        assert_eq!(reported["pulse"]["pathMs"], 64.0);
         assert_eq!(reported["pulse"]["webtransport"], true);
         let net = from_now(&wifi.net, 10_000.0);
         assert_eq!(net.observer_stall.unwrap().at_ms, 10_000.0);
@@ -695,7 +703,7 @@ mod tests {
                 "{name}"
             );
             assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
-            assert_eq!(live.livekit, LinkSpec::delay(64.0), "{name}");
+            assert_eq!(live.livekit.delay_ms(), 64.0, "{name}");
             assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
         }
         let reported = impairment_json(&Impairment {

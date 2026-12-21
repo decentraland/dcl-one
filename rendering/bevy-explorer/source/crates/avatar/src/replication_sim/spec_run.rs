@@ -305,8 +305,16 @@ mod tests {
             let (_, net) = scenario(case, Some("s62")).unwrap();
             assert_eq!(net, case.net_live().unwrap(), "{name}");
             assert_eq!(net.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
-            assert_eq!(net.livekit, LinkSpec::delay(64.0), "{name}");
-            assert_eq!(net.pulse.one_way_ms, rig.pulse.one_way_ms + 64.0, "{name}");
+            assert_eq!(
+                (net.livekit.path_ms, net.livekit.one_way_ms),
+                (64.0, 0.0),
+                "{name}"
+            );
+            assert_eq!(
+                (net.pulse.path_ms, net.pulse.one_way_ms),
+                (64.0, rig.pulse.one_way_ms),
+                "{name}"
+            );
             assert_eq!(net.sender_hop().host, Some(HostPath::BROWSER), "{name}");
             assert!(net.pulse.webtransport, "{name}");
             assert_eq!(
@@ -426,9 +434,11 @@ mod tests {
     /// further. Its receipts also lead the clock its playback reads, by 12 ms (the live
     /// client's, 11.9 ms at the median), so its playhead plays that much further behind each
     /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
-    /// the median before each hole (143 ms on these seeds; 130 ms with its receipts on its
-    /// playback's clock, 122 ms stamped at their arrival; the live client's 154 ms), and no hole
-    /// outlasts the stall.
+    /// the median before each hole (146 ms on these seeds, 143 ms without the production path
+    /// ahead of the stall; 130 ms with its receipts on its playback's clock, 122 ms stamped at
+    /// their arrival; the live client's 154 ms), and no hole outlasts the stall: the path delays
+    /// the states, not the stall's release (holes of 217 and 267 ms at the median and the 90th
+    /// percentile, 233 and 267 ms without it).
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
         let (scenario, net) = scenario(link_cases::find("wifi-spike").unwrap(), None).unwrap();
