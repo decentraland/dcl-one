@@ -307,7 +307,7 @@ fn dress_ghosts(
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
     mut bodies: Query<(Entity, &ChildOf, &mut GhostDressing)>,
-    animators: Query<(), With<crate::AvatarAnimPlayer>>,
+    animators: Query<(), crate::AvatarAnimatorFilter>,
     nodes: Query<(&Name, &ChildOf)>,
     mesh_nodes: Query<(&Mesh3d, Has<SkinnedMesh>)>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -701,7 +701,8 @@ mod tests {
                 AnimationPlugin,
             ))
             .init_asset::<Image>()
-            .init_asset::<GhostMaterial>()
+            .init_asset::<Shader>()
+            .add_plugins(GhostAvatarPlugin)
             .init_asset::<bevy_kira_audio::AudioSource>()
             .init_resource::<SceneDrivenAnimationFeedback>()
             .add_event::<EmoteLifecycleEvent>()
@@ -713,20 +714,13 @@ mod tests {
             .register_type::<SkinnedMesh>()
             .register_type::<bevy::render::primitives::Aabb>()
             .register_type::<VisibilityClass>()
-            .add_systems(Startup, load_ghost_body)
+            .add_systems(Update, (crate::spawn_scenes, process_avatar).chain())
             .add_systems(
                 Update,
-                (
-                    spawn_ghosts,
-                    crate::spawn_scenes,
-                    process_avatar,
-                    dress_ghosts,
-                    clip_built_avatars,
-                    animate_ghosts,
-                    crate::animate::animate,
-                    crate::animate::play_systems(),
-                )
-                    .chain(),
+                (crate::animate::animate, crate::animate::play_systems())
+                    .chain()
+                    .after(process_avatar)
+                    .in_set(SceneSets::PostLoop),
             );
         });
         // Asset loading uses wall time. Finish it before advancing the reveal's fixed clock.
@@ -782,7 +776,10 @@ mod tests {
     fn add_outfit(world: &mut World, owner: Entity) -> Entity {
         let mut render = render_definition(false, true);
         render.body_shape = collectibles::BASE_MALE_BODY_SHAPE.to_owned();
-        render.body.model.as_mut().unwrap().gltf = world.resource::<GhostBody>().gltf.clone();
+        // The walk file carries a different skinned reference body from the ghost.
+        render.body.model.as_mut().unwrap().gltf = world
+            .resource::<AssetServer>()
+            .load("embedded://animations/walk.glb");
         world
             .spawn((
                 crate::AvatarDefinition {
@@ -833,6 +830,15 @@ mod tests {
         }
     }
 
+    fn bone(world: &mut World, root: Entity, name: &str) -> Entity {
+        world
+            .query::<&Children>()
+            .query(world)
+            .iter_descendants(root)
+            .find(|&e| world.get::<Name>(e).is_some_and(|n| n.as_str() == name))
+            .unwrap()
+    }
+
     #[test]
     fn a_late_ghost_joins_a_walk_in_progress() {
         let (mut app, owner) = loading_player();
@@ -852,22 +858,8 @@ mod tests {
         assert!(world.get::<GhostDressing>(ghost).is_some());
         world.resource_mut::<GhostBody>().idle = idle;
         app.update();
-        // The walk asset also has a reference skeleton. Compare only the two bodies.
-        let world = app.world_mut();
-        let mut children = world.query::<&Children>();
-        let children = children.query(world);
-        let leg = |root| {
-            children
-                .iter_descendants(root)
-                .find(|&e| {
-                    world
-                        .get::<Name>(e)
-                        .is_some_and(|name| name.as_str() == "Avatar_LeftLeg")
-                })
-                .unwrap()
-        };
-        let ghost_leg = leg(ghost);
-        let outfit_leg = leg(build);
+        let ghost_leg = bone(app.world_mut(), ghost, "Avatar_LeftLeg");
+        let outfit_leg = bone(app.world_mut(), build, "Avatar_LeftLeg");
         let legs = |app: &App| {
             let rotation = |e| app.world().get::<Transform>(e).unwrap().rotation;
             let a = rotation(ghost_leg);
@@ -884,16 +876,14 @@ mod tests {
 
     #[test]
     fn a_ghost_walks_before_the_outfit_resolves_and_keeps_its_stride_at_handover() {
-        use common::structs::{SceneDrivenAnim, SceneDrivenAnimationRequest};
+        use common::structs::{
+            EmoteCommand, EmoteMask, SceneDrivenAnim, SceneDrivenAnimationRequest,
+        };
 
         let (mut app, owner) = dressed_ghost();
         let world = app.world_mut();
-        let leg = world
-            .query::<(Entity, &Name)>()
-            .iter(world)
-            .find(|(_, name)| name.as_str() == "Avatar_LeftLeg")
-            .unwrap()
-            .0;
+        let ghost = world.get::<AvatarGhost>(owner).unwrap().body;
+        let leg = bone(world, ghost, "Avatar_LeftLeg");
         for (urn, speed) in [(&*URN_WALK, 1.5), (&*URN_RUN, 5.0)] {
             app.world_mut()
                 .get_mut::<AvatarDynamicState>(owner)
@@ -962,6 +952,30 @@ mod tests {
             walk.elapsed() >= elapsed + 39.0 * FRAME,
             "the stride restarted"
         );
+
+        // Hold one walk frame. A masked emote should move the outfit's arm but
+        // leave its leg at the same point in the stride.
+        let world = app.world_mut();
+        let arm = bone(world, build, "Avatar_LeftArm");
+        let leg = bone(world, build, "Avatar_LeftLeg");
+        let mut scene = world.get_mut::<SceneDrivenAnim>(owner).unwrap();
+        let request = scene.active.as_mut().unwrap();
+        request.speed = 0.0;
+        request.seek = Some(0.25);
+        app.update();
+        let rotation = |app: &App, e| app.world().get::<Transform>(e).unwrap().rotation;
+        let (arm_before, leg_before) = (rotation(&app, arm), rotation(&app, leg));
+        app.world_mut().entity_mut(owner).insert(EmoteCommand {
+            urn: URN_IDLE.as_str().to_owned(),
+            timestamp: 1,
+            r#loop: true,
+            mask: EmoteMask::UpperBody,
+        });
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(arm_before.angle_between(rotation(&app, arm)) > 0.01);
+        assert!(leg_before.abs_diff_eq(rotation(&app, leg), 0.00001));
     }
 
     #[test]

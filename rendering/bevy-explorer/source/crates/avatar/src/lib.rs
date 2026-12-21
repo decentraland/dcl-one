@@ -562,6 +562,15 @@ pub struct AvatarSelection {
     pub disable_dither: bool,
 }
 
+impl AvatarSelection {
+    fn render_bounds(&self, context: Option<&AvatarSceneContext>) -> (SceneBounds, bool) {
+        (
+            context.map(|ctx| ctx.bounds.clone()).unwrap_or_default(),
+            self.disable_dither,
+        )
+    }
+}
+
 // choose the avatar shape based on current scene of the player
 #[cfg(feature = "explorer")]
 fn select_avatar(
@@ -1222,6 +1231,7 @@ fn update_render_avatar(
         urns.insert(body_urn.clone());
 
         debug!("avatar definition loaded: {wearables:?}");
+        let (bounds, disable_dither) = selection.render_bounds(maybe_scene_ctx);
         let definition = AvatarDefinition {
             render: AvatarRenderDefinition {
                 body,
@@ -1258,10 +1268,8 @@ fn update_render_avatar(
                         b: 0.356,
                     })
                     .convert_srgb(),
-                bounds: maybe_scene_ctx
-                    .map(|ctx| ctx.bounds.clone())
-                    .unwrap_or_default(),
-                disable_dither: selection.disable_dither,
+                bounds,
+                disable_dither,
                 avatar_outline: config.graphics.avatar_outline,
             },
             emote: selection
@@ -1825,6 +1833,14 @@ fn avatar_emission(factor: f32) -> f32 {
 /// worst point of its capsule, so all of it shows the floor. Higher than text's for that reason.
 const AVATAR_DITHER_BASE_OPACITY: f32 = 0.5;
 
+type AvatarAnimatorFilter = (
+    With<AvatarAnimPlayer>,
+    With<AnimationPlayer>,
+    With<AnimationGraphHandle>,
+    With<Clips>,
+    With<AnimationTransitions>,
+);
+
 /// The first body to appear (the ghost or the outfit) starts the animator. Both sets of
 /// bones follow it through the handover, so a stride continues at the same point in the clip.
 fn start_avatar_animator(
@@ -1942,16 +1958,7 @@ fn process_avatar(
         Query<(&Name, &ChildOf)>,
         Query<(&Transform, &ChildOf)>,
         Query<&PreviousAvatar>,
-        Query<
-            (),
-            (
-                With<AvatarAnimPlayer>,
-                With<AnimationPlayer>,
-                With<AnimationGraphHandle>,
-                With<Clips>,
-                With<AnimationTransitions>,
-            ),
-        >,
+        Query<(), AvatarAnimatorFilter>,
         EventWriter<AvatarLoadReport>,
         Query<(), With<FrozenPose>>,
         Res<AssetServer>,
@@ -2260,7 +2267,7 @@ fn process_avatar(
         // build that is abandoned would keep the player without its lower-body mask, which only a
         // fresh graph gets once the bone targets are known below
         let mut new_graph = None;
-        if previous_animator.get(root_player_entity.parent()).is_err() {
+        if !previous_animator.contains(root_player_entity.parent()) {
             let idle = frozen_clip.or_else(|| {
                 emote_loader
                     .get_representation(EmoteUrn::new("Idle_Male").unwrap(), &def.body_shape)

@@ -2413,7 +2413,7 @@ fn play_current_emote(
         debug!("emote {}", active_emote.urn);
         let definition = children.iter().find_map(|c| definitions.get(c).ok());
         #[cfg(feature = "explorer")]
-        let default_bounds;
+        let ghost_bounds;
         let (bodyshape, prop_bounds) = match definition {
             Some(definition) => {
                 // Triggered emotes use the velocity stand-in only until the body is known.
@@ -2434,16 +2434,10 @@ fn play_current_emote(
                 if !ghost.showing() {
                     continue;
                 }
-                let bounds = match context {
-                    Some(context) => &context.bounds,
-                    None => {
-                        default_bounds = SceneBounds::default();
-                        &default_bounds
-                    }
-                };
+                ghost_bounds = selection.render_bounds(context);
                 (
                     collectibles::BASE_MALE_BODY_SHAPE,
-                    (bounds, selection.disable_dither),
+                    (&ghost_bounds.0, ghost_bounds.1),
                 )
             }
             #[cfg(not(feature = "explorer"))]
@@ -2480,12 +2474,12 @@ fn play_current_emote(
         }
         let paused = control.as_ref().is_some_and(|control| control.paused);
 
-        // Play. On permanent failure, if a fallback is present (populated by `animate` for
-        // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
-        // persists so downstream `SceneDrivenAnimationFeedback` publishing reports the
-        // fallback source, not the failed scene-driven one.
+        // A triggered emote waits for the outfit. Only a scene clip can switch to
+        // its velocity fallback permanently, so feedback then reports the new source.
+        let waiting_for_outfit =
+            definition.is_none() && active_emote.source == ActiveEmoteSource::TriggeredEmote;
         let played = loop {
-            if definition.is_none() && active_emote.source == ActiveEmoteSource::TriggeredEmote {
+            if waiting_for_outfit {
                 break Err(Hold::Loading);
             }
             match play_slot(
