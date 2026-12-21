@@ -176,6 +176,7 @@ struct Selection {
     origin: Vec3,
     radius_squared: f32,
     target: usize,
+    level_count: usize,
 }
 
 fn select(
@@ -236,6 +237,7 @@ fn select(
             }
             _ => (View::Missing, Vec3::ZERO),
         };
+        let mut removed_level = false;
         if group.is_changed()
             || root.is_changed()
             || settings.is_changed()
@@ -253,6 +255,7 @@ fn select(
                     origin: position,
                     radius_squared: f32::INFINITY,
                     target: 0,
+                    level_count: group.levels.len(),
                 };
                 state.set_if_neq(LodState::Showing(0));
                 continue;
@@ -262,11 +265,15 @@ fn select(
                     group.measure(&root, transform, projection, &settings)
                 })
                 .unwrap_or((f32::MAX, f32::INFINITY));
+            // Removing a level can renumber both meshes and the culled index.
+            // A newly paired group may already have a valid starting level.
+            removed_level = !group.is_added() && group.levels.len() < cache.level_count;
             *cache = Selection {
                 view,
                 origin: position,
                 radius_squared: radius * radius,
                 target: group.select(height),
+                level_count: group.levels.len(),
             };
         } else if !matches!(*state, LodState::Fading { .. }) {
             continue;
@@ -274,7 +281,7 @@ fn select(
         let duration = group
             .fade_seconds
             .unwrap_or(settings.cross_fade_animation_duration);
-        let next = if group.forced_level.is_some() || duration == 0. {
+        let next = if removed_level || group.forced_level.is_some() || duration == 0. {
             LodState::Showing(cache.target)
         } else {
             state.advance(cache.target, time.delta_secs() / duration)
@@ -494,6 +501,71 @@ mod tests {
             ),
         );
         app.update();
+    }
+
+    #[test]
+    fn removing_a_visible_level_shows_the_survivor_immediately() {
+        remove_coarse_level(false);
+    }
+
+    #[test]
+    fn removing_a_level_mid_fade_shows_the_survivor_immediately() {
+        remove_coarse_level(true);
+    }
+
+    fn remove_coarse_level(mid_fade: bool) {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, LodPlugin))
+            .init_resource::<Time<Real>>();
+        let w = app.world_mut();
+        w.resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_millis(125));
+        w.spawn((
+            Camera3d::default(),
+            PrimaryCamera::default(),
+            Transform::from_xyz(0., 0., 8.),
+        ));
+        let [fine, coarse] = std::array::from_fn(|_| {
+            w.spawn((
+                Mesh3d::default(),
+                MeshMaterial3d::<SceneMaterial>::default(),
+                MeshTag(0),
+            ))
+            .id()
+        });
+        let root = w
+            .spawn(LodGroup::new(
+                1.,
+                [Lod::new(0.5, [fine]), Lod::new(0., [coarse])],
+            ))
+            .id();
+        app.update();
+        let state = |app: &App| *app.world().get::<LodState>(root).unwrap();
+        assert_eq!(state(&app), LodState::Showing(1));
+        if mid_fade {
+            // Editing a cutoff keeps both levels, so this must animate.
+            app.world_mut().get_mut::<LodGroup>(root).unwrap().levels[0]
+                .screen_relative_transition_height = 0.05;
+            app.update();
+            app.update();
+            assert_eq!(
+                state(&app),
+                LodState::Fading {
+                    fine: 0,
+                    fine_weight: 0.25
+                }
+            );
+        }
+        app.world_mut().despawn(coarse);
+        app.world_mut().get_mut::<LodGroup>(root).unwrap().levels = vec![Lod::new(0., [fine])];
+        app.update();
+        assert_eq!(state(&app), LodState::Showing(0));
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(app.world().get::<MeshTag>(fine).unwrap().0, 0);
+        assert!(app.world().get::<FadeSlot>(root).unwrap().inline());
     }
 
     #[test]
