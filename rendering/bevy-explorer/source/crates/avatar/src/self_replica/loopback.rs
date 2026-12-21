@@ -1143,9 +1143,9 @@ mod tests {
     }
 
     /// The live tools' relay impairs only the way down to the observer: under a case they play,
-    /// each resync request reaches the server when the observer sends it, past the downlink's
-    /// delay, burst losses and stalls. Under the rig's own conditions it still crosses a hop of
-    /// the downlink's.
+    /// each resync request reaches the server the production path's delay after the observer
+    /// sends it, past the downlink's own delay, burst losses and stalls. Under the rig's own
+    /// conditions it still crosses a hop of the downlink's.
     #[test]
     fn a_resync_request_crosses_the_observers_uplink_not_its_downlink() {
         let case = |name| {
@@ -1171,7 +1171,12 @@ mod tests {
             .into_iter()
             .map(|(at, _)| at)
             .collect();
-        assert_eq!(arrived, sent);
+        let path = crate::link_cases::find("dl-burst")
+            .unwrap()
+            .path_ms
+            .unwrap();
+        assert_eq!(path, 64.0);
+        assert_eq!(arrived, sent.iter().map(|at| at + path).collect::<Vec<_>>());
         assert_eq!(burst.stats().resyncs_up.retransmits, 0);
         // a request inside one of the observer's stalls goes up at once
         let mut wifi = Loopback::new(&case("wifi-spike"), Tier::Near, 3, WALLET, Instant::now());

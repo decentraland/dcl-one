@@ -19,8 +19,9 @@ numpy for the table on first use. The recorder needs Node 24 and Chrome; it driv
 
 `cases.json` describes each hard case once, for the rig, the self replica and the live tools
 alike. A case sets the Pulse path hop by hop: `up` is the sender's hop to the server, `down` the
-observer's hop from it. `livekit` sets both LiveKit hops; absent, they take `down` without its
-stall, as the rig's conditions do, and `{}` leaves LiveKit unimpaired. Each hop takes
+observer's hop from it. `livekit` sets both LiveKit hops; absent, the rig's cells take `down`
+without its stall, as the rig's conditions do, and a play as the live tools' leaves LiveKit
+unimpaired, as they do; `{}` leaves it unimpaired in both. Each hop takes
 `delay_ms`, `jitter_ms` with `jitter` `uniform` (±, reorders) or `nr` (a σ that never reorders),
 `loss_pct` with `burst` (the mean run of a loss), `reorder_pct` with `reorder_ms`, `tail` (`pct`,
 `mean_ms`, `max_ms`) and `stall` (`ms`, `at_ms` from when the conditions take effect, `every_ms`,
@@ -32,6 +33,17 @@ script's `hold` step. `sender_fps` is a weak sender's frame rates, `tier` and `d
 observer's, and `script` a key script of the file's `scripts` or `scenarios` (the rig's and the
 recorder's own). `model_gap` says what the rig and the self replica cannot model; every other
 case runs in both. A field the file does not define fails the parse.
+
+`path_ms` is the one-way delay of the production path, the network between a client and a
+deployed server, for a case whose losses or outages make the observer resync, where the round
+trip decides how long a lost state stays lost. A play of the case as the live tools play it adds
+it to the sender's uplink, the observer's downlink, the observer's uplink that its resync
+requests take, and both LiveKit hops; the rig's cells never take it. The cases with losses or
+outages take 64 ms, half the round trip of about 130 ms to a deployed Pulse server. `wifi-spike`
+and the cases without losses take none: there the path gives only lag, and a comparison with a
+deployed server shifts the lag instead. Live sessions on a local server play it on their relays,
+delaying each client's way up and down to the server by it; on a deployed server the path is
+real and they add nothing.
 
 `hosts` runs the live rig's sending browser and its connection under a case's network in the
 models, as the live tools meet them under every case: a browser client hands each Pulse input to
@@ -63,9 +75,11 @@ compare with recordings of such a server.
 
 The live tools' relay impairs only the way down to the observer, so in a case they play, and
 under the hosts in any case (`--hosts on`, or a case of the models' own played on a key script
-by `REPLICATION_SIM_SCRIPT`), the models send the observer's resync requests up clean and
-unstalled; the models' own cases without the hosts send them up a hop of the downlink's
-conditions, as the rig's cells do.
+by `REPLICATION_SIM_SCRIPT`), the models send the observer's resync requests up unstalled and
+without loss, over the case's path alone; the models' own cases without the hosts send them up a
+hop of the downlink's conditions, as the rig's cells do. `/net_impair <case> --hosts on` plays a
+case of the file as the live tools play it, the models' own among them: its path on every hop and
+LiveKit as they leave it.
 
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
@@ -144,8 +158,8 @@ uv run local-harness/replication/replication_metrics.py rig-spec/u150-up__60fps_
 `REPLICATION_SIM_CASES=clean,u150-up` runs only those cases; `REPLICATION_SIM_SEEDS` sets how
 many seeds each runs (5 when unset), and `REPLICATION_SIM_SCRIPT=s62` plays that script in every
 case in place of its own, for a network of the rig's own scenarios (`n3`, `j30-both`) that live
-sessions ran with `s62`, as those sessions ran it: under the hosts, the observer's resync
-requests up clean. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
+sessions ran with `s62`, as those sessions ran it: under the hosts, on the case's path, LiveKit
+as they leave it and the observer's resync requests up over the path alone. The looped cells repeat a one-off stall in every play, every 5 to 8 s, so
 they are no stand-in for a case whose stall comes once or at random.
 
 ### The self replica

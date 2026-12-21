@@ -161,21 +161,25 @@ pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
 }
 
 /// The conditions `profile` names with `changes` made to them, checked: a profile, or else a case
-/// of the shared case spec (`crate::link_cases`).
+/// of the shared case spec (`crate::link_cases`). With the hosts on, a case of the spec, the
+/// rig's own among them, plays as the live tools play it ([`crate::link_cases::Case::net_live`]):
+/// on its production path, with LiveKit as they leave it.
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
     let name = profile.to_ascii_lowercase();
-    let net = match profiles().find(|(known, _)| *known == name) {
-        Some((_, net)) => net,
-        None => match crate::link_cases::find(&name) {
-            Some(case) => case.net()?,
-            None => {
-                let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
-                return Err(format!(
-                    "profile `{profile}`: use one of {}, a case of cases.json, or current",
-                    names.join(", ")
-                ));
-            }
-        },
+    let net = match (
+        crate::link_cases::find(&name),
+        profiles().find(|(known, _)| *known == name),
+    ) {
+        (Some(case), _) if changes.hosts == Some(true) => case.net_live()?,
+        (_, Some((_, net))) => net,
+        (Some(case), None) => case.net()?,
+        (None, None) => {
+            let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
+            return Err(format!(
+                "profile `{profile}`: use one of {}, a case of cases.json, or current",
+                names.join(", ")
+            ));
+        }
     };
     Ok(Impairment {
         label: name,
@@ -619,7 +623,8 @@ mod tests {
         let net = impairment("mobile-4g-both", &none).unwrap().net;
         assert_eq!(net.name, "mobile-4g-both");
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.04, 2.0));
-        assert_eq!(net.livekit, LinkSpec::delay(0.0));
+        // the production path's 64 ms on LiveKit, which the live tools leave otherwise unimpaired
+        assert_eq!(net.livekit, LinkSpec::delay(64.0));
         let net = impairment("bloat-up", &none).unwrap().net;
         assert_eq!(
             net.pulse,
@@ -669,8 +674,9 @@ mod tests {
         assert_eq!(browser.pulse.host, None);
         assert_eq!(browser.sender_hop().host, Some(HostPath::BROWSER));
         assert!(browser.pulse.webtransport && browser.sender_hop().webtransport);
-        // the rig's own cases played as the live tools play them send their resync requests up
-        // the live rig's clean uplink, whatever their downlink
+        // the rig's own cases played as the live tools play them, on the production path, send
+        // their resync requests up the live rig's uplink over the path alone, whatever their
+        // downlink, and leave LiveKit as the live tools leave it
         for name in ["n3", "j30-both"] {
             let rig = impairment(name, &Changes::default()).unwrap().net;
             assert_eq!(rig.observer_up, None, "{name}");
@@ -679,7 +685,17 @@ mod tests {
                 ..Default::default()
             };
             let live = impairment(name, &hosts).unwrap().net;
-            assert_eq!(live.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
+            let case = crate::link_cases::find(name).unwrap().net_live().unwrap();
+            assert_eq!(
+                live,
+                Net {
+                    name: "custom",
+                    ..case
+                },
+                "{name}"
+            );
+            assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
+            assert_eq!(live.livekit, LinkSpec::delay(64.0), "{name}");
             assert_eq!(live.pulse.loss, rig.pulse.loss, "{name}");
         }
         let reported = impairment_json(&Impairment {

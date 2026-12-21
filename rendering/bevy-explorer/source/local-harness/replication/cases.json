@@ -138,6 +138,7 @@
       "about": "30 ± 30 ms on both hops of both paths",
       "up": { "delay_ms": 30, "jitter_ms": 30 },
       "down": { "delay_ms": 30, "jitter_ms": 30 },
+      "path_ms": 64,
       "tier": "near",
       "script": "scenarios"
     },
@@ -147,6 +148,7 @@
       "up": { "delay_ms": 30, "loss_pct": 10 },
       "down": {},
       "livekit": {},
+      "path_ms": 64,
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -172,6 +174,7 @@
       "up": { "delay_ms": 30 },
       "down": { "delay_ms": 30, "loss_pct": 5, "burst": 3 },
       "livekit": {},
+      "path_ms": 64,
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -182,6 +185,7 @@
       "up": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
       "down": { "delay_ms": 100, "jitter_ms": 12, "jitter": "nr", "loss_pct": 4, "burst": 2 },
       "livekit": {},
+      "path_ms": 64,
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -192,6 +196,7 @@
       "up": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
       "down": { "delay_ms": 32, "jitter_ms": 7, "jitter": "nr", "loss_pct": 2, "burst": 2 },
       "livekit": {},
+      "path_ms": 64,
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -207,6 +212,7 @@
         "stall": { "ms": 1500, "every_ms": 15000, "spread_ms": 3000 }
       },
       "livekit": {},
+      "path_ms": 64,
       "tier": "near",
       "distance_m": 17,
       "script": "s62"
@@ -381,6 +387,7 @@
       "about": "30 ms on each hop, 10 % of unreliable sends lost on each",
       "up": { "delay_ms": 30, "loss_pct": 10 },
       "down": { "delay_ms": 30, "loss_pct": 10 },
+      "path_ms": 64,
       "tier": "near",
       "script": "scenarios"
     },

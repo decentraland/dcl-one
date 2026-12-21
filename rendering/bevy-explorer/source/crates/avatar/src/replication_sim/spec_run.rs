@@ -18,7 +18,8 @@
 //! `spec <case> s<seed> | …`, or why a case is left out as `spec <case> | left out: …`.
 //! `REPLICATION_SIM_SCRIPT` plays that key script in every case instead of the case's own, for the
 //! cases of the rig's scenarios that a live session ran with a key script, as that session ran
-//! them: with the live rig's hosts and the observer's clean uplink ([`Case::net_live`]).
+//! them: with the live rig's hosts, the production path the case sets, LiveKit as the live tools
+//! leave it and the observer's uplink over the path alone ([`Case::net_live`]).
 
 use super::source::{Held, Key, Scenario};
 use crate::{
@@ -118,8 +119,9 @@ pub(super) fn timeline(name: &str) -> Result<Timeline, String> {
 
 /// The source's play of `case` and its network, or why the rig cannot run it as the live tools do.
 /// `script` plays that key script in place of the case's own, for a case of the rig's scenarios
-/// that a live session ran with a key script: under that session's network, its hosts and its
-/// clean uplink for the observer's resync requests included ([`Case::net_live`]).
+/// that a live session ran with a key script: under that session's network, its hosts, its
+/// production path and its uplink for the observer's resync requests included
+/// ([`Case::net_live`]).
 pub(super) fn scenario(
     case: &'static Case,
     script: Option<&str>,
@@ -289,8 +291,9 @@ mod tests {
     }
 
     /// A case of the rig's scenarios played on a key script runs as the live session that played
-    /// it: under the live rig's hosts, its observer's resync requests up a clean hop whatever its
-    /// downlink. A case the live tools play runs its own network either way.
+    /// it: under the live rig's hosts and the production path, LiveKit unimpaired but for the
+    /// path, and its observer's resync requests up over the path alone whatever its downlink. A
+    /// case the live tools play runs its own network either way.
     #[test]
     fn a_rig_case_on_a_key_script_runs_as_its_live_session() {
         use crate::link_sim::{HostPath, LinkSpec};
@@ -301,7 +304,9 @@ mod tests {
             assert_eq!(rig.observer_up, None, "{name}");
             let (_, net) = scenario(case, Some("s62")).unwrap();
             assert_eq!(net, case.net_live().unwrap(), "{name}");
-            assert_eq!(net.observer_up, Some(LinkSpec::delay(0.0)), "{name}");
+            assert_eq!(net.observer_up, Some(LinkSpec::delay(64.0)), "{name}");
+            assert_eq!(net.livekit, LinkSpec::delay(64.0), "{name}");
+            assert_eq!(net.pulse.one_way_ms, rig.pulse.one_way_ms + 64.0, "{name}");
             assert_eq!(net.sender_hop().host, Some(HostPath::BROWSER), "{name}");
             assert!(net.pulse.webtransport, "{name}");
             assert_eq!(

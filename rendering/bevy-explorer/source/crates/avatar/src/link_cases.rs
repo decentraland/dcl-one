@@ -5,7 +5,8 @@
 //! LiveKit, a deterministic hold, the sender's frame rate, the movement script, and the
 //! observer's tier and distance. [`Case::net`] turns them into the [`Net`] the link model runs,
 //! or names what the model lacks. Under the network of a case the live tools play, the model
-//! also runs the timing of the live rig's own hosts ([`Case::hosts`], [`Net::with_hosts`]).
+//! also runs the timing of the live rig's own hosts ([`Case::hosts`], [`Net::with_hosts`]) and the
+//! production path's delay on every hop the case sets one for ([`Case::path_ms`]).
 //!
 //! The file's fields are closed: a field this module does not know fails the parse, so a case
 //! cannot ask a layer for conditions it would silently ignore.
@@ -77,8 +78,9 @@ pub(crate) struct Case {
     pub up: Hop,
     /// The observer's Pulse hop, down from the server.
     pub down: Hop,
-    /// Both LiveKit hops; absent, they take the observer's Pulse hop without its stall, as the
-    /// rig's conditions do. `{}` leaves LiveKit unimpaired, as the live tools do.
+    /// Both LiveKit hops; absent, they take the observer's Pulse hop without its stall in the
+    /// rig's cells, and are unimpaired in a play as the live tools', which leave LiveKit alone.
+    /// `{}` leaves LiveKit unimpaired in both.
     pub livekit: Option<Hop>,
     /// A sender that renders only between these frame rates and sends only on those frames.
     pub sender_fps: Option<[f64; 2]>,
@@ -96,6 +98,11 @@ pub(crate) struct Case {
     /// What the rig and the self replica cannot model of the case; absent when they model it all.
     #[serde(rename = "model_gap")]
     pub _model_gap: Option<String>,
+    /// The one-way delay of the production path, milliseconds, that a case played as the live
+    /// tools play it ([`Case::net_live`]) adds to every hop it crosses: the sender's Pulse uplink,
+    /// the observer's downlink, the observer's uplink that its resync requests take, and both
+    /// LiveKit hops. Absent, none. The rig's cells never take it.
+    pub path_ms: Option<f64>,
     /// Whether the models run the live rig's sending browser under the case's network: its send
     /// path on the sender's uplink and the WebTransport connection on both Pulse hops
     /// ([`Net::with_hosts`]). Absent, on for a case the live tools play ([`Self::live`]) and off
@@ -268,18 +275,44 @@ impl Case {
     }
 
     /// Whether the models run the live rig's hosts under the case's network ([`Self::hosts`]).
+    #[cfg(test)]
     pub(crate) fn hosts(&self) -> bool {
         self.hosts.unwrap_or(self.live())
     }
 
-    /// The case's conditions as the link model runs them, or what the model lacks to. The live
-    /// tools' relay impairs only the way down to the observer, so in a case they play its resync
-    /// requests go up clean ([`Net::observer_up`]).
+    /// The case's conditions as the link model runs them, or what the model lacks to: a case the
+    /// live tools play as they play it ([`Self::net_live`]), a case of the models' own as the
+    /// rig's cells run it.
     pub(crate) fn net(&'static self) -> Result<Net, String> {
+        self.played(self.live())
+    }
+
+    /// The case's conditions as the live tools play them, a case of the models' own on a key
+    /// script included: the live rig's hosts unless the case says otherwise, the production path
+    /// ([`Self::path_ms`]) on every hop, and LiveKit as the case sets it, else unimpaired, as the
+    /// live tools leave it. Their relay impairs only the way down to the observer, so its resync
+    /// requests go up unstalled and without loss, over the path alone ([`Net::observer_up`]). A
+    /// case the live tools play runs its own [`Self::net`].
+    pub(crate) fn net_live(&'static self) -> Result<Net, String> {
+        self.played(true)
+    }
+
+    /// The case's conditions, played as the live tools play it (`live`) or as the rig's cells run
+    /// it.
+    fn played(&'static self, live: bool) -> Result<Net, String> {
         let fail = |what: String| format!("case `{}`: {what}", self.name);
-        let mut up = self.up.spec().map_err(fail)?;
+        let path = if live {
+            self.path_ms.unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let over_path = |spec: LinkSpec| LinkSpec {
+            one_way_ms: spec.one_way_ms + path,
+            ..spec
+        };
+        let mut up = over_path(self.up.spec().map_err(fail)?);
         up.stall = self.up.stall().map_err(fail)?;
-        let down = self.down.spec().map_err(fail)?;
+        let down = over_path(self.down.spec().map_err(fail)?);
         let mut observer = self.down.stall().map_err(fail)?;
         if let Some(hold) = &self.hold {
             let steps = SPEC
@@ -304,7 +337,8 @@ impl Case {
                     "a LiveKit stall: the observer's stall holds LiveKit with Pulse".into(),
                 ))
             }
-            Some(hop) => hop.spec().map_err(fail)?,
+            Some(hop) => over_path(hop.spec().map_err(fail)?),
+            None if live => LinkSpec::delay(path),
             None => down,
         };
         Ok(Net {
@@ -314,23 +348,9 @@ impl Case {
             observer_stall: observer,
             sender_fps: self.sender_fps.map(|[low, high]| (low, high)),
             sender_pulse: (up != down).then_some(up),
-            observer_up: self.live().then_some(LinkSpec::delay(0.0)),
+            observer_up: live.then_some(LinkSpec::delay(path)),
         }
-        .with_hosts(self.hosts()))
-    }
-
-    /// The case's conditions as the link model runs them when the sender plays one of the
-    /// file's key scripts, as the live tools play it, a case of the models' own scenarios
-    /// included: the live rig's hosts unless the case says otherwise, and the observer's resync
-    /// requests up a clean hop. A case the live tools play runs its own [`Self::net`].
-    #[cfg(test)]
-    pub(crate) fn net_live(&'static self) -> Result<Net, String> {
-        let net = self.net()?;
-        Ok(Net {
-            observer_up: net.observer_up.or(Some(LinkSpec::delay(0.0))),
-            ..net
-        }
-        .with_hosts(self.hosts.unwrap_or(true)))
+        .with_hosts(self.hosts.unwrap_or(live)))
     }
 }
 
@@ -404,9 +424,10 @@ mod tests {
             Some(link_sim::Stall::once(3500.0, 5500.0))
         );
         assert_eq!(net.observer_stall, None);
+        // 30 ms on the sender's uplink, and the production path's 64 ms
         let net = find("dl-burst").unwrap().net().unwrap().with_hosts(false);
         assert_eq!((net.pulse.loss, net.pulse.burst_len), (0.05, 3.0));
-        assert_eq!(net.sender_hop(), LinkSpec::delay(30.0));
+        assert_eq!(net.sender_hop(), LinkSpec::delay(94.0));
         assert!(find("N9").is_some());
     }
 
@@ -484,20 +505,23 @@ mod tests {
     }
 
     /// the live tools' relay impairs only the way down to the observer, so in a case they play
-    /// its resync requests go up clean and unstalled, whatever its downlink; the models' own
-    /// cases send them up a hop of the downlink's conditions, as the rig's cells do
+    /// its resync requests go up unstalled and without loss, over the production path alone,
+    /// whatever its downlink; the models' own cases send them up a hop of the downlink's
+    /// conditions, as the rig's cells do
     #[test]
-    fn the_live_cases_leave_the_observers_uplink_clean() {
+    fn the_live_cases_send_the_observers_requests_over_the_path_alone() {
         for case in &spec().cases {
             let Ok(net) = case.net() else {
                 continue;
             };
-            let up = case.live().then_some(LinkSpec::delay(0.0));
+            let up = case
+                .live()
+                .then_some(LinkSpec::delay(case.path_ms.unwrap_or(0.0)));
             assert_eq!(net.observer_up, up, "{}", case.name);
         }
         let burst = find("dl-burst").unwrap().net().unwrap();
         assert_eq!((burst.pulse.loss, burst.pulse.burst_len), (0.05, 3.0));
-        assert_eq!(burst.observer_up, Some(LinkSpec::delay(0.0)));
+        assert_eq!(burst.observer_up, Some(LinkSpec::delay(64.0)));
         let wifi = find("wifi-spike").unwrap().net().unwrap();
         assert!(wifi.observer_stall.is_some());
         assert_eq!(wifi.observer_up, Some(LinkSpec::delay(0.0)));
@@ -524,16 +548,17 @@ mod tests {
     }
 
     /// a case of the models' own scenarios that a live session played, or that runs under the
-    /// live rig's hosts, sends its resync requests up the live rig's clean uplink too
+    /// live rig's hosts, sends its resync requests up the live rig's uplink too, over the
+    /// production path alone
     #[test]
-    fn the_rigs_own_cases_played_live_leave_the_observers_uplink_clean() {
+    fn the_rigs_own_cases_played_live_send_the_observers_requests_over_the_path_alone() {
         for case in &spec().cases {
             let (Ok(net), Ok(live)) = (case.net(), case.net_live()) else {
                 continue;
             };
             assert_eq!(
                 live.observer_up,
-                Some(LinkSpec::delay(0.0)),
+                Some(LinkSpec::delay(case.path_ms.unwrap_or(0.0))),
                 "{}",
                 case.name
             );
@@ -541,6 +566,57 @@ mod tests {
             if case.live() {
                 assert_eq!(live, net, "{}", case.name);
             }
+        }
+    }
+
+    /// a case on the production path carries its delay on every hop when played as the live
+    /// tools play it: the sender's uplink, the observer's downlink and uplink, and both LiveKit
+    /// hops, which the live tools leave otherwise unimpaired; the rig's cells run the case
+    /// without it, and a case that sets none plays without it
+    #[test]
+    fn a_case_on_the_production_path_carries_it_on_every_hop_played_live() {
+        let n3 = find("n3").unwrap();
+        assert_eq!(n3.path_ms, Some(64.0));
+        assert_eq!(
+            n3.net().unwrap(),
+            Net {
+                name: "n3",
+                ..Net::N3
+            }
+        );
+        let live = n3.net_live().unwrap();
+        for hop in [live.pulse, live.sender_hop()] {
+            assert_eq!((hop.one_way_ms, hop.loss), (94.0, 0.1));
+        }
+        assert_eq!(live.livekit, LinkSpec::delay(64.0));
+        assert_eq!(live.observer_up, Some(LinkSpec::delay(64.0)));
+        let mobile = find("mobile-4g-both").unwrap().net().unwrap();
+        assert_eq!(mobile.pulse.one_way_ms, 164.0);
+        assert_eq!(mobile.sender_hop().one_way_ms, 164.0);
+        assert_eq!(mobile.livekit, LinkSpec::delay(64.0));
+        for case in &spec().cases {
+            let Ok(live) = case.net_live() else {
+                continue;
+            };
+            let path = case.path_ms.unwrap_or(0.0);
+            assert_eq!(
+                live.pulse.one_way_ms,
+                case.down.delay_ms + path,
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                live.sender_hop().one_way_ms,
+                case.up.delay_ms + path,
+                "{}",
+                case.name
+            );
+            let livekit = case.livekit.as_ref().map_or(0.0, |hop| hop.delay_ms);
+            assert_eq!(live.livekit.one_way_ms, livekit + path, "{}", case.name);
+        }
+        // a stall without loss has no path: it gives the lag alone
+        for name in ["clean", "wifi-spike"] {
+            assert_eq!(find(name).unwrap().path_ms, None, "{name}");
         }
     }
 }

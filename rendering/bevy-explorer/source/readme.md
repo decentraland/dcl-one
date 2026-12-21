@@ -474,9 +474,11 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   connection under both, or takes them away, on by default for a case the live tools play; on,
   the observer takes each Pulse message in and stamps its receipt a frame or two after it
   arrived, 12 ms past the clock its playback reads on that frame, as the web client does, its
-  resync requests also go up a clean hop, as the live
-  tools' relay leaves them, a frame or two after the delta that made them, and a lost reliable
-  message goes again once the probes are acknowledged;
+  resync requests also go up a hop the live
+  tools' relay leaves clean, a frame or two after the delta that made them, and a lost reliable
+  message goes again once the probes are acknowledged; on, a case of `cases.json` (the rig's
+  own among them) plays as the live tools play it, over its production path (`path_ms`) and
+  with LiveKit as they leave it;
   `--server-timer` puts a local Pulse server's default Windows timer under the observer's, off
   unless given (`local-harness/replication/README.md`, "The cases").
   `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
