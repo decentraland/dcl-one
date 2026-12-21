@@ -50,8 +50,9 @@ def write_jsonl(path, objs):
     path.write_text(''.join(json.dumps(o) + '\n' for o in objs), encoding='utf-8')
 
 
-def write_trace(directory, frames):
-    """The live trace of two clients: frame clock k / 64 s, wall stamps 1000 s later plus 0-8 ms of processing."""
+def write_trace(directory, frames, band=lambda t: 0):
+    """The live trace of two clients: frame clock k / 64 s, wall stamps 1000 s later plus 0-8 ms of processing.
+    `band(t)` is B's band column: A's delta interval (a float) or an older trace's far tier flag (an integer)."""
     def wall(k, t):
         return 1000.0 * (t + 1000.0) + k * 7 % 9
 
@@ -60,7 +61,7 @@ def write_trace(directory, frames):
         a.append({'t': t, 'w': wall(k, t), 'dt': dt, 'p': [ax, 0.0, az]})
         row = {'t': t, 'w': wall(k + 4, t), 'dt': dt, 'p': [ax + 20.0, 0.0, az]}
         if g:
-            row['r'] = {WALLET: [g['pos'][0], 0.0, g['pos'][1], 'w', 0, int(g['extrap']), 200.0, g['corr']]}
+            row['r'] = {WALLET: [g['pos'][0], 0.0, g['pos'][1], 'w', band(t), int(g['extrap']), 200.0, g['corr']]}
         b.append(row)
     directory.mkdir()
     write_jsonl(directory / 'a.jsonl', a)
@@ -71,15 +72,16 @@ def write_trace(directory, frames):
         'replies': {'aWallet': WALLET}}), encoding='utf-8')
 
 
-def write_recording(path, frames):
-    """The same trajectory as one self-replica recording, on the frame start clock 1000 s on."""
+def write_recording(path, frames, band=lambda t: {'farTier': False}):
+    """The same trajectory as one self-replica recording, on the frame start clock 1000 s on. `band(t)` is the
+    ghost's `interval` or, in older recordings, its `farTier`."""
     lines = [{'type': 'header', 'format': 'dcl-self-replica/2', 'net': {'profile': 'custom'}}]
     for (k, t, (ax, az), g), dt in zip(frames, dts(frames)):
         frame = {'type': 'frame', 'i': k, 't': t + 1000.0, 'dt': dt, 'ghost': None,
                  'player': {'pos': [ax, 0.0, az], 'yaw': 0.0, 'grounded': True}}
         if g:
             frame['ghost'] = {'pos': [g['pos'][0], 0.0, g['pos'][1]],
-                              'play': {'d': 0.2, 'extrapolating': g['extrap'], 'farTier': False,
+                              'play': {'d': 0.2, 'extrapolating': g['extrap'], **band(t),
                                        'correction': g['corr']}}
         lines.append(frame)
     write_jsonl(path, lines)
@@ -302,6 +304,37 @@ class ReplicationMetricsTest(unittest.TestCase):
         c = rm.cell(raws)
         self.assertEqual(c['b_frames20_runs'], [r['b_frames20'] for r in runs])
         self.assertEqual(c['b_frames20'], round(5 / (raws[0]['frames'] + raws[1]['frames']), 3))
+
+    def test_the_far_band_reads_the_delta_interval_and_the_older_far_tier_flag_alike(self):
+        # A enters the far band at 5 s and leaves it at 8 s. A newer build records the measured delta interval,
+        # unmeasured for its first second; an older one its far tier flag. Each format gives the same band.
+        frames = trajectory()
+
+        def far(t):
+            return 5.0 <= t < 8.0
+
+        def interval(t):
+            return None if t < 1.0 else 0.2 if far(t) else 0.1
+
+        write_recording(self.dir / 'interval.jsonl', frames, lambda t: {'interval': interval(t)})
+        write_recording(self.dir / 'far-tier.jsonl', frames, lambda t: {'farTier': None if t < 1.0 else far(t)})
+        write_trace(self.dir / 'trace-interval', frames, lambda t: -1.0 if t < 1.0 else interval(t))
+        write_trace(self.dir / 'trace-far-tier', frames, lambda t: -1 if t < 1.0 else int(far(t)))
+        rows = [rm.measure(rm.from_recording(self.dir / 'interval.jsonl'))[0][1],
+                rm.measure(rm.from_recording(self.dir / 'far-tier.jsonl'))[0][1],
+                rm.measure(rm.from_trace(self.dir / 'trace-interval'))[0][1],
+                rm.measure(rm.from_trace(self.dir / 'trace-far-tier'))[0][1]]
+        for row in rows[1:]:
+            self.assertEqual(row, rows[0])
+        self.assertGreater(rows[0]['far_share'], 0.2)
+        self.assertLess(rows[0]['far_share'], 0.5)
+        self.assertGreater(rows[0]['tier_pm'], 0)
+
+    def test_a_delta_interval_above_170_ms_is_the_far_band(self):
+        self.assertEqual([rm.far_band(v) for v in (None, -1.0, 0.1, 0.15, 0.17, 0.171, 0.2, 0.4)],
+                         [-1, -1, 0, 0, 0, 1, 1, 1])
+        self.assertEqual([rm.band_flag(v) for v in (-1, 0, 1, True, False, -1.0, 0.1, 0.2, None, 'x')],
+                         [-1, 0, 1, 1, 0, -1, 0, 1, -1, -1])
 
     def test_the_command_line_writes_a_row_per_window(self):
         out = self.dir / 'm.csv'

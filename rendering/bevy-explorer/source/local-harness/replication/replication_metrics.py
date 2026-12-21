@@ -11,14 +11,17 @@ either format:
   live trace    a dir (or a dir with `rec/`) holding `a.jsonl`, `b.jsonl` and `meta.json` of a
                 measurement build's live trace. Per frame: `t`, the frame's real clock, s; `w`, the wall
                 clock at the frame's end, ms; `dt`, the frame time, s. A, the client that moves: `p`, its
-                drawn position. B, the observer: `r[wallet] = [x, y, z, gait, far, extrapolating,
-                delay ms, correction m]`, A by `meta.json`'s `replies.aWallet` (either `.jsonl` may be gzipped). Each frame is placed at its
+                drawn position. B, the observer: `r[wallet] = [x, y, z, gait, band, extrapolating,
+                delay ms, correction m]`, A by `meta.json`'s `replies.aWallet` (either `.jsonl` may be gzipped);
+                `band` is A's measured delta interval, s (a float, negative before it is measured), or in older
+                traces its far tier flag (an integer, 0 or 1, -1 unknown). Each frame is placed at its
                 start on the wall clock: `t` plus the lower envelope of `w - t` (a line through the minima
                 of each 2 s), so the end-of-frame stamp's processing time adds no noise. `meta.json`'s
                 `marks` (`w`, ms) split the run into segments: `k=<label>` to `k=<label>:done` (or `done`).
   recording     a `dcl-self-replica/2` recording (self-replica.mjs, a live pair merged by
-                self-replica-table.py): `player` frames are A, `ghost` frames B (`play.farTier`,
-                `play.extrapolating`, `play.d`, `play.correction`), on the recording's clock; one segment.
+                self-replica-table.py): `player` frames are A, `ghost` frames B (`play.interval`, or the older
+                `play.farTier`; `play.extrapolating`, `play.d`, `play.correction`), on the recording's clock;
+                one segment.
   a dir of recordings (`*.jsonl`).
 
 A window runs from 1 s after both A and B start to 1 s before either ends, cut to its segment; a window of
@@ -61,8 +64,9 @@ velocity is the change over 0.1 s (backward difference on the grid). Teleports a
                  (>= 1 m/s at the lag), and the longest
   extrap_moving  the share of B's frames drawn past the newest state while A moves (>= 0.5 m/s at the lag)
   corr025_pm, corr_max_m   B's correction offset rising past 0.25 m, per minute; its largest
-  far_share      the share of B's frames that put A on the far tier (frames that record it)
-  tier_pm        B's changes of A's tier per minute
+  far_share      the share of B's frames that put A in the far band (frames that record it): A's measured
+                 delta interval above 0.17 s, or an older recording's far tier flag
+  tier_pm        B's changes of A's band per minute
   delay_p50_ms   B's delay target for A
   b_fps, b_hitch_frames   B's frames per second and the share of its frames that are hitches
   b_frames20     the share of B's frames longer than 20 ms: frames the hitch rule keeps still let B's
@@ -109,6 +113,8 @@ STAND = 0.2            # a stop: A below MOVING this long, s
 AFTER = 3.0            # Δv's parts: motion this long after A's last stop or turn follows it, s
 PARTS = ('straight', 'after_stop', 'after_turn')
 LAG_TOL = 0.01         # the sub-step lag fit ends within this many grid steps
+FAR_INTERVAL = 0.17    # a delta interval above this puts A in the far band, s: the far band sends every 0.2 s,
+                       # the nearer ones every 0.1 s
 
 
 def percentile(values, p):
@@ -131,6 +137,23 @@ def interp(t, v, q):
 
 
 # ----------------------------------------------------------------------------------------- adapters
+
+def far_band(interval):
+    """1 when a measured delta interval (s) puts A in the far band, 0 when not, -1 when it is not measured."""
+    if not isinstance(interval, (int, float)) or isinstance(interval, bool) or not interval >= 0:
+        return -1
+    return int(interval > FAR_INTERVAL)
+
+
+def band_flag(v):
+    """A trace's band column: a float is the measured delta interval (s), an integer or a bool an older
+    trace's far tier flag (-1 unknown)."""
+    if isinstance(v, float):
+        return far_band(v)
+    if isinstance(v, (bool, int)):
+        return int(v) if v in (0, 1) else -1
+    return -1
+
 
 def new_tracks():
     a = {'t': [], 'x': [], 'z': []}
@@ -219,7 +242,7 @@ def from_trace(run):
         if v is None:
             continue
         B['t'].append(t); B['x'].append(v[0]); B['z'].append(v[2]); B['dt'].append(o.get('dt', 0.0))
-        B['far'].append(v[4] if len(v) > 4 else -1)
+        B['far'].append(band_flag(v[4]) if len(v) > 4 else -1)
         B['ex'].append(v[5] if len(v) > 5 else -1)
         B['delay'].append(v[6] if len(v) > 6 else -1)
         B['corr'].append(v[7] if len(v) > 7 and v[7] == v[7] else 0.0)
@@ -249,7 +272,7 @@ def from_recording(lines):
         if isinstance(g.get('pos'), list) and len(g['pos']) == 3 and (not B['t'] or t > B['t'][-1]):
             B['t'].append(float(t)); B['x'].append(g['pos'][0]); B['z'].append(g['pos'][2])
             B['dt'].append(d.get('dt') or 0.0)
-            B['far'].append(flag(play.get('farTier')))
+            B['far'].append(far_band(play['interval']) if 'interval' in play else flag(play.get('farTier')))
             B['ex'].append(flag(play.get('extrapolating')))
             B['delay'].append(1000.0 * play['d'] if isinstance(play.get('d'), (int, float)) else -1)
             B['corr'].append(play.get('correction') or 0.0)
