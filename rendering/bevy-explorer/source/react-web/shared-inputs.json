@@ -10049,6 +10049,10 @@
           "kind": "regular"
         },
         {
+          "name": "ProfilePlaces.locale.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ProfilePlaces.module.css",
           "kind": "regular"
         },
@@ -21990,7 +21994,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
-      "sha256": "457cbf3c858ada0cdb17cd64eaaa55fcdb609af9e3c8d925def42ac95eb08d65"
+      "sha256": "02a72ba8e1c0a369d7b71c5114c2bf99216d88b0691c892d4290be06172db23e"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileReferrals.module.css",
@@ -22010,7 +22014,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "0d6f6865be711505023940a45c348d32a8c6daefa2b74edf6f58fec334ecc754"
+      "sha256": "482922d5274fe7e5476c0fa4814c9ec7e5f4f9a9ea0170a17e7159ba18297086"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -85760,6 +85764,21 @@
     {
       "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
       "to": "library/ui/apps/sites/profile/ProfilePlaces.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfilePlaces.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "test:runtime"
     },
     {

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouteLoaderData } from "react-router";
 
 import {
-  OWNER_EMPTY_TITLE,
+  useProfileCopy,
   PlacesOwnerEmpty,
   ProfilePlaces,
   type PlacesPanelState,
@@ -47,6 +47,7 @@ export type ProfilePlacesScreenProps = {
 };
 
 function ProfilePlaceDialog({ place, href, sid, playBase, close }: { place: ProfilePlace; href: string; sid: string; playBase?: string; close: () => void }) {
+  const screens = useProfileCopy().screens;
   const { identity, isConnected } = useAuth();
   const viewer = usePlaceDetailViewer(isConnected ? identity : null, place.id);
   const creator = usePlaceDetailCreator({ title: place.title, contact_name: place.contactName ?? null, owner: place.owner ?? null });
@@ -55,6 +56,7 @@ function ProfilePlaceDialog({ place, href, sid, playBase, close }: { place: Prof
   const { data } = useQuery(worldScenesQuery(world));
   const location = placeLocation(place);
   const { jumpHref: launch, scenePicker } = usePlaceScenes({
+    worldEntryLabel: screens.worldEntry,
     world, scenes: data ?? [], entryHref: location ? jumpHref(place, location, playBase) : undefined, playBase,
   });
   const image = isPlaceholderThumbnail(place.image) ? undefined : place.image;
@@ -62,7 +64,7 @@ function ProfilePlaceDialog({ place, href, sid, playBase, close }: { place: Prof
   return (
     <PlaceDetail
       overlayShareUrl={new URL(href, window.location.origin).href}
-      mobileBackLabel="Back to Profile"
+      mobileBackLabel={screens.backToProfile}
       place={{
         id: place.id,
         title: place.title,
@@ -95,15 +97,10 @@ function trackJumpIn(sid: string, placeId: string, launchUrl: string) {
   track("jump_in_completed", { place_id: placeId, launch_url: launchUrl }, context);
 }
 
-/** The count, saying so when the catalogue holds more than the page shows. */
-function countLabel(shown: number, total: number): string {
-  const noun = (n: number) => (n === 1 ? "1 place" : `${n} places`);
-  return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown);
-}
-
-/** The profile's Places tab: owned places and worlds, and for the owner also their saved ones. */
 export function ProfilePlacesScreen({ profile, profileReady, own, sid }: ProfilePlacesScreenProps) {
   const playBase = useRouteLoaderData<{ playBase: string }>("root")?.playBase;
+  const text = useProfileCopy();
+  const copy = text.screens;
   const [view, setView] = useState<PlacesView>("places");
   const [detail, setDetail] = useState<{ place: ProfilePlace; href: string; view: PlacesView } | null>(null);
   // Saved places belong to the signed caller, so only the owner gets the switch.
@@ -143,20 +140,20 @@ export function ProfilePlacesScreen({ profile, profileReady, own, sid }: Profile
   if (showFavorites && !identity) {
     state = {
       kind: "error",
-      message: "Sign in to see your favourites.",
+      message: copy.favouritesSignIn,
       action: (
         <Button size="md" onClick={() => openSignIn()}>
-          Sign in
+          {copy.signIn}
         </Button>
       ),
     };
   } else if (list.isError && !list.data) {
     state = {
       kind: "error",
-      message: showFavorites ? "Your favourites are unavailable right now." : "Places are unavailable right now.",
+      message: showFavorites ? copy.favouritesUnavailable : copy.placesUnavailable,
       action: (
         <Button variant="secondary" size="md" onClick={() => void list.refetch()}>
-          Try again
+          {text.tryAgain}
         </Button>
       ),
     };
@@ -167,23 +164,23 @@ export function ProfilePlacesScreen({ profile, profileReady, own, sid }: Profile
     state = showFavorites
       ? {
           kind: "empty",
-          title: "Nothing saved yet",
+          title: copy.nothingSavedTitle,
           children: (
             <EmptyState
               size="lg"
               iconWash
               icon={<GeneralFavorites size={48} />}
-              title="Nothing saved yet"
+              title={copy.nothingSavedTitle}
               titleAnnouncedSeparately
-              subtitle="Add favorite Places by tapping the heart on a place card or the map in Decentraland. You'll find them all here."
-              actions={<JumpInCTA href={EXPLORE_PLACES_HREF} size="lg" label="Explore places" />}
+              subtitle={copy.nothingSavedSubtitle}
+              actions={<JumpInCTA href={EXPLORE_PLACES_HREF} size="lg" label={copy.explorePlaces} />}
             />
           ),
         }
       : own
         ? {
             kind: "empty",
-            title: OWNER_EMPTY_TITLE,
+            title: text.placesEmptyTitle,
             children: (
               <PlacesOwnerEmpty
                 hasClaimedName={profile.hasClaimedName ?? false}
@@ -192,7 +189,7 @@ export function ProfilePlacesScreen({ profile, profileReady, own, sid }: Profile
               />
             ),
           }
-        : { kind: "empty-note", message: "This member has not registered any places yet." };
+        : { kind: "empty-note", message: copy.memberNoPlaces };
   } else {
     const cards = list.data.places.map((place) => {
       const location = placeLocation(place);
@@ -214,7 +211,7 @@ export function ProfilePlacesScreen({ profile, profileReady, own, sid }: Profile
         onJumpIn: launchUrl ? () => trackJumpIn(sid, place.id, launchUrl) : undefined,
       };
     });
-    state = { kind: "list", count: countLabel(list.data.places.length, list.data.total), cards };
+    state = { kind: "list", count: copy.placeCount(list.data.places.length, list.data.total), cards };
   }
 
   return (

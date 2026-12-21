@@ -81,7 +81,15 @@ export type ProfileCopy = {
   communityMembers: (count: number) => string
   /** The badge of a community the member owns or moderates; a plain member's card has none. */
   communityRole: Record<'owner' | 'moderator', string>
+  placesEmptyTitle: string
+  placesEmptyWithName: string
+  placesEmptyWithoutName: string
   getName: string
+  placeBy: string
+  placeJump: string
+  placesShown: string
+  favourites: string
+  loadingPlaces: string
   referrals: ReferralsCopy
   friends: FriendsCopy
   collectibles: CollectiblesCopy
@@ -367,7 +375,17 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `Copy link to ${name}`,
     communityMembers: (count) => `${compactCount('en-US', count)} Members`,
     communityRole: { owner: 'Owner', moderator: 'Moderator' },
+    placesEmptyTitle: "Nothing here yet, but that's easy to change",
+    placesEmptyWithName:
+      'My Places shows the spaces you own or manage in Decentraland. You already have a NAME: publish a World on it and it will appear here.',
+    placesEmptyWithoutName:
+      'My Places shows the spaces you own or manage in Decentraland. The easiest way to start is with a NAME, which unlocks your own World.',
     getName: 'Get a name',
+    placeBy: 'By',
+    placeJump: 'Jump in',
+    placesShown: 'Places shown',
+    favourites: 'Favourites',
+    loadingPlaces: 'Loading places',
     referrals: {
       rarities: {
         epic: 'Epic',
@@ -680,7 +698,17 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityMembers: (count) =>
       `${compactCount('es-ES', count)} ${count === 1 ? 'miembro' : 'miembros'}`,
     communityRole: { owner: 'Propietario', moderator: 'Moderador' },
+    placesEmptyTitle: 'Todavía no hay nada, pero es fácil cambiarlo',
+    placesEmptyWithName:
+      'Mis lugares muestra los espacios que tienes o administras en Decentraland. Ya tienes un NAME: publica un World en él y aparecerá aquí.',
+    placesEmptyWithoutName:
+      'Mis lugares muestra los espacios que tienes o administras en Decentraland. La forma más fácil de empezar es con un NAME, que desbloquea tu propio World.',
     getName: 'Obtén un nombre',
+    placeBy: 'Por',
+    placeJump: 'Entrar',
+    placesShown: 'Lugares mostrados',
+    favourites: 'Favoritos',
+    loadingPlaces: 'Cargando lugares',
     referrals: {
       rarities: {
         epic: 'Épico',
@@ -1001,7 +1029,17 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityMembers: (count) =>
       `${compactCount('fr-FR', count)} ${count < 2 ? 'membre' : 'membres'}`,
     communityRole: { owner: 'Propriétaire', moderator: 'Modérateur' },
+    placesEmptyTitle: "Rien pour l'instant, mais c'est facile à changer",
+    placesEmptyWithName:
+      'Mes lieux affiche les espaces que vous possédez ou gérez dans Decentraland. Vous avez déjà un NAME : publiez-y un World et il apparaîtra ici.',
+    placesEmptyWithoutName:
+      'Mes lieux affiche les espaces que vous possédez ou gérez dans Decentraland. Le plus simple pour commencer est un NAME, qui débloque votre propre World.',
     getName: 'Obtenir un nom',
+    placeBy: 'Par',
+    placeJump: 'Entrer',
+    placesShown: 'Lieux affichés',
+    favourites: 'Favoris',
+    loadingPlaces: 'Chargement des lieux',
     referrals: {
       rarities: {
         epic: 'Épique',
@@ -1317,7 +1355,17 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `复制 ${name} 的链接`,
     communityMembers: (count) => `${compactCount('zh-CN', count)} 位成员`,
     communityRole: { owner: '所有者', moderator: '版主' },
+    placesEmptyTitle: '这里还什么都没有，但很容易改变',
+    placesEmptyWithName:
+      '“我的地点”会显示你在 Decentraland 中拥有或管理的空间。你已经拥有一个 NAME：在上面发布一个 World，它就会出现在这里。',
+    placesEmptyWithoutName:
+      '“我的地点”会显示你在 Decentraland 中拥有或管理的空间。最简单的开始方式是获取一个 NAME，它会解锁你自己的 World。',
     getName: '获取名称',
+    placeBy: '作者',
+    placeJump: '进入',
+    placesShown: '显示的地点',
+    favourites: '收藏',
+    loadingPlaces: '正在加载地点',
     referrals: {
       rarities: {
         epic: '史诗',
@@ -1615,7 +1663,17 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `${name} 링크 복사`,
     communityMembers: (count) => `멤버 ${compactCount('ko-KR', count)}명`,
     communityRole: { owner: '소유자', moderator: '모더레이터' },
+    placesEmptyTitle: '아직 아무것도 없지만, 쉽게 바꿀 수 있어요',
+    placesEmptyWithName:
+      '내 장소에는 Decentraland에서 소유하거나 관리하는 공간이 표시됩니다. 이미 NAME이 있으니 World를 게시하면 여기에 표시됩니다.',
+    placesEmptyWithoutName:
+      '내 장소에는 Decentraland에서 소유하거나 관리하는 공간이 표시됩니다. 가장 쉬운 시작 방법은 나만의 World를 열어 주는 NAME입니다.',
     getName: '이름 받기',
+    placeBy: '제작자',
+    placeJump: '입장',
+    placesShown: '표시할 장소',
+    favourites: '즐겨찾기',
+    loadingPlaces: '장소를 불러오는 중',
     referrals: {
       rarities: {
         epic: '에픽',
@@ -1916,7 +1974,17 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `${name}のリンクをコピー`,
     communityMembers: (count) => `メンバー ${compactCount('ja-JP', count)} 人`,
     communityRole: { owner: 'オーナー', moderator: 'モデレーター' },
+    placesEmptyTitle: 'まだ何もありませんが、すぐに変えられます',
+    placesEmptyWithName:
+      'マイプレイスには、Decentraland で所有または管理しているスペースが表示されます。NAME をお持ちなので、World を公開するとここに表示されます。',
+    placesEmptyWithoutName:
+      'マイプレイスには、Decentraland で所有または管理しているスペースが表示されます。まずは自分の World を開放できる NAME から始めるのが簡単です。',
     getName: '名前を入手',
+    placeBy: '作者',
+    placeJump: '入る',
+    placesShown: '表示するプレイス',
+    favourites: 'お気に入り',
+    loadingPlaces: 'プレイスを読み込み中',
     referrals: {
       rarities: {
         epic: 'エピック',
