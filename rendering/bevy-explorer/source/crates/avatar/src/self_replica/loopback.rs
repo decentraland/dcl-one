@@ -624,7 +624,14 @@ mod tests {
     /// Run the loopback for `secs`, sending an input every 100 ms and an animation packet with the
     /// first one, ticking every 50 ms and delivering every 10 ms.
     fn run(net: &Net, secs: f64) -> (Loopback, Vec<(f64, Arrival)>) {
-        let mut loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
+        run_on(
+            Loopback::new(net, Tier::Near, 1, WALLET, Instant::now()),
+            secs,
+        )
+    }
+
+    /// [`run`] on `loopback`.
+    fn run_on(mut loopback: Loopback, secs: f64) -> (Loopback, Vec<(f64, Arrival)>) {
         let mut arrivals = Vec::new();
         let mut t = 0.0;
         while t <= secs * 1000.0 {
@@ -1039,12 +1046,20 @@ mod tests {
     /// trace stamps the sender's frames with, and the loopback adds no send path of its own:
     /// without the hosts every state takes the server time it was sent at. The live rig's browser
     /// send path ([`HostPath::BROWSER`], measured as its arrival less that same frame stamp) is
-    /// then the only spread of the sends, not one counted on top of another.
+    /// then the only spread of the sends, not one counted on top of another. It shows where the
+    /// server stamps the states on their arrival, for a sender without sample times; one with
+    /// them has the server place each state at its sample time, which takes most of it off.
     #[test]
     fn the_browsers_send_path_is_the_only_spread_of_the_sends() {
         use crate::link_sim::HostPath;
-        let late = |net: &Net| {
-            let (loopback, _) = run(net, 30.0);
+        let late = |net: &Net, sample_times: bool| {
+            let loopback = Loopback::new(net, Tier::Near, 1, WALLET, Instant::now());
+            let loopback = if sample_times {
+                loopback
+            } else {
+                loopback.without_sample_times()
+            };
+            let (loopback, _) = run_on(loopback, 30.0);
             let mut late: Vec<f64> = loopback
                 .published
                 .iter()
@@ -1053,18 +1068,26 @@ mod tests {
             late.sort_by(f64::total_cmp);
             late
         };
-        let bare = late(&Net::CLEAN);
+        let at = |late: &[f64], p: f64| late[((late.len() - 1) as f64 * p).round() as usize];
+        let bare = late(&Net::CLEAN, false);
         assert!(bare.len() > 250, "{}", bare.len());
         // the server's clock counts whole milliseconds
         assert!(bare.iter().all(|late| late.abs() <= 0.5 + 1e-6), "{bare:?}");
         let hosts = Net::CLEAN.with_hosts(true);
         assert_eq!(hosts.sender_hop().host, Some(HostPath::BROWSER));
-        let browser = late(&hosts);
-        let at = |p: f64| browser[((browser.len() - 1) as f64 * p).round() as usize];
-        let median = at(0.5);
+        let browser = late(&hosts, false);
+        let median = at(&browser, 0.5);
         assert!(browser[0] >= -0.5, "{browser:?}");
-        assert!((-4.0..-1.5).contains(&(at(0.05) - median)), "{browser:?}");
-        assert!((3.0..7.0).contains(&(at(0.95) - median)), "{browser:?}");
+        assert!(
+            (-4.0..-1.5).contains(&(at(&browser, 0.05) - median)),
+            "{browser:?}"
+        );
+        assert!(
+            (3.0..7.0).contains(&(at(&browser, 0.95) - median)),
+            "{browser:?}"
+        );
+        let placed = late(&hosts, true);
+        assert!(at(&placed, 0.95) - at(&placed, 0.5) < 2.0, "{placed:?}");
     }
 
     /// Run the loopback for `secs` with the observer's frames `frame_ms` apart, the sender's

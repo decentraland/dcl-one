@@ -962,7 +962,8 @@ struct SelfReplicaCommand {
     #[arg(long, value_enum)]
     tier: Option<Tier>,
     /// start: what the server model does with an input past the Pulse server's budget (20 a
-    /// second, 16 at once): `refuse` disconnects the player (the default), `drop` drops the input
+    /// second, 16 at once): `drop` drops the input, as the Pulse server does (the default), and
+    /// disconnects the player only after 5 s of drops; `refuse` disconnects the player at once
     #[arg(long, value_enum)]
     input_budget: Option<InputBudget>,
     /// start: metres east of the player's first state the ghost's observer stands, for the server
