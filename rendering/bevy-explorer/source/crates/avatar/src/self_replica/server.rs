@@ -73,7 +73,7 @@ pub enum Tier {
     Near,
     /// Every second tick, without the slide blend or the head's turn.
     Mid,
-    /// Every fourth tick, also without the velocity or the movement blend.
+    /// Every fourth tick, with the middle tier's fields.
     Far,
 }
 
@@ -731,20 +731,10 @@ fn delta(
     };
     match tier {
         Tier::Near => delta,
-        Tier::Mid => pulse::PlayerStateDeltaTier0 {
+        Tier::Mid | Tier::Far => pulse::PlayerStateDeltaTier0 {
             slide_blend: None,
             head_yaw: None,
             head_pitch: None,
-            ..delta
-        },
-        Tier::Far => pulse::PlayerStateDeltaTier0 {
-            slide_blend: None,
-            head_yaw: None,
-            head_pitch: None,
-            velocity_x: None,
-            velocity_y: None,
-            velocity_z: None,
-            movement_blend: None,
             ..delta
         },
     }
@@ -899,8 +889,8 @@ mod tests {
         }
     }
 
-    /// the mid tier's deltas leave out the slide blend and the head's turn; the far tier's also
-    /// the velocity and the movement blend
+    /// the mid and far tiers' deltas leave out the slide blend and the head's turn, and keep the
+    /// velocity and the movement blend
     #[test]
     fn a_further_tier_leaves_fields_out_of_its_deltas() {
         let delta_at = |tier| {
@@ -921,7 +911,7 @@ mod tests {
         assert!(mid.velocity_x.is_some() && mid.movement_blend.is_some());
         let far = delta_at(Tier::Far);
         assert!(far.slide_blend.is_none() && far.head_yaw.is_none());
-        assert!(far.velocity_x.is_none() && far.movement_blend.is_none());
+        assert!(far.velocity_x.is_some() && far.movement_blend.is_some());
         assert_eq!(far.position_x, Some(2));
     }
 }
