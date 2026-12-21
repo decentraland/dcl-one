@@ -98,12 +98,14 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   and is read again, and keeps the previous version's files until the next edit, for a build still
   reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and
   keeps its stored permission answers, which are kept under its scene id without the content part.
-  A deleted item, or one the engine no longer keeps, is taken off the look, then unregistered. A
+  The engine alone decides which drafts it takes out, and names their urns in its answer or its
+  failed event; the bridge takes exactly those off the look. A deleted item, or one the engine no
+  longer keeps, is unregistered, unless another collection holds it, then taken off the look. A
   refresh that drops an item first lists the other collections, so an item moved between two
   previewed collections stays registered and worn. A listing answered 401, 403 or 404 is handed to
-  the engine as the collection's failure; the engine decides alone that no access and not found
-  take the drafts out, and its failed event takes them off the look. An outage keeps them, and the
-  collection is no longer refreshed in that session. Each applied change shows a 5-second HUD toast
+  the engine as the collection's failure, and no access and not found take the drafts out. A
+  listing outage keeps refreshing; a collection the engine fails as unavailable keeps its drafts
+  and is no longer refreshed in that session. Each applied change shows a 5-second HUD toast
   naming the items ("Preview updated: …", "Removed from the preview: …"); three failed listings in
   a row show a sticky error toast until a listing succeeds. Outside one browser (another profile or
   device, or the native client) the poll alone applies changes, within 10 to 20 seconds, or 30 to 60

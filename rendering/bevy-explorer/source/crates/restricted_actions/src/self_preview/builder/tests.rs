@@ -359,7 +359,8 @@ fn the_answer_names_only_the_items_that_registered() {
     };
     registered.items = vec![item(), unreadable];
     apply_items(&mut registered, API, &mut drafts, |_| false, &[]);
-    let PreviewCollectionResult::Registered { urns } = registered.registered_answer() else {
+    let PreviewCollectionResult::Registered { urns, .. } = registered.registered_answer(Vec::new())
+    else {
         panic!("not registered");
     };
     assert_eq!(
@@ -787,7 +788,8 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
         Ok(PreviewCollectionResult::Registered {
             urns: [ITEM, &second.id]
                 .map(|id| (id.to_owned(), builder_preview_urn(id)))
-                .into()
+                .into(),
+            dropped: Vec::new(),
         })
     );
     let state = app.world().resource::<PreviewCollections>();
@@ -1002,7 +1004,12 @@ fn a_dropped_item_takes_both_versions_with_it() {
     entry.items = vec![edited("bafkreimodel2")];
     apply(&mut world, &mut system, &mut entry, false);
     entry.items.clear();
-    assert_eq!(apply(&mut world, &mut system, &mut entry, false), 3);
+    let mut drafts = system.get_mut(&mut world);
+    assert_eq!(
+        apply_items(&mut entry, API, &mut drafts, |_| false, &[]),
+        [builder_preview_urn(ITEM)]
+    );
+    assert_eq!(told(&world), 3);
     assert!(entry.registered.is_empty());
     assert_eq!(ipfs.rebase(&granted(), &granted()), 0);
     assert_eq!(entry.updates, 2);
@@ -1066,7 +1073,7 @@ fn an_item_moved_to_another_previewed_collection_stays_registered() {
     let elsewhere = from.registered.clone();
     from.items.clear();
     let mut drafts = system.get_mut(&mut world);
-    apply_items(&mut from, API, &mut drafts, |_| false, &elsewhere);
+    assert!(apply_items(&mut from, API, &mut drafts, |_| false, &elsewhere).is_empty());
     assert!(from.registered.is_empty());
     assert_eq!(from.updates, 1);
     assert_eq!(
@@ -1108,7 +1115,7 @@ fn a_failed_listing_fails_the_collection_and_takes_its_drafts_out() {
     assert!(state.collections[0].grant.is_none());
     assert_eq!(registered_items(&state), [0, 0]);
     let event = events.try_recv().unwrap();
-    assert!(event.dropped);
+    assert_eq!(event.dropped, [builder_preview_urn(ITEM)]);
 }
 
 #[test]

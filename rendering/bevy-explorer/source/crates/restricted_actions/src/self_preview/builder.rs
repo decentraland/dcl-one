@@ -144,13 +144,16 @@ impl Held {
 
 /// Unregisters `held`, unless another collection holds the same item: one moved between two
 /// previewed collections keeps its urn and, for the same content, its hash.
-fn drop_draft(drafts: &mut Drafts, held: &Held, elsewhere: &[Held]) {
-    if !elsewhere
+/// Returns the urn it took out, if it did.
+fn drop_draft(drafts: &mut Drafts, held: &Held, elsewhere: &[Held]) -> Option<String> {
+    if elsewhere
         .iter()
         .any(|h| h.kind == held.kind && h.id == held.id)
     {
-        drafts.unregister(held.kind, &held.id, &held.hashes());
+        return None;
     }
+    drafts.unregister(held.kind, &held.id, &held.hashes());
+    Some(builder_preview_urn(&held.id))
 }
 
 /// The drafts every collection but the one at `at` holds.
@@ -163,14 +166,16 @@ fn held_elsewhere(collections: &[Registered], at: usize) -> Vec<Held> {
         .collect()
 }
 
-/// Takes every draft of the collection at `at` off whoever shows it.
-fn drop_drafts(collections: &mut [Registered], at: usize, drafts: &mut Drafts) {
+/// Takes every draft of the collection at `at` off whoever shows it; returns the urns taken out.
+fn drop_drafts(collections: &mut [Registered], at: usize, drafts: &mut Drafts) -> Vec<String> {
     let elsewhere = held_elsewhere(collections, at);
     let entry = &mut collections[at];
+    let mut dropped = Vec::new();
     for held in std::mem::take(&mut entry.registered) {
-        drop_draft(drafts, &held, &elsewhere);
+        dropped.extend(drop_draft(drafts, &held, &elsewhere));
         entry.updates += 1;
     }
+    dropped
 }
 
 impl Registered {
@@ -181,14 +186,16 @@ impl Registered {
         )
     }
 
-    /// The answer to the bridge: the urn of each item the collectibles hold now.
-    fn registered_answer(&self) -> PreviewCollectionResult {
+    /// The answer to the bridge: the urn of each item the collectibles hold now, and of those
+    /// `dropped` took out.
+    fn registered_answer(&self, dropped: Vec<String>) -> PreviewCollectionResult {
         PreviewCollectionResult::Registered {
             urns: self
                 .registered
                 .iter()
                 .map(|held| (held.id.clone(), builder_preview_urn(&held.id)))
                 .collect(),
+            dropped,
         }
     }
 
@@ -456,25 +463,27 @@ impl Drafts<'_> {
 /// holds, or that no longer registers, is dropped, and one that changed is registered under a new
 /// hash. Whoever shows a changed one is told; so is whoever shows a kept one `reread` names, since
 /// an earlier read of its files may have failed. An item `elsewhere` holds stays registered.
+/// Returns the urns taken out.
 fn apply_items(
     entry: &mut Registered,
     builder_api: &str,
     drafts: &mut Drafts,
     reread: impl Fn(&PreviewItem) -> bool,
     elsewhere: &[Held],
-) {
+) -> Vec<String> {
     drafts.ipfs.add_private_prefix(
         &format!("{builder_api}{BUILDER_STORAGE_PATH}"),
         &builder_unsigned_base(builder_api),
     );
     let before = std::mem::take(&mut entry.registered);
+    let mut dropped = Vec::new();
     for held in &before {
         if !entry
             .items
             .iter()
             .any(|i| i.kind == held.kind && i.id == held.id)
         {
-            drop_draft(drafts, held, elsewhere);
+            dropped.extend(drop_draft(drafts, held, elsewhere));
             entry.updates += 1;
         }
     }
@@ -518,10 +527,12 @@ fn apply_items(
                 drafts.unregister(item.kind, &item.id, &hashes);
                 if previous.is_some() {
                     entry.updates += 1;
+                    dropped.push(builder_preview_urn(&item.id));
                 }
             }
         }
     }
+    dropped
 }
 
 fn lost(reason: PreviewFailureReason) -> bool {
@@ -701,14 +712,14 @@ async fn probe(client: reqwest::Client, base_url: String) -> Probe {
 pub(super) struct EventSenders(Vec<RpcStreamSender<SelfPreviewEvent>>);
 
 impl EventSenders {
-    fn failed(&mut self, collection_id: &str, reason: PreviewFailureReason) {
+    fn failed(&mut self, collection_id: &str, reason: PreviewFailureReason, dropped: Vec<String>) {
         self.0.retain(|s| !s.is_closed());
         for sender in &self.0 {
             let _ = sender.send(SelfPreviewEvent {
                 kind: SelfPreviewEventKind::Failed,
                 collection_id: collection_id.to_owned(),
                 reason: Some(reason),
-                dropped: lost(reason),
+                dropped: dropped.clone(),
             });
         }
     }
@@ -795,12 +806,14 @@ impl PreviewCollections {
         entry.grant = None;
         let dead = dead_base(&builder_api(), &entry.id);
         move_to(entry, &drafts.ipfs, dead);
-        if lost(reason) {
-            drop_drafts(&mut self.collections, at, drafts);
-        }
+        let dropped = if lost(reason) {
+            drop_drafts(&mut self.collections, at, drafts)
+        } else {
+            Vec::new()
+        };
         let entry = &self.collections[at];
         warn!("self preview: collection {} failed: {reason:?}", entry.id);
-        senders.failed(&entry.id, reason);
+        senders.failed(&entry.id, reason, dropped);
     }
 }
 
@@ -870,14 +883,14 @@ pub(super) fn set_preview_collection(
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature
             let reread = collection.reread.as_deref().unwrap_or_default();
-            apply_items(
+            let dropped = apply_items(
                 entry,
                 &builder_api(),
                 &mut drafts,
                 |item| reread.contains(&item.id),
                 &elsewhere,
             );
-            sender.send(Ok(entry.registered_answer()));
+            sender.send(Ok(entry.registered_answer(dropped)));
             continue;
         }
         if entry.state == CollectionState::Signing {
@@ -985,22 +998,27 @@ pub(super) fn drive_grants(
                     ..g
                 });
                 // a read refused meanwhile failed for good where it was shown
-                if std::mem::take(&mut entry.denied) || !matches!(purpose, Purpose::Renew) {
-                    apply_items(entry, &builder_api, &mut drafts, |_| true, &elsewhere);
-                }
+                let dropped =
+                    if std::mem::take(&mut entry.denied) || !matches!(purpose, Purpose::Renew) {
+                        apply_items(entry, &builder_api, &mut drafts, |_| true, &elsewhere)
+                    } else {
+                        Vec::new()
+                    };
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
-                        sender.send(Ok(entry.registered_answer()));
+                        sender.send(Ok(entry.registered_answer(dropped.clone())));
                     }
                 }
             }
             Err(reason) => match purpose {
                 Purpose::Register(waiting) => {
                     state.collections[at].state = CollectionState::Failed(reason);
-                    if lost(reason) {
-                        drop_drafts(&mut state.collections, at, &mut drafts);
-                    }
-                    senders.failed(&id, reason);
+                    let dropped = if lost(reason) {
+                        drop_drafts(&mut state.collections, at, &mut drafts)
+                    } else {
+                        Vec::new()
+                    };
+                    senders.failed(&id, reason, dropped);
                     for sender in waiting {
                         sender.send(Ok(PreviewCollectionResult::Failed { reason }));
                     }

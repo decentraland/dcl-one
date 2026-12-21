@@ -292,9 +292,10 @@ module.exports.getSelfPreview = async function() {
 // PreviewCollection {
 //   collectionId: string, // a launch builder collection id
 //   items: PreviewItem[], // the collection's complete current list; repeating it replaces them
-//   reread?: boolean, // read the kept items' files again
+//   reread?: string[], // item ids whose files are read again, though unchanged
+//   failed?: 'no-access' | 'not-found' | ..., // the listing failed: the engine fails the collection instead
 // }
-// resolves { status: 'registered', urns: { [itemId]: urn } } (only the items the engine kept) or { status: 'failed', reason: 'no-access' | 'not-found' |
+// resolves { status: 'registered', urns: { [itemId]: urn } (only the items the engine kept), dropped: urn[] (the drafts it took out) } or { status: 'failed', reason: 'no-access' | 'not-found' |
 // 'unavailable' | 'clock' | 'wallet-unsupported' }; rejects when the engine refuses the call.
 module.exports.setPreviewCollection = async function(collection) {
     return await Deno.core.ops.op_set_preview_collection(collection)

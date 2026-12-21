@@ -137,20 +137,32 @@ async function load(options: SelfPreviewOptions) {
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
   streams.onItem = null
   api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
+  const held = new Map<string, string[]>()
+  const urnOf = (id: string) => `urn:decentraland:off-chain:builder-preview:${id}`
+  // as the engine drops a draft: unless another collection holds it
+  const drop = (collectionId: string, ids: string[]) => {
+    const elsewhere = new Set([...held].filter(([c]) => c !== collectionId).flatMap(([, list]) => list))
+    return ids.filter((id) => !elsewhere.has(id)).map(urnOf)
+  }
   api.BevyApi.setPreviewCollection = async (collection) => {
     registered.push(collection)
     look.order.push('register')
-    // as the engine answers: every item kept, by the urn it registered
-    const urns = Object.fromEntries(collection.items.map((i) => [i.id, `urn:decentraland:off-chain:builder-preview:${i.id}`]))
-    const result: PreviewCollectionResult = collection.failed
-      ? { status: 'failed', reason: collection.failed }
-      : (answers.byCollection.get(collection.collectionId) ?? { status: 'registered', urns })
-    // and as it reports a failure on its event stream
-    if (result.status === 'failed') {
-      const dropped = result.reason === 'no-access' || result.reason === 'not-found'
-      void streams.onItem?.({ kind: 'failed', collectionId: collection.collectionId, reason: result.reason, dropped } satisfies SelfPreviewEvent)
+    const before = held.get(collection.collectionId) ?? []
+    const answer = collection.failed ? { status: 'failed' as const, reason: collection.failed } : answers.byCollection.get(collection.collectionId)
+    if (answer?.status === 'failed') {
+      // and as it reports a failure on its event stream
+      const lost = answer.reason === 'no-access' || answer.reason === 'not-found'
+      const dropped = lost ? drop(collection.collectionId, before) : []
+      if (lost) held.delete(collection.collectionId)
+      void streams.onItem?.({ kind: 'failed', collectionId: collection.collectionId, reason: answer.reason, dropped } satisfies SelfPreviewEvent)
+      return answer
     }
-    return result
+    if (answer != null) return answer
+    // every item kept, by the urn it registered
+    const ids = collection.items.map((i) => i.id)
+    const dropped = drop(collection.collectionId, before.filter((id) => !ids.includes(id)))
+    held.set(collection.collectionId, ids)
+    return { status: 'registered', urns: Object.fromEntries(ids.map((id) => [id, urnOf(id)])), dropped } satisfies PreviewCollectionResult
   }
   api.BevyApi.getPreviewThumbnail = async () => PICTURE
   return {
@@ -247,7 +259,7 @@ describe('mapping builder items', () => {
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(...items) })
     const kept = Array.from({ length: 400 }, (_, n) => id(n)).filter((itemId) => itemId !== id(7))
     const urns = Object.fromEntries(kept.map((itemId) => [itemId, `urn:decentraland:off-chain:builder-preview:${itemId}`]))
-    answers.byCollection.set(C1, { status: 'registered', urns })
+    answers.byCollection.set(C1, { status: 'registered', urns, dropped: [] })
     const drafts = await builder.builderDrafts([C1], 'wearable')
     expect(registered[0].items).toHaveLength(400)
     expect(drafts).toHaveLength(399)
@@ -361,7 +373,7 @@ describe('after registration', () => {
     api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
     const { ask, sent } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'clock', dropped: false } satisfies SelfPreviewEvent)
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'clock', dropped: [] } satisfies SelfPreviewEvent)
     await vi.waitFor(() => {
       expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [{ collectionId: C1, reason: 'clock' }] })
     })
@@ -600,13 +612,13 @@ describe('refreshing a collection', () => {
     await vi.waitFor(() => expect(registered).toHaveLength(2))
   })
 
-  it('takes a removed draft off the look before the engine drops it, and forgets it', async () => {
+  it('takes off the look and forgets a draft the engine dropped', async () => {
     const s = await session([wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body')])
     s.answer(listing(wearable(ITEM_A, 'Hat')))
     look.order.length = 0
     await s.poll()
     expect(look.unequipped).toEqual([[URN_B]])
-    expect(look.order).toEqual(['unequip', 'register'])
+    expect(look.order).toEqual(['register', 'unequip'])
     expect(registered.at(-1)?.items.map((i) => i.id)).toEqual([ITEM_A])
     expect(s.updates()).toEqual([{ kind: 'selfPreviewUpdate', updated: [], removed: ['Shirt'] }])
     expect((await s.builder.builderDrafts([C1], 'wearable')).map((d) => d.urn)).toEqual([URN_A])
@@ -748,17 +760,19 @@ describe('refreshing a collection', () => {
     expect(s.updates()).toEqual([])
   })
 
-  it('drops a refresh whose account changed while a draft came off', async () => {
+  it('takes nothing off the look for a refresh whose account changed while the engine answered', async () => {
     const s = await session([wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body')])
-    look.onUnequip = () => {
+    const setPreview = api.BevyApi.setPreviewCollection!
+    api.BevyApi.setPreviewCollection = async (collection) => {
+      const result = await setPreview(collection)
       account.player = null
       for (const listener of account.listeners) listener()
+      return result
     }
     s.answer(listing(wearable(ITEM_A, 'Hat')))
     await s.poll()
-    look.onUnequip = null
-    expect(look.unequipped).toEqual([[URN_B]])
-    expect(registered).toHaveLength(1)
+    api.BevyApi.setPreviewCollection = setPreview
+    expect(look.unequipped).toEqual([])
   })
 
   it('keeps on the look and primed an item moved to another previewed collection', async () => {

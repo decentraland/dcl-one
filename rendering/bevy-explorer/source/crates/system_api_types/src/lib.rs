@@ -262,9 +262,12 @@ pub enum PreviewFailureReason {
 #[ts(export)]
 pub enum PreviewCollectionResult {
     /// `urns` maps each item the engine kept, by id, to the urn it is equipped and listed by; an
-    /// item it can't load is left out.
+    /// item it can't load is left out. `dropped` names the urns it took out: whoever wears one
+    /// takes it off. One another collection still holds is kept, and not named.
     Registered {
         urns: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        dropped: Vec<String>,
     },
     Failed {
         reason: PreviewFailureReason,
@@ -308,9 +311,9 @@ pub struct SelfPreviewEvent {
     pub kind: SelfPreviewEventKind,
     pub collection_id: String,
     pub reason: Option<PreviewFailureReason>,
-    /// The engine took the collection's drafts out: whoever wears one takes it off.
+    /// The urns of the drafts the engine took out: whoever wears one takes it off.
     #[serde(default)]
-    pub dropped: bool,
+    pub dropped: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]
