@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { setShopClient } from "@shop/api/document-client";
+import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { toMyAsset, type Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -90,7 +91,7 @@ afterEach(() => {
 const bidderWallet = () => fakeWallet({ key: `0x${"7".repeat(64)}` });
 /** A signed offer of `bidder`'s of `mana` for token 105312, and its trade as the server has it (`over`, or what it makes of it). */
 async function signedOffer(bidder: ReturnType<typeof fakeWallet>, over: Partial<Trade> | ((trade: Trade) => Trade) | null = {}, mana = 8): Promise<Bid> {
-  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(mana) * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+  const trade = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" }, priceWei: BigInt(MANA(mana)), expiresAtMs: Date.now() + 86_400_000 });
   bidder.signed.length = 0;
   const own = { ...trade, id: "t-1", contract: MARKET };
   const stored = typeof over === "function" ? over(own) : { ...own, ...over };
@@ -164,11 +165,28 @@ describe("AcceptOfferDialog", () => {
     expect([wallet.sent.length, locked()]).toEqual([1, true]);
   });
 
+  it("should say that it's done when a list of the page can't be updated after the sale confirmed, and still read the rest again", async () => {
+    const { wallet, locked } = await review();
+    const broken = vi.spyOn(QueryClient.prototype, "setQueriesData").mockImplementation(() => {
+      throw new Error("a cached list of another shape");
+    });
+    onTestFinished(() => broken.mockRestore());
+    const refreshed = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    onTestFinished(() => refreshed.mockRestore());
+    await accept();
+    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect([wallet.sent.length, locked(), broken.mock.calls.length > 0]).toEqual([1, true, true]);
+    // The bids, the token, the balances and the permission are read again all the same.
+    const keys = refreshed.mock.calls.map(([filters]) => (filters as { queryKey?: unknown[] } | undefined)?.queryKey?.[0]);
+    expect(keys).toEqual(expect.arrayContaining(["bids-by-asset", "token", MANA_BALANCE_QUERY_KEY, "offer-approval"]));
+  });
+
   it("should take the amount back as the review shows it, with its thousands commas", async () => {
     const { wallet } = await review({}, fakeWallet(), 1234);
     expect(await screen.findByTestId("shop-accept-price")).toHaveTextContent("1,234 MANA");
     const typed = screen.getByRole("textbox", { name: "Enter the offer amount to confirm" });
-    for (const wrong of ["1,23", "12,34", "1,2345", ",1234", "1,234,"]) {
+    for (const wrong of ["1,23", "12,34", "1,2345", ",1234", "1,234,", "0,1234", "01,234"]) {
       fireEvent.change(typed, { target: { value: wrong } });
       expect(screen.getByRole("button", { name: "Accept offer" })).toBeDisabled();
     }
@@ -179,6 +197,22 @@ describe("AcceptOfferDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Accept offer" }));
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it.each<[string, number, string[], string[]]>([
+    ["500", 500, ["500", "500.0"], ["0,500", "00,500", "0,5", "0.5"]],
+    ["0.5", 0.5, ["0.5", ".5"], ["0,5", "0,500", "500", "5"]],
+  ])("should take a bid of %s MANA back only as that amount", async (_, whole, rights, wrongs) => {
+    await review({}, fakeWallet(), whole);
+    const typed = await screen.findByRole("textbox", { name: "Enter the offer amount to confirm" });
+    for (const wrong of wrongs) {
+      fireEvent.change(typed, { target: { value: wrong } });
+      expect(screen.getByRole("button", { name: "Accept offer" }), wrong).toBeDisabled();
+    }
+    for (const right of rights) {
+      fireEvent.change(typed, { target: { value: right } });
+      expect(screen.getByRole("button", { name: "Accept offer" }), right).toBeEnabled();
+    }
   });
 
   it.each<[string, Error, string]>([

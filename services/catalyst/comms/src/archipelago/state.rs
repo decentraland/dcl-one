@@ -209,10 +209,17 @@ impl Restart {
 
     /// Starts a term unless one is open or the process is shutting down.
     pub fn open_term(&self) {
+        self.try_open_term(|| true);
+    }
+
+    /// Serialize fence publication and admission with permanent cancellation.
+    pub(super) fn try_open_term(&self, publish: impl FnOnce() -> bool) -> bool {
         let mut term = self.term.lock();
-        if term.is_cancelled() && !self.shutdown.is_cancelled() {
-            *term = tokio_util::sync::CancellationToken::new();
+        if !term.is_cancelled() || self.shutdown.is_cancelled() || !publish() {
+            return false;
         }
+        *term = tokio_util::sync::CancellationToken::new();
+        true
     }
 }
 
