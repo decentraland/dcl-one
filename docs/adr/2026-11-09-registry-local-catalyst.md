@@ -150,8 +150,8 @@ POST/DELETE, `/queues/retry|pause|resume`, `/registry`, `/flush-cache`) are not
 routed: the abgen admin bearer stays on the host and those operations remain with
 the ops console, behind its sign-in, write switch and audit log.
 
-Source responses are uncached, so every configured-source read, including each
-explorer boot read, is a backend call. At most 64 backend requests run at once, bounding buffered
+Each forwarded metadata read makes a backend call. Only identical anonymous
+moderation polls can share a pending read. Up to 64 backend requests run at once, bounding buffered
 responses at 512 MiB; a read waits up to 2 seconds for a free slot and is then
 refused with 503 and `Retry-After: 1`. A request times out after 30 seconds, does
 not follow redirects and buffers at most 8 MiB; a failed request or a larger

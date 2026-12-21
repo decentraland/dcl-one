@@ -75,7 +75,8 @@ pub const FAMILIES: &[Descriptor] = &[BACKEND_REQUESTS.descriptor];
 /// far smaller; this bounds the worst case at `IN_FLIGHT * BODY_CAP` (512 MiB).
 const BODY_CAP: usize = 8 << 20;
 /// Backend requests in flight at once, so the buffered responses stay bounded
-/// at `IN_FLIGHT * BODY_CAP`. Every configured-source read is a backend call.
+/// at `IN_FLIGHT * BODY_CAP`. Overlapping anonymous moderation polls
+/// can share one backend call.
 const IN_FLIGHT: usize = 64;
 /// How long a read waits for a free slot before it is refused with 503: a
 /// boot burst queues briefly instead of failing at once.
