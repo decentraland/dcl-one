@@ -879,6 +879,45 @@ describe("a permission still confirming", () => {
       }
     });
 
+    it.each<[string, (state: ReturnType<typeof confirming>["state"]) => void, string]>([
+      ["its receipt reverts", (s) => Object.assign(s, { pending: false, reverted: true }), RELAYED],
+      [
+        "the relay refuses it",
+        (s) =>
+          void (globalThis.fetch = (async () => {
+            s.posts += 1;
+            return new Response(JSON.stringify({ ok: false, message: "nonce already used" }), { status: 400 });
+          }) as unknown as typeof fetch),
+        "",
+      ],
+    ])("says the permission is there when it is asked for afresh at the lost one's nonce and fails because the first ran: %s", async (_, fail, asked) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const { state, wallet, ask } = confirming();
+        state.nonce = 5n;
+        const relay = globalThis.fetch;
+        globalThis.fetch = (async () => {
+          state.posts += 1;
+          throw new TypeError("Failed to fetch");
+        }) as unknown as typeof fetch;
+        await expect(ask()).rejects.toBeInstanceOf(TypeError);
+        globalThis.fetch = relay;
+        fail(state);
+        // Past the limit the nonce reads 4, and 5 again by the time it is signed. The first runs at 5 meanwhile: the
+        // permission shows once the second has failed.
+        vi.advanceTimersByTime(120_000);
+        let nonceReads = 0;
+        Object.defineProperty(state, "nonce", { get: () => (nonceReads++ === 0 ? 4n : 5n) });
+        let grantReads = 0;
+        Object.defineProperty(state, "granted", { get: () => grantReads++ > 1 });
+        expect(await ask()).toBe(asked);
+        const nonces = (wallet.signed as { message: { nonce: unknown } }[]).map((signed) => String(signed.message.nonce));
+        expect([state.posts, nonces]).toEqual([2, ["5", "5"]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("asks for it as any other once the owner's nonce is past it", async () => {
       const { state, wallet, ask } = confirming();
       const relay = globalThis.fetch;

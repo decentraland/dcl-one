@@ -590,9 +590,13 @@ async function decidePermission(
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
+  // Signed at the nonce of a lost one, whether asked again there or read there afresh once the limit passed: at most one of
+  // the two runs, and this one fails once the other gave the permission.
+  let retried = false;
   if (isPolygon(opts.chainId)) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
     const nonce = again ?? (await bounded(readNonce(collection, owner), readTimeoutMs));
+    retried = lostAt !== undefined && nonce === lostAt;
     let posted = false;
     const posting = postingWith(() => {
       posted = true;
@@ -602,9 +606,9 @@ async function decidePermission(
       const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: posting, ...bound });
       record = { hash, nonce };
     } catch (e) {
-      // Asked again at the first one's nonce and refused, or its answer lost: the first may have run meanwhile. The wallet
-      // was asked, so this isn't null: a caller reads again what the wait may have changed.
-      if (again !== undefined && posted && (await granted().catch(() => false))) {
+      // Signed at the first one's nonce and refused, or its answer lost: the first may have run meanwhile. The wallet was
+      // asked, so this isn't null: a caller reads again what the wait may have changed.
+      if (retried && posted && (await granted().catch(() => false))) {
         forget();
         return "";
       }
@@ -646,8 +650,8 @@ async function decidePermission(
   } catch (e) {
     // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
     if (!isTxPending(e) && pendingPermissions.get(key) === record) pendingPermissions.delete(key);
-    // Asked again at the first one's nonce: it reverts once the first ran, which gave the permission.
-    if (again !== undefined && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
+    // Signed at the first one's nonce: it reverts once the first ran, which gave the permission.
+    if (retried && isTxReverted(e) && (await granted().catch(() => false))) return record.hash;
     throw e;
   }
 }
