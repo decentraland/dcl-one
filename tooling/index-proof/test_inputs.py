@@ -1,0 +1,145 @@
+"""Exercise the workflow selector against real Git trees and a disposable manifest."""
+from pathlib import Path
+import os
+import textwrap
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import inputs
+import verify
+
+
+class Replay(unittest.TestCase):
+    def test_each_shop_suite_must_pass_a_test(self):
+        workflow = (inputs.ROOT / inputs.WORKFLOW).read_text()
+        step = workflow.split("      - name: Exercise production readers", 1)[1].split("      - name:", 1)[0]
+        script = textwrap.dedent(step.split("        run: |", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            cargo = Path(temp) / "cargo"
+            cargo.write_text("""#!/bin/bash
+count=1
+if [[ "$*" == *"$EMPTY_SUITE"* ]]; then count=0; fi
+echo "test result: ok. $count passed; 0 failed"
+""")
+            cargo.chmod(0o755)
+            for suite in ["absent", "chain_walk::tests", "index_tests", "nft_index::tests",
+                          "committee_index::tests", "sale_fold::settlements::tests"]:
+                with self.subTest(suite=suite):
+                    env = dict(os.environ, RUNNER_TEMP=temp, EMPTY_SUITE=suite, PATH=temp + ":" + os.environ["PATH"])
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, capture_output=True)
+                    self.assertEqual(result.returncode == 0, suite == "absent", result.stderr)
+
+
+class Routing(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        for module, name, value in [
+            (inputs, "ROOT", self.root), (verify, "ROOT", self.root),
+            (verify, "HERE", self.root / "tooling/index-proof"),
+            (verify, "BASELINE", self.root / "sources.sha256"),
+        ]:
+            target = patch.object(module, name, value)
+            target.start()
+            self.addCleanup(target.stop)
+
+    def tree(self, path, text):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        inputs.git("add", "--", path)
+        return inputs.git("write-tree").decode().strip()
+
+    def test_add_edit_move_and_delete(self):
+        name = inputs.MARKET + "sale_fold/new.sql"
+        empty = inputs.git("write-tree").decode().strip()
+        first = self.tree(name, "SELECT 1")
+        self.assertTrue(inputs.changed(empty, first))
+        verify.drift(True)
+        verify.drift(False)
+        second = self.tree(name, "SELECT 2")
+        self.assertTrue(inputs.changed(first, second))
+        with self.assertRaisesRegex(SystemExit, "new.sql"):
+            verify.drift(False)
+        inputs.git("mv", name, "outside.sql")
+        moved = inputs.git("write-tree").decode().strip()
+        self.assertTrue(inputs.changed(second, moved))
+        self.assertTrue(inputs.changed(first, empty))
+        with self.assertRaisesRegex(SystemExit, "new.sql"):
+            verify.drift(False)
+
+    def test_migration_checked_on_both_sides(self):
+        path = inputs.MIGRATIONS + "0055_cursor.sql"
+        unrelated = self.tree(path, "ALTER TABLE comms.other ADD COLUMN n int;")
+        self.assertFalse(inputs.changed(unrelated, self.tree(path, "SELECT 1;")))
+        self.assertNotIn(path, inputs.reviewed())
+        for table in ["shop.chain_cursor", "ops.job_lease_fence", "land_authz.events"]:
+            changed = self.tree(path, f"ALTER TABLE {table} ADD COLUMN n int;")
+            self.assertTrue(inputs.changed(unrelated, changed))
+            self.assertTrue(inputs.changed(changed, unrelated))
+            self.assertIn(path, inputs.reviewed())
+
+    def test_shared_schema_and_module(self):
+        for path, code, unrelated in [
+            (inputs.SHOP_SCHEMA, "CREATE TABLE shop.chain_cursor (height int);",
+             "CREATE TABLE shop.other (height int);"),
+            (inputs.MARKET + "mod.rs", "mod chain_walk;", "mod listings;"),
+        ]:
+            first = self.tree(path, code)
+            second = self.tree(path, code + "\n" + unrelated)
+            self.assertTrue(inputs.changed(first, second))
+            self.assertTrue(inputs.changed(second, self.tree(path, unrelated)))
+
+    def test_legacy_trade_scripts_trigger_replay_and_drift(self):
+        for script in ("rebind-legacy-catalogue-to-testnet.sql",
+                       "rebuild-quarantined-legacy-sepolia-trades.sql"):
+            with self.subTest(script=script):
+                path = "tooling/migration/" + script
+                base = self.tree(path, "SELECT 1")
+                verify.drift(True)
+                head = self.tree(path, "SELECT 2")
+                self.assertTrue(inputs.changed(base, head))
+                with self.assertRaisesRegex(SystemExit, script):
+                    verify.drift(False)
+
+    def test_scope(self):
+        for path in [inputs.CHAIN + "runtime/scan.rs", inputs.LAND + "indexer.rs", inputs.LAND_SCHEMA,
+                     inputs.CATALYST + "jobs/src/lib.rs", inputs.CATALYST + "shared/src/casts.rs",
+                     "schemas/60_ops.sql", "schemas/35_shop_account_listing.sql",
+                     inputs.FIXTURES + "estate-execution-7824033.json",
+                     inputs.WORKFLOW, inputs.PROOF + "verify.py", inputs.PROOF + "shop/request.json",
+                     inputs.CATALYST + "Cargo.lock", inputs.CATALYST + "shop/src/evm/addresses.json",
+                     *(inputs.MARKET + name for name in ("sale_terms.rs", "sale_reads/seller_evidence.sql",
+                       "index_tests/model_replay.rs", "index_tests/reader_cases.txt", "sale_fold/payout_cases.txt"))]:
+            self.assertTrue(inputs.selected(path), path)
+        for path in ["README.md", "schemas/10_explore.sql", inputs.MARKET + "orders.rs",
+                     inputs.FIXTURES + "credits-server@abc/wire/test.json",
+                     inputs.FIXTURES + "rentals-graph@abc/source/config/mainnet.json",
+                     inputs.LAND + "routes.rs", inputs.MARKET + "search/query.rs", inputs.PROOF + "README.md"]:
+            self.assertFalse(inputs.selected(path), path)
+
+    def test_only_tracked_proof_files_are_reviewed(self):
+        path = inputs.PROOF + "verify.py"
+        self.tree(path, "pass")
+        verify.drift(True)
+        (self.root / inputs.PROOF / "scratch.py").write_text("pass")
+        verify.drift(False)
+        (self.root / path).write_text("exit()")
+        with self.assertRaisesRegex(SystemExit, "verify.py"):
+            verify.drift(False)
+
+    def test_model_drift_is_checked_and_schedules_proof_jobs(self):
+        first = self.tree("tooling/index-proof/Market.lean", "def expected := true")
+        verify.drift(True)
+        second = self.tree("tooling/index-proof/Market.lean", "def expected := false")
+        self.assertTrue(inputs.changed(first, second))
+        with self.assertRaisesRegex(SystemExit, "Market.lean"):
+            verify.drift(False)
+
+
+if __name__ == "__main__":
+    unittest.main()

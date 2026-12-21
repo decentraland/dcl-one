@@ -384,7 +384,7 @@ pub struct View {
     /// Counts the updates that replaced or changed the member set. Bumped after the new
     /// state is in place, so a reader that sees a count also sees a state at least that new.
     revision: watch::Sender<u64>,
-    /// What `is_known` said at the last `publish_metrics`, to log a change once.
+    /// What `is_known` said at the last stream update or expiry, to log a change once.
     known: std::sync::atomic::AtomicBool,
 }
 impl Default for View {
@@ -656,10 +656,15 @@ impl View {
         *self.current.write() = Arc::new(next);
     }
 
-    /// Publishes the gauges for the current state; the reader calls it every second.
+    /// Snapshot gauges only when a metrics consumer asks for them.
     pub(crate) fn publish_metrics(&self) {
+        metrics::publish(&self.read());
+    }
+
+    /// The reader observes changes independently of scrapes. The count becomes
+    /// unknown strictly after the stale window, even when the publisher stops.
+    pub(crate) fn observe_known(&self) -> Option<Instant> {
         let population = self.read();
-        metrics::publish(&population);
         let known = population.is_known();
         if self.known.swap(known, std::sync::atomic::Ordering::Relaxed) != known {
             // Tells the `/about` 0 of an unknown count from an empty realm in the logs.
@@ -669,6 +674,13 @@ impl View {
                 as_of_ms = population.as_of(),
                 "population count known changed"
             );
+        }
+        if known {
+            population
+                .received
+                .map(|at| at + STALE_WITHIN + Duration::from_nanos(1))
+        } else {
+            None
         }
     }
 }

@@ -4,6 +4,7 @@ import {
   OPTIMIZE_PROGRESS_EVENT,
   type OptimizeOptions,
   type OptimizeProgress,
+  type TextureResizeRequest,
 } from '/shared/types/optimizer';
 
 import { invoke } from '../services/ipc';
@@ -26,6 +27,10 @@ export async function tools() {
 
 export async function installTools(path: string) {
   return invoke('optimizer.installTools', path);
+}
+
+export async function resizeTextures(textures: TextureResizeRequest[]) {
+  return invoke('optimizer.resizeTextures', textures);
 }
 
 export function subscribeProgress(

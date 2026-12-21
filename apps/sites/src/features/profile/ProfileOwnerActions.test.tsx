@@ -44,7 +44,7 @@ vi.mock("./hooks", () => ({
 
 import { emptyProfile } from "@/data/lib/catalyst/social/profile";
 import { ProfileDialogHost } from "./ProfilePage";
-import { ProfileFriendsCount, ProfileInviteFriends } from "./ProfileOwnerActions";
+import { ProfileFriendsCount, ProfileInviteFriends, ProfileShareOwn } from "./ProfileOwnerActions";
 
 const ME = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const FIRST = "0x1111111111111111111111111111111111111111";
@@ -195,5 +195,27 @@ describe("Profile owner's invite", () => {
     show(<ProfileInviteFriends profile={profile} />);
 
     expect(screen.queryByRole("button", { name: "Invite Friends" })).toBeNull();
+  });
+});
+
+describe("Profile owner's More actions", () => {
+  it("copies the profile's own link from Share profile", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    show(<ProfileShareOwn address={ME} />);
+
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.getAllByRole("menuitem").map((entry) => entry.textContent)).toEqual(["Share profile"]);
+    await user.click(screen.getByRole("menuitem", { name: "Share profile" }));
+
+    expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/profile/${ME}`);
+    expect(await screen.findByText("Profile link copied")).toBeTruthy();
+  });
+
+  it("is not offered on another wallet's profile", () => {
+    show(<ProfileShareOwn address={FIRST} />);
+
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
   });
 });

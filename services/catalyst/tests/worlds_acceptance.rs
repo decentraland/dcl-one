@@ -21,8 +21,7 @@
 //! (Pulse's ENet/UDP bind) and `_NATS_SERVER_BIN` (optional: a nats-server
 //! binary; without it the feed assertions are skipped and say so).
 
-#[path = "support/nats_broker.rs"]
-mod nats_broker;
+use crate::serve::nats_broker;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;

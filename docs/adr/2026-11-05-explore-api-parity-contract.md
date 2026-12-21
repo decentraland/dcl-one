@@ -70,8 +70,10 @@ pinned callers build. Each is a known difference, not an approval.
   `creator_address` lowercased; the old places service answers none, serves `owner` null
   and `creator_address` as stored. `?owner=` with the zero address answers 54 rows here
   and none there.
-- `GET /api/destinations` with several `categories`: the totals differ (906 against 847
-  for `art` and `music`); each category alone, and `GET /api/places` with both, agree.
+- With several `categories`, the old destinations query joins a place once per
+  matching category before counting and paging (`Place/model.ts`, `buildSubQuery`).
+  Its world query uses array overlap. ONE uses array overlap for both, so each
+  matching destination occupies one slot and counts once.
 - An event the old service deleted stays readable as approved until the mirror's grace
   sweep marks it (`events/mirror.rs`).
 
@@ -192,6 +194,10 @@ exception:
 - world ids are matched case-insensitively on lookups;
 - `order_by=most_active` on `GET /api/worlds`;
 - `pointer` without `names` narrows destinations to places;
+- On `/api/destinations`, `order_by=created_at` with `order` omitted or `desc` lists
+  the newest destinations first, following `decentraland/places#896` (`daafc956`).
+  Featured status and ranking break ties. Ascending creation time and `updated_at`
+  keep featured destinations first.
 - `GET /api/status` adds `catalogue`, `configured_mirrors` and `mirrors` to the three
   upstream keys (the two status entries are accepted entries of the gate);
 - `PATCH /api/places/{id}/disable` with a free-text reason;

@@ -7,7 +7,7 @@
 // | Checklist case                | Here                                                               | Class   |
 // | Untrusted link parameters     | a link with a parameter the app does not know opens the app with   | Partial |
 // |                               | the "Unrecognised link parameters" dialog naming it, and OK closes |         |
-// | Permissions popover           | the rail's Scene permissions opens the popover and closes it again | Partial |
+// | Permissions popover           | none: the rail hides its button until the list has a design        | Gap     |
 // | Open Create                   | the rail's Create opens the Create page over the world; Close      | Partial |
 // |                               | returns to it                                                      |         |
 // | Cel shading                   | none: the setting was replaced by Jiggle Bones (#1079)             | Gap     |
@@ -28,8 +28,6 @@
 //   other infrastructure (`baseDomain`, `systemScene` not the build's own) is stopped by the
 //   untrusted-launch gate instead, which renders in place of the app before the engine (and with
 //   it the console the suite drives) comes up, so it cannot be read.
-// - Permissions popover: in a scene that has asked for nothing the popover says so; listing and
-//   changing a permission needs a scene that asks for one (a fixture scene, not built yet).
 // - Open Create: the editor's home renders into the page with no roles or names, so only the page
 //   itself is checked (the rail gives way to the menu's top bar, whose Close puts the world back),
 //   not that the editor loaded.
@@ -132,23 +130,6 @@ scenario('a link with an unrecognised parameter opens the app and names it in a 
     await second.close()
   }
 }, { timeoutMs: 180_000, skip: NO_LINK })
-
-scenario("the rail's Scene permissions opens the popover and closes it again", async ({ explorer, restore }) => {
-  const rail: Selector = { name: 'Scene permissions', role: 'button' }
-  const popover: Selector = { name: 'Scene permissions', role: 'dialog' }
-  restore(async () => {
-    if (await explorer.hud.isVisible(popover)) await explorer.hud.click(rail)
-  })
-  await explorer.hud.click(rail)
-  const open = await explorer.hud.wait(popover, { timeoutMs: CONTROL_TIMEOUT_MS })
-  assert.ok(open.found && /scene permissions/i.test(open.text), 'the popover should be titled SCENE PERMISSIONS')
-  assert.equal((await explorer.hud.get(rail)).checked, true, 'the rail button should read pressed while its popover is open')
-  // the scene at the spawn asks for nothing: the popover says so, with the reset beside it
-  assert.ok(/nothing decided|this visit|saved answers/i.test(open.text), `the popover should list this scene's permissions or say there are none: ${open.text.slice(0, 160)}`)
-  await explorer.hud.click(rail)
-  await explorer.hud.waitHidden(popover, CONTROL_TIMEOUT_MS)
-  assert.equal((await explorer.hud.get(rail)).checked, false, 'the rail button should read released once the popover is closed')
-})
 
 scenario("the rail's Create opens the Create page, and its Close returns to the world", async ({ explorer, restore }) => {
   restore(async () => {

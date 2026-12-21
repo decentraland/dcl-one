@@ -316,6 +316,14 @@ impl SceneManager {
         self.scenes.lock().is_empty()
     }
 
+    /// Admitted clients only. An open socket may still be authenticating.
+    pub(super) fn has_clients(&self) -> bool {
+        self.scenes
+            .lock()
+            .values()
+            .any(|scene| scene.empty_since.lock().is_none())
+    }
+
     pub fn all(&self) -> Vec<Arc<Scene>> {
         self.scenes.lock().values().cloned().collect()
     }

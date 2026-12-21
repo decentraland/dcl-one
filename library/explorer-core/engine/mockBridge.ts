@@ -557,12 +557,12 @@ const defaultBindings = (): BindingEntry[] => [
 // sticks for the rest of the session — the real bridge gets the same effect by folding the save
 // into its catalyst cache.
 const ownEdits: SaveProfileRequest[] = []
-/** The returning mock user holds two NAMEs; a guest holds none. */
-const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin ? ['Mojito', 'MojitoDCL'] : [])
+/** The returning mock user holds two NAMEs; a guest, or a player with `mocknoname`, holds none. */
+const ownedNamesOf = (o: MockOptions): string[] => (o.hasPreviousLogin && !mockNoName() ? ['Mojito', 'MojitoDCL'] : [])
 const ownProfile = (o: MockOptions): Profile =>
   ownEdits.reduce<Profile>(
     (p, edit) => applyProfileEdit(p, edit, ownedNamesOf(o)),
-    richProfile(o.userId, o.hasPreviousLogin ? 'Mojito' : 'Guest#beef', !o.hasPreviousLogin)
+    richProfile(o.userId, o.hasPreviousLogin ? (mockNoName() ? 'Mojito#beef' : 'Mojito') : 'Guest#beef', !o.hasPreviousLogin)
   )
 
 interface MockOptions {
@@ -632,6 +632,12 @@ export function mockAlone(): boolean {
 export function mockReelFlaky(): boolean {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockreel') === 'flaky'
+}
+/** `?mock=1&mocknoname=1`: the signed-in player holds no NAME, so a full Gallery offers one. With `mockphotos=500`
+ *  the Gallery and the camera are full. */
+export function mockNoName(): boolean {
+  const q = new URLSearchParams(location.search)
+  return q.get('mock') === '1' && q.get('mocknoname') === '1'
 }
 /** `?mock=1&mockphotos=<n>`: how many photos the camera reel holds (230 by default, at most 1000). */
 export function mockPhotoCount(): number {
@@ -716,8 +722,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     hudHidden: false,
     cursorLocked: true,
     phase: 'idle',
-    storageCurrent: 0,
-    storageMax: 500,
+    // the reel as the Gallery reads it, so `mockphotos=500` fills the camera too
+    storageCurrent: mockGallery.length,
+    storageMax: mockReelMax,
     storageLoaded: true,
     event: 'none',
     eventSeq: 0,
@@ -1646,7 +1653,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'teleport') {
       reply({ kind: 'mapState', x: msg.x, y: msg.y })
-      // a teleport inside the realm answers too when it carries an id (chat's /goto)
+      // Menu and /goto teleports use ids to match replies even within the same realm.
       travelResult(msg.realm ?? '', msg.travelId)
       return
     }
@@ -2145,7 +2152,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'deleteGalleryPhoto') {
       const i = mockGallery.findIndex((p) => p.id === msg.id)
       const refused = mockReelFlaky() && Number(/^g(\d+)$/.exec(msg.id)?.[1]) % 5 === 0
-      if (i >= 0 && !refused) mockGallery.splice(i, 1)
+      if (i >= 0 && !refused) {
+        mockGallery.splice(i, 1)
+        // The camera counts the same reel.
+        mockPhotoMode = { ...mockPhotoMode, storageCurrent: mockGallery.length }
+      }
       reply({ kind: 'galleryWrite', requestId: msg.requestId, ok: i >= 0 && !refused, current: mockGallery.length, max: mockReelMax })
       return
     }
