@@ -111,10 +111,33 @@ CREATE TABLE explore_api.auth_requests (
     outcome json,
     -- The creating network's key, for the per-network pending cap.
     source text,
+    -- Opt-in requester receipt. Only its SHA-256 digest is stored.
+    resume_hash bytea,
+    resume_read boolean NOT NULL DEFAULT false,
     CHECK ((status = 'signed') = (outcome IS NOT NULL))
 );
 
 CREATE INDEX auth_requests_expiration_idx ON explore_api.auth_requests (expiration);
+
+-- Older servers claim a signed result by request ID alone. Suppress that
+-- update during a rolling upgrade. A verified acknowledgment clears both
+-- the digest and the outcome in the same statement.
+CREATE FUNCTION explore_api.guard_auth_receipt() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- As with an already fulfilled legacy request, a late settlement
+    -- updates the relay row without changing the first delivered result.
+    IF OLD.resume_read AND NEW.status = 'signed' THEN
+        NEW.outcome := OLD.outcome;
+    END IF;
+    IF NEW.status = 'fulfilled' AND NEW.resume_hash IS NOT NULL THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER auth_requests_receipt BEFORE UPDATE OF status, outcome ON explore_api.auth_requests
+FOR EACH ROW EXECUTE FUNCTION explore_api.guard_auth_receipt();
 
 -- The one relayed call of an approval request whose call goes through the
 -- node's transactions relay: of the posts for one request, from any device,

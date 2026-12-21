@@ -423,6 +423,7 @@ async fn node_on_pool(mut settings: Settings, pool: PgPool) -> Node {
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
         auth_sockets: Default::default(),
+        receipt_limits: Default::default(),
         land_authz: std::sync::OnceLock::new(),
         land_market: std::sync::OnceLock::new(),
         world_layouts: std::sync::OnceLock::new(),

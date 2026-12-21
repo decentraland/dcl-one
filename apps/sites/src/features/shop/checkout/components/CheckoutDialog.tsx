@@ -142,7 +142,7 @@ export function DialogShell(props: {
    * Drawn as Figma's web-modal with a title bar (the Modal's `titled` layout: the bar's line from edge to edge, the children
    * 24px from the sides), as the offer dialogs are designed, instead of the purchase modal.
    */
-  web?: boolean;
+  titled?: boolean;
   phase?: string;
   method?: boolean;
   /**
@@ -193,7 +193,7 @@ export function DialogShell(props: {
   }, [repair]);
   return (
     <Modal
-      layout={props.web ? "titled" : "purchase"}
+      layout={props.titled ? "titled" : "purchase"}
       title={
         <>
           {props.title}
@@ -207,7 +207,7 @@ export function DialogShell(props: {
       }
       titleIcon={props.titleIcon}
       subtitle={props.balance ? <DialogBalanceLine balance={props.balance} testId={props.testId} /> : undefined}
-      className={[styles.shell, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
+      className={[styles.shell, props.titled ? styles.titled : null, props.wide ? styles.wide : null].filter(Boolean).join(" ")}
       dismissible={!props.busy}
       closeButton={!props.busy}
       initialFocusRef={dialogRef}
@@ -655,7 +655,8 @@ export function CompleteBody({ testId, lines, children, ctas }: { testId?: strin
  * generic line only when the cause is unknown), and a retry when there is one to make; `link`, a page that can clear it (another item whose purchase holds
  * this one, say).
  */
-export function ErrorBody({ headline = TEXT.errorHeadline, message, onClose, onRetry, link }: { headline?: string; message: ReactNode; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
+/** `closeLabel`: what the button that closes the dialog says, "Cancel" unless the dialog names it otherwise. */
+export function ErrorBody({ headline = TEXT.errorHeadline, message, closeLabel = TEXT.cancel, onClose, onRetry, link }: { headline?: string; message: ReactNode; closeLabel?: string; onClose(): void; onRetry?: () => void; link?: { href: string; label: string } }) {
   return (
     <DialogBody>
       <div className={styles.outcome} data-testid="buy-error">
@@ -671,7 +672,7 @@ export function ErrorBody({ headline = TEXT.errorHeadline, message, onClose, onR
       </div>
       <DialogCtas>
         <DialogButton variant="secondary" onClick={onClose}>
-          {TEXT.cancel}
+          {closeLabel}
         </DialogButton>
         {onRetry ? (
           <DialogButton variant="primary" onClick={onRetry}>

@@ -30,7 +30,7 @@
 //! - **Reporting** (`credits-settlement-report` in expiry dispatch): one
 //!   leased writer publishes the settlement gauges and checks daily for
 //!   stale processing orders, even when no revoker is configured.
-//! - **Revocation** ([`Revoker`], the `credits-settlement` job): the outbox
+//! - **Revocation** ([`Revoker`], `credits-settlement` in `transaction-reconciliation`): the outbox
 //!   `credits.revocations` is drained with `revokeCredits(bytes32[])` from
 //!   the `CREDITS_REVOKER_KEY_FILE` signer when one is configured. Each
 //!   transaction is signed and recorded (`pending` to `sent`, with its hash
@@ -60,7 +60,7 @@ use super::store::{Credits, now};
 use crate::evm::chain::ChainComponent;
 use crate::evm::errors::ApiError as SendError;
 use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
-use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{JobContext, Jobs, PeriodicCfg, PeriodicGroup};
 use crate::policy_entry::EXECUTOR_EXECUTE_SELECTOR;
 use crate::shared::cache::TtlMap;
 use crate::shared::writes::{PassGate, WRITES_DISABLED_MESSAGE};
@@ -1717,33 +1717,34 @@ impl StaleProcessingReport {
     }
 }
 
-/// Only senders can own the revocation lease. Every writer can run
-/// the separate read-only snapshot and daily report, including fleets
-/// where revocations are intentionally queued without a sender.
-pub fn spawn_settlement_job(
+fn schedule(interval: Duration) -> PeriodicCfg {
+    PeriodicCfg::every(interval)
+        .with_jitter(Duration::from_secs(5))
+        .with_error_backoff(Duration::from_secs(300))
+}
+
+/// Every writer can report, including fleets that queue revocations
+/// without a sender. The report stays on the expiry dispatcher.
+pub(super) fn register_report(
     jobs: &Jobs,
     credits: Credits,
-    revoker: Option<Arc<Revoker>>,
     writes_enabled: bool,
     interval: Duration,
 ) {
     if !writes_enabled {
         tracing::info!(
-            "OPS_WRITES_ENABLED=false: the credits settlement job (revocations, processing report) is not running"
+            "OPS_WRITES_ENABLED=false: skipping credit revocations and the processing report"
         );
         return;
     }
     const REPORT_JOB: &str = "credits-settlement-report";
-    let cfg = PeriodicCfg::every(interval)
-        .with_jitter(Duration::from_secs(5))
-        .with_error_backoff(Duration::from_secs(300));
     let report = Arc::new(StaleProcessingReport::default());
     let gate = Arc::new(PassGate::new(REPORT_JOB));
     let gauges = Arc::new(metrics::LeaseGauges::settlement());
     let shutdown = jobs.root_token();
     // Both reads share the dispatcher's 60 s deadline. A timeout leaves
     // an unfinished daily count due for the next report pass.
-    jobs.register_expiry(REPORT_JOB, cfg.clone(), move |ctx| {
+    jobs.register_expiry(REPORT_JOB, schedule(interval), move |ctx| {
         let credits = credits.clone();
         let report = report.clone();
         let gate = gate.clone();
@@ -1759,13 +1760,21 @@ pub fn spawn_settlement_job(
                 .map(|_| ())
         }
     });
-    let Some(revoker) = revoker else {
+}
+
+/// Only writers with the revocation signer compete for this lease.
+pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super::State) {
+    if !state.settings.writes_enabled {
+        return;
+    }
+    let Some(revoker) = state.revoker.clone() else {
         tracing::info!(
             "No credits revoker configured on this replica. Revocations remain available to configured senders."
         );
         return;
     };
-    jobs.spawn_periodic_leased(JOB_NAME, cfg, move |ctx| {
+    let cfg = schedule(state.settings.checkout_worker_interval);
+    group.register(JOB_NAME, cfg, move |ctx| {
         let revoker = revoker.clone();
         async move {
             let outcome = revoker

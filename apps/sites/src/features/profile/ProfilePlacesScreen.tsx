@@ -14,6 +14,7 @@ import {
   PlaceDetail,
   type PlaceCardCreator,
 } from "@dcl/one-ui";
+import { isPlaceholderThumbnail } from "@web-core/place-view";
 
 import { track } from "@/core/lib/telemetry/track";
 import { useAuth } from "@/data/lib/auth/index";
@@ -53,9 +54,10 @@ function ProfilePlaceDialog({ place, href, sid, playBase, close }: { place: Prof
   const world = place.world ? place.worldName : undefined;
   const { data } = useQuery(worldScenesQuery(world));
   const location = placeLocation(place);
-  const { image, jumpHref: launch, scenePicker } = usePlaceScenes(
-    world, data ?? [], place.image, location ? jumpHref(place, location, playBase) : undefined, playBase,
-  );
+  const { jumpHref: launch, scenePicker } = usePlaceScenes({
+    world, scenes: data ?? [], entryHref: location ? jumpHref(place, location, playBase) : undefined, playBase,
+  });
+  const image = isPlaceholderThumbnail(place.image) ? undefined : place.image;
 
   return (
     <PlaceDetail
