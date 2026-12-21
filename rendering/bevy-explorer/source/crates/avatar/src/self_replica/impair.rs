@@ -353,7 +353,7 @@ fn preset(impairment: &Impairment) -> &str {
 
 /// The conditions as `/net_impair` and the recording report them: `profile` (the profile and the
 /// options that set them), `preset` ([`preset`]), `name` (what the conditions are). `pulse` is the
-/// observer's Pulse hop and `senderPulse` the sender's when it differs (else null). `stall` is the
+/// observer's Pulse hop and `senderPulse` the sender's when the conditions set it apart (else null). `stall` is the
 /// observer's stall in milliseconds after the conditions took effect, `stallEveryMs` how often it
 /// comes back and `senderFps` a weak sender's frame rates.
 pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {

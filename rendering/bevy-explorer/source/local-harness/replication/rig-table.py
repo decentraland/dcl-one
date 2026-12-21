@@ -230,6 +230,9 @@ def perception_table(columns, level=None):
 def edges_report(cells, only=None):
     """The --edges tables: the cells' joined values for each edges, then each pair of cells."""
     pairs = edges_pairs(cells, only)
+    missing = sorted(set(only or ()) - {name for name, _, _ in pairs})
+    if missing:
+        raise SystemExit(f"no cell with a `<name>_shared` twin is named {', '.join(missing)}")
     if not pairs:
         raise SystemExit("no cell has a `<name>_shared` twin")
     shipped_edges, shared_edges = pairs[0][1]["edges"], pairs[0][2]["edges"]
@@ -269,6 +272,8 @@ def main():
     before = parse(a.before) if a.before else None
     names = sorted(set(after) & set(before)) if before else sorted(after)
     names = [n for n in names if not n.endswith(SHARED)]
+    if not names:
+        raise SystemExit("no cell to summarise: the `<name>_shared` twins are left out of the summary")
     fmt = lambda v: "-" if v != v else f"{v:.1f}".removesuffix(".0")
     moving = sum(1 for n in names if after[n]["past"] == after[n]["past"])
     print(f"| {len(names)} cells ({moving} with movement), worst of 3 runs | " + ("Before | After |" if before else "Value |"))

@@ -120,6 +120,16 @@ class RigTableTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('no cell has a `<name>_shared` twin', done.stderr)
 
+    def test_refuses_cells_it_cannot_set_beside_a_twin(self):
+        done = self.run_script(EDGES_OUTPUT, '--edges', '--cells', 'jog_clean,jog_typo')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('named jog_typo', done.stderr)
+        self.assertNotIn('jog_clean', done.stderr)
+        only_twins = ''.join(line + '\n' for line in EDGES_OUTPUT.splitlines() if '_shared |' in line)
+        done = self.run_script(only_twins)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('no cell to summarise', done.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
