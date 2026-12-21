@@ -65,8 +65,13 @@ with TemporaryDirectory() as tmp:
                 }
             }
         }
+        let mut width = ScanWidth::new(100, true);
+        let first = width.after(9, 200).unwrap();
+        width.committed(first, 19);
+        assert_eq!(width.after(19, 200), Some(ScanRange { from: 20, to: 29 }));
     """, [("extra block", "width.saturating_sub(1)", "width"),
-          ("wrapped endpoint", "saturating_add", "wrapping_add"),
+          ("wrapped endpoint", "from.saturating_add(", "from.wrapping_add("),
+          ("lost prefix block", "(reached - range.from).saturating_add(1)", "reached - range.from"),
           ("repeated last block", "committed.checked_add(1)?", "committed.saturating_add(1)")])
     for module, name, accepted, mutation in [
         ("ordered", "follows", "1 | 3 | 5 | 6 | 7", ("unordered equal position", "same_block && later_index", "same_block || later_index")),
