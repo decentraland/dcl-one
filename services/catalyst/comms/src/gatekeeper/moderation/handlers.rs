@@ -21,8 +21,8 @@ use super::store::{BanWriteError, CreateBan, CreateWarning, LiftError, SceneAdmi
 use crate::gatekeeper::admission::scene::{self, PlaceLookup};
 use crate::gatekeeper::auth::{
     CREATOR_TOOL_SIGNER, ModeratorCredentials, ModeratorMode, SCENE_SIGNER, SERVER_SIGNER,
-    SchemaValidate, authorize_moderator, refuse_guest_creator_tool, require_service_token,
-    service_token_error, validate_body, verify_scene_management_fetch, verify_signed_fetch,
+    SchemaValidate, authorize_moderator, require_service_token, service_token_error, validate_body,
+    verify_scene_management_fetch, verify_signed_fetch,
 };
 use crate::gatekeeper::errors::{ApiError, conflict, not_found_labeled, unauthorized};
 use crate::gatekeeper::streaming::cast::{Keys, recheck_keys};
@@ -120,8 +120,7 @@ pub async fn list_admins(
         &[SCENE_SIGNER, CREATOR_TOOL_SIGNER, SERVER_SIGNER],
         state.eip1654(),
     )
-    .await
-    .and_then(refuse_guest_creator_tool)?;
+    .await?;
     let context = Context::resolve(&state, &sf.metadata).await?;
     let place_id = context.place.admin_key();
     if q.place_id

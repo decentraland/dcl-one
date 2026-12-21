@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Alert from '/@/atoms/Alert';
 import Button from '/@/atoms/Button';
 import { Select, SelectOption } from '/@/atoms/Select';
@@ -30,6 +30,18 @@ const time = (timestamp: string) =>
 const isToday = (timestamp: string) =>
   new Date(timestamp).toDateString() === new Date().toDateString();
 
+/** `newer` then `older`, each line once (by id), at most `MAX_LINES`. */
+export function mergeLines(newer: LogEntry[], older: LogEntry[]): LogEntry[] {
+  const seen = new Set<string>();
+  const merged: LogEntry[] = [];
+  for (const line of [...newer, ...older]) {
+    if (seen.has(line.id)) continue;
+    seen.add(line.id);
+    merged.push(line);
+  }
+  return merged.slice(0, MAX_LINES);
+}
+
 /** A search shorter than three characters is not sent: the server refuses it. */
 const searchOf = (text: string) => (text.trim().length >= 3 ? text.trim() : undefined);
 
@@ -41,6 +53,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
   const [cursor, setCursor] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [tailError, setTailError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const filters = useMemo(
     () => ({ level: level === 'all' ? undefined : level, q: query }),
     [level, query],
@@ -51,29 +64,42 @@ export function ServerLogsSection({ place }: { place: Place }) {
     return () => clearTimeout(timer);
   }, [search]);
 
-  const load = useCallback(async () => {
-    setState({ status: 'loading' });
-    try {
-      const page = await fetchLogs(place, filters);
-      setState({ status: 'ready', data: page.logs });
-      setCursor(page.nextCursor);
-    } catch (error) {
-      setState(toFailure(error));
-    }
-  }, [place.world, place.base.x, place.base.y, filters]);
+  const lines = state.status === 'ready' ? state.data : [];
+
+  /** The request the lines belong to: a new filter aborts the one before, and its "Older" pages. */
+  const request = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    const controller = new AbortController();
+    request.current = controller;
+    setState({ status: 'loading' });
+    setCursor(null);
+    fetchLogs(place, filters, controller.signal)
+      .then(page => {
+        if (controller.signal.aborted) return;
+        setState({ status: 'ready', data: page.logs });
+        setCursor(page.nextCursor);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setState(toFailure(error));
+      });
+    return () => controller.abort();
+  }, [place.world, place.base.x, place.base.y, filters, attempt]);
 
   const older = async () => {
-    if (!cursor || state.status !== 'ready') return;
+    const controller = request.current;
+    if (!cursor || !controller || lines.length >= MAX_LINES) return;
     try {
-      const page = await fetchLogs(place, { ...filters, cursor });
-      setState({ status: 'ready', data: [...state.data, ...page.logs].slice(0, MAX_LINES) });
+      const page = await fetchLogs(place, { ...filters, cursor }, controller.signal);
+      if (controller.signal.aborted) return;
+      setState(current =>
+        current.status === 'ready'
+          ? { status: 'ready', data: mergeLines(current.data, page.logs) }
+          : current,
+      );
       setCursor(page.nextCursor);
     } catch (error) {
-      setState(toFailure(error));
+      if (!controller.signal.aborted) setState(toFailure(error));
     }
   };
 
@@ -87,7 +113,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
       entry =>
         setState(current =>
           current.status === 'ready'
-            ? { status: 'ready', data: [entry, ...current.data].slice(0, MAX_LINES) }
+            ? { status: 'ready', data: mergeLines([entry], current.data) }
             : current,
         ),
       controller.signal,
@@ -101,7 +127,6 @@ export function ServerLogsSection({ place }: { place: Place }) {
     return () => controller.abort();
   }, [live, place.world, place.base.x, place.base.y, filters]);
 
-  const lines = state.status === 'ready' ? state.data : [];
   const errorsToday = lines.filter(
     line => line.level === 'error' && isToday(line.timestamp),
   ).length;
@@ -165,7 +190,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
       {tailError && <Alert severity="error">{tailError}</Alert>}
       <DataState
         state={state}
-        onRetry={load}
+        onRetry={() => setAttempt(value => value + 1)}
       >
         {entries =>
           entries.length === 0 ? (
@@ -192,7 +217,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
                   </li>
                 ))}
               </ol>
-              {cursor && (
+              {cursor && lines.length < MAX_LINES && (
                 <Button
                   variant="text"
                   onClick={older}

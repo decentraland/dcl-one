@@ -21,6 +21,9 @@ import { SceneToolError } from './sceneTools';
  */
 const INSIGHTS_URL = () => config.get('SCENE_INSIGHTS_URL');
 
+/** Whether this network names a scene insights service. */
+export const hasInsights = () => Boolean(INSIGHTS_URL());
+
 const SERVICE = 'insights';
 const GRANTS = ['logs-read', 'executions-read', 'metrics-read'] as const;
 /** Kept under the service's 12-hour limit, so a clock running slightly ahead still passes. */
@@ -154,10 +157,12 @@ async function signedInsightsRequest(path: string, accept: string, signal?: Abor
 export async function fetchLogs(
   place: Pick<Place, 'world' | 'base'>,
   { level, q, cursor, limit = 100 }: LogQuery = {},
+  signal?: AbortSignal,
 ): Promise<LogPage> {
   const response = await signedInsightsRequest(
     `${scenePath(place)}/logs${query({ level, q, cursor, limit })}`,
     'application/json',
+    signal,
   );
   const body = await response.json();
   return {

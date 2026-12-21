@@ -14,8 +14,8 @@ const compactNumber = new Intl.NumberFormat('en-US', {
 const decimalNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 
 /** Large counts read as "2K", small ones stay exact. */
-export function formatCount(value: number | null) {
-  return value === null ? NO_VALUE : compactNumber.format(value);
+export function formatCount(value: number | null | undefined) {
+  return value === null || value === undefined ? NO_VALUE : compactNumber.format(value);
 }
 
 /** Concurrent users are fractional averages, so they keep their decimals. */

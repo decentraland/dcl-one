@@ -40,8 +40,9 @@ export type PlaceSort = 'attention' | 'visitors' | 'name';
 /** Something on a place only its creator can sort out. */
 export type PlaceNeed = 'terms_outdated' | 'content_policy';
 
-type Part = { status: Status; error: string | null };
-const idle = (): Part => ({ status: 'idle', error: null });
+/** One attached read; `requestId` keeps an answer for a previous account out. */
+type Part = { status: Status; error: string | null; requestId: string | null };
+const idle = (): Part => ({ status: 'idle', error: null, requestId: null });
 
 export type PlacesState = {
   places: Place[];
@@ -112,23 +113,41 @@ async function collectPlaces(address: string, lands: Land[]) {
   ];
 }
 
-/** Loads the place list, then attaches analytics, the catalogue and the Creator Fund to it. */
+/** The read of the place list under way, which every caller that asks meanwhile shares. */
+let reading: { address: string; places: Promise<Place[]> } | null = null;
+
+/**
+ * Loads the place list, then attaches analytics, the catalogue and the Creator Fund to it. Asked
+ * while a read for the same account runs, it shares that read's answer. The LAND list the app
+ * read at sign-in is reused unless `fresh` asks for a new one, as after a stale-scene answer.
+ */
 export const fetchPlaces = createAsyncThunk(
   'places/fetchPlaces',
-  async (_: void, { dispatch, getState, requestId }) => {
+  async (args: { fresh?: boolean } | void, { dispatch, getState, requestId }) => {
     const address = AuthServerProvider.getAccount();
     if (!address) throw new Error('No connected account found');
-    const { land: lands } = await dispatch(fetchLandList({ address })).unwrap();
-    const places = await collectPlaces(address, lands);
-    // An answer for an account that is no longer signed in attaches nothing.
-    if ((getState() as AppState).places.requestId !== requestId) return places;
+    if (reading?.address !== address) {
+      const read = (async () => {
+        const land = getState().land;
+        const lands =
+          !args?.fresh && land.status === 'succeeded'
+            ? land.data
+            : (await dispatch(fetchLandList({ address })).unwrap()).land;
+        return collectPlaces(address, lands);
+      })();
+      reading = { address, places: read };
+      const done = () => {
+        if (reading?.places === read) reading = null;
+      };
+      read.then(done, done);
+    }
+    const places = await reading.places;
+    // Only the latest request of the signed-in account attaches anything.
+    if (getState().places.requestId !== requestId) return places;
     void dispatch(fetchPlaceMetrics(places));
     void dispatch(fetchCatalogue(places));
     void dispatch(fetchFundPlaces());
     return places;
-  },
-  {
-    condition: (_: void, { getState }) => (getState() as AppState).places.status !== 'loading',
   },
 );
 
@@ -154,7 +173,10 @@ async function catalogueRows(query: URLSearchParams): Promise<CataloguePlace[]> 
   if (!base) return [];
   query.set('limit', String(CATALOGUE_PAGE));
   const response = await fetch(`${base}/places?${query.toString()}`);
-  if (!response.ok) throw new Error(`The places catalogue answered ${response.status}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`The places catalogue answered ${response.status}`);
+  }
   const body = await response.json();
   return Array.isArray(body?.data) ? body.data : [];
 }
@@ -226,11 +248,6 @@ const slice = createSlice({
       const others = state.pinnedPlaceIds.filter($ => $ !== placeId);
       state.pinnedPlaceIds = pinned ? [...others, placeId] : others;
     },
-    /** A place published again: its active deployment, read after a stale-scene answer. */
-    updatePlace: (state, action: PayloadAction<Place>) => {
-      const index = state.places.findIndex(place => place.key === action.payload.key);
-      if (index !== -1) state.places[index] = action.payload;
-    },
   },
   extraReducers: builder => {
     builder
@@ -252,7 +269,8 @@ const slice = createSlice({
         state.watchlist.status = 'failed';
       })
       .addCase(fetchPlaces.pending, (state, action) => {
-        state.status = 'loading';
+        // A list already shown stays while it is read again.
+        if (state.status !== 'succeeded') state.status = 'loading';
         state.error = null;
         state.requestId = action.meta.requestId;
       })
@@ -267,58 +285,70 @@ const slice = createSlice({
       })
       .addCase(fetchPlaces.rejected, (state, action) => {
         if (action.meta.requestId !== state.requestId) return;
-        state.status = 'failed';
+        // A failed read again keeps the list it had.
+        if (state.status !== 'succeeded') state.status = 'failed';
         state.error = action.error.message || 'Failed to load your places';
       })
-      .addCase(fetchPlaceMetrics.pending, state => {
-        state.metrics = { status: 'loading', error: null };
+      .addCase(fetchPlaceMetrics.pending, (state, action) => {
+        state.metrics = { status: 'loading', error: null, requestId: action.meta.requestId };
       })
       .addCase(fetchPlaceMetrics.fulfilled, (state, action) => {
+        if (action.meta.requestId !== state.metrics.requestId) return;
         state.metricsByKey = action.payload.metricsByKey;
         state.exportedAt = action.payload.exportedAt;
-        state.metrics = { status: 'succeeded', error: null };
+        state.metrics = { ...state.metrics, status: 'succeeded', error: null };
       })
       .addCase(fetchPlaceMetrics.rejected, (state, action) => {
-        state.metrics = { status: 'failed', error: action.error.message ?? null };
+        if (action.meta.requestId !== state.metrics.requestId) return;
+        state.metrics = { ...state.metrics, status: 'failed', error: action.error.message ?? null };
       })
-      .addCase(fetchCatalogue.pending, state => {
-        state.catalogue = { status: 'loading', error: null };
+      .addCase(fetchCatalogue.pending, (state, action) => {
+        state.catalogue = { status: 'loading', error: null, requestId: action.meta.requestId };
       })
       .addCase(fetchCatalogue.fulfilled, (state, action) => {
+        if (action.meta.requestId !== state.catalogue.requestId) return;
         state.places = withPlaceIds(state.places, action.payload);
         state.liveByKey = liveCounts(action.payload);
-        state.catalogue = { status: 'succeeded', error: null };
+        state.catalogue = { ...state.catalogue, status: 'succeeded', error: null };
       })
       .addCase(fetchCatalogue.rejected, (state, action) => {
-        state.catalogue = { status: 'failed', error: action.error.message ?? null };
+        if (action.meta.requestId !== state.catalogue.requestId) return;
+        state.catalogue = {
+          ...state.catalogue,
+          status: 'failed',
+          error: action.error.message ?? null,
+        };
       })
-      .addCase(fetchFundPlaces.pending, state => {
-        state.fund = { status: 'loading', error: null };
+      .addCase(fetchFundPlaces.pending, (state, action) => {
+        state.fund = { status: 'loading', error: null, requestId: action.meta.requestId };
       })
       .addCase(fetchFundPlaces.fulfilled, (state, action) => {
+        if (action.meta.requestId !== state.fund.requestId) return;
         state.fundCycle = action.payload.cycle;
         state.fundByKey = Object.fromEntries(
           action.payload.places.map(place => [fundKey(place), place]),
         );
-        state.fund = { status: 'succeeded', error: null };
+        state.fund = { ...state.fund, status: 'succeeded', error: null };
       })
       .addCase(fetchFundPlaces.rejected, (state, action) => {
-        state.fund = { status: 'failed', error: action.error.message ?? null };
+        if (action.meta.requestId !== state.fund.requestId) return;
+        state.fund = { ...state.fund, status: 'failed', error: action.error.message ?? null };
       });
   },
 });
 
 /**
  * Pins or unpins a place, then saves the account's whole list. Nothing is saved before the stored
- * list has loaded: that save would replace it. A list that could not be read is read again first.
- * Rejects when the pin is not on disk, which the snackbar slice reports.
+ * list has loaded: that save would replace it. A list still loading, or that could not be read, is
+ * read again first and the pin applied to it. Rejects when the pin is not on disk, which the
+ * snackbar slice reports.
  */
 export const togglePin = createAsyncThunk(
   'places/togglePin',
   async (placeId: string, { dispatch, getState }) => {
     const pinned = !getState().places.pinnedPlaceIds.includes(placeId);
     const unread = getState().places.watchlist;
-    if (unread.status === 'failed' && unread.address) {
+    if ((unread.status === 'failed' || unread.status === 'loading') && unread.address) {
       await dispatch(loadPinnedPlaces({ address: unread.address }));
     }
     dispatch(slice.actions.setPinnedPlace({ placeId, pinned }));
@@ -354,7 +384,7 @@ const getState = (state: AppState) => state.places;
 export const getRows = createSelector(getState, (state): PlaceRow[] =>
   state.places.map(place => {
     const metrics = state.metricsByKey[place.key];
-    const weekly = metrics ? toWeeklyVisitors(metrics) : null;
+    const weekly = metrics ? toWeeklyVisitors(metrics, state.exportedAt) : null;
     const fund = state.fundByKey[place.key] ?? null;
     return {
       place,

@@ -1,12 +1,12 @@
 import { t } from '/@/modules/store/translation/utils';
-import type { CreatorFundPlace, PlaceReason } from '/shared/types/creator-fund';
+import type { CreatorFundPlace } from '/shared/types/creator-fund';
 import type { Place } from '/@/lib/places';
 import type { PlaceNeed } from '/@/modules/store/places';
 
-const numbers = new Intl.NumberFormat('en-US');
+import { fundReasonPath } from '../EarnPage/joined/parts';
 
-export const formatCount = (value: number | null | undefined) =>
-  value === null || value === undefined ? '–' : numbers.format(value);
+/** One count format for the list, the place page and Analytics. */
+export { formatCount, formatExportDate } from '../PlacePage/Analytics/utils';
 
 /** Where a place is: its world and which of its scenes, or its Genesis City parcel and size. */
 export function placeWhere(place: Place): string {
@@ -25,14 +25,6 @@ export function placeWhere(place: Place): string {
 
 export const roleLabel = (place: Pick<Place, 'role'>) => t(`places.role.${place.role}`);
 
-const KNOWN_REASONS: PlaceReason[] = [
-  'content_policy',
-  'excluded',
-  'not_owner',
-  'creator_not_eligible',
-  'terms_outdated',
-];
-
 /** The Creator Fund status of a place, and its reason when it is not in the program. */
 export function fundLabel(fund: CreatorFundPlace | null): { status: string; reason?: string } {
   if (!fund) return { status: t('places.fund.unknown') };
@@ -40,9 +32,7 @@ export function fundLabel(fund: CreatorFundPlace | null): { status: string; reas
   return {
     status: t(`places.fund.status.${fund.status}`),
     reason: reason
-      ? KNOWN_REASONS.includes(reason as PlaceReason)
-        ? t(`places.fund.reason.${reason as PlaceReason}`)
-        : reason
+      ? t(fundReasonPath(reason))
       : fund.payout
         ? t('places.fund.paid', { amount: fund.payout.amount_usdc })
         : undefined,
@@ -50,5 +40,3 @@ export function fundLabel(fund: CreatorFundPlace | null): { status: string; reas
 }
 
 export const needLabel = (need: PlaceNeed) => t(`places.needs.${need}`);
-
-export { formatExportDate } from '../PlacePage/Analytics/utils';

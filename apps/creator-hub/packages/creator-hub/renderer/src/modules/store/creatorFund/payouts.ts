@@ -26,7 +26,8 @@ export type PayoutRow = CyclePayout | UnloadedCycle;
 
 const EXPLORER_HOSTS = new Set(['etherscan.io', 'polygonscan.com']);
 
-const explorerUrl = (url: string | undefined): string | null => {
+/** `url` when it is an https Etherscan or Polygonscan page, else `null`. */
+export const explorerUrl = (url: string | undefined): string | null => {
   if (!url || !URL.canParse(url)) return null;
   const { protocol, hostname, port, username, password, href } = new URL(url);
   const plain = !port && !username && !password;

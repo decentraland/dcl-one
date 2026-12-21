@@ -110,6 +110,3 @@ export function DataState<T>({
       return <>{children(state.data)}</>;
   }
 }
-
-export const shortAddress = (address: string) =>
-  address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;

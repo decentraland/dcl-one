@@ -412,35 +412,6 @@ describe('creatorFund slice', () => {
     });
   });
 
-  describe('when fetching my places', () => {
-    it('should ask for the cycle and store the list', async () => {
-      vi.mocked(api.getPlaces).mockResolvedValue(ok(places(RUNNING, [place('a')])));
-
-      await store.dispatch(actions.fetchPlaces(RUNNING.id));
-
-      expect(api.getPlaces).toHaveBeenCalledWith(RUNNING.id);
-      expect(store.getState().creatorFund.places.data?.places.map(entry => entry.id)).toEqual([
-        'a',
-      ]);
-    });
-
-    it('should keep the newer answer when an older request answers last', async () => {
-      let answerSlow: (value: unknown) => void = () => {};
-      vi.mocked(api.getPlaces)
-        .mockReturnValueOnce(new Promise(resolve => (answerSlow = resolve)) as any)
-        .mockResolvedValueOnce(ok(places(CLOSED_NEW, [place('new')])));
-
-      const slow = store.dispatch(actions.fetchPlaces(RUNNING.id));
-      await store.dispatch(actions.fetchPlaces(CLOSED_NEW.id));
-      answerSlow(ok(places(RUNNING, [place('stale')])));
-      await slow;
-
-      expect(store.getState().creatorFund.places.data?.places.map(entry => entry.id)).toEqual([
-        'new',
-      ]);
-    });
-  });
-
   describe('when checking for a place in the program', () => {
     it('should ask for the places with no cycle', async () => {
       vi.mocked(api.getPlaces).mockResolvedValue(ok(places(RUNNING, [place('a')])));

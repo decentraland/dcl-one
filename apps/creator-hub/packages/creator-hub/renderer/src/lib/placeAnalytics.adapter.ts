@@ -238,11 +238,26 @@ export function toEngagement(
 /** Visitors in the last complete week of the export and in the week before it. */
 export type WeeklyVisitors = { lastWeek: number | null; weekBefore: number | null };
 
-export function toWeeklyVisitors({ metrics }: LocationMetrics): WeeklyVisitors {
-  const weeks = weeklySeries(metrics, 'unique_visitors_weekly', 'all');
+const daysBetween = (from: number, to: number) => Math.round((to - from) / MS_PER_DAY);
+
+/**
+ * The last complete week and the week right before it. A week is complete once seven days have
+ * passed from its start by `exportedAt`, when known; the week before counts only when it is the
+ * calendar week right before, so a gap in the export gives no comparison.
+ */
+export function toWeeklyVisitors(
+  { metrics }: LocationMetrics,
+  exportedAt?: string,
+): WeeklyVisitors {
+  const exported = exportedAt ? Date.parse(exportedAt) : NaN;
+  const weeks = weeklySeries(metrics, 'unique_visitors_weekly', 'all').filter(
+    week => !Number.isFinite(exported) || daysBetween(week.date, exported) >= 7,
+  );
+  const last = weeks.at(-1);
+  const before = weeks.at(-2);
   return {
-    lastWeek: weeks.at(-1)?.value ?? null,
-    weekBefore: weeks.at(-2)?.value ?? null,
+    lastWeek: last?.value ?? null,
+    weekBefore: last && before && daysBetween(before.date, last.date) === 7 ? before.value : null,
   };
 }
 

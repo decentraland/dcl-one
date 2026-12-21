@@ -98,7 +98,7 @@ describe('places slice', () => {
     vi.mocked(AuthServerProvider.getAccount).mockReturnValue(WALLET);
     vi.mocked(fetchDeployedWorlds).mockResolvedValue(worlds);
     vi.mocked(fetchMetrics).mockResolvedValue({
-      exported_at: '2026-12-08T00:00:00.000Z',
+      exported_at: '2026-12-15T00:00:00.000Z',
       locations: [weekly(120, 100), weekly(5, 10)],
     } as never);
     vi.mocked(creatorFundApi.getPlaces).mockResolvedValue({
@@ -213,6 +213,58 @@ describe('places slice', () => {
 
       expect(store.getState().places.places).toEqual([]);
       expect(fetchMetrics).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the places are read again', () => {
+    beforeEach(async () => {
+      await store.dispatch(actions.fetchPlaces());
+    });
+
+    it('should keep showing the list while the read runs', async () => {
+      let answer: (value: typeof worlds) => void = () => {};
+      vi.mocked(fetchDeployedWorlds).mockReturnValue(new Promise(resolve => (answer = resolve)));
+      const again = store.dispatch(actions.fetchPlaces());
+
+      expect(store.getState().places.status).toBe('succeeded');
+      expect(store.getState().places.places).toHaveLength(2);
+      answer(worlds);
+      await again;
+    });
+
+    it('should keep the list when the read fails', async () => {
+      vi.mocked(fetchDeployedWorlds).mockRejectedValue(new Error('worlds down'));
+      await store.dispatch(actions.fetchPlaces());
+
+      expect(store.getState().places.status).toBe('succeeded');
+      expect(store.getState().places.places).toHaveLength(2);
+    });
+
+    it('should read once for callers that ask together, and answer each of them', async () => {
+      vi.mocked(fetchDeployedWorlds).mockClear();
+      const answers = await Promise.all([
+        store.dispatch(actions.fetchPlaces({ fresh: true })).unwrap(),
+        store.dispatch(actions.fetchPlaces({ fresh: true })).unwrap(),
+      ]);
+
+      expect(fetchDeployedWorlds).toHaveBeenCalledTimes(1);
+      expect(answers.map(places => places.length)).toEqual([2, 2]);
+    });
+  });
+
+  describe('when the account changes while the analytics load', () => {
+    it("should keep the previous account's late answer out", async () => {
+      let answer: (value: unknown) => void = () => {};
+      vi.mocked(fetchMetrics).mockReturnValue(new Promise(resolve => (answer = resolve)) as never);
+      const places = store.getState().places.places;
+      const pending = store.dispatch(actions.fetchPlaceMetrics(places));
+
+      store.dispatch(accountChanged());
+      answer({ exported_at: '2026-12-15T00:00:00.000Z', locations: [] });
+      await pending;
+
+      expect(store.getState().places.metrics.status).toBe('idle');
+      expect(store.getState().places.exportedAt).toBe('');
     });
   });
 });
@@ -331,6 +383,21 @@ describe('pinned places', () => {
     it('should not save over the stored list', async () => {
       await store.dispatch(actions.togglePin('land:1,1'));
       expect(settingsPreload.setAnalyticsWatchlist).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a place is pinned while the stored list loads', () => {
+    it('should keep the pin, added to the stored list', async () => {
+      stored = withWatchlist(undefined, WALLET, ['land:1,1']);
+      const loading = store.dispatch(actions.loadPinnedPlaces({ address: WALLET }));
+      await store.dispatch(actions.togglePin('world:plaza.dcl.eth@0,0'));
+      await loading;
+
+      expect(store.getState().places.pinnedPlaceIds).toEqual([
+        'land:1,1',
+        'world:plaza.dcl.eth@0,0',
+      ]);
+      expect(watchlistFor(stored, WALLET)).toEqual(['land:1,1', 'world:plaza.dcl.eth@0,0']);
     });
   });
 });

@@ -37,12 +37,12 @@ const REASONS: Record<PlaceReason, TranslationPath> = {
   terms_outdated: 'earn.joined.my_places.reasons.terms_outdated',
 };
 
+/** The text for a Creator Fund reason; the Places pages show the same ones. */
+export const fundReasonPath = (reason: string): TranslationPath =>
+  REASONS[reason as PlaceReason] ?? 'earn.joined.my_places.reasons.unknown';
+
 const reasonLines = (reasons: string[]) => [
-  ...new Set(
-    (reasons.length ? reasons : ['unknown']).map(
-      reason => REASONS[reason as PlaceReason] ?? 'earn.joined.my_places.reasons.unknown',
-    ),
-  ),
+  ...new Set((reasons.length ? reasons : ['unknown']).map(fundReasonPath)),
 ];
 
 /**

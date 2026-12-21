@@ -189,12 +189,20 @@ if (isAiChatWindow || isConsoleWindow) {
                         }
                       />
                       <Route
-                        path="/manage/world/:name/*"
-                        element={<RedirectParams to={({ name }) => `/places/world/${name}`} />}
+                        path="/manage/world/:name/:tab?"
+                        element={
+                          <RedirectParams
+                            to={({ name, tab }) => `/places/world/${name}${tab ? `/${tab}` : ''}`}
+                          />
+                        }
                       />
                       <Route
-                        path="/manage/land/:id/*"
-                        element={<RedirectParams to={({ id }) => `/places/land/${id}`} />}
+                        path="/manage/land/:id/:tab?"
+                        element={
+                          <RedirectParams
+                            to={({ id, tab }) => `/places/land/${id}${tab ? `/${tab}` : ''}`}
+                          />
+                        }
                       />
                       <Route
                         path="/earn"

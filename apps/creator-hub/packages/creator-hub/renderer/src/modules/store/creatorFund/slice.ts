@@ -47,8 +47,6 @@ export type Resource<T> = Async<{
 /** A Payouts setup step: verify the email, then add the payout wallet. */
 export type PayoutSetupStep = 'verify_email' | 'add_wallet';
 
-/** The analytics export for my places, keyed by place id. */
-
 const NOT_ENROLLED = 'not enrolled';
 
 const createAsyncThunk = createAppAsyncThunk.withTypes<{ rejectValue: CreatorFundFailure }>();
@@ -111,13 +109,6 @@ export const fetchLeaderboard = createAsyncThunk(
   'creatorFund/fetchLeaderboard',
   async (cycle: number, { rejectWithValue }) =>
     settle(await api.getLeaderboard(cycle), rejectWithValue),
-);
-
-/** `GET /places?cycle=`: the user's places for a cycle, no paging; with no cycle the service picks one. */
-export const fetchPlaces = createAsyncThunk(
-  'creatorFund/fetchPlaces',
-  async (cycle: number | undefined, { rejectWithValue }) =>
-    settle(await api.getPlaces(cycle), rejectWithValue),
 );
 
 /**
@@ -229,7 +220,6 @@ type Resources = {
   eligibility: Resource<Eligibility>;
   cycles: Resource<CreatorFundCycles>;
   leaderboard: Resource<Leaderboard>;
-  places: Resource<MyPlaces>;
   hasActivePlace: Resource<boolean>;
   news: Resource<CreatorFundNews>;
   banner: Resource<CreatorFundBanner>;
@@ -255,7 +245,6 @@ export const initialState: CreatorFundState = {
   eligibility: resource(),
   cycles: resource(),
   leaderboard: resource(),
-  places: resource(),
   hasActivePlace: resource(),
   news: resource(),
   banner: resource(),
@@ -332,7 +321,6 @@ const slice = createSlice({
     track(builder, 'leaderboard', fetchLeaderboard, (state, payload, cycleId) => {
       state.leaderboard.data = { ...payload, cycle_id: cycleId };
     });
-    track(builder, 'places', fetchPlaces);
     track(builder, 'hasActivePlace', fetchHasActivePlace);
     track(builder, 'news', fetchNews);
     track(builder, 'banner', fetchBanner);
@@ -475,7 +463,6 @@ export const actions = {
   fetchEligibility,
   fetchCycles,
   fetchLeaderboard,
-  fetchPlaces,
   fetchHasActivePlace,
   fetchWorldSceneCount,
   fetchNews,

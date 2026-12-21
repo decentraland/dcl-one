@@ -6,7 +6,8 @@ import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
 import { placePath, type Place } from '/@/lib/places';
-import type { SceneTarget } from '/@/lib/sceneTools';
+import { hasInsights } from '/@/lib/sceneInsights';
+import { hasGatekeeper, type SceneTarget } from '/@/lib/sceneTools';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
 import { actions as placesActions, selectors } from '/@/modules/store/places';
 import { t } from '/@/modules/store/translation/utils';
@@ -41,33 +42,44 @@ export type PlaceSection =
 
 type MenuGroup = { label: string; items: { value: PlaceSection; label: string }[] };
 
-/** The side menu for a place: Multiplayer Server only when the scene runs one, Analytics behind its flag. */
-export function placeMenu(place: Place, flags: { analytics: boolean }): MenuGroup[] {
+/** What the menu depends on beyond the place: the Analytics flag and this network's services. */
+export type MenuOptions = { analytics: boolean; gatekeeper: boolean; insights: boolean };
+
+/**
+ * The side menu for a place: Analytics behind its flag, Multiplayer Server only when the scene runs
+ * one. Admins, Bans and Live need the network's gatekeeper and Server logs its scene insights
+ * service; a network that names neither leaves those sections out.
+ */
+export function placeMenu(place: Place, options: MenuOptions): MenuGroup[] {
   const groups: MenuGroup[] = [
     {
       label: t('place.menu.performance'),
       items: [
         { value: 'overview', label: t('place.menu.overview') },
-        ...(flags.analytics
+        ...(options.analytics
           ? [{ value: 'analytics' as const, label: t('place.menu.analytics') }]
           : []),
         { value: 'earnings', label: t('place.menu.earnings') },
       ],
     },
-    {
-      label: t('place.menu.moderation'),
-      items: [
-        { value: 'admins', label: t('place.menu.admins') },
-        { value: 'bans', label: t('place.menu.bans') },
-      ],
-    },
-    { label: t('place.menu.live'), items: [{ value: 'live', label: t('place.menu.streaming') }] },
   ];
+  if (options.gatekeeper) {
+    groups.push(
+      {
+        label: t('place.menu.moderation'),
+        items: [
+          { value: 'admins', label: t('place.menu.admins') },
+          { value: 'bans', label: t('place.menu.bans') },
+        ],
+      },
+      { label: t('place.menu.live'), items: [{ value: 'live', label: t('place.menu.streaming') }] },
+    );
+  }
   if (place.multiplayer) {
     groups.push({
       label: t('place.menu.multiplayer'),
       items: [
-        { value: 'logs', label: t('place.menu.logs') },
+        ...(options.insights ? [{ value: 'logs' as const, label: t('place.menu.logs') }] : []),
         { value: 'storage', label: t('place.menu.storage') },
       ],
     });
@@ -131,6 +143,8 @@ export function PlacePage() {
   const navigate = useNavigate();
   const { isSignedIn, isSigningIn, signIn } = useAuth();
   const { isEnabled } = useFeatureFlags();
+  const flagsStatus = useSelector(state => state.featureFlags.status);
+  const flagsSettled = flagsStatus === 'succeeded' || flagsStatus === 'failed';
   const { status, error } = useSelector(state => state.places);
   const place = useSelector(state => selectors.getPlace(state, placeId));
 
@@ -142,14 +156,20 @@ export function PlacePage() {
   const refresh = useCallback(async (): Promise<SceneTarget | null> => {
     if (!place) return null;
     try {
-      const places = await dispatch(placesActions.fetchPlaces()).unwrap();
+      const places = await dispatch(placesActions.fetchPlaces({ fresh: true })).unwrap();
       return places.find(candidate => candidate.key === place.key) ?? null;
     } catch {
       return null;
     }
   }, [dispatch, place?.key]);
 
-  const menu = place ? placeMenu(place, { analytics: isEnabled(FeatureFlag.ANALYTICS) }) : [];
+  const menu = place
+    ? placeMenu(place, {
+        analytics: isEnabled(FeatureFlag.ANALYTICS),
+        gatekeeper: hasGatekeeper(),
+        insights: hasInsights(),
+      })
+    : [];
   const sections = menu.flatMap(group => group.items.map(item => item.value));
   const section = (requested ?? 'overview') as PlaceSection;
 
@@ -170,6 +190,9 @@ export function PlacePage() {
         description={status === 'failed' ? (error ?? undefined) : t('place.not_found.description')}
       />
     );
+  } else if (!sections.includes(section) && section === 'analytics' && !flagsSettled) {
+    // Analytics sits behind a flag: wait for the flags before sending its link back to Overview.
+    body = <Loader size={70} />;
   } else if (!sections.includes(section)) {
     return (
       <Navigate

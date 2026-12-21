@@ -20,6 +20,9 @@ import { type Metadata, signedFetch } from './signedFetch';
 export const CREATOR_TOOL_SIGNER = 'dcl:creator-tool';
 
 const GATEKEEPER_URL = () => config.get('COMMS_GATEKEEPER_URL');
+
+/** Whether this network names a gatekeeper the Creator Hub can manage scenes through. */
+export const hasGatekeeper = () => Boolean(GATEKEEPER_URL());
 const STORAGE_URL = () => config.get('WORLDS_STORAGE_SERVICE_URL');
 const PEER_URL = () => config.get('PEER_URL');
 
@@ -50,8 +53,15 @@ let genesisRealm: Promise<string> | null = null;
 /** The realm name of Genesis City on this network, from the catalyst's `/about`. */
 function genesisRealmName(): Promise<string> {
   genesisRealm ??= fetch(`${PEER_URL()}/about`)
-    .then(response => (response.ok ? response.json() : null))
+    .then(async response => {
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`The catalyst answered ${response.status}`);
+      }
+      return response.json();
+    })
     .then(about => about?.configurations?.realmName || 'main')
+    // An unreachable catalyst is not cached, so the next request asks again.
     .catch(() => {
       genesisRealm = null;
       return 'main';
@@ -61,9 +71,11 @@ function genesisRealmName(): Promise<string> {
 
 function currentIdentity(): AuthIdentity {
   const address = AuthServerProvider.getAccount();
-  const identity = address ? localStorageGetIdentity(address) : null;
-  if (!identity) throw new SceneToolError(401, 'Sign in again to manage this scene.');
-  return identity as AuthIdentity;
+  const identity = address ? (localStorageGetIdentity(address) as AuthIdentity | null) : null;
+  if (!identity || new Date(identity.expiration).getTime() <= Date.now()) {
+    throw new SceneToolError(401, 'Sign in again to manage this scene.');
+  }
+  return identity;
 }
 
 /** The metadata a creator-tool request signs: `realmName`, `sceneId` and `parcel`. */
@@ -122,10 +134,18 @@ async function send<T>(
   return (text ? JSON.parse(text) : null) as T;
 }
 
+/** The gatekeeper's answers when the signed scene is not the one deployed at the place now. */
+const STALE_SCENE = ['Invalid signed scene context', 'Signed scene is not currently deployed'];
+
+const isStaleScene = (error: unknown) =>
+  error instanceof SceneToolError &&
+  error.status === 400 &&
+  STALE_SCENE.some(reason => error.message.startsWith(reason));
+
 /**
- * Sends a gatekeeper request for `target`. A 400 can mean the scene was published again since the
- * place list was read; `refresh` reads the deployment again, and the request is retried once with
- * it when it changed.
+ * Sends a gatekeeper request for `target`. A stale-scene answer can mean the scene was published
+ * again since the place list was read; `refresh` reads the deployment again, and the request is
+ * retried once with it when it changed. Any other 400 is the request's own error.
  */
 export async function gatekeeper<T>(
   target: SceneTarget,
@@ -137,7 +157,7 @@ export async function gatekeeper<T>(
   try {
     return await send<T>(GATEKEEPER_URL(), path, method, await creatorToolMetadata(target), body);
   } catch (error) {
-    if (!(error instanceof SceneToolError) || error.status !== 400 || !refresh) throw error;
+    if (!isStaleScene(error) || !refresh) throw error;
     const fresh = await refresh();
     if (!fresh || fresh.entityId === target.entityId) throw error;
     return send<T>(GATEKEEPER_URL(), path, method, await creatorToolMetadata(fresh), body);

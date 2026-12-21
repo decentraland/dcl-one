@@ -525,6 +525,28 @@ describe('toWeeklyVisitors', () => {
   it('should answer nothing for a place with no weekly visitors', () => {
     expect(toWeeklyVisitors(EMPTY)).toEqual({ lastWeek: null, weekBefore: null });
   });
+
+  it('should not compare weeks that are not one after the other', () => {
+    const metrics = weekly([
+      { period: '2026-11-23', series: 'all', value: 80 },
+      { period: '2026-12-07', series: 'all', value: 120 },
+    ]);
+
+    expect(toWeeklyVisitors(metrics)).toEqual({ lastWeek: 120, weekBefore: null });
+  });
+
+  it('should leave out a week that had not ended when the export was made', () => {
+    const metrics = weekly([
+      { period: '2026-11-30', series: 'all', value: 100 },
+      { period: '2026-12-07', series: 'all', value: 120 },
+      { period: '2026-12-14', series: 'all', value: 15 },
+    ]);
+
+    expect(toWeeklyVisitors(metrics, '2026-12-17T06:00:00Z')).toEqual({
+      lastWeek: 120,
+      weekBefore: 100,
+    });
+  });
 });
 
 describe('weeklyTrend', () => {

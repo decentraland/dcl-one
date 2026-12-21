@@ -74,7 +74,7 @@ describe('gatekeeper', () => {
   describe('when the scene was published again since the list was read', () => {
     it('should retry once with the deployment read again', async () => {
       vi.mocked(signedFetch)
-        .mockResolvedValueOnce(answer(400, { error: 'Scene id mismatch' }))
+        .mockResolvedValueOnce(answer(400, { error: 'Invalid signed scene context' }))
         .mockResolvedValueOnce(answer(200, [{ admin: '0x1' }]));
       const refresh = vi.fn(async () => ({ ...WORLD_SCENE, entityId: 'bafkreinew' }));
 
@@ -88,12 +88,26 @@ describe('gatekeeper', () => {
     });
 
     it('should not retry when the deployment is the same', async () => {
-      vi.mocked(signedFetch).mockResolvedValue(answer(400, { error: 'Bad request' }));
+      vi.mocked(signedFetch).mockResolvedValue(
+        answer(400, { error: 'Signed scene is not currently deployed at this place' }),
+      );
 
       await expect(
         gatekeeper(WORLD_SCENE, 'GET', '/scene-admin', undefined, async () => WORLD_SCENE),
-      ).rejects.toThrow('Bad request');
+      ).rejects.toThrow('Signed scene is not currently deployed at this place');
       expect(signedFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the server refuses the request itself', () => {
+    it('should not read the place list again', async () => {
+      vi.mocked(signedFetch).mockResolvedValue(answer(400, { error: 'Invalid address' }));
+      const refresh = vi.fn(async () => WORLD_SCENE);
+
+      await expect(
+        gatekeeper(WORLD_SCENE, 'POST', '/scene-admin', { admin: 'x' }, refresh),
+      ).rejects.toThrow('Invalid address');
+      expect(refresh).not.toHaveBeenCalled();
     });
   });
 

@@ -10,7 +10,8 @@ import { sceneStorage, type StorageValue } from '/@/lib/sceneTools';
 import { t } from '/@/modules/store/translation/utils';
 
 import { useSceneAction, useSceneData } from '../useSceneData';
-import { Card, DataState, Section, shortAddress } from './Section';
+import { shortAddress } from '../../LandDetailPage/access/useDisplayName';
+import { Card, DataState, Section } from './Section';
 import tabStyles from '../../DetailTabs/DetailTabs.module.css';
 import styles from './sections.module.css';
 

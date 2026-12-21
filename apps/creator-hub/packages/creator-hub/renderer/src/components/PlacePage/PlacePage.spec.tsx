@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type { Place } from '/@/lib/places';
 import { SceneToolError, sceneAdmins } from '/@/lib/sceneTools';
+import { fetchFeatureFlags } from '/@/modules/store/featureFlags';
 import { fetchPlaces } from '/@/modules/store/places';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { en } from '/@/modules/store/translation/locales';
@@ -27,7 +28,12 @@ vi.mock('../Navbar', async importOriginal => ({
 vi.mock('./sections/Overview', () => ({ OverviewSection: () => <p>overview section</p> }));
 vi.mock('/@/lib/sceneTools', async importOriginal => ({
   ...((await importOriginal()) as object),
+  hasGatekeeper: () => true,
   sceneAdmins: { list: vi.fn(), add: vi.fn(), remove: vi.fn() },
+}));
+vi.mock('/@/lib/sceneInsights', async importOriginal => ({
+  ...((await importOriginal()) as object),
+  hasInsights: () => true,
 }));
 
 const GATE: Place = {
@@ -53,10 +59,13 @@ const GATE: Place = {
 const labels = (groups: ReturnType<typeof placeMenu>) =>
   groups.map(group => [group.label, group.items.map(item => item.label)]);
 
-function renderPage(path: string, places: Place[] = [GATE]) {
+function renderPage(path: string, places: Place[] = [GATE], { flagsLoaded = true } = {}) {
   const store = createTestStore();
   store.dispatch(fetchPlaces.pending('seed'));
   store.dispatch(fetchPlaces.fulfilled(places, 'seed'));
+  if (flagsLoaded) {
+    store.dispatch(fetchFeatureFlags.fulfilled({ flags: {}, variants: {} } as never, 'flags'));
+  }
   render(
     <Provider store={store as never}>
       <MemoryRouter initialEntries={[path]}>
@@ -71,12 +80,14 @@ function renderPage(path: string, places: Place[] = [GATE]) {
   );
 }
 
+const ALL_SERVICES = { analytics: false, gatekeeper: true, insights: true };
+
 describe('placeMenu', () => {
   beforeAll(() => setCurrentLocale('en', flatten(en)));
 
   describe('when the scene runs no Multiplayer Server', () => {
     it('should group the sections and leave the Multiplayer Server group out', () => {
-      expect(labels(placeMenu(GATE, { analytics: false }))).toEqual([
+      expect(labels(placeMenu(GATE, ALL_SERVICES))).toEqual([
         ['Performance', ['Overview', 'Earnings']],
         ['Moderation', ['Admins', 'Bans']],
         ['Live', ['Streaming and screens']],
@@ -87,10 +98,29 @@ describe('placeMenu', () => {
 
   describe('when the scene runs a Multiplayer Server and Analytics is on', () => {
     it('should add Analytics and the server logs and storage', () => {
-      const groups = labels(placeMenu({ ...GATE, multiplayer: true }, { analytics: true }));
+      const groups = labels(
+        placeMenu({ ...GATE, multiplayer: true }, { ...ALL_SERVICES, analytics: true }),
+      );
 
       expect(groups[0]).toEqual(['Performance', ['Overview', 'Analytics', 'Earnings']]);
       expect(groups[3]).toEqual(['Multiplayer Server', ['Server logs', 'Storage']]);
+    });
+  });
+
+  describe('when the network names no gatekeeper or scene insights service', () => {
+    it('should leave out Admins, Bans, Live and Server logs', () => {
+      const groups = labels(
+        placeMenu(
+          { ...GATE, multiplayer: true },
+          { analytics: false, gatekeeper: false, insights: false },
+        ),
+      );
+
+      expect(groups).toEqual([
+        ['Performance', ['Overview', 'Earnings']],
+        ['Multiplayer Server', ['Storage']],
+        ['Setup', ['Settings']],
+      ]);
     });
   });
 });
@@ -144,6 +174,14 @@ describe('PlacePage', () => {
         within(menu).getByRole('link', { name: 'Overview' }).getAttribute('aria-current'),
       ).toBe('page');
       expect(within(menu).queryByRole('link', { name: 'Storage' })).toBeNull();
+    });
+  });
+
+  describe('when an Analytics link opens before the feature flags load', () => {
+    it('should wait for them instead of sending it to the overview', () => {
+      renderPage('/places/uuid-gate/analytics', [GATE], { flagsLoaded: false });
+
+      expect(screen.queryByText('overview section')).toBeNull();
     });
   });
 

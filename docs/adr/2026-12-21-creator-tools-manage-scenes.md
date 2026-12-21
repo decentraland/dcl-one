@@ -13,8 +13,11 @@ The gatekeeper's scene-management routes accept a request only when its signed
 metadata says `signer: "decentraland-kernel-scene"`. The Explorer writes that
 metadata itself when a scene asks for a signed fetch (`restricted_actions`: the
 `signer`, the `sceneId`, the scene's base `parcel` and the `realm`), and a scene
-cannot change it. Only the Explorer's own system scene signs with metadata it
-chooses (`SystemApi::SignRequest`).
+cannot change it. The Explorer's own system scene signs with metadata it chooses
+(`SystemApi::SignRequest`), and so does the web editor host
+(`library/explorer-core/features/editorHost/host/sign.ts`), which signs the
+metadata its caller passes, scene-management metadata included. The signed metadata
+is the client's statement, never proof: any wallet can sign it.
 
 The gatekeeper then turns that metadata into the scene currently deployed there
 (`moderation::context::Context::resolve`). The signed `sceneId` must be the active
@@ -44,7 +47,11 @@ A creator tool signs a scene-management request as itself:
   the active entity id of the place, and `parcel`, its base parcel.
 - **Same rules.** It goes through the same `Context::resolve` and the same
   authority decision. Who may act does not change.
-- **No guests.** A guest identity signing as a creator tool is refused with 401.
+- **No plain guest sessions.** A chain with no ephemeral link signing as a
+  creator tool is refused with 401. Every signed-fetch verification applies this,
+  so a route that lists the signer cannot skip it. It is not a strong guarantee:
+  any key holder can add an ephemeral link. It costs nothing to keep, and a guest
+  address holds no scene authority anyway.
 - **The Creator Hub never signs as the scene.**
 
 | Route | Used for | Authority (unchanged) |
@@ -72,8 +79,10 @@ These stay as they are:
 ### The Creator Hub's side
 
 - **Scene identity.** The Creator Hub reads the place's active entity id and base
-  parcel from the deployment it already lists. On a 400 for a scene that is no longer
-  deployed there, it reads the deployment again and retries once.
+  parcel from the deployment it already lists. When the gatekeeper answers that the
+  signed scene is not the one deployed there (its two stale-scene 400 answers, not
+  any 400), it reads the place list again and retries once. Sections that hit it
+  together share one read.
 - **Storage.** It calls storage signed by the wallet, with the world as realm and
   the base parcel, and needs no server change. Storage shows only for a scene that
   runs a Multiplayer Server.
@@ -81,9 +90,10 @@ These stay as they are:
   the creator-tool signer. The Creator Hub names its gatekeeper and scene insights
   services in `COMMS_GATEKEEPER_URL` and `SCENE_INSIGHTS_URL`, set only for the
   dcl-one network (`config/env/dcl-one.json`). The production and development
-  configurations (`prd.json`, `dev.json`) leave both empty, so there the Admins,
-  Bans, Live and Server logs sections say they are not available on that network,
-  until those nodes run a gatekeeper with this change and the URLs are set.
+  configurations (`prd.json`, `dev.json`) leave both empty, so there the place menu
+  leaves out Admins, Bans and Live (no gatekeeper) and Server logs (no scene
+  insights service), until those nodes run a gatekeeper with this change and the
+  URLs are set.
 - **Server logs.** Once per session it makes an `insights` scoped login with the
   three read grants. New keys are delegated by the signed-in session's own key, so
   the wallet is not asked again. A leaked scoped key reads logs and nothing else. A
@@ -119,7 +129,7 @@ These stay as they are:
 - The gatekeeper can tell an in-world action from a desktop one by the signer.
 - Tests show that each route listed accepts the creator-tool signer for the same
   wallets it accepts from a scene and refuses the same others. They also show that
-  a guest creator-tool request is refused, and that a stale `sceneId` still answers
-  400.
+  a guest creator-tool request is refused, also on a route that lists the signer
+  itself, and that a stale `sceneId` still answers 400.
 - The Admin Tools smart item keeps working unchanged. Both surfaces read and write
   the same grants, bans and keys, so a change made in one shows in the other.

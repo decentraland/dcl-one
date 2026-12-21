@@ -1,8 +1,10 @@
 import { useNavigate } from 'react-router';
 import Button from '/@/atoms/Button';
 
-import { useSelector } from '#store';
+import { useDispatch, useSelector } from '#store';
 import type { Place } from '/@/lib/places';
+import { explorerUrl } from '/@/modules/store/creatorFund/payouts';
+import { actions as placesActions } from '/@/modules/store/places';
 import { t } from '/@/modules/store/translation/utils';
 
 import { fundLabel } from '../../PlacesPage/format';
@@ -15,9 +17,11 @@ const day = (iso: string) =>
 
 export function EarningsSection({ place }: { place: Place }) {
   const { fund: part, fundByKey, fundCycle } = useSelector(state => state.places);
+  const dispatch = useDispatch();
   const navigate = useNavigate();
   const fund = fundByKey[place.key] ?? null;
   const label = fundLabel(fund);
+  const txUrl = explorerUrl(fund?.payout?.tx_url);
   const state =
     part.status === 'succeeded'
       ? { status: 'ready' as const, data: fund }
@@ -41,7 +45,7 @@ export function EarningsSection({ place }: { place: Place }) {
     >
       <DataState
         state={state}
-        onRetry={() => undefined}
+        onRetry={() => dispatch(placesActions.fetchFundPlaces())}
       >
         {() => (
           <Card>
@@ -65,13 +69,17 @@ export function EarningsSection({ place }: { place: Place }) {
                 <>
                   <dt>{t('place.earnings.paid')}</dt>
                   <dd>
-                    <a
-                      href={fund.payout.tx_url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t('place.earnings.paid_amount', { amount: fund.payout.amount_usdc })}
-                    </a>
+                    {txUrl ? (
+                      <a
+                        href={txUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {t('place.earnings.paid_amount', { amount: fund.payout.amount_usdc })}
+                      </a>
+                    ) : (
+                      t('place.earnings.paid_amount', { amount: fund.payout.amount_usdc })
+                    )}
                   </dd>
                 </>
               )}

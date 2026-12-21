@@ -1,8 +1,12 @@
-import { Navigate, useParams } from 'react-router';
+import { Navigate, useLocation, useParams } from 'react-router';
 
-/** Replaces the current route with one built from its parameters, each kept URL-encoded. */
+/**
+ * Replaces the current route with one built from its parameters, each kept URL-encoded, keeping
+ * the query string and the hash.
+ */
 export function RedirectParams({ to }: { to: (params: Record<string, string>) => string }) {
   const params = useParams();
+  const { search, hash } = useLocation();
   const encoded = Object.fromEntries(
     Object.entries(params).flatMap(([key, value]) =>
       value === undefined ? [] : [[key, encodeURIComponent(value)]],
@@ -10,7 +14,7 @@ export function RedirectParams({ to }: { to: (params: Record<string, string>) =>
   );
   return (
     <Navigate
-      to={to(encoded)}
+      to={`${to(encoded)}${search}${hash}`}
       replace
     />
   );

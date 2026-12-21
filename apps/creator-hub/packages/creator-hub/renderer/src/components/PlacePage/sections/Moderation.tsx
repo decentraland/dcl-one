@@ -4,7 +4,8 @@ import { t } from '/@/modules/store/translation/utils';
 
 import { useSceneData } from '../useSceneData';
 import { AddressList } from './AddressList';
-import { DataState, Section, shortAddress } from './Section';
+import { shortAddress } from '../../LandDetailPage/access/useDisplayName';
+import { DataState, Section } from './Section';
 
 type Props = { place: Place; refresh: () => Promise<SceneTarget | null> };
 

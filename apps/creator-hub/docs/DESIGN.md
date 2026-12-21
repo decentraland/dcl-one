@@ -982,7 +982,7 @@ Every literal the Surfaces pages use (Accordion, Background, Cards, Menu, Modals
 | `#FF2D55` primary button, D7 retention value, required marker | Primary/Primary | `--primary-main` | `--primary`, `--dcl` · ui2 `palette.primary.main` |
 | `#C640CD` smart-item icon disc, avatar fill | Brand/Lavender | `--lavender`, `--smart-item-icon-bg-color` | `--lavender` |
 | `rgba(255,255,255,.05)` card rest fill, AccordionEntry hover fill | not a Figma step (unnamed `#FFFFFF` 5%) | `--palette-whiteTransparent-faint` (accordion); `--ui-designer-control-empty-bg` (UI Designer fields) | `--palette-whiteTransparent-faint`, `--transparent-gray-dark` |
-| `rgba(255,255,255,.1)` card border, accordion rules, menu border and rule, secondary button fill, modal close fill | Transparencies/White 10 | `--palette-whiteTransparent-subtle` (aliased by `--ui-designer-control-border`), `--ui-designer-control-selected-bg` | `--palette-whiteTransparent-subtle` (`PublishedProjectCard` paints `--transparent-gray-dark`, White 5) |
+| `rgba(255,255,255,.1)` card border, accordion rules, menu border and rule, secondary button fill, modal close fill | Transparencies/White 10 | `--palette-whiteTransparent-subtle` (aliased by `--ui-designer-control-border`), `--ui-designer-control-selected-bg` | `--palette-whiteTransparent-subtle` |
 | `rgba(255,255,255,.15)` card hover fill | not a Figma step (unnamed `#FFFFFF` 15%) | `--palette-whiteTransparent-hover` | `--palette-whiteTransparent-hover` (`Tutorials` hovers with `.1`) |
 | `rgba(255,255,255,.2)` location divider, Publish split divider | Transparencies/White 20 | `--palette-whiteTransparent-soft` (aliased by `--ui-designer-control-border-strong`) | `--palette-whiteTransparent-soft` |
 | `rgba(255,255,255,.4)` chevrons, kebab glyph, accordion group label, field border | Transparencies/White 40 | `--palette-whiteTransparent-blurry` (aliased by `--ui-designer-checkbox-border`) | `--palette-whiteTransparent-blurry` (`--transparent-gray-light` is .23) |
@@ -1204,9 +1204,9 @@ Column, 416 × 210, 16px radius, the whole card clips; `Thumbnail` 100 tall: a c
 
 ### Published-Scene-Card (Cards)
 
-Set `20964:6705`, 2 variants (Default `20964:6706`, Hover `20964:6737`), under the page's `<Analytics>` label. Size 852 × 214. Read October 27, 2026. Code: main · inspector none · Creator Hub `ManagePage/PublishedProjectCard`, `AnalyticsPage`.
+Set `20964:6705`, 2 variants (Default `20964:6706`, Hover `20964:6737`), under the page's `<Analytics>` label. Size 852 × 214. Read October 27, 2026. Code: main · inspector none · Creator Hub `PlacesPage` (the list row of a place; the cards are gone).
 
-Shared: column, 852 × 214, 1px White 10 border on all sides, 16px radius, gap 20; `Information` padding 20, gap 20; `Header` row gap 20: `Thumbnail` 100 × 100, 12px radius, Gray fallback fill under a Snow `Img` placeholder, then a column (padding-right 280, gap 6) with `Scene's Name` `H4 Semi` Snow (one line, ellipsis) and a `Location` row (gap 4, 6px radius, clips): a `Place` frame 92 × 18 with a `MapPin` 14 box (Silver) + `worldname` Inter 14 / 400 / 150% Silver, a 1px White 20 vertical rule 14 tall, and a `Privacy` frame 65 × 18 (padding 5 / 0) with a `Private` lock 14 box + "Private" Inter 14 / 400 / 150% Silver. `Analytics` row gap 20: five fill columns (gap 6) of label `H7 Regular` Silver (24 tall) over value `H4 Semi` Snow — Concurrent Users, Daily Active Users, D7 Retention (value Primary), Revenue (`credits-icon` 24 box + value; the row aligns its items at the start at rest and centred on hover), Avg. Playtime ("min"). Code detail: Creator Hub `PublishedProjectCard` has a 10px radius, a `--transparent-gray-dark` White 5 fill, padding 8 / 8 / 8 / 16 and 14px `--light-gray` meta — drift on radius, padding and meta colour.
+Shared: column, 852 × 214, 1px White 10 border on all sides, 16px radius, gap 20; `Information` padding 20, gap 20; `Header` row gap 20: `Thumbnail` 100 × 100, 12px radius, Gray fallback fill under a Snow `Img` placeholder, then a column (padding-right 280, gap 6) with `Scene's Name` `H4 Semi` Snow (one line, ellipsis) and a `Location` row (gap 4, 6px radius, clips): a `Place` frame 92 × 18 with a `MapPin` 14 box (Silver) + `worldname` Inter 14 / 400 / 150% Silver, a 1px White 20 vertical rule 14 tall, and a `Privacy` frame 65 × 18 (padding 5 / 0) with a `Private` lock 14 box + "Private" Inter 14 / 400 / 150% Silver. `Analytics` row gap 20: five fill columns (gap 6) of label `H7 Regular` Silver (24 tall) over value `H4 Semi` Snow — Concurrent Users, Daily Active Users, D7 Retention (value Primary), Revenue (`credits-icon` 24 box + value; the row aligns its items at the start at rest and centred on hover), Avg. Playtime ("min"). Code detail: Creator Hub draws no published scene card since the Places list replaced the cards.
 
 | Variant | State | Fill | Border | CTAs | Contrast | A11y | Inspector token | Creator Hub token |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1653,7 +1653,7 @@ Fills and borders match Button-Contained-Text. The ReportBug Attach instance ove
 
 ### PillIconText (Buttons)
 
-Set `20705:11942`, 4 variants (`Hover` × `Status`: Default `20705:11943`, Default + Hover `20705:11946`, Selected `20705:11949`, Selected + Hover `20705:11952`). Size 526 × 76 (set); each pill Hug 99 × 36, 100px pill, padding 8 / 16, gap 10; `Icon` 20 × 20 (one svg asset per status, Default and Selected), label Inter 600 14 / `normal` uppercase. Read October 27, 2026. Code: main · inspector none (`ui/Pill` is a removable chip: `--base-02` fill, 13px / 500, not this toggle pill) · Creator Hub none (ui2 `Chip` in `PublishedProjectCard`, `WorldPermissionsItem`, in other roles); no toggle pill exists.
+Set `20705:11942`, 4 variants (`Hover` × `Status`: Default `20705:11943`, Default + Hover `20705:11946`, Selected `20705:11949`, Selected + Hover `20705:11952`). Size 526 × 76 (set); each pill Hug 99 × 36, 100px pill, padding 8 / 16, gap 10; `Icon` 20 × 20 (one svg asset per status, Default and Selected), label Inter 600 14 / `normal` uppercase. Read October 27, 2026. Code: main · inspector none (`ui/Pill` is a removable chip: `--base-02` fill, 13px / 500, not this toggle pill) · Creator Hub none (ui2 `Chip` in `WorldPermissionsItem`, in another role); no toggle pill exists.
 
 | Variant | State | Fill | Border | Icon / label | Token (inspector · Creator Hub) | Contrast | A11y |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1727,7 +1727,7 @@ Set `21076:34691`, 3 variants (`Hover` × `Blocked`: Off / No `21076:34692`, On 
 
 ### JumpInCTA (Buttons)
 
-Set `20926:242`, 2 variants (Default `20925:171`, Hover `20926:243`). Size 662 × 88 (set); button Hug 300 × Fixed 46, 12px radius, padding 0 / 100, gap 10, Primary; "JUMP IN" Inter 700 16 / 22 uppercase Snow (66 × 22), then one 24 × 24 `Icn/JumpIn` svg whose keycap outline (White 20) is part of the svg. Read October 27, 2026. Code: main · inspector none · Creator Hub `ManagePage/PublishedProjectCard` `handleJumpIn` (ui2 `Button`; styling unchecked).
+Set `20926:242`, 2 variants (Default `20925:171`, Hover `20926:243`). Size 662 × 88 (set); button Hug 300 × Fixed 46, 12px radius, padding 0 / 100, gap 10, Primary; "JUMP IN" Inter 700 16 / 22 uppercase Snow (66 × 22), then one 24 × 24 `Icn/JumpIn` svg whose keycap outline (White 20) is part of the svg. Read October 27, 2026. Code: main · inspector none · Creator Hub `PlacePage/sections/Overview` JUMP IN (`atoms/Button`; styling unchecked).
 
 | Variant | State | Fill | Token (inspector · Creator Hub) | Contrast | A11y |
 | --- | --- | --- | --- | --- | --- |
@@ -1858,7 +1858,7 @@ Set `20932:5479`, 2 variants (`Property 1` En `20932:5478`, Start `20932:5480`; 
 
 ### Sort-By (Dropdown)
 
-Set `20785:59388`, 2 variants (Vertical `20785:59389`, Horizontal `20780:6314`; orientation only, no states). Size 287 × 90 (set). Read October 27, 2026. Code: main · inspector none · Creator Hub `ManagePage` (`Typography` "Sort by" + `components/Select`, ui2 `Select` `variant="standard"`, 8px radius, White 10 hover fill, 12px / 2px padding): drift on label size and the chevron.
+Set `20785:59388`, 2 variants (Vertical `20785:59389`, Horizontal `20780:6314`; orientation only, no states). Size 287 × 90 (set). Read October 27, 2026. Code: main · inspector none · Creator Hub `PlacesPage` (`FiltersBar` `SelectField` "Sort by"): drift on label size and the chevron unchecked.
 
 Vertical is a column Hug 71 × 40, gap 4; Horizontal a row Hug 164 × Fixed 48, padding 8 / 0, gap 10; both 9999px radius, no fill or border. Inside: "Sort by" Inter 400 16 / `normal` (`H6 Regular`) `Neutrals/Silver` (56 × 19); an `Input` row (gap 10, 6px radius from Figma's `--borderradius` variable; 10px padding on the Horizontal one) holding "Newest" Snow (Vertical Inter 400 14, Horizontal Inter 400 16) and an `arrow-down` 10 × 10.
 
@@ -1887,7 +1887,7 @@ Inspector `components/ui/Dropdown` is dense only (26px `--controlHeight-small`, 
 
 ### Filter (Filter / Sort / Search bar)
 
-Component `20768:61659`, 1 variant (`Slot` Default; the page frame is `20461:3770`). Size 1152 × 56. Read October 27, 2026. Code: main · inspector `components/Search` (14px icon, 5px padding, red icon colour) is a tree filter, not this bar · Creator Hub `ManagePage` row (`FiltersBar` left / right `Row`, a `Chip` filter set, `Typography` "Sort by", `components/Select`, `components/Search` — 40px, 1px `--transparent-gray-light` border, 12px padding, 600 weight): drift on bar fill, 56 height, pill geometry and the 600 weight.
+Component `20768:61659`, 1 variant (`Slot` Default; the page frame is `20461:3770`). Size 1152 × 56. Read October 27, 2026. Code: main · inspector `components/Search` (14px icon, 5px padding, red icon colour) is a tree filter, not this bar · Creator Hub `PlacesPage` toolbar (`FiltersBar`: the result count left; `FilterPills`, `SearchField` and `SelectField` right): drift on bar fill, 56 height and pill geometry unchecked.
 
 The bar is Fill × Fixed 56, horizontal, 999px radius, padding 0 / 10 / 0 / 30, gap 16, fill White 10. Left: `ResultsNumber` "N Text" Inter 400 16 / `normal` (`H6 Regular`) Silver (345 × 19), flex 1. Right `Slot` (Hug 751 × 51, gap 30): `Filter` group (gap 16: "Filter by" Silver 16, `Pills` gap 12 holding two PillIconText instances in Default, Hug 69 × 33, 8 / 16 padding, 1.5px White 10 border, 100px radius, label "text" Inter 600 14 uppercase White 60, no icon), a Sort-By Horizontal instance, and a `Search-Bar` instance (`Property 1` Default, Fixed 300 × Hug 51, padding 6 / 0; its `Container` Fill × 39, 100px radius, 1px White 40 border, padding 10 / 40 / 10 / 10, gap 10, a 19 × 19 `Search` icon and "Search" Inter 400 16 / 100% White 40). Only the Default Search-Bar is on this page; its other states are not drawn.
 
@@ -3137,7 +3137,7 @@ The brand pink matches the inspector's `--primary-main`, but it's defined separa
 
 ### Analytics detail
 
-Overview `9455:4972` (Metrics `9455:4974`: tab-bar `9455:4975`, heading `9455:4976`, Panels `9455:4980` and `9455:4989`, Tooltip `9455:4999`) and Retention `9455:5001` (Metrics `9455:5008`: Platforms `9455:5013`, Day 3 Retention `9455:5021`, Day 3 by Cohort `9455:5029`, Day 7 by Cohort `9455:5061` with DayDetail `9455:5093`, Weekly Churn `9455:5102`), Figma file `DhBtPn56J6ZlPLrTUDufqp`. Size 1920 × 2645 (Retention). Read November 2, 2026. Code: Creator Hub `AnalyticsDetailPage` (`MetricsCard`, `StatsRow`, `ChartCard`, `charts/`, `HeroStat`, the four tabs, the tab bar).
+Overview `9455:4972` (Metrics `9455:4974`: tab-bar `9455:4975`, heading `9455:4976`, Panels `9455:4980` and `9455:4989`, Tooltip `9455:4999`) and Retention `9455:5001` (Metrics `9455:5008`: Platforms `9455:5013`, Day 3 Retention `9455:5021`, Day 3 by Cohort `9455:5029`, Day 7 by Cohort `9455:5061` with DayDetail `9455:5093`, Weekly Churn `9455:5102`), Figma file `DhBtPn56J6ZlPLrTUDufqp`. Size 1920 × 2645 (Retention). Read November 2, 2026. Code: Creator Hub `PlacePage/Analytics` (`AnalyticsSection`, `MetricsCard`, `StatsRow`, `ChartCard`, `charts/`, `HeroStat`, the four tabs, the shared `DetailTabs` tab bar).
 
 | Part | Figma | Creator Hub token | Contrast |
 | --- | --- | --- | --- |
@@ -3221,7 +3221,7 @@ The in-app problem report: `components/Modals/ReportIssue`, opened from the logo
 
 **Rule: follow Figma wherever it's possible (user decision).** Every value and control Figma draws is built as drawn. A difference from a drawn value is code drift, never a decision; the exceptions are corrected typos and what can't be built (data the backend doesn't serve, a platform limit), each listed with its reason. Only what Figma doesn't draw is a question for the user, and no question recommends departing from a drawn value.
 
-The EARN section of Creator Hub: a landing and join flow for creators who haven't joined (Unit A) and the joined page with its Leaderboard and My Places tabs (Unit B) and its Payouts tab (PR6). It's specified in the product-flow file **🧰 Creator Fund | Creator Tools | 10-26** (file key `DhBtPn56J6ZlPLrTUDufqp`), section `9438:888` "Creator Fund · Flow", not in the design-system file. Its screens are composed from design-system parts (Main Navigation, TitleBar, Role tag, Filter + Sort-By, Subtitle-Navigation, Published-Scene-Card, JumpInCTA, Menu, DefaultModal, the Help & Support modal, Text-Input, Checkbox, Tooltip, Scrollbar) plus the local components below. Read November 4, 2026. API: creators-data "Creator Fund v0 plan v2" (snake_case, `/creator-fund/*`); the leaderboard, the banner, payouts, email verification and leaving are not in backend v0. Code: Creator Hub `components/EarnPage` (new), behind the feature flag `creatorhub-creator-fund`; inspector none. Contrast is WCAG against the surface it renders on: page `#16141a`, modal `#181225`. Uppercase labels are uppercased in CSS (`text-transform`), not in the copy, as in `AnalyticsDetailPage`.
+The EARN section of Creator Hub: a landing and join flow for creators who haven't joined (Unit A) and the joined page with its Leaderboard and My Places tabs (Unit B) and its Payouts tab (PR6). It's specified in the product-flow file **🧰 Creator Fund | Creator Tools | 10-26** (file key `DhBtPn56J6ZlPLrTUDufqp`), section `9438:888` "Creator Fund · Flow", not in the design-system file. Its screens are composed from design-system parts (Main Navigation, TitleBar, Role tag, Filter + Sort-By, Subtitle-Navigation, Published-Scene-Card, JumpInCTA, Menu, DefaultModal, the Help & Support modal, Text-Input, Checkbox, Tooltip, Scrollbar) plus the local components below. Read November 4, 2026. API: creators-data "Creator Fund v0 plan v2" (snake_case, `/creator-fund/*`); the leaderboard, the banner, payouts, email verification and leaving are not in backend v0. Code: Creator Hub `components/EarnPage` (new), behind the feature flag `creatorhub-creator-fund`; inspector none. Contrast is WCAG against the surface it renders on: page `#16141a`, modal `#181225`. Uppercase labels are uppercased in CSS (`text-transform`), not in the copy, as in the Place page's Analytics section. The My Places tab specified below has since moved to the Places page: each place's Creator Fund status is a column of the Places list and the Earnings section of its Place page, so the My Places rows here describe the design, not current code.
 
 | Screen | Node | Unit | Status |
 | --- | --- | --- | --- |
@@ -3242,9 +3242,9 @@ The EARN section of Creator Hub: a landing and join flow for creators who haven'
 | Leaderboard · Get ready (no closed cycle yet) | `9626:35220` | B | to build |
 | ⋮ menu | `9472:1523` | B | to build, without Leave Program (user decision) |
 | Leaderboard · scrolled | `9573:28779` | B | to build |
-| My Places | `9525:7881` | B | to build |
-| My Places · empty, no scenes | `9680:54330` | B | to build (PR5) |
-| My Places · empty, unpublished scenes | `9680:54348` | B | to build (PR5) |
+| My Places | `9525:7881` | B | replaced by the Places page |
+| My Places · empty, no scenes | `9680:54330` | B | replaced by the Places page |
+| My Places · empty, unpublished scenes | `9680:54348` | B | replaced by the Places page |
 | Payouts · load error | `9708:73297` | Payouts | to build (PR6); the error block every tab shares |
 | Payouts · setup locked | `9758:6102` (`EmptyState` `9758:6258`) | Payouts | to build (PR #1766 into PR6): the tab's only content until payout wallet setup opens |
 | Payouts · wallet & history | `9626:45639` | Payouts | built (PR6); the Payouts tab is always shown; with the feature flag `creatorhub-creator-fund-payout` off it shows the locked state, on it shows the full tab (user decision) |
@@ -3366,7 +3366,7 @@ The design-system **DefaultModal** layout: 700 wide including its 1px White 10 s
 
 ### Page header (Creator Fund)
 
-`Title Bar` `9577:32040` (a TitleBar Main Section instance), the tab bar `9577:32041` and the ⋮ menu `9577:32562`. Code: Creator Hub none (new); `components/Dropdown` for the menu, ui2 `Tabs`/`Tab` as in `AnalyticsDetailPage`.
+`Title Bar` `9577:32040` (a TitleBar Main Section instance), the tab bar `9577:32041` and the ⋮ menu `9577:32562`. Code: Creator Hub none (new); `components/Dropdown` for the menu, `atoms/Tabs` as in the Place page's Analytics section.
 
 | Part | State | Value | Token | Contrast | A11y |
 | --- | --- | --- | --- | --- | --- |
@@ -3469,7 +3469,7 @@ A design-system **Filter** instance with a **Sort-By** Horizontal: `9577:32919` 
 | Sub-copy | "Your first reward cycle starts {date}." 18 / 400 Gray, its top 88 below the title's top (gap 30). `{date}` is the first cycle's `start_at` (the earliest in `GET /cycles`), in UTC like the cycle labels: en "November 15th" (month long + ordinal day, no year), es "15 de noviembre", zh "11月15日" (user decision) | `--type-h5-regular-*`, `--gray` | 11.61:1 | `<p>` |
 | Steps | gap 60 below the sub-copy; 4 entries, gap 30; each: a row (gap 10) of a 20px Snow icon and a 16 / 600 Snow title, then 16 / 400 Gray copy, gap 10; links 16 / 600 Primary, underlined, ending in " →" | `--type-h6-semi-*`, `--type-h6-regular-*`, `--gray`, `--primary` | title 17.81:1; copy 11.61:1; link 5.01:1 | `<ol>`; icons `aria-hidden`; links are `<a>` opened through `misc.openExternal`; the "→" is `aria-hidden` |
 | Step 1 | `BuildIcon` "Build your scenes": "Create engaging experiences that bring players to Decentraland. Explore the **Creator Docs →** and **References →** for inspiration." | as Steps | as Steps | Creator Docs → `https://docs.decentraland.org/creator/` (`HomePage/resources.ts`); References → `https://github.com/decentraland/sdk7-test-scenes` (user decision) |
-| Step 2 | `NameIcon` "Get a NAME and publish your scenes": "Make your Worlds accessible and get your experiences ready for players." then the link line **Get a NAME →** | as Steps | as Steps | `https://decentraland.org/marketplace/names/claim` (`ManagePage` `CLAIM_NAME_URL`) |
+| Step 2 | `NameIcon` "Get a NAME and publish your scenes": "Make your Worlds accessible and get your experiences ready for players." then the link line **Get a NAME →** | as Steps | as Steps | `https://decentraland.org/marketplace/names/claim` (`ManagePage/manageEmptyState` `CLAIM_NAME_URL`) |
 | Step 3 | `CalendarIcon` "Get ready for the first cycle": "Cycle #1 Begins {date}.", as drawn, `{date}` as the sub-copy (user decision) | as Steps | as Steps | — |
 | Step 4 | Discord glyph "Join the community": "Connect with other creators, share your work, and get feedback." then **Join Discord →** | as Steps | as Steps | `DISCORD_URL` (`modules/utils`, `https://decentraland.org/discord/`) |
 | Art | `get-ready.webp` (1588 × 1592 with lossless alpha: the `Image` group `9626:35620` at 2×. That is the character `image 2` `9675:53066` with its 2.5-blurred copy and two drones, its mirrored floor reflection at 10 %, each cut by its `Subtract` silhouette mask, and the two glows (Epic `#438FFF`, `Ellipse 1` `9626:36276`, 445 × 450, Figma layer blur 200, and Legendary `#A14BF3`, `Ellipse 2` `9675:53084`, 309 × 312.5, Figma layer blur 100, both at 20 % and rotated −11.79°), all under the group's mask, which fades the bottom 10 % to transparent). Drawn 794 × 796 at 1920 × 1080, its right edge on the content's right edge and its centre 17.5 above the area's middle (Figma's centre constraint), so its top sits 28 above the area's top and its bottom 7 above the area's bottom. ✱ `--art-w` = `min(794px, (100vh − 284px) × 794 / 796, (content right − text right − clamp(32px, 5.026vw, 96.5px)) / 0.95655)`: its art starts at 4.35 % of the image (alpha 0 left of that), so the art never rises into the tab bar or past the window's bottom (user decision), and stays right of the text column by Figma's 104.5 gap at 1920 less the 8px scrollbar gutter (96.5) (user decision). Hidden at `@media (max-width: 1341.19px), (max-height: 584.75px)`, where it would be under 300 wide (user decision: as the landing). Normal blending | — | — | `alt=""`, `pointer-events: none` |
@@ -3492,7 +3492,7 @@ The load error is drawn once, on Payouts (`9708:73580`), and every tab shares th
 
 ### My Places empty states (Creator Fund)
 
-`My Places / Empty / No scenes` `9680:54330` and `My Places / Empty / Unpublished scenes` `9680:54348`. They show when the running cycle (or, before any cycle, "Current cycle") has no places: no local scenes → No scenes; at least one local scene → Unpublished scenes (user decision). A closed cycle with no places keeps "No places in this cycle.". The Cycle filter bar shows above them only when closed cycles exist to switch to; otherwise it is hidden, as both frames draw them (user decision). Code: Creator Hub `EarnPage/joined/MyPlacesTab`; local scenes from `useWorkspace()`.
+`My Places / Empty / No scenes` `9680:54330` and `My Places / Empty / Unpublished scenes` `9680:54348`. They show when the running cycle (or, before any cycle, "Current cycle") has no places: no local scenes → No scenes; at least one local scene → Unpublished scenes (user decision). A closed cycle with no places keeps "No places in this cycle.". The Cycle filter bar shows above them only when closed cycles exist to switch to; otherwise it is hidden, as both frames draw them (user decision). Code: none since the Places page replaced the tab; its empty state is the Places page's.
 
 | Part | Value | Token | Contrast | A11y |
 | --- | --- | --- | --- | --- |

@@ -1149,24 +1149,13 @@
     }
   },
   "manage": {
-    "header": {
-      "title": "Gestionar"
-    },
-    "load_more": "Cargar más",
     "search": "Buscar",
     "sort_by": "Ordenar por",
     "sort": {
       "latest": "Última actualización",
       "name": "Nombre"
     },
-    "filters": {
-      "all": "Todos",
-      "published": "Publicado",
-      "unpublished": "No publicado"
-    },
     "sign_in": {
-      "title": "¡Hola!",
-      "description": "Inicia sesión para empezar a gestionar tus Mundos y LANDs.",
       "action": "Iniciar sesión"
     },
     "empty_list": {
@@ -1221,7 +1210,6 @@
         "transfer": "Transferir"
       },
       "no_scene": {
-        "title": "No hay escena publicada",
         "view_scenes": "Ver escenas"
       },
       "land": {
@@ -1233,11 +1221,6 @@
     },
     "unpublish_world_confirmation": {
       "title": "¿Despublicar <b>{worldName}</b>?"
-    },
-    "view": "Ver",
-    "tabs": {
-      "worlds": "Mundos",
-      "lands": "LANDs"
     },
     "read_more": "Leer más →",
     "errors": {
@@ -1536,45 +1519,15 @@
     "cursor_not_selected": "Parcela {x},{y}, no seleccionada"
   },
   "analytics": {
-    "header": {
-      "title": "Analíticas"
-    },
-    "empty_list": {
-      "title": "Aún no hay Places para analizar",
-      "description": "Publica una escena para empezar a medir su rendimiento. Cuando esté en vivo, vas a encontrar acá las métricas y datos clave de tu Place.",
-      "search": {
-        "title": "No se encontraron Places",
-        "description": "Ningún Place coincide con tu búsqueda. Probá con otro nombre."
-      }
-    },
-    "error": {
-      "title": "No pudimos cargar tus Places"
-    },
-    "actions": {
-      "export": "Exportar Analíticas",
-      "export_unavailable": "Vas a poder exportar cuando los datos de analíticas estén disponibles"
-    },
     "detail": {
-      "title": "Analíticas - {name}",
       "tabs": {
         "overview": "Resumen",
         "retention": "Retención",
         "visits": "Visitas",
         "engagement": "Interacción"
       },
-      "place": {
-        "access": "Acceso",
-        "private": "Privado",
-        "public": "Público",
-        "published_in": "Publicado en",
-        "last_published_by": "Última publicación por",
-        "last_update": "Última Actualización",
-        "genesis_city": "Genesis City"
-      },
       "actions": {
         "create_event": "Crear Evento",
-        "edit_scene": "Editar Escena",
-        "edit_scene_unavailable": "Todavía no se puede abrir la escena desde acá",
         "copy_url": "Copiar URL",
         "jump_in": "Entrar"
       },
@@ -1650,17 +1603,6 @@
         "title": "Interacción",
         "description": "Entendé cómo interactúan los usuarios con tu place.",
         "minutes": "min",
-        "vs_last_week": "{value} vs. la semana pasada",
-        "daily": {
-          "title": "Tiempo de Juego Diario Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place en una sola visita.",
-          "chart_title": "Tiempo de Juego Diario Promedio por semana"
-        },
-        "weekly": {
-          "title": "Tiempo de Juego Semanal Promedio",
-          "description": "Tiempo promedio que cada usuario pasa en tu place por semana.",
-          "chart_title": "Tiempo de Juego Semanal Promedio por Usuario"
-        },
         "social": {
           "title": "Interacciones Sociales",
           "description": "Porcentaje de los visitantes de cada semana que chatearon o usaron emotes al menos una vez.",
@@ -1679,8 +1621,7 @@
             "tooltip": "Solicitudes de amistad aceptadas entre visitantes de tu place."
           },
           "engaged": {
-            "label": "Visitantes Socialmente Activos",
-            "tooltip": "Porcentaje de los visitantes de cada semana que chatearon o usaron emotes al menos una vez."
+            "label": "Visitantes Socialmente Activos"
           }
         },
         "playtime": {
@@ -1700,17 +1641,10 @@
       "charts": {
         "no_data": "Todavía no hay datos para este período"
       },
-      "error": {
-        "title": "No pudimos cargar las analíticas de este Place"
-      },
       "window": {
         "title": "Período",
         "last_30_days": "Últimos 30 Días",
         "last_60_days": "Últimos 60 Días"
-      },
-      "not_found": {
-        "title": "Escena no encontrada",
-        "description": "Esta escena no está entre las publicadas por tu cuenta."
       }
     },
     "metrics": {
@@ -1772,33 +1706,7 @@
       }
     },
     "list": {
-      "places": "{count} {count, plural, one {Place} other {Places}}",
-      "search": "Buscar",
-      "minutes": "{value} min",
-      "pinned": "Fijado a la Watchlist",
-      "sort": {
-        "title": "Ordenar por",
-        "name_asc": "Nombre A-Z",
-        "name_desc": "Nombre Z-A",
-        "most_visits": "Más Visitas"
-      },
-      "columns": {
-        "place": "Place",
-        "total_visits": "Visitas Totales",
-        "new_users": "Usuarios Nuevos",
-        "day_7_retention": "Retención D7",
-        "revenue": "Ingresos",
-        "median_playtime": "Mediana de Tiempo de Juego",
-        "concurrent_users": "Usuarios Simultáneos"
-      },
-      "actions": {
-        "pin_to_watchlist": "Fijar a la Watchlist",
-        "unpin_from_watchlist": "Quitar de la Watchlist"
-      },
-      "genesis_city": "Genesis City ({coords})"
-    },
-    "sign_in": {
-      "title": "Inicia sesión para ver las analíticas de tus Places"
+      "minutes": "{value} min"
     },
     "no_data_yet": "Aún no hay datos",
     "no_data_yet_description": "Esta escena no tiene datos en la última exportación. Si se publicó hace poco, vuelve a revisar después de la próxima.",
@@ -1909,7 +1817,6 @@
     "joined": {
       "sections": "Secciones del Creator Fund",
       "tabs": {
-        "my_places": "Mis lugares",
         "leaderboard": "Clasificación",
         "payouts": "Pagos",
         "home": "Inicio",
@@ -2193,13 +2100,6 @@
         "eligible": "Elegible",
         "not_eligible": "No elegible",
         "replaced": "Reemplazado"
-      },
-      "reason": {
-        "content_policy": "No cumple la Política de Contenido",
-        "excluded": "Excluido del Creator Fund",
-        "not_owner": "Solo gana el dueño",
-        "creator_not_eligible": "Tu cuenta no es elegible",
-        "terms_outdated": "Acepta los nuevos Términos del Programa"
       }
     },
     "needs": {
@@ -2223,11 +2123,8 @@
     "unavailable": "No está disponible en esta red.",
     "failed": "Algo salió mal: {reason}",
     "retry": "Reintentar",
-    "remove": "Quitar",
     "save": "Guardar",
     "cancel": "Cancelar",
-    "address_placeholder": "Dirección de billetera (0x…)",
-    "address_invalid": "Ingresa una dirección de billetera",
     "not_found": {
       "title": "Lugar no encontrado",
       "description": "Puede que se haya despublicado o que pertenezca a otra cuenta."
