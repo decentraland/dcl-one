@@ -765,6 +765,7 @@ fn check_posture(config: &Config) -> anyhow::Result<()> {
 /// score API a mirror's user writes need (`index` takes neither write), then
 /// the messaging configuration.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
+    posture::refuse_manifest_copy(env)?;
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
     posture::unscored_votes(config)?;

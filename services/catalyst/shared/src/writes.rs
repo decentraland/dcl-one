@@ -351,7 +351,6 @@ mod tests {
         ("content/src/write_deployer.rs", "content"),
         ("explore/src/api/posters.rs", "mirror"),
         ("explore/src/api/satellite.rs", "mirror"),
-        ("explore/src/api/world_manifest.rs", "mirror"),
         ("explore/src/api/world_manifest/native.rs", "derived"),
         ("explore/src/events/posters.rs", "data"),
         ("shop/src/campaigns/images.rs", "data"),

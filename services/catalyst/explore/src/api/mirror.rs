@@ -377,8 +377,7 @@ pub async fn report(pool: &PgPool) -> sqlx::Result<Vec<PassReport>> {
 /// `GET /mirrors`: the pass markers, plus the in-memory grid stamp the map
 /// routes serve from, the world manifest this process holds (`worldManifest`)
 /// and the last pass of the job that computes one (`worldManifestNative`,
-/// read from its marker: on a node that keeps the upstream copy it carries
-/// how the computed sets differ from the copy's).
+/// read from its marker).
 pub async fn status(State(state): State<Shared>) -> Response {
     match report(&state.pool).await {
         Ok(mirrors) => {

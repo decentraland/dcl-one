@@ -466,8 +466,8 @@ a read. The `catalyst-jobs` crate is its only writer.
 - `explorer-mirrors` schedules the configured mirrors. Each operation
   retains its own lease, cadence, failure backoff and markers. Check
   the operation generation before committing any marker, banned names,
-  denylist replacement, satellite region change (including restamps and
-  pruning) or copied world manifest. Blob storage and HTTP calls run
+  denylist replacement or satellite region change (including restamps and
+  pruning). Blob storage and HTTP calls run
   outside the transaction. The denylist keeps the first spelling of
   each normalized wallet and skips unchanged rows. Adding or removing a
   wallet or changing its stored spelling wakes readers after commit.
@@ -14399,21 +14399,15 @@ document `GET /world-manifest.json` serves: Genesis City as three lists of
 `"x,y"` parcels (`roads`, `occupied`, `empty`), about 1.2 MB. Explorers read
 `occupied` as the whole city: it drives terrain and which parcels wait for a
 scene. The bytes are in the blob store (`blob_cid`, a collector root); the
-row carries their size, the three counts, the validators of a copied
-document and two stamps
+row carries their size, the three counts and two timestamps
 ([decision](docs/adr/2026-12-04-world-manifest-computed-natively.md)).
 
-- **One writer per node**, chosen by `WORLD_MANIFEST_UPSTREAM_URL`
-  (`Settings::world_manifest_copied`), both leased:
-  - **Set** (an explicit copy source): `explorer-world-manifest-mirror` copies the
-    upstream document once a day, with the explorer mirrors, and owns the
-    row. The computing job writes nothing there and only compares (below).
-  - **Unset**: `explorer-world-manifest`
-    (`explore/src/api/world_manifest/native.rs`, `watch`) computes the
-    document and owns the row, whatever `EXPLORER_MIRRORS_ENABLED` says.
-  - A node that changes side needs no step. The computing job replaces a
-    held copy as it would any other document. A computed row has no
-    validators, so a copy pass that takes it over fetches unconditionally.
+- **One writer**. The leased `explorer-world-manifest` job
+  (`explore/src/api/world_manifest/native.rs`, `watch`) owns the row
+  independently of `EXPLORER_MIRRORS_ENABLED`. Existing rows remain
+  readable. The nullable `etag` and `last_modified` columns preserve
+  compatibility with older binaries. The publisher clears both when
+  replacing the blob.
 - **Inputs of the computed document**, read in one REPEATABLE READ, READ
   ONLY snapshot with the held row and the clock:
   - `content.active_pointers` rows with `entity_type = 'scene'` and a
@@ -14434,21 +14428,14 @@ document and two stamps
   `roads` and `occupied`, and an occupied parcel outside the city is listed.
   Each list is ascending by `x`, then `y`, so equal sets give equal bytes
   and one blob id.
-- **Job:** native publication checks every 15 s, so an unpublish or a
+- **Job**. Native publication checks every 15 s, so an unpublish or a
   pointer repair is seen like a deployment. A failed pass doubles the wait
-  up to 5 minutes. When the copy mirror runs, comparison keeps its
-  independent lease in `explorer-mirrors`. The copy mirror sends
-  `explorer-manifest-reload` after committing a new copy. The comparer
-  reloads that copy before checking its inputs and records a failed read
-  on the native marker. To pick up missed hints and local scene changes,
-  it also runs at the shorter of the copy interval and 5 minutes. This
-  leaves the copy schedule unchanged. Without active mirroring the
-  standalone watcher continues to run every 15 s.
+  up to 5 minutes.
   - Each pass first reads its input digest in the same snapshot: the count
     and an md5 of the sorted scene pointers (the predicate above) and of the
     road positions, computed in the database, with the row's `blob_cid` and
     the blob id the process serves. After a pass that left nothing to do
-    (current, empty, or compared), a pass with the same digest repeats that
+    (current or empty), a pass with the same digest repeats that
     report without reading the lists or composing a document, until 5
     minutes after the last computation (`RECOMPUTE_INTERVAL`). Any other
     outcome, a waiting pass and a failure compute again on the next pass,
@@ -14463,7 +14450,7 @@ document and two stamps
     blob is stored again and reloaded.
   - A changed document waits until the row is 1 minute old
     (`MIN_PUBLISH_INTERVAL`), then is stored in the transaction that names
-    it (`storage::gc::store_for_row`), with an upsert guarded on the
+    it (`storage::gc::begin_for_rows`), with an upsert guarded on the
     `blob_cid` its snapshot saw, and commits only while the job's lease is
     the latest claim. A pass another writer overtook is discarded. So at
     most 60 blobs an hour are written; a replaced one has no reference left
@@ -14473,16 +14460,15 @@ document and two stamps
     otherwise; `items` is the occupied count and `cursor` the report as
     JSON. A current document is restamped (`checked_at`) with it.
 - **Invariants and guards:**
-  - `world_manifest_counts` keeps `occupied_count > 0`. A node with no
-    active Genesis scene holds no row and its route answers the unavailable
-    envelope.
+  - `world_manifest_counts` keeps `occupied_count > 0`. Without a held
+    document the route answers 503 with `Retry-After: 60`.
   - A node that syncs content (`SYNC_ENABLED`) computes nothing until its
     sync reports scenes ready (`SyncStatus::is_type_ready("scene")`), so a
     bootstrap never publishes the part it has fetched. A node with no sync
     worker is not waited for: it publishes what it holds. The exception is
     such a node with `READ_THROUGH_ENABLED`: it holds only the scenes that
-    were read, so it computes nothing and its route keeps answering the
-    envelope.
+    were read, so it computes nothing. It serves the last stored
+    document if available, even if that document is stale.
   - A document with under half the row's `occupied_count` is not written
     until it has been computed for 1 hour without a break (`SHRINK_HOLD`),
     counted in the job's memory: a restart or a lease change starts the
@@ -14491,30 +14477,17 @@ document and two stamps
     logs an error when the guard first holds and a warning when it accepts.
   - A document with no occupied parcel is never written. A held row is
     deleted after the same hold, guarded on its `blob_cid` and the lease.
-- **Comparison on a node that keeps the copy:** each pass parses the held
-  copy (once per blob id; entries are `"x,y"` or `[x, y]`) and counts, for
-  each list, the parcels only the computed document has and the parcels
-  only the copy has. The counts go to the marker and to the log when they
-  change. This is the evidence for retiring the copy: the two documents
-  agree when every count is 0.
-- **Readers:** every process reloads the row every 5 s ("Replica display
-  projections and blob authority") and reads the marker for `GET /mirrors`
-  (`worldManifestNative`). A copy is served `max-age=86400`; a computed
-  document `no-cache` with the blob id as its ETag, so a client asks before
-  each use and an unchanged document costs a 304. `If-None-Match` is
-  compared weakly (`W/"<blob id>"` matches, as does `*` or any entry of a
-  list), since a CDN that compresses on the fly weakens the tag.
-- **Deploy:** no schema step. `explorer-world-manifest` is a new lease
-  name; a process of an older binary never runs it and keeps following the
-  row. A node whose environment still names the upstream is unchanged but
-  for the marker and the log line.
-  - On a node with no upstream and more than one replica, roll every
-    replica promptly. A replica of an older binary reloads the computed row
-    within 5 s and serves it `max-age=86400`, with an `Expires` a day out,
-    as it serves a copy. A client that reaches one during the roll keeps
-    that document for up to a day and misses the changes in between. Once
-    every replica runs the new binary, each answer is `no-cache`; a client
-    that already cached the day-long answer keeps it until it expires.
+- **Readers**. A committed change sends `explorer-manifest-reload`.
+  Every process also checks the row every 5 s ("Replica display
+  projections and blob authority"). It uses the blob id for the HTTP
+  `ETag`, `fetched_at` for `Last-Modified` and `Cache-Control: no-cache`.
+  A weak `If-None-Match` match, including `W/"<blob id>"`, `*` or a matching
+  list entry, returns 304. `GET /mirrors` includes the local document's
+  metadata and the publisher's last report from the shared marker.
+- **Deploy**. No schema step. The old download job used a different
+  lease and could overwrite the native row. Follow the
+  [writer handoff and rollback procedure](services/catalyst/docs/places.md#switching-manifest-writers)
+  before changing writers.
 
 ## Place curation overlays
 

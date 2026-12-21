@@ -1291,15 +1291,10 @@ CREATE TABLE explore.satellite_region (
     CONSTRAINT satellite_region_sized CHECK (byte_size > 0 AND width > 0 AND height > 0)
 );
 
--- The genesis WorldManifest.json served at /world-manifest.json
--- (explore/src/api/world_manifest.rs). One row and one writer: with
--- WORLD_MANIFEST_UPSTREAM_URL the `world-manifest` pass copies it verbatim
--- (etag and last_modified are that upstream's validators), without it the
--- `explorer-world-manifest` job computes it from content.active_pointers and
--- explore.road_positions (no validators). A body that is not an object of
--- occupied/roads/empty arrays with at least one occupied parcel never
--- replaces it (the old timer's jq gate), and a node with no occupied parcel
--- holds no row.
+-- GET /world-manifest.json serves the publication of explorer-world-manifest.
+-- The job derives occupied, roads and empty from content.active_pointers and
+-- explore.road_positions. Each new publication clears etag and last_modified,
+-- retained for compatibility with existing rows. No row means unavailable.
 CREATE TABLE explore.world_manifest (
     id              smallint PRIMARY KEY,
     blob_cid        text NOT NULL,

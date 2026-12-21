@@ -1022,60 +1022,35 @@ fn a_mirror_refuses_user_writes_without_a_score_api() {
     check(&parsed(&blank), &lookup(&env(&blank))).unwrap();
 }
 
-/// A named world manifest copy with the explorer mirrors off leaves the
-/// route unavailable, so it is warned about at startup; a stock mirror, a
-/// node with no copy named and one that runs the mirrors are not.
 #[test]
-fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
-    let db = ("DATABASE_URL", "postgres:///catalyst");
-    let url = (
-        "WORLD_MANIFEST_UPSTREAM_URL",
-        "https://manifest.example/WorldManifest.json",
-    );
-    let off = ("EXPLORER_MIRRORS_ENABLED", "false");
-    let on = ("EXPLORER_MIRRORS_ENABLED", "true");
-    let mirror = (ENV, "mirror");
-    let run = |pairs: &[(&str, &str)]| unmirrored_world_manifest(&parsed(pairs));
-
-    for pairs in [
-        &[db, url][..],
-        &[db, url, off][..],
-        &[db, mirror, url, off][..],
+fn world_manifest_copy_settings_are_absent_from_the_cli_and_every_posture() {
+    let names = Config::env_names_for_tests();
+    for (key, flag) in [
+        (
+            "WORLD_MANIFEST_UPSTREAM_URL",
+            "--world-manifest-upstream-url=https://manifest.example",
+        ),
+        (
+            "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
+            "--world-manifest-mirror-interval-secs=86400",
+        ),
     ] {
-        let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
-        assert!(
-            warning.contains("EXPLORER_MIRRORS_ENABLED") && warning.contains("503"),
-            "{warning}"
-        );
-    }
-    for pairs in [
-        &[db][..],
-        &[db, mirror][..],
-        &[db, mirror, off][..],
-        &[db, (ENV, "island")][..],
-        &[db, (ENV, "journey")][..],
-        &[db, url, on][..],
-        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " ")][..],
-        // The route reads a bare `/` as no copy and serves the computed manifest.
-        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", "/")][..],
-        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " / ")][..],
-    ] {
-        assert_eq!(run(pairs), None, "{pairs:?}");
+        assert!(!names.contains(key));
+        assert!(keys().all(|k| k != key));
+        let error = Config::parse_for_tests(&["x", "--database-url=postgres:///catalyst", flag])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 }
 
-/// Stock mirrors leave both catalogue followers off and name no copy source.
+/// Stock mirrors leave both catalogue followers off.
 #[test]
-fn the_mirror_posture_names_no_places_catalogue_or_manifest_source() {
+fn the_mirror_posture_names_no_places_catalogue_source() {
     let defaults = expanded(Posture::Mirror, &[]);
     for key in ["PLACES_MIRROR_UPSTREAM", "WORLDS_MIRROR_UPSTREAM"] {
         assert_eq!(defaults[key], "false", "{key}");
     }
-    for key in [
-        "PLACES_UPSTREAM_URL",
-        "WORLDS_UPSTREAM_URL",
-        "WORLD_MANIFEST_UPSTREAM_URL",
-    ] {
+    for key in ["PLACES_UPSTREAM_URL", "WORLDS_UPSTREAM_URL"] {
         assert!(defaults[key].is_empty(), "{key}");
     }
 }
@@ -1597,7 +1572,6 @@ fn only_the_mirror_row_names_decentraland() {
     let island = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "island")]);
     for c in [&bare, &island] {
         assert!(c.explore.places_upstream_url.is_empty());
-        assert!(c.explore.world_manifest_upstream_url.is_empty());
         assert!(c.social.communities_upstream_url.is_empty());
         assert!(c.social.lease_authorizations_url.is_empty());
         assert!(c.price.price_fallback_sources.is_empty());

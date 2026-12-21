@@ -262,20 +262,6 @@ pub struct ExploreConfig {
     #[arg(long, env = "SATELLITE_OUTPUT_ENTRIES", default_value_t = 4096)]
     pub satellite_output_entries: usize,
 
-    /// Explicit copy source for `/world-manifest.json`, fetched with the
-    /// explorer mirrors. An empty URL selects the manifest computed from this
-    /// node's active scenes. Read through
-    /// [`ExploreConfig::world_manifest_upstream`].
-    #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
-    pub world_manifest_upstream_url: String,
-
-    #[arg(
-        long,
-        env = "WORLD_MANIFEST_MIRROR_INTERVAL_SECS",
-        default_value_t = 86_400
-    )]
-    pub world_manifest_mirror_interval_secs: u64,
-
     /// Optional poster bucket for missing historical images. Empty disables read-through.
     #[arg(long, env = "EVENTS_POSTER_UPSTREAM_URL", default_value = "")]
     pub events_poster_upstream_url: String,
@@ -311,17 +297,6 @@ pub struct ExploreConfig {
     /// The realm document's `bff.publicUrl`.
     #[arg(long, env = "BFF_URL", default_value = "/bff")]
     pub bff_url: String,
-}
-
-impl ExploreConfig {
-    /// `WORLD_MANIFEST_UPSTREAM_URL` trimmed and without trailing slashes,
-    /// so a blank or a bare `/` names no copy. The route's copy mode and the
-    /// startup warning both read this one value, so they cannot disagree.
-    pub fn world_manifest_upstream(&self) -> &str {
-        self.world_manifest_upstream_url
-            .trim()
-            .trim_end_matches('/')
-    }
 }
 
 /// The imposter store and its bakes.

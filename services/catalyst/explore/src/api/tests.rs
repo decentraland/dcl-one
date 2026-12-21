@@ -6421,7 +6421,6 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     // registry lists every job the explorer API can run.
     let mut settings = Settings::for_tests(sources_at("127.0.0.1:1".parse().unwrap()));
     settings.satellite_upstream = Some("http://127.0.0.1:1".to_string());
-    settings.world_manifest_upstream = "http://127.0.0.1:1/WorldManifest.json".to_string();
     settings.events_flags_url = "http://127.0.0.1:1".to_string();
     let node = node_without_db(settings).await;
     let jobs = Jobs::new();
@@ -6444,6 +6443,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "job-wakes",
             "explorer-mirrors",
             "explorer-map-grid",
+            "explorer-world-manifest",
             "expiry-dispatch",
         ]
         .into_iter()
@@ -6461,8 +6461,6 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-denylist-mirror",
             "explorer-lists-mirror",
             "explorer-satellite-mirror",
-            "explorer-world-manifest",
-            "explorer-world-manifest-mirror",
         ])
     );
     assert!(
@@ -6511,7 +6509,6 @@ async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
         "{sources:?}"
     );
     let settings = Settings::from_config(&config, sources);
-    assert_eq!(settings.world_manifest_upstream, "");
     assert_eq!(settings.poster_upstream, None);
     assert_eq!(settings.opensea.fallback, None);
     assert!(settings.opensea.ipfs_gateways.is_empty());

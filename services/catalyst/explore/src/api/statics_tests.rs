@@ -1,5 +1,5 @@
 //! The explorer statics against a real postgres and one stub upstream that
-//! stands in for the render rig, the places S3 bucket, the event poster
+//! stands in for the render rig, the event poster
 //! bucket, a JSON-RPC node, a metadata host and opensea.decentraland.org:
 //! complete passes, conditional re-checks, a failed pass resumed from its
 //! durable stamps, pruning and its fuse, the refusal rules, the routes under
@@ -37,9 +37,6 @@ struct Stub {
     regions: Mutex<HashMap<String, (Vec<u8>, String)>>,
     failing: Mutex<HashSet<String>>,
     forbidden: Mutex<HashSet<String>>,
-    world: Mutex<Option<(Vec<u8>, String)>>,
-    /// Simulate a successor taking over while a copy request is in flight.
-    supersede_copy: Mutex<Option<PgPool>>,
     /// "poster/<file>" -> (bytes, content-type)
     posters: Mutex<HashMap<String, (Vec<u8>, String)>>,
     /// tokenURI answer per token id hex (eth_call data suffix)
@@ -115,30 +112,6 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
         )
             .into_response();
     }
-    if path == "/wm/WorldManifest.json" {
-        let successor = stub.supersede_copy.lock().take();
-        if let Some(pool) = successor {
-            supersede(&pool, "explorer-world-manifest-mirror").await;
-        }
-        let Some((bytes, etag)) = stub.world.lock().clone() else {
-            return StatusCode::FORBIDDEN.into_response();
-        };
-        if headers
-            .get(header::IF_NONE_MATCH)
-            .and_then(|v| v.to_str().ok())
-            == Some(etag.as_str())
-        {
-            return StatusCode::NOT_MODIFIED.into_response();
-        }
-        return (
-            [
-                (header::CONTENT_TYPE, "application/json".to_string()),
-                (header::ETAG, etag),
-            ],
-            bytes,
-        )
-            .into_response();
-    }
     if let Some(rel) = path.strip_prefix("/bucket/") {
         return match stub.posters.lock().get(rel).cloned() {
             Some((bytes, ct)) => ([(header::CONTENT_TYPE, ct)], bytes).into_response(),
@@ -206,7 +179,6 @@ fn settings_at(addr: SocketAddr) -> Settings {
     let base = format!("http://{addr}");
     let mut s = Settings::for_tests(Sources::defaults());
     s.satellite_upstream = Some(format!("{base}/sat"));
-    s.world_manifest_upstream = format!("{base}/wm/WorldManifest.json");
     s.poster_upstream = Some(format!("{base}/bucket"));
     s.opensea.fallback = Some(format!("{base}/fallback"));
     s.opensea.rpc_ethereum = format!("{base}/rpc");
@@ -763,107 +735,6 @@ async fn a_failed_satellite_pass_resumes_from_its_stamps_and_pruning_has_a_fuse(
             .is_err()
     );
     assert_eq!(node.satellite.region_count(), 5);
-
-    jobs.shutdown(Duration::from_secs(1)).await;
-    db.teardown().await;
-}
-
-#[tokio::test]
-async fn world_manifest_is_mirrored_verbatim_revalidated_and_never_replaced_by_a_bad_body() {
-    let Some(db) = scratch_database().await else {
-        return;
-    };
-    let stub = Arc::new(Stub::default());
-    let good = br#"{"occupied":[[0,0],[1,0]],"roads":[[2,0]],"empty":[[3,0]]}"#.to_vec();
-    *stub.world.lock() = Some((good.clone(), "\"v1\"".into()));
-    let addr = serve_stub(stub.clone()).await;
-    let dir = tmp_dir();
-    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
-    let app = router(node.clone());
-    let (jobs, ctx) = job_ctx().await;
-
-    let (status, headers, body) = call(&app, "/world-manifest.json", &[]).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(headers["retry-after"], "60");
-    let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        (v["source"].as_str(), v["configure"].as_str()),
-        (Some("world-manifest"), Some("EXPLORER_MIRRORS_ENABLED"))
-    );
-
-    world_manifest::run_pass(&node, &ctx).await.unwrap();
-    let (status, headers, body) = call(&app, "/world-manifest.json", &[]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_ref(), good.as_slice(), "served byte for byte");
-    assert_eq!(
-        (
-            headers["content-type"].to_str().unwrap(),
-            headers["cache-control"].to_str().unwrap()
-        ),
-        ("application/json", "max-age=86400")
-    );
-    assert!(headers.contains_key("expires") && headers.contains_key("last-modified"));
-    let etag = headers["etag"].to_str().unwrap().to_string();
-    assert_eq!(
-        call(&app, "/world-manifest.json", &[("if-none-match", &etag)])
-            .await
-            .0,
-        StatusCode::NOT_MODIFIED
-    );
-    let row: (i32, i32, i32, Option<String>) = sqlx::query_as(
-        "SELECT occupied_count, roads_count, empty_count, etag FROM explore.world_manifest",
-    )
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    assert_eq!(row, (2, 1, 1, Some("\"v1\"".into())));
-
-    // Unchanged upstream: the held etag makes it a 304.
-    let checked_before: chrono::NaiveDateTime =
-        sqlx::query_scalar("SELECT checked_at FROM explore.world_manifest")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-    world_manifest::run_pass(&node, &ctx).await.unwrap();
-    let (checked_after, fetched_at): (chrono::NaiveDateTime, chrono::NaiveDateTime) =
-        sqlx::query_as("SELECT checked_at, fetched_at FROM explore.world_manifest")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-    assert!(checked_after > checked_before && fetched_at < checked_after);
-
-    // Refused bodies keep the held copy and fail the pass.
-    for (bad, tag) in [
-        (&br#"{"occupied":[],"roads":[[1,1]]}"#[..], "\"v2\""),
-        (br#"{"occupied":"x"}"#, "\"v3\""),
-        (b"<html>", "\"v4\""),
-    ] {
-        *stub.world.lock() = Some((bad.to_vec(), tag.into()));
-        assert!(world_manifest::run_pass(&node, &ctx).await.is_err());
-        let (_, _, body) = call(&app, "/world-manifest.json", &[]).await;
-        assert_eq!(body.as_ref(), good.as_slice());
-    }
-    let (_, _, _, err) = pass_row(&db.pool, world_manifest::MIRROR).await;
-    assert!(
-        err.unwrap().contains("not"),
-        "the refusal is recorded on the marker"
-    );
-
-    // A restarted node serves the persisted copy before its first pass.
-    let restarted = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
-    let (status, _, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
-    assert_eq!((status, body.as_ref()), (StatusCode::OK, good.as_slice()));
-
-    // A lost persisted blob leaves startup available for an unconditional repair.
-    let cid = crate::auth::hash::hash_bytes_v1(&good);
-    let path = node.content.storage.file_path(&cid).await.unwrap().unwrap();
-    tokio::fs::remove_file(path).await.unwrap();
-    let restarted = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
-    assert!(restarted.world_manifest.snapshot().is_none());
-    *stub.world.lock() = Some((good.clone(), "\"v1\"".into()));
-    world_manifest::run_pass(&restarted, &ctx).await.unwrap();
-    let (status, _, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
-    assert_eq!((status, body.as_ref()), (StatusCode::OK, good.as_slice()));
 
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
@@ -1671,8 +1542,7 @@ async fn the_computed_world_manifest_follows_deploys_overwrites_and_unpublishes(
         return;
     };
     let dir = tmp_dir();
-    // No upstream is named and no sync worker runs: the node publishes what
-    // it holds, whatever its sync state says.
+    // With no sync or read-through the node publishes what it holds.
     let settings = || Settings::for_tests(Sources::defaults());
     let node = node_at(settings(), db.pool.clone(), &dir.0).await;
     assert_eq!(
@@ -1826,101 +1696,92 @@ async fn the_computed_world_manifest_follows_deploys_overwrites_and_unpublishes(
 }
 
 #[tokio::test]
-async fn a_node_that_keeps_the_copy_compares_the_computed_manifest_and_writes_nothing() {
-    use world_manifest::native::{Outcome, Watcher};
+async fn world_manifest_read_through_waits_and_a_native_publisher_takes_over_a_held_copy() {
+    use world_manifest::native::{JOB, Outcome, Watcher};
     let Some(db) = scratch_database().await else {
         return;
     };
-    let stub = Arc::new(Stub::default());
-    let copy =
-        br#"{"roads":["-150,62"],"occupied":["0,0","9,9"],"empty":["3,3","500,500"]}"#.to_vec();
-    *stub.world.lock() = Some((copy.clone(), "\"v1\"".into()));
-    let addr = serve_stub(stub.clone()).await;
     let dir = tmp_dir();
-    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
-    let app = router(node.clone());
-    let (jobs, ctx) = job_ctx().await;
-    let mut watcher = Watcher::default();
+    let settings = || Settings::for_tests(Sources::defaults());
+    let mut partial = settings();
+    partial.content_read_through = true;
+    let reader = node_at(partial.clone(), db.pool.clone(), &dir.0).await;
+    let (jobs, ctx) = leased_context(&db.pool, JOB).await;
     let now = std::time::Instant::now();
-    deploy_scene(&db.pool, "bafy-a", &["0,0", "1,1"]).await;
+    deploy_scene(&db.pool, "bafy-a", &["1,1"]).await;
 
-    // Before the first copy there is nothing to compare with, and the
-    // computed manifest is not served in its place.
-    let report = watcher.tick(&node, &ctx, now).await.unwrap();
-    assert_eq!((report.state, report.copy), (Outcome::Compared, None));
+    // Read-through with no sync cannot establish the full set of scenes.
+    let report = Watcher::default().tick(&reader, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Waiting);
     assert_eq!(manifest_row(&db.pool).await, None);
-    let (status, _, body) = call(&app, "/world-manifest.json", &[]).await;
+    let (status, headers, body) = call(&router(reader.clone()), "/world-manifest.json", &[]).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["configure"], "EXPLORER_MIRRORS_ENABLED");
+    assert_eq!(headers["retry-after"], "60");
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["source"], "world-manifest");
+    assert!(error.get("configure").is_none());
 
-    world_manifest::run_pass(&node, &ctx).await.unwrap();
-    let copy_cid = crate::auth::hash::hash_bytes_v1(&copy);
-    let report = watcher.tick(&node, &ctx, now).await.unwrap();
-    assert_eq!(report.state, Outcome::Compared);
-    let native = report.native.unwrap();
-    assert_eq!(
-        (native.occupied, native.roads, native.empty),
-        (2, 9_434, 92_598 - 9_434 - 2)
-    );
-    let compared = report.copy.unwrap();
-    assert_eq!(compared.blob, copy_cid);
-    // Only native: 1,1; every road but one; every empty parcel but 3,3.
-    assert_eq!(
-        (
-            compared.only_native.occupied,
-            compared.only_native.roads,
-            compared.only_native.empty
-        ),
-        (1, 9_433, 92_598 - 9_434 - 2 - 1)
-    );
-    // Only the copy: 9,9, and 500,500, which is outside the city.
-    assert_eq!(
-        (
-            compared.only_copy.occupied,
-            compared.only_copy.roads,
-            compared.only_copy.empty,
-            compared.unparsed
-        ),
-        (1, 0, 1, 0)
-    );
+    // An upgrade may inherit a document with validators from the previous writer.
+    let copy = br#"{"occupied":["7,7","8,8","9,9"],"roads":[],"empty":[]}"#;
+    let cid = crate::auth::hash::hash_bytes_v1(copy);
+    reader
+        .content
+        .storage
+        .store(&cid, Bytes::from_static(copy))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO explore.world_manifest
+          (id, blob_cid, byte_size, occupied_count, roads_count, empty_count, etag, last_modified, fetched_at, checked_at)
+         VALUES (1, $1, $2, 3, 0, 0, 'previous', 'previous', now(), now())",
+    )
+    .bind(&cid)
+    .bind(crate::casts::len_i64(copy.len()))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let restarted = node_at(partial, db.pool.clone(), &dir.0).await;
+    let report = Watcher::default()
+        .tick(&restarted, &ctx, now)
+        .await
+        .unwrap();
+    assert_eq!(report.state, Outcome::Waiting);
+    let (status, headers, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_ref(), copy);
+    assert_eq!(headers["cache-control"], "no-cache");
+    assert!(!headers.contains_key("expires"));
+    assert_eq!(headers["etag"], format!("\"{cid}\""));
 
-    // The copy still owns the row and the route, with its own headers.
+    // The same shrink guard covers an inherited row. Two occupied parcels
+    // allow replacement, invalidating both old validators.
+    let publisher = node_at(settings(), db.pool.clone(), &dir.0).await;
+    let mut watcher = Watcher::default();
+    let report = watcher.tick(&publisher, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::ShrinkHeld);
     assert_eq!(
         manifest_row(&db.pool).await,
-        Some((copy_cid.clone(), 2, Some("\"v1\"".into())))
+        Some((cid, 3, Some("previous".into())))
     );
-    assert!(!node.content.storage.exist(&native.blob).await.unwrap());
-    let (status, headers, body) = call(&app, "/world-manifest.json", &[]).await;
-    assert_eq!((status, body.as_ref()), (StatusCode::OK, copy.as_slice()));
-    assert_eq!(headers["cache-control"], "max-age=86400");
-    assert!(headers.contains_key("expires"));
-
-    // The difference is on the marker, for any process's `/mirrors`.
-    let (_, _, body) = call(&app, "/mirrors", &[]).await;
-    let v: Value = serde_json::from_slice(&body).unwrap();
-    let block = &v["worldManifestNative"];
-    assert_eq!(
-        (block["mode"].as_str(), block["state"].as_str()),
-        (Some("compare"), Some("compared"))
-    );
-    assert_eq!(block["copy"]["blob"], copy_cid);
-    assert_eq!(
-        block["copy"]["onlyNative"],
-        json!({"occupied": 1, "roads": 9_433, "empty": 92_598 - 9_434 - 3})
-    );
-    assert_eq!(
-        block["copy"]["onlyCopy"],
-        json!({"occupied": 1, "roads": 0, "empty": 1})
-    );
-
-    // It follows the scenes: the copy's missing parcel deployed here.
-    deploy_scene(&db.pool, "bafy-b", &["9,9"]).await;
-    let report = watcher.tick(&node, &ctx, now).await.unwrap();
-    assert_eq!(report.copy.unwrap().only_copy.occupied, 0);
-    assert_eq!(manifest_row(&db.pool).await.unwrap().0, copy_cid);
-
-    jobs.shutdown(Duration::from_secs(1)).await;
+    deploy_scene(&db.pool, "bafy-b", &["2,2"]).await;
+    let report = watcher.tick(&publisher, &ctx, now).await.unwrap();
+    assert_eq!(report.state, Outcome::Published);
+    let cleared: bool = sqlx::query_scalar(
+        "SELECT etag IS NULL AND last_modified IS NULL FROM explore.world_manifest WHERE id = 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(cleared);
+    let app = router(publisher);
+    let (etag, occupied, _, _) = served_manifest(&app).await;
+    assert_eq!(occupied, ["1,1", "2,2"]);
+    let (status, headers, body) =
+        call(&app, "/world-manifest.json", &[("if-none-match", &etag)]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(headers["cache-control"], "no-cache");
+    assert!(body.is_empty());
+    jobs.shutdown(Duration::from_secs(2)).await;
     db.teardown().await;
 }
 
@@ -2401,109 +2262,6 @@ async fn a_held_world_manifest_shrink_over_an_unchanged_city_is_still_accepted_a
     db.teardown().await;
 }
 
-#[tokio::test]
-async fn a_comparing_node_repeats_its_world_manifest_comparison_until_an_input_changes() {
-    use world_manifest::native::{Outcome, WATCH_INTERVAL, Watcher};
-    let Some(db) = scratch_database().await else {
-        return;
-    };
-    let stub = Arc::new(Stub::default());
-    // The copy's entries as `[x, y]` pairs, one of them not a parcel.
-    *stub.world.lock() = Some((
-        br#"{"roads":[[-150,62]],"occupied":[[0,0],[9,9],[1]],"empty":[[3,3]]}"#.to_vec(),
-        "\"v1\"".into(),
-    ));
-    let addr = serve_stub(stub.clone()).await;
-    let dir = tmp_dir();
-    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
-    let (jobs, ctx) = job_ctx().await;
-    let mut watcher = Watcher::default();
-    let t0 = std::time::Instant::now();
-    deploy_scene(&db.pool, "bafy-a", &["0,0", "1,1"]).await;
-    world_manifest::run_pass(&node, &ctx).await.unwrap();
-
-    // Pairs read as the parcels the database holds: 0,0 on both sides.
-    let report = watcher.tick(&node, &ctx, t0).await.unwrap();
-    assert_eq!(report.state, Outcome::Compared);
-    let compared = report.copy.clone().unwrap();
-    assert_eq!(
-        (
-            compared.only_native.occupied,
-            compared.only_copy.occupied,
-            compared.only_copy.roads,
-            compared.only_copy.empty,
-            compared.unparsed
-        ),
-        (1, 1, 0, 0, 1),
-        "1,1 only here, 9,9 only in the copy, [1] not a parcel"
-    );
-    assert_eq!(compared.only_native.roads, 9_433);
-    assert_eq!(watcher.computations(), 1);
-    assert_eq!(
-        watcher
-            .tick(&node, &ctx, t0 + WATCH_INTERVAL)
-            .await
-            .unwrap(),
-        report
-    );
-    assert_eq!(watcher.computations(), 1);
-
-    // An upstream change is compared on the next pass, the city unchanged.
-    *stub.world.lock() = Some((
-        br#"{"roads":[[-150,62]],"occupied":[[0,0],[1,1]],"empty":[]}"#.to_vec(),
-        "\"v2\"".into(),
-    ));
-    world_manifest::run_pass(&node, &ctx).await.unwrap();
-    let report = watcher
-        .tick(&node, &ctx, t0 + 2 * WATCH_INTERVAL)
-        .await
-        .unwrap();
-    let compared = report.copy.unwrap();
-    assert_eq!(compared.blob, node.world_manifest.snapshot().unwrap().cid);
-    assert_eq!(
-        (
-            compared.only_native.occupied,
-            compared.only_copy.occupied,
-            compared.unparsed
-        ),
-        (0, 0, 0)
-    );
-    assert_eq!(watcher.computations(), 2);
-
-    // Another process stores a copy this one has not loaded yet: the pass
-    // compares the copy it holds, and again once it loads the new one.
-    let third = br#"{"roads":[],"occupied":[[0,0]],"empty":[]}"#;
-    let third_cid = crate::auth::hash::hash_bytes_v1(third);
-    node.content
-        .storage
-        .store(&third_cid, Bytes::from_static(third))
-        .await
-        .unwrap();
-    sqlx::query("UPDATE explore.world_manifest SET blob_cid = $1, occupied_count = 1")
-        .bind(&third_cid)
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    let report = watcher
-        .tick(&node, &ctx, t0 + 3 * WATCH_INTERVAL)
-        .await
-        .unwrap();
-    assert_ne!(report.copy.unwrap().blob, third_cid, "not loaded yet");
-    node.world_manifest
-        .load(&db.pool, &node.content.storage)
-        .await
-        .unwrap();
-    let report = watcher
-        .tick(&node, &ctx, t0 + 4 * WATCH_INTERVAL)
-        .await
-        .unwrap();
-    assert_eq!(report.copy.unwrap().blob, third_cid, "compared once loaded");
-    assert_eq!(watcher.computations(), 4);
-
-    jobs.shutdown(Duration::from_secs(1)).await;
-    db.teardown().await;
-}
-
 /// Starts a pass while another writer holds the manifest row with another
 /// blob id, waits until the pass's guarded `write` waits on that row, then
 /// commits it: the write meets a row its snapshot never saw. Returns the
@@ -2723,131 +2481,5 @@ async fn stale_satellite_writes_stop_at_the_first_region_and_never_hint_a_rolled
     crate::jobs::assert_no_hint(&db.pool, &mut listener, "explorer-satellite-reload").await;
     drop(listener);
     jobs.shutdown(Duration::from_secs(2)).await;
-    db.teardown().await;
-}
-
-#[tokio::test]
-async fn a_superseded_manifest_copy_cannot_restamp_or_replace_the_held_row() {
-    let Some(db) = scratch_database().await else {
-        return;
-    };
-    let stub = Arc::new(Stub::default());
-    *stub.world.lock() = Some((br#"{"occupied":["0,0"]}"#.to_vec(), "\"v1\"".into()));
-    let dir = tmp_dir();
-    let node = node_at(
-        settings_at(serve_stub(stub.clone()).await),
-        db.pool.clone(),
-        &dir.0,
-    )
-    .await;
-    let (jobs, ctx) = job_ctx().await;
-    world_manifest::run_pass(&node, &ctx).await.unwrap();
-    jobs.shutdown(Duration::from_secs(2)).await;
-    let version = || {
-        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM explore.world_manifest")
-            .fetch_one(&db.pool)
-    };
-    let baseline = version().await.unwrap();
-    let marker = pass_row(&db.pool, world_manifest::MIRROR).await;
-    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
-        .await
-        .unwrap();
-    listener.listen("catalyst_jobs").await.unwrap();
-    for changed in [false, true] {
-        if changed {
-            *stub.world.lock() = Some((br#"{"occupied":["1,1"]}"#.to_vec(), "\"v2\"".into()));
-        }
-        let (jobs, ctx) = leased_context(&db.pool, "explorer-world-manifest-mirror").await;
-        *stub.supersede_copy.lock() = Some(db.pool.clone());
-        let error = world_manifest::run_pass(&node, &ctx).await.unwrap_err();
-        assert!(crate::mirror_state::fenced(&error), "{error:#}");
-        assert_eq!(version().await.unwrap(), baseline);
-        let (passes, _, completed, error) = pass_row(&db.pool, world_manifest::MIRROR).await;
-        assert_eq!((passes, completed, error), (marker.0, marker.2, None));
-        jobs.shutdown(Duration::from_secs(2)).await;
-    }
-    crate::jobs::assert_no_hint(&db.pool, &mut listener, "explorer-manifest-reload").await;
-    drop(listener);
-    db.teardown().await;
-}
-
-#[tokio::test]
-async fn grouped_comparer_loads_a_remote_copy_on_wake_and_marks_a_failed_reload() {
-    use world_manifest::native::{JOB, MIRROR};
-    let Some(db) = scratch_database().await else {
-        return;
-    };
-    let stub = Arc::new(Stub::default());
-    *stub.world.lock() = Some((br#"{"occupied":["0,0"]}"#.to_vec(), "\"v1\"".into()));
-    let addr = serve_stub(stub).await;
-    let dir = tmp_dir();
-    let writer = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
-    let replica = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
-    // Only the diagnostic lease is eligible here. The local projection
-    // reload is absent, so the comparer must load the copy on its own.
-    let jobs = Jobs::with_leases(db.pool.clone(), Default::default())
-        .with_fleet_jobs(false)
-        .with_standby_jobs(&[JOB]);
-    jobs.spawn_leased_group("explorer-mirrors", |group| replica.register_mirrors(group));
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while !jobs
-            .report()
-            .iter()
-            .any(|job| job.name == "job-wakes" && job.progress.as_deref() == Some("listening"))
-            || !jobs
-                .group_reports()
-                .iter()
-                .any(|job| job.name == JOB && job.passes > 0)
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(replica.world_manifest.snapshot().is_none());
-        let (publisher, ctx) = job_ctx().await;
-        world_manifest::run_pass(&writer, &ctx).await.unwrap();
-        publisher.shutdown(Duration::from_secs(2)).await;
-        let current = writer.world_manifest.snapshot().unwrap();
-        while !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT FROM explore_api.mirror_passes
-             WHERE mirror = $1 AND cursor::jsonb #>> '{copy,blob}' = $2)",
-        )
-        .bind(MIRROR)
-        .bind(&current.cid)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap()
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(replica.world_manifest.snapshot().unwrap().cid, current.cid);
-        let missing = crate::auth::hash::hash_bytes_v1(b"missing manifest");
-        sqlx::query("UPDATE explore.world_manifest SET blob_cid = $1")
-            .bind(&missing)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        crate::jobs::notify(&db.pool, "explorer-manifest-reload").await;
-        while !pass_row(&db.pool, MIRROR)
-            .await
-            .3
-            .is_some_and(|e| e.contains(&missing))
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(replica.world_manifest.snapshot().is_none());
-        let (_, _, body) = call(&router(replica.clone()), "/mirrors", &[]).await;
-        let status: Value = serde_json::from_slice(&body).unwrap();
-        let marker = status["mirrors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["mirror"] == MIRROR)
-            .unwrap();
-        assert_eq!(marker["complete"], false);
-        assert!(marker["lastError"].as_str().unwrap().contains(&missing));
-        assert_eq!(status["worldManifestNative"]["copy"]["blob"], current.cid);
-    })
-    .await
-    .expect("the copied manifest comparer must follow hints before its five minute poll");
-    jobs.shutdown(Duration::from_secs(3)).await;
     db.teardown().await;
 }

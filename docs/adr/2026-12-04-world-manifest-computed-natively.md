@@ -11,18 +11,16 @@ whole city: it decides the terrain and which parcels wait for a scene. Places
 (`decentraland/places`) computes it after every deployment and uploads it to
 a storage bucket.
 
-A node served `GET /world-manifest.json` as a copy of that upload, fetched
-once a day. So a newly occupied parcel could take a day to appear, the route
-depended on Places, and a node that names no upstream (the island and journey
-postures) answered unavailable for good.
+A daily copy can hide a newly occupied parcel for a day and assumes that
+the node holds the same scenes as Places. Every posture needs a manifest
+that reflects the scenes available here.
 
 ## Decision
 
 A node computes the manifest from its own rows, in a leased job
 (`explorer-world-manifest`) that runs every 15 seconds on one snapshot of the
-database. A pass recomputes when a digest of its inputs changed, after a pass
-that did not end current, empty or compared, and at least every 5 minutes;
-otherwise it repeats the previous pass's report:
+database. A pass recomputes when the digest of its inputs changes, after a
+pass that did not end current or empty, and at least every 5 minutes.
 
 | List | Source |
 | --- | --- |
@@ -36,20 +34,16 @@ denylist is read. Each list is sorted, which Places does not do, so equal
 sets give equal bytes and the document's validator changes only when a
 parcel does.
 
-**Why the active pointers and not the place catalogue.** The catalogue
-(`explore.place`) holds every Genesis place only while the places mirror is
-on, or once the node derives every place itself (#1606). The active pointers
-hold every active scene parcel in every posture: sync and local deployments
-maintain them and an unpublish clears them.
+**Active scene pointers.** A Places import can add listings for scenes
+this node does not hold. The catalogue may also lack a listing for a scene
+the node holds. Sync and local deployments maintain active pointers for
+every active Genesis scene parcel and an unpublish clears them.
 
-**One owner of the row.** `explore.world_manifest` is one row naming the
-document every process serves. `WORLD_MANIFEST_UPSTREAM_URL` alone decides
-who writes it:
-
-- Set (the mirror posture): the copy owns the row and is served as before.
-  The computed manifest is not written. The job compares it with the held
-  copy, list by list, and reports how many parcels only one side has.
-- Unset: the computed manifest is written and served.
+**One owner of the row.** `explore.world_manifest` names the document
+every process serves at `GET /world-manifest.json`. Only the leased
+publisher writes that row. A second writer copying the Places upload
+could replace a local deployment with another city's occupied set.
+The node neither downloads that upload nor compares it with local data.
 
 **A partial city is not published.** A list that is too short hides scenes,
 so the job holds back:
@@ -67,16 +61,16 @@ so the job holds back:
 A node with no sync and no read-through publishes what it holds, since
 nothing more is coming.
 
-**Cache policy.** The copy is served `max-age=86400`: it changes once a day.
-The computed manifest is served `no-cache` with its blob id as the `ETag`: a
-client asks before each use and an unchanged manifest costs a 304. Any
-`max-age` would hide a newly occupied parcel for as long as it lasted.
+**Cache policy.** Each document is served with `Cache-Control: no-cache`
+and its blob id as the `ETag`. A client asks before each use and an
+unchanged manifest costs a 304. Any `max-age` would hide a newly occupied
+parcel for as long as it lasted.
 
-### Scope: who reads the manifest
+### Readers
 
 | Reader | Reads it from | In this decision | Consequence | Approved by |
 | --- | --- | --- | --- | --- |
-| A client that resolves the manifest through the node | `GET /world-manifest.json` | Covered | The computed manifest where no upstream is named, the copy elsewhere | |
+| A client that resolves the manifest through the node | `GET /world-manifest.json` | Covered | The document reflects the scenes the node holds once publication is ready | |
 | Decentraland's desktop explorer client, in its two Decentraland environments | A fixed storage location for each environment, which Places uploads to | Excluded: the node uploads nothing there | These clients keep the manifest Places computes. That part of Places cannot be retired, and #1605 stays open | Repository owner, 2026-12-04: the Places upload keeps running for now |
 | The same client on a custom base domain | Nowhere: it skips the Genesis manifest | Not applicable | Unchanged: it asks for the scenes of every parcel in range and draws no terrain from a manifest | |
 | This repository's explorer (`rendering/bevy-explorer`) | Nowhere: it only asks a world for its spawn parcel | Not applicable | None | |
@@ -87,12 +81,11 @@ node.
 
 ## Consequences
 
-- A node with no upstream serves a manifest that depends on no other
-  service. A deployment, an overwrite or an unpublish reaches it at the next
+- Every posture publishes the document independently of the explorer
+  mirrors. A deployment, overwrite or unpublish reaches it at the next
   pass, or a minute after the previous change when that is later.
-- A node in the mirror posture serves the same bytes as before. Its
-  comparison is the evidence for removing the copy, which is a later change:
-  the two documents agree when every count is 0.
+- A node waiting for scene readiness or operating with read-through alone
+  can serve an existing document indefinitely. Without one it answers 503.
 - The lists are in a different order from Places' document. A reader that
   depends on the order would differ; none is known.
 - The shrink hold is counted in the memory of the process that holds the
@@ -102,22 +95,9 @@ node.
 - The sync guard reads the configuration of the process that runs the job. In
   a fleet where that process does not sync while another one does, the job
   can publish before the sync finishes.
-- A process's cache headers follow its own configuration, not the row. A copy
-  left on a node whose upstream was cleared is served `no-cache` until the
-  job replaces it.
-- A node whose upstream is named while its mirrors are off has no writer: the
-  held copy stays as it is.
+- A fleet with a configured downloader must stop all such writers before
+  allowing native publication. Their leases are independent. A stored copy
+  remains readable until the native publisher replaces or withdraws it.
 
-The workload, invariants and operator view are in `DATABASE.md`, "World
-manifest workload", and `services/catalyst/docs/places.md`, "Genesis City
-world manifest".
-
-## Default source policy, 2026-12-15
-
-The defaults above describe the original catalogue-following configuration.
-[#4708](https://github.com/decentraland/dcl-one/pull/4708) leaves
-`WORLD_MANIFEST_UPSTREAM_URL` unset in every posture and development profile.
-The mirror posture now publishes the manifest it computes from its own
-active scenes and roads. Operators restore wanted parcels by publishing
-their scenes locally. An explicit copy source still serves the held copy
-and reports differences against the computed manifest.
+See [World manifest workload](../../DATABASE.md#world-manifest-workload)
+and the [publication and rollout guide](../../services/catalyst/docs/places.md#genesis-city-world-manifest).
