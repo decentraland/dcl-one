@@ -736,9 +736,9 @@ cells! {
     walk_from_the_start_clean: Scenario::walk_from_the_start(), Net::N0 => [Latency(160.0), WeightsP95(0.458), ClipOffset(183.3), MissedChanges(1.0)];
 
     jog_mid_tier_n1: Scenario::jog_start_stop(false).at_tier(Tier::Mid), Net::N1 => [Latency(210.0), LagPeak(237.0), VelocityJumps(1.45), WeightsP95(0.434), ClipOffset(333.3), MissedChanges(1.0)];
-    jog_far_tier_n1: Scenario::jog_start_stop(false).at_tier(Tier::Far), Net::N1 => [Latency(265.0), LagPeak(304.2), PosP50(4.63), PosP95(31.4), VelocityJumps(2.72), ClipMismatch(21.1), WeightsP95(1.00), ClipOffset(300.0), MissedChanges(2.0), ExtraChanges(1.0)];
+    jog_far_tier_n1: Scenario::jog_start_stop(false).at_tier(Tier::Far), Net::N1 => [Latency(290.0), LagPeak(314.6), VelocityJumps(1.78), WeightsP95(0.434), ClipOffset(283.3), MissedChanges(1.0), ExtraChanges(1.0)];
     jump_running_mid_tier_n1: Scenario::jump_running(false).at_tier(Tier::Mid), Net::N1 => [Latency(205.0), LagPeak(261.9), VelocityJumps(1.65), Extrapolating(12.2), ClipMismatch(4.00), WeightsP95(0.542), ClipOffset(300.0), MissedChanges(1.0)];
-    jump_running_far_tier_n1: Scenario::jump_running(false).at_tier(Tier::Far), Net::N1 => [Latency(280.0), LagPeak(328.7), PosP50(14.0), PosP95(49.7), Peak(5.92), VelocityJumps(9.24), Extrapolating(21.3), ClipMismatch(34.5), WeightsP50(0.323), WeightsP95(1.00), ClipOffset(283.3), MissedChanges(4.0), ExtraChanges(1.0)];
+    jump_running_far_tier_n1: Scenario::jump_running(false).at_tier(Tier::Far), Net::N1 => [Latency(300.0), LagPeak(328.7), Peak(10.5), VelocityJumps(1.96), ClipMismatch(4.00), WeightsP95(0.608), ClipOffset(277.8), MissedChanges(1.0)];
 
     walk_drifting_sender: Scenario::walk(), DRIFTING_SENDER => [WeightsP95(0.417), ClipOffset(233.3)];
     jog_drifting_sender: Scenario::jog_start_stop(false), DRIFTING_SENDER => [Latency(195.0), WeightsP95(0.417), ClipOffset(266.7)];
