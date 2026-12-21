@@ -170,9 +170,12 @@ the GPU.
   a realm change or leaving the near keep ring releases the draws. If
   neither level can supply geometry, imposters may cover the parcels again.
   Temporary roots use a separate allowance equal to the near count so they
-  cannot block the stand-ins they await. At capacity, a closer departure can
-  replace a farther one. Reducing the near count retires the farthest excess
-  roots first. The Scene stand-ins panel reports the number waiting.
+  cannot block the stand-ins they await. After all departures and before
+  rendering, one pass applies the current count to new and retained roots.
+  Excess roots retire in the same order as stand-ins, behind the camera
+  first and then farthest first within each group. A teleport skips new
+  copies while the player is out of the world, when partitions can still
+  describe the old location. The Scene stand-ins panel reports the number waiting.
 - **Collisions.** The colliders part's collider nodes become colliders on its root's
   `SceneColliderData` through the live collider systems as soon as each model is processed,
   whether or not anything is drawn: player movement, collision resolution and foot IK cast

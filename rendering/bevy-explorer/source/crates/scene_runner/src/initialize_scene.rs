@@ -144,6 +144,7 @@ pub(crate) fn realm_lifecycle_systems() -> ScheduleConfigs<ScheduleSystem> {
         process_realm_change,
         load_active_entities.run_if(not(resource_exists::<WorldHold>)),
         process_scene_lifecycle,
+        crate::scene_lod::trim_handoffs,
     )
         .chain()
         .in_set(RealmLifecycle)
@@ -2199,7 +2200,7 @@ pub struct WaveSlotSince(Duration);
 pub fn process_scene_lifecycle(
     mut commands: Commands,
     portables: Res<PortableScenes>,
-    focus: Query<&GlobalTransform, With<PrimaryUser>>,
+    focus: Query<(&GlobalTransform, Has<OutOfWorld>), With<PrimaryUser>>,
     camera: Query<&GlobalTransform, (With<PrimaryCamera>, With<Camera>)>,
     scene_entities: Query<
         (
@@ -2228,7 +2229,7 @@ pub fn process_scene_lifecycle(
     let mut required_scene_ids: HashMap<(String, Option<String>), bool> = HashMap::new();
 
     // add nearby scenes to requirements
-    let Ok(focus) = focus.single() else {
+    let Ok((focus, out_of_world)) = focus.single() else {
         return;
     };
     let player_parcel = vec3_to_parcel(focus.translation());
@@ -2363,7 +2364,8 @@ pub fn process_scene_lifecycle(
             }
             None => {
                 // Read the departing hierarchy before the queued recursive despawn.
-                if range.stand_ins && maybe_ctx.is_some() {
+                // During a teleport the partition can still describe the old location.
+                if range.stand_ins && !out_of_world && maybe_ctx.is_some() {
                     commands.run_system_cached_with(crate::scene_lod::keep_scene_draws, entity);
                 }
                 if let Ok(mut commands) = commands.get_entity(entity) {

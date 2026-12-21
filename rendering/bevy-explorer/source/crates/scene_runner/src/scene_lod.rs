@@ -180,7 +180,7 @@ pub(crate) fn keep_scene_draws(
     bans: comms::SceneBanGate,
     mut commands: Commands,
     contexts: Query<
-        (&RendererSceneContext, &Partition),
+        (&RendererSceneContext, &Partition, &Transform),
         Without<crate::initialize_scene::SuperUserScene>,
     >,
     children: Query<&Children>,
@@ -190,6 +190,7 @@ pub(crate) fn keep_scene_draws(
             &MeshMaterial3d<SceneMaterial>,
             &GlobalTransform,
             &InheritedVisibility,
+            bevy::render::mesh::ZeroScaleCull,
             Option<&bevy::render::view::RenderLayers>,
             Has<bevy::pbr::NotShadowCaster>,
         ),
@@ -198,14 +199,16 @@ pub(crate) fn keep_scene_draws(
             Without<bevy::render::mesh::morph::MeshMorphWeights>,
         ),
     >,
-    existing: Query<(Entity, &SceneHandoff, &Partition)>,
+    existing: Query<&SceneHandoff>,
     pointers: Res<ScenePointers>,
     config: Res<AppConfig>,
 ) {
-    let Ok((ctx, incoming)) = contexts.get(scene) else {
+    let Ok((ctx, incoming, root)) = contexts.get(scene) else {
         return;
     };
+    // animate_ready_scene leaves a scene parked below the world while baking.
     if ctx.is_portable
+        || root.translation.y < 0.0
         || !ctx.content_shown()
         || preview.is_preview
         || !in_draw_band(LodLevel::Near, incoming, false, &config.rings())
@@ -214,7 +217,7 @@ pub(crate) fn keep_scene_draws(
             .iter()
             .any(|&p| pointers.scene_hash(p) == Ok(ctx.hash.as_ref()))
         || bans.is_banned(&ctx.hash)
-        || existing.iter().any(|(_, h, _)| h.hash == ctx.hash.as_ref())
+        || existing.iter().any(|h| h.hash == ctx.hash.as_ref())
         || ctx
             .parcels
             .iter()
@@ -227,24 +230,19 @@ pub(crate) fn keep_scene_draws(
     let main = bevy::render::view::RenderLayers::default();
     let mut visible = draws
         .iter_many(children.iter_descendants(scene))
-        .filter(|(_, _, _, visibility, layers, _)| {
-            visibility.get() && layers.is_none_or(|layers| layers.intersects(&main))
+        .filter(|(_, _, transform, visibility, cull, layers, _)| {
+            // Propagation marks fully collapsed hierarchies for culling. A
+            // directly supplied world matrix can also be singular.
+            let determinant = transform.affine().matrix3.determinant();
+            visibility.get()
+                && !cull.culled()
+                && layers.is_none_or(|layers| layers.intersects(&main))
+                && determinant.is_finite()
+                && determinant != 0.0
         })
         .peekable();
     if visible.peek().is_none() {
         return;
-    }
-    // Bound this extra residency independently so it cannot take the slot
-    // needed to load its own replacement. Prefer the closest departures.
-    if existing.iter().len() >= config.near_lods_cap() {
-        let farthest = existing
-            .iter()
-            .map(|(entity, _, partition)| (partition.0.parcel_distance, entity))
-            .max();
-        let Some((_, old)) = farthest.filter(|(ring, _)| *ring > incoming.0.parcel_distance) else {
-            return;
-        };
-        commands.entity(old).despawn();
     }
     let parent = commands
         .spawn((
@@ -252,13 +250,13 @@ pub(crate) fn keep_scene_draws(
                 hash: ctx.hash.to_string(),
                 parcels: ctx.parcels.iter().copied().collect(),
             },
-            // The partition pass already ran this frame on the same parcels.
+            // Seed the copy with the last sample until update_scene_partitions refreshes it.
             *incoming,
             Transform::IDENTITY,
             Visibility::Inherited,
         ))
         .id();
-    for (mesh, material, transform, _, _, no_shadow) in visible {
+    for (mesh, material, transform, _, _, _, no_shadow) in visible {
         let mut draw = commands.spawn((
             ChildOf(parent),
             mesh.clone(),
@@ -268,6 +266,28 @@ pub(crate) fn keep_scene_draws(
         if no_shadow {
             draw.insert(bevy::pbr::NotShadowCaster);
         }
+    }
+}
+
+/// Apply one budget after all departures, before this frame is drawn. Copies
+/// cannot take the slots needed to load their own replacements.
+pub(crate) fn trim_handoffs(
+    mut commands: Commands,
+    config: Res<AppConfig>,
+    handoffs: Query<(Entity, &Partition), With<SceneHandoff>>,
+) {
+    let cap = config.near_lods_cap();
+    let excess = handoffs.iter().len().saturating_sub(cap);
+    if excess == 0 {
+        return;
+    }
+    let mut copies = handoffs
+        .iter()
+        .map(|(entity, partition)| (partition.0.load_priority(Tier::Lod), entity))
+        .collect::<Vec<_>>();
+    copies.sort_by_key(|(key, _)| eviction_order(*key));
+    for (_, entity) in copies.into_iter().take(excess) {
+        commands.entity(entity).despawn();
     }
 }
 
@@ -881,10 +901,6 @@ fn update_scene_lods(
         }
     }
 
-    // A smaller near ring can lower the budget without another scene leaving.
-    let cap = config.near_lods_cap();
-    let trim = handoffs.iter().len() > cap;
-    let mut retained = Vec::new();
     for (entity, handoff, partition) in &handoffs {
         let hash = handoff.hash.as_str();
         let near = existing.get(&(hash, LodLevel::Near));
@@ -905,14 +921,6 @@ fn update_scene_lods(
                     .iter()
                     .any(|&p| changed_parcel(&pointers, hash, p)))
         {
-            commands.entity(entity).despawn();
-        } else if trim {
-            retained.push((partition.0.parcel_distance, entity));
-        }
-    }
-    if retained.len() > cap {
-        retained.sort_unstable();
-        for &(_, entity) in &retained[cap..] {
             commands.entity(entity).despawn();
         }
     }
@@ -962,6 +970,11 @@ fn in_draw_band(level: LodLevel, partition: &Partition, near_waiting: bool, ring
 /// up again once the nearer one is in view, each a reload from the cache.
 const IN_VIEW_MAKE_WAY_RINGS: u16 = 2;
 
+/// Retire scenes behind the camera first, then the farthest in each group.
+fn eviction_order(key: LoadPriority) -> (bool, std::cmp::Reverse<LoadPriority>) {
+    (!key.is_behind, std::cmp::Reverse(key))
+}
+
 /// The visuals of `level` to start and to stop this frame, keeping at most `max` started. Those
 /// whose models are known and that are in the level's band (`in_draw_band`) start, nearest first
 /// (by the download key: ring, then distance), while there is a free place. With none free, one
@@ -990,12 +1003,7 @@ fn visual_changes(
         .collect::<Vec<_>>();
     let mut count = started.len();
     started.retain(|(key, _)| key.is_some());
-    started.sort_by_key(|(key, _)| {
-        (
-            key.is_some_and(|key| !key.is_behind),
-            std::cmp::Reverse(*key),
-        )
-    });
+    started.sort_by_key(|(key, _)| key.map(eviction_order));
     let mut evictable = started.into_iter().peekable();
 
     let mut candidates = lods
@@ -2513,6 +2521,13 @@ mod tests {
             ));
         }
         app.update();
+        // Simulate a completed landing after the initial realm change.
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(world)
+            .unwrap();
+        world.entity_mut(player).remove::<crate::OutOfWorld>();
         (app, scene)
     }
 
@@ -2627,6 +2642,59 @@ mod tests {
         finished_lod(app.world_mut(), LodLevel::Near);
         app.update();
         assert_eq!(visible_buildings(&mut app), [Vec3::new(6., 1., -2.)]);
+    }
+
+    #[test]
+    fn handoff_skips_departures_during_teleport() {
+        let (mut app, scene) = handoff_app();
+        let world = app.world_mut();
+        let player = world
+            .query_filtered::<Entity, With<PrimaryUser>>()
+            .single(world)
+            .unwrap();
+        // Teleport after Update sampled the old partition.
+        world
+            .entity_mut(player)
+            .insert((player_at(IVec2::new(100, 0)), crate::OutOfWorld::default()));
+        world.run_schedule(PostUpdate);
+        assert!(world.get_entity(scene).is_err());
+        assert!(visible_buildings(&mut app).is_empty());
+    }
+
+    #[test]
+    fn handoff_ignores_zero_scale_draws() {
+        let (mut app, scene) = handoff_app();
+        let world = app.world_mut();
+        let primitive = world.get::<Children>(scene).unwrap()[0];
+        world.get_mut::<Transform>(primitive).unwrap().scale = Vec3::ZERO;
+        app.update();
+        walk_to(&mut app, -3);
+        assert!(visible_buildings(&mut app).is_empty());
+    }
+
+    #[test]
+    fn handoff_skips_a_singular_world_matrix() {
+        let (mut app, scene) = handoff_app();
+        let world = app.world_mut();
+        let primitive = world.get::<Children>(scene).unwrap()[0];
+        world
+            .entity_mut(primitive)
+            .insert(GlobalTransform::from_scale(Vec3::new(1., 0., 1.)));
+        walk_to(&mut app, -3);
+        assert!(visible_buildings(&mut app).is_empty());
+    }
+
+    #[test]
+    fn handoff_skips_a_scene_parked_for_imposter_baking() {
+        let (mut app, scene) = handoff_app();
+        app.world_mut()
+            .get_mut::<Transform>(scene)
+            .unwrap()
+            .translation
+            .y = -2000.;
+        app.update();
+        walk_to(&mut app, -3);
+        assert!(visible_buildings(&mut app).is_empty());
     }
 
     #[test]
@@ -2763,6 +2831,30 @@ mod tests {
                 level == LodLevel::Far
             );
         }
+    }
+
+    #[test]
+    fn handoff_budget_evicts_behind_before_farther_in_view() {
+        let (mut app, _) = handoff_app();
+        let world = app.world_mut();
+        let cap = world.resource::<AppConfig>().near_lods_cap();
+        for i in 0..=cap {
+            world.spawn((
+                SceneHandoff {
+                    hash: format!("slot-{i}"),
+                    parcels: vec![IVec2::X],
+                },
+                if i == 0 {
+                    at_ring(1, true)
+                } else {
+                    at_ring(3, false)
+                },
+            ));
+        }
+        world.run_schedule(PostUpdate);
+        let mut handoffs = world.query_filtered::<&Partition, With<SceneHandoff>>();
+        assert_eq!(handoffs.iter(world).count(), cap);
+        assert!(handoffs.iter(world).all(|p| !p.0.is_behind));
     }
 
     #[test]
