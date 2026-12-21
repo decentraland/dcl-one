@@ -155,8 +155,9 @@ commit) and whether the run's *Changes* job selected an explorer job (`explorer-
 such as a backend-only change, leaves the pull request without a comment. For selected runs, both sections
 stay pending until CI finishes. The preview is served from `cdn.decentraland.org`, which has no
 sign-in page: there MetaMask and Coinbase sign in
-with the browser wallet on the Explorer's own page, for a day and for that tab only, since every
-package on that origin reads its `localStorage`; the social methods and WalletConnect are refused
+with the browser wallet on the Explorer's own page. The shell holds the delegated key in
+memory and replaces only the game frame after sign-in. Reloading the page requires a new
+wallet sign-in. The delegation expires after one day. The social methods and WalletConnect are refused
 with a message (`library/explorer-core/shell/walletLogin.ts`). When the run
 completes, both sections are
 composed from its jobs and artifacts (`explorer-ci-sections.sh`). A completed run that ran no test

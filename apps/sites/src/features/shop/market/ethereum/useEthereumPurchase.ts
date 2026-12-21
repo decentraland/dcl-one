@@ -16,7 +16,7 @@ import { useEthereumByEmail } from "./capability";
 import { oneAtATime, webSendLock } from "./lock";
 import { EthereumPurchaseStore, IDLE, type Done, type PurchaseDeps, type Review } from "./purchase";
 import { pageRecords } from "./records";
-import { forgetWalletsExcept } from "./thirdweb";
+import { forgetWalletsExcept } from "./wallets";
 import { useEthereumUsd } from "./usd";
 import { purchaseKey, type EthereumPurchase } from "./venue";
 

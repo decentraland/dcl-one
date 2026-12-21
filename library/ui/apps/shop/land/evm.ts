@@ -6,8 +6,9 @@
 // node's read-only JSON-RPC relay (`/rpc/{network}`); writes always go through the buyer's wallet,
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
-import { AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
+import { ALLOWANCE_UNREAD, AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
 import { bounded, READ_TIMEOUT_MS } from "../../../../web-core/bounded";
+import { resetApprovalQueueForTests, serialized } from "../../../../web-core/approvalQueue";
 import { learnNonce, nonceUsed, noteSent, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
@@ -15,7 +16,7 @@ import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem
 import type { Eip1193Provider } from "../../../../web-core/auth/eip1193";
 import { catalystBase } from "../../../../web-core/catalyst/client";
 import { requireChain } from "@shop/checkout/chain/wallet-network";
-import { readContract, type ChainReader } from "@shop/land/read";
+import { readContract, readContractAt, type ChainReader } from "@shop/land/read";
 
 export { readContract };
 export type { ChainReader };
@@ -32,7 +33,22 @@ export { erc20Abi };
 
 type RpcResponse = { result?: unknown; error?: { code?: number; message?: string } };
 
-type ReadMethod = "eth_call" | "eth_getTransactionReceipt" | "eth_getBlockByNumber";
+type ReadMethod = "eth_call" | "eth_getTransactionReceipt" | "eth_getBlockByNumber" | "eth_blockNumber";
+
+/** A block number as JSON-RPC writes it. */
+const blockTag = (block: bigint) => `0x${block.toString(16)}`;
+
+/** A JSON-RPC quantity read back as a block number; anything else fails the read. */
+function blockOf(value: unknown, what: string): bigint {
+  if (typeof value !== "string" || !/^0x[0-9a-f]+$/i.test(value)) throw new Error(`${what} returned no block number`);
+  return BigInt(value);
+}
+
+/** What an `eth_call` answered, as data; anything else fails the read. */
+function callData(result: unknown, what: string): Hex {
+  if (typeof result !== "string" || !result.startsWith("0x")) throw new Error(`${what} returned no data`);
+  return result as Hex;
+}
 
 let rpcId = 0;
 
@@ -66,9 +82,13 @@ export function rpcReader(chainId: number, opts: { base?: string; fetchImpl?: ty
     chainId,
     request,
     async call(to, data, signal) {
-      const result = await request("eth_call", [{ to, data }, "latest"], signal);
-      if (typeof result !== "string" || !result.startsWith("0x")) throw new Error("The chain read returned no data");
-      return result as Hex;
+      return callData(await request("eth_call", [{ to, data }, "latest"], signal), "The chain read");
+    },
+    async blockNumber(signal) {
+      return blockOf(await request("eth_blockNumber", [], signal), "The chain reader");
+    },
+    async callAt(to, data, block, signal) {
+      return callData(await request("eth_call", [{ to, data }, blockTag(block)], signal), "The chain read");
     },
   };
 }
@@ -82,6 +102,14 @@ export function walletReader(provider: Eip1193Provider, chainId: number): ChainR
       const result = await provider.request({ method: "eth_call", params: [{ to, data }, "latest"] });
       if (typeof result !== "string") throw new Error("The wallet returned no data for a contract read");
       return result as Hex;
+    },
+    async blockNumber() {
+      await requireChain(provider, chainId);
+      return blockOf(await provider.request({ method: "eth_blockNumber", params: [] }), "The wallet");
+    },
+    async callAt(to, data, block) {
+      await requireChain(provider, chainId);
+      return callData(await provider.request({ method: "eth_call", params: [{ to, data }, blockTag(block)] }), "The wallet's contract read");
     },
   };
 }
@@ -117,6 +145,8 @@ export type TxRequest = {
   value?: bigint;
   /** The confirmation this transaction is for (`@shop/model/review`): read right before the wallet is asked. */
   review: ReviewToken;
+  /** How long each read before the wallet is asked may take (ReadTimeoutError); unbounded when unset. Never the prompt itself. */
+  readTimeoutMs?: number;
 };
 
 /**
@@ -125,8 +155,9 @@ export type TxRequest = {
  * with, so an account switch mid-flow cannot send from someone else.
  */
 export async function sendTransaction(provider: Eip1193Provider, tx: TxRequest): Promise<string> {
-  await requireChain(provider, tx.chainId);
-  const accounts = await provider.request({ method: "eth_accounts" });
+  const read = <T>(answer: Promise<T>) => (tx.readTimeoutMs === undefined ? answer : bounded(answer, tx.readTimeoutMs));
+  await read(requireChain(provider, tx.chainId));
+  const accounts = await read(provider.request({ method: "eth_accounts" }));
   const current = Array.isArray(accounts) ? String(accounts[0] ?? "").toLowerCase() : "";
   if (current !== tx.from.toLowerCase()) throw new AccountChangedError(tx.from, current || null);
   const params: Record<string, string> = { from: tx.from, to: tx.to, data: tx.data };
@@ -159,30 +190,39 @@ export function encodeCall(abi: Abi, functionName: string, args: readonly unknow
   return encodeFunctionData({ abi, functionName, args } as never);
 }
 
-type Receipt = { status?: string | number } | null;
+type Receipt = { status?: string | number; blockNumber?: string | number } | null;
+
+/** The block a receipt says its transaction mined in, or null when it says none that can be read. */
+function minedIn(receipt: NonNullable<Receipt>): bigint | null {
+  const block = receipt.blockNumber;
+  if (typeof block === "number") return Number.isSafeInteger(block) && block >= 0 ? BigInt(block) : null;
+  return typeof block === "string" && /^0x[0-9a-f]+$/i.test(block) ? BigInt(block) : null;
+}
 
 /**
- * Waits for `hash` to mine. Resolves on success, throws TxRevertedError on a revert and TxPendingError
- * when the wait runs out: the transaction may still land, so the caller must not treat it as failed.
+ * Waits for `hash` to mine. Resolves on success with the block it mined in (null when the receipt says none that can be
+ * read), throws TxRevertedError on a revert and TxPendingError
+ * when the wait runs out: the transaction may still land, so the caller must not treat it as failed. A receipt read that
+ * doesn't answer within `readTimeoutMs` counts as no receipt yet, so a wallet that stops answering still ends the wait.
  */
 export async function waitForReceipt(
   provider: Eip1193Provider,
   hash: string,
-  opts: { pollMs?: number; timeoutMs?: number; signal?: AbortSignal; now?: () => number } = {},
-): Promise<void> {
+  opts: { pollMs?: number; timeoutMs?: number; readTimeoutMs?: number; signal?: AbortSignal; now?: () => number } = {},
+): Promise<bigint | null> {
   const now = opts.now ?? Date.now;
   const deadline = now() + (opts.timeoutMs ?? 300_000);
   for (;;) {
     opts.signal?.throwIfAborted();
     let receipt: Receipt;
     try {
-      receipt = (await provider.request({ method: "eth_getTransactionReceipt", params: [hash] })) as Receipt;
+      receipt = (await bounded(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), opts.readTimeoutMs ?? READ_TIMEOUT_MS)) as Receipt;
     } catch {
       receipt = null;
     }
     if (receipt) {
       const status = typeof receipt.status === "string" ? Number.parseInt(receipt.status, 16) : receipt.status;
-      if (status === 1) return;
+      if (status === 1) return minedIn(receipt);
       throw new TxRevertedError(hash);
     }
     void learnNonce(asking(provider), hash);
@@ -200,16 +240,46 @@ export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "app
  */
 const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean; allows: bigint }>();
 
+/** How long a decision waits for an earlier one on the same key, which may hold a wallet prompt or a confirmation. */
+const QUEUE_WAIT_MS = 60_000;
+
+/**
+ * The newest block at which this page saw an approval or a clearing for each key confirm. A node behind it still answers
+ * the allowance from before, and an approval asked for on that answer is a second one: on Ethereum it reverts, as it would
+ * change one allowance into another. It lives in this page's memory.
+ */
+const approvalFloors = new Map<string, bigint>();
+
+/** How many times, `FLOOR_READ_GAP_MS` apart, the allowance is read while no node answering it has reached the key's floor. */
+const FLOOR_READS = 5;
+const FLOOR_READ_GAP_MS = 1_000;
+
 export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
+  resetApprovalQueueForTests();
+  approvalFloors.clear();
 }
 
+export { ApprovalBusyError } from "../../../../web-core/approvalQueue";
+
 /** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
-export async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
+export async function hasEnded(provider: Eip1193Provider, hash: string, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
+  return (await endedAt(provider, hash, readTimeoutMs)).ended;
+}
+
+/**
+ * `hasEnded`, with the block a successful receipt says it mined in: null when it reverted, when only its nonce says it
+ * ended, or when the receipt names no block that can be read.
+ */
+async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number): Promise<{ ended: boolean; mined: bigint | null }> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
-  const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, READ_TIMEOUT_MS).catch(() => otherwise);
+  const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
   const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
-  return receipt != null || answered(nonceUsed(asking(provider), hash), false);
+  if (receipt != null) {
+    const status = typeof receipt.status === "string" ? Number.parseInt(receipt.status, 16) : receipt.status;
+    return { ended: true, mined: status === 1 ? minedIn(receipt) : null };
+  }
+  return { ended: await answered(nonceUsed(asking(provider), hash), false), mined: null };
 }
 
 /**
@@ -217,7 +287,9 @@ export async function hasEnded(provider: Eip1193Provider, hash: string): Promise
  * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
  * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
  * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing. The allowance says that it ended
- * too (`tookEffect`).
+ * too (`tookEffect`). Decisions for one chain, token, owner and spender run one after another (`serialized`) until the last
+ * approval one sends is recorded, and once an approval or a clearing of theirs is seen to confirm, none reads the allowance
+ * as of an earlier block (`allowanceSince`).
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -232,35 +304,125 @@ export async function ensureAllowance(
     wait?: Parameters<typeof waitForReceipt>[2];
     /** The confirmation the approval is for: read right before the wallet is asked. */
     review: ReviewToken;
+    /**
+     * What must still hold for the approval to be wanted, checked once this decision's turn comes, right before each
+     * approval prompt, within the decision's read limit. What it throws ends the decision, with nothing more asked.
+     */
+    beforePrompt?: () => Promise<void>;
+    /** How long to wait behind an earlier decision on the same key; tests shorten it. */
+    queueTimeoutMs?: number;
+    /** How long each read of the decision may take, receipts included; tests shorten it. */
+    readTimeoutMs?: number;
+    /** How long to wait between reads of an allowance no node has shown at its floor yet; tests shorten it. */
+    floorReadGapMs?: number;
   },
 ): Promise<string | null> {
-  const reader = opts.reader ?? walletReader(provider, opts.chainId);
-  opts.onStage?.("checking");
   const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
+  return serialized(key, (release) => decideAllowance(provider, opts, key, release), opts.queueTimeoutMs ?? QUEUE_WAIT_MS);
+}
+
+/**
+ * `owner`'s allowance for `spender`, read as of the newest block a node answers and never before `floor`, the newest block
+ * at which this page saw an approval for them confirm: a node behind it would answer the allowance that approval replaced.
+ * A head behind the floor, or a read that fails or doesn't answer within `readMs`, is tried again with a new head, up to
+ * `FLOOR_READS` tries `gapMs` apart, whose reads take no longer in all than one whole try (`readsWithin`); then it throws
+ * ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves those reads to the wallet's. With no
+ * floor it is read once, as of the newest block, as it always was.
+ */
+async function allowanceSince(
+  provider: Eip1193Provider,
+  reader: ChainReader,
+  opts: { chainId: number; token: string; owner: string; spender: string },
+  floor: bigint | undefined,
+  readMs: number,
+  gapMs: number,
+): Promise<bigint> {
+  const args = [opts.owner, opts.spender];
+  if (floor === undefined) return bounded(readContract<bigint>(reader, opts.token, erc20Abi, "allowance", args), readMs);
+  const pinned = reader.blockNumber && reader.callAt ? reader : walletReader(provider, opts.chainId);
+  const read = readsWithin(2 * readMs, readMs);
+  for (let attempt = 0; attempt < FLOOR_READS; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, gapMs));
+    if (read.spent()) break;
+    try {
+      const head = await read(pinned.blockNumber!());
+      if (head >= floor) return await read(readContractAt<bigint>(pinned, head, opts.token, erc20Abi, "allowance", args));
+    } catch {
+      // No answer, or a node that hasn't got that block: tried again with a new head.
+    }
+  }
+  throw new Error(ALLOWANCE_UNREAD);
+}
+
+/**
+ * Bounds reads that take no longer than `totalMs` in all, each within `readMs`, so a node that stops answering holds the key
+ * for one whole try, not for every try. Once that time is spent, `spent()` says so, and a read still asked for gets a
+ * millisecond.
+ */
+function readsWithin(totalMs: number, readMs: number) {
+  let left = totalMs;
+  const read = async <T>(answer: Promise<T>): Promise<T> => {
+    const start = Date.now();
+    try {
+      return await bounded(answer, Math.max(1, Math.min(readMs, left)));
+    } finally {
+      left -= Date.now() - start;
+    }
+  };
+  return Object.assign(read, { spent: () => left <= 0 });
+}
+
+async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string, release: () => void): Promise<string | null> {
+  const reader = opts.reader ?? walletReader(provider, opts.chainId);
+  const readMs = opts.readTimeoutMs ?? READ_TIMEOUT_MS;
+  opts.onStage?.("checking");
   const earlier = unconfirmedApprovals.get(key);
-  const ended = !earlier || (await hasEnded(provider, earlier.hash));
+  // No later decision on this key reads the allowance as of a block before one its approval or clearing mined in.
+  const raiseFloor = (block: bigint | null) => {
+    if (block !== null && block > (approvalFloors.get(key) ?? -1n)) approvalFloors.set(key, block);
+  };
+  let ended = !earlier;
+  if (earlier) {
+    // One whose wait ran out may have confirmed since: its block is a floor as much as one seen confirming here.
+    const end = await endedAt(provider, earlier.hash, readMs);
+    ended = end.ended;
+    raiseFloor(end.mined);
+  }
   const settled = async (hash: string, allows: bigint) => {
     const clears = allows === 0n;
-    unconfirmedApprovals.set(key, { hash, clears, allows });
+    const record = { hash, clears, allows };
+    unconfirmedApprovals.set(key, record);
+    // A clearing has its approval still to come, which the key holds for. Once the approval is recorded, the next decision
+    // finds it.
+    if (!clears) release();
+    // The next decision may have ended this record and set its own: only this one is taken away.
+    const forget = () => {
+      if (unconfirmedApprovals.get(key) === record) unconfirmedApprovals.delete(key);
+    };
+    let block: bigint | null;
     try {
-      await waitForReceipt(provider, hash, opts.wait);
+      block = await waitForReceipt(provider, hash, { ...opts.wait, readTimeoutMs: opts.wait?.readTimeoutMs ?? readMs });
     } catch (e) {
       if (e instanceof TxPendingError) throw new TxPendingError(hash, clears, allows);
-      unconfirmedApprovals.delete(key);
+      forget();
       throw e;
     }
-    unconfirmedApprovals.delete(key);
+    forget();
+    raiseFloor(block);
   };
-  const allowance = await readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]);
+  const allowance = await allowanceSince(provider, reader, opts, approvalFloors.get(key), readMs, opts.floorReadGapMs ?? FLOOR_READ_GAP_MS);
   if (earlier && !ended && !tookEffect(opts.chainId, earlier.clears, allowance)) {
     // What an unfinished clearing is about to take away covers nothing.
     if (!earlier.clears && allowance >= opts.required) return null;
     throw new TxPendingError(earlier.hash, earlier.clears, earlier.allows);
   }
-  unconfirmedApprovals.delete(key);
+  // Ended: it no longer holds a second approval back.
+  if (earlier && unconfirmedApprovals.get(key) === earlier) unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
-  const approve = (amount: bigint) =>
-    sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review });
+  const approve = async (amount: bigint) => {
+    if (opts.beforePrompt) await bounded(opts.beforePrompt(), readMs);
+    return sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review, readTimeoutMs: readMs });
+  };
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     opts.onStage?.("clearing");

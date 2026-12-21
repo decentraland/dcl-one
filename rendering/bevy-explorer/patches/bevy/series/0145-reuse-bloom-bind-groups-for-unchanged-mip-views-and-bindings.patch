@@ -2,6 +2,8 @@ From 0000000000000000000000000000000000000000
 Subject: Reuse bloom bind groups for unchanged mip views and bindings
 Date: 2026-12-18T11:59:59+00:00
 
+Throwaway: drop on upgrade to Bevy 0.18 (bevyengine/bevy#21420).
+
 ---
 diff --git a/crates/bevy_core_pipeline/src/bloom/mod.rs b/crates/bevy_core_pipeline/src/bloom/mod.rs
 index 8f009c3fb61f61536fbd009966b83a77aecf5678..585e87333158141681f1c8f0ab7496ee5b63dc68 100644

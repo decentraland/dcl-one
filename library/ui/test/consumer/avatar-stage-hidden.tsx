@@ -9,7 +9,6 @@ const stage = (id: string, hidden: boolean) => (
     <AvatarStage
       device={{ webgl: true, full: false }}
       unityFlag={false}
-      babylonOnly
       options={options}
       hiddenUntilDrawn={hidden}
     />

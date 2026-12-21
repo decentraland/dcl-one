@@ -24,12 +24,24 @@ Storage collection can reclaim unreferenced bytes after a rollback.
 ## Recovery for older uploads
 
 The [notification dispatcher](2026-12-15-notification-wakes.md) runs
-`camera-photo-ranking` under its original fleet lease. Every minute the owner
+`camera-photo-ranking` under its original fleet lease. By default every minute the owner
 looks for incomplete publications using the partial index, even after an
 empty pass. A replica can therefore recover an upload committed by an older
 writer after the replica started. Missing blobs need restoration before the
 photo can be published. A pending photo deleted before recovery can still
 lose its contribution.
+
+Once every writer and supported rollback version publishes atomically and
+the pending index is empty, operators can set
+`CAMERA_REEL_LEGACY_RANKING_WRITERS=false` on every replica. A clean scan
+from the beginning then delays the next check by one hour. The owner keeps
+the lease. A later restore can still create pending photos, so permanently
+stopping repair would risk losing their events and Credits receipts.
+A busy or incomplete pass keeps the ordinary cadence. Each process starts
+with a fresh schedule. Before data recovery or rollback, restart every
+contender with `CAMERA_REEL_LEGACY_RANKING_WRITERS=true`. A running owner
+keeps its lease and startup settings during the hourly wait. Confirm the
+new owner in the authenticated `GET /admin/api/jobs` report.
 
 ## Rollout and rollback
 
