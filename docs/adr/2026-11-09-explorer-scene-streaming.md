@@ -61,9 +61,10 @@ the spawn order was left to this decision.
   starts again when the scene is ready or leaves the keep range. A scene loading again does not
   hold back the other scenes as the player's own scene or a startup scene does on its first
   load, since it may keep failing; one that is not exempt still takes a wave slot. It does not
-  hold the player either, as `/reload --current` does. Its load time, logged and sent to
-  analytics, counts from its first attempt, and a failure that is loaded again sends no failed
-  load. A failed or reloading scene shows no content, so a stand-in it has within its band stays
+  hold the player either, as `/reload --current` does. A scene reports one failed load, its
+  first attempt's, as before; loaded again, it reports only a success, its load time counted
+  from the first attempt. A portable spawned on request is not loaded again: the request is
+  answered with the failure. A failed or reloading scene shows no content, so a stand-in it has within its band stays
   over its parcels meanwhile. The orchestrated headless server turns this off: its orchestrator
   removes and re-adds a scene that failed, within its restart budget.
 

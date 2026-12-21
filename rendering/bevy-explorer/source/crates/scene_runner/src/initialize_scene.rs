@@ -180,6 +180,12 @@ pub struct SceneEntityDefinitionHandle(pub Handle<EntityDefinition>);
 #[derive(Component)]
 pub struct SceneLoadMayPass;
 
+/// On a scene the lifecycle spawned again after a failure that may pass. Its load reports as
+/// the scene's: a success counts from the first attempt's spawn, and a failure is not reported
+/// again, since the first attempt's was (`load_timing`).
+#[derive(Component)]
+pub struct SceneLoadRetried;
+
 /// When a scene whose load may pass is loaded again, in app time. Only the lifecycle inserts it,
 /// on a failed scene it will load again.
 #[derive(Component)]
@@ -223,11 +229,23 @@ impl SceneLoadFailures {
         }
     }
 
-    /// Whether the lifecycle loads a failed scene again while it is required, its failure one
-    /// that may pass ([`SceneLoadMayPass`]) or not. A scene that leaves the keep range first is
-    /// despawned instead.
-    pub fn retries(&self, may_pass: bool) -> bool {
-        self.retry && may_pass
+    /// Counts a failure in a row of the scene `hash`, whose attempt spawned at `spawned_at`, and
+    /// gives the wait before it loads again.
+    fn record(&mut self, hash: &str, spawned_at: Option<web_time::Instant>) -> (u32, Duration) {
+        let failures = self
+            .counts
+            .entry(hash.to_owned())
+            .or_insert_with(|| Failures {
+                count: 0,
+                first_spawned: spawned_at.unwrap_or_else(web_time::Instant::now),
+            });
+        failures.count = failures.count.saturating_add(1);
+        (failures.count, scene_load_retry_delay(failures.count))
+    }
+
+    /// When the first attempt of the scene `hash` spawned, while it is loading again.
+    fn first_spawned(&self, hash: &str) -> Option<web_time::Instant> {
+        self.counts.get(hash).map(|failures| failures.first_spawned)
     }
 }
 
@@ -2471,20 +2489,12 @@ pub fn process_scene_lifecycle(
         // and spawned again below, as a new scene
         let mut retry = false;
         let kept_hash = keep_entities.get(&entity).map(|(hash, _)| *hash);
-        if let (true, true, Some(hash)) = (load_failures.retries(may_pass), failed, kept_hash) {
+        let retries = failed && may_pass && load_failures.retry;
+        if let Some(hash) = kept_hash.filter(|_| retries) {
             match retry_at {
                 None => {
-                    let now = web_time::Instant::now();
-                    let failures =
-                        load_failures
-                            .counts
-                            .entry(hash.clone())
-                            .or_insert_with(|| Failures {
-                                count: 0,
-                                first_spawned: spawned_at.map_or(now, |spawned| spawned.0),
-                            });
-                    failures.count = failures.count.saturating_add(1);
-                    let (count, delay) = (failures.count, scene_load_retry_delay(failures.count));
+                    let (count, delay) =
+                        load_failures.record(hash, spawned_at.map(|spawned| spawned.0));
                     info!("scene {hash}: loading it again in {delay:?} ({count} failed in a row)");
                     commands
                         .entity(entity)
@@ -2656,14 +2666,15 @@ pub fn process_scene_lifecycle(
         let mut scene = commands.spawn((
             SceneHash(required_scene_hash.clone()),
             SceneLoading::SceneSpawned,
-            // a scene loading again counts its load time from its first attempt
-            crate::load_timing::SpawnedAt(
-                load_failures
-                    .counts
-                    .get(required_scene_hash)
-                    .map_or_else(web_time::Instant::now, |failures| failures.first_spawned),
-            ),
+            crate::load_timing::SpawnedAt(web_time::Instant::now()),
         ));
+        // a scene loading again counts its load time from its first attempt
+        if let Some(first_spawned) = load_failures.first_spawned(required_scene_hash) {
+            scene.insert((
+                crate::load_timing::SpawnedAt(first_spawned),
+                SceneLoadRetried,
+            ));
+        }
         if takes_slot {
             scene.insert(WaveSlotSince(time.elapsed()));
         }

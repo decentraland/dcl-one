@@ -15,8 +15,7 @@ use web_time::Instant;
 
 use crate::{
     initialize_scene::{
-        NoParcelScene, PortableScenes, RequiredScenes, SceneHash, SceneLoadFailures,
-        SceneLoadMayPass, SceneLoading,
+        NoParcelScene, PortableScenes, RequiredScenes, SceneHash, SceneLoadRetried, SceneLoading,
     },
     renderer_context::{RendererSceneContext, FROZEN_BLOCK, STARTUP_TICKS},
     ring_parcels,
@@ -122,13 +121,12 @@ pub fn report_scene_load_times(
     containing_scene: ContainingScene,
     portables: Res<PortableScenes>,
     required: Res<RequiredScenes>,
-    load_failures: Res<SceneLoadFailures>,
     scenes: Query<(
         Entity,
         &SceneHash,
         &SpawnedAt,
         Option<&RendererSceneContext>,
-        (Option<&SceneLoading>, Has<SceneLoadMayPass>),
+        (Option<&SceneLoading>, Has<SceneLoadRetried>),
         Has<ReadyLogged>,
     )>,
     mut timing: ResMut<FirstRingTiming>,
@@ -145,7 +143,9 @@ pub fn report_scene_load_times(
     // is still loading there
     if let Some(current) = containing_scene.get_parcel_oow(player) {
         if timing.arrival.is_none_or(|(scene, _)| scene != current) {
-            if let Ok((_, _, spawned, context, _, _)) = scenes.get(current) {
+            // a scene loading again after a failure is not a new arrival: the one at its
+            // first attempt was
+            if let Ok((_, _, spawned, context, (_, false), _)) = scenes.get(current) {
                 let loading = context.is_none_or(|context| !scene_is_ready(context));
                 timing.arrival = loading.then_some((current, spawned.0));
                 timing.reported = !loading;
@@ -173,14 +173,14 @@ pub fn report_scene_load_times(
             }
         });
 
-    for (entity, hash, spawned, context, (loading, may_pass), logged) in &scenes {
+    for (entity, hash, spawned, context, (loading, retried), logged) in &scenes {
         let failed = matches!(loading, Some(SceneLoading::Failed));
         if logged || !(failed || context.is_some_and(scene_is_ready)) {
             continue;
         }
-        // a failure the lifecycle loads again is not the scene's outcome: the scene that loads
-        // again reports, its time counted from the first attempt (`SceneLoadFailures`)
-        if failed && load_failures.retries(may_pass) {
+        // one failure is reported for a scene, its first attempt's: one loaded again after a
+        // failure reports only a success, counted from the first attempt (`SceneLoadRetried`)
+        if failed && retried {
             continue;
         }
         let ring = context.map(|context| ring_of(player_parcel, context.parcels.iter().copied()));

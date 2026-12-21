@@ -692,7 +692,8 @@ fn a_load_that_may_pass_is_spawned_again_after_its_wait_while_in_range() {
     );
     let again = world.resource::<LiveScenes>().scenes["current"];
     assert_ne!(again, failed);
-    // its load time counts from the first attempt
+    // its load time counts from the first attempt, and only its success reports
+    assert!(world.entity(again).contains::<SceneLoadRetried>());
     assert_eq!(
         world
             .get::<crate::load_timing::SpawnedAt>(again)

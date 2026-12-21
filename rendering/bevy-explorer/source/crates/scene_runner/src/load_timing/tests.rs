@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     initialize_scene::{
         LiveScenes, PointerResult, PortableScenes, PortableSource, RequiredScenes, SceneHash,
-        SceneLoadFailures, SceneLoadMayPass, SceneLoading, ScenePointers,
+        SceneLoadMayPass, SceneLoadRetried, SceneLoading, ScenePointers,
     },
     renderer_context::RendererSceneContext,
 };
@@ -33,7 +33,6 @@ fn world() -> World {
     world.init_resource::<Arrivals>();
     world.init_resource::<RequiredScenes>();
     world.init_resource::<Events<RuntimeAnalytics>>();
-    world.init_resource::<SceneLoadFailures>();
     // the lifecycle's last pass was around the player's parcel
     world.resource_mut::<RequiredScenes>().around = Some(IVec2::ZERO);
     let mut pointers = ScenePointers::default();
@@ -159,18 +158,10 @@ fn scene_load_analytics_reports_terminal_content_scenes_once() {
 }
 
 #[test]
-fn a_failure_the_lifecycle_loads_again_reports_nothing_and_a_final_one_reports_once() {
+fn a_scene_loaded_again_reports_its_first_failure_and_then_only_its_success() {
+    let mut world = world();
     let hash = "bafkreidddddddddddddddddddddddddddddddddddddddddddddddddddd";
-    let failed_scene = |world: &mut World| {
-        world
-            .spawn((
-                SpawnedAt(Instant::now()),
-                SceneHash(hash.to_owned()),
-                SceneLoading::Failed,
-                SceneLoadMayPass,
-            ))
-            .id()
-    };
+    let first_spawned = Instant::now() - std::time::Duration::from_secs(30);
     let events = |world: &mut World| {
         world
             .resource_mut::<Events<RuntimeAnalytics>>()
@@ -178,22 +169,46 @@ fn a_failure_the_lifecycle_loads_again_reports_nothing_and_a_final_one_reports_o
             .collect::<Vec<_>>()
     };
 
-    // the lifecycle loads it again: not the scene's outcome
-    let mut app_world = world();
-    let retried = failed_scene(&mut app_world);
-    app_world.run_system_once(report_scene_load_times).unwrap();
-    assert!(events(&mut app_world).is_empty());
-    assert!(!app_world.entity(retried).contains::<ReadyLogged>());
-
-    // where the retry is off, the same failure is the outcome
-    let mut app_world = world();
-    app_world.insert_resource(SceneLoadFailures::without_retry());
-    failed_scene(&mut app_world);
-    app_world.run_system_once(report_scene_load_times).unwrap();
-    app_world.run_system_once(report_scene_load_times).unwrap();
+    // the first attempt's failure reports, whether or not the lifecycle loads it again
+    let first = world
+        .spawn((
+            SpawnedAt(first_spawned),
+            SceneHash(hash.to_owned()),
+            SceneLoading::Failed,
+            SceneLoadMayPass,
+        ))
+        .id();
+    world.run_system_once(report_scene_load_times).unwrap();
+    world.run_system_once(report_scene_load_times).unwrap();
     assert!(matches!(
-        &events(&mut app_world)[..],
+        &events(&mut world)[..],
         [RuntimeAnalytics::SceneLoadFinished { success: false, .. }]
+    ));
+    world.despawn(first);
+
+    // loaded again, it fails again: reported already
+    let again = world
+        .spawn((
+            SpawnedAt(first_spawned),
+            SceneHash(hash.to_owned()),
+            SceneLoading::Failed,
+            SceneLoadRetried,
+        ))
+        .id();
+    world.run_system_once(report_scene_load_times).unwrap();
+    assert!(events(&mut world).is_empty());
+    world.despawn(again);
+
+    // loaded again, it starts: its success, counted from the first attempt
+    let started = scene(&mut world, hash, &[IVec2::Y], 5);
+    world
+        .entity_mut(started)
+        .insert((SpawnedAt(first_spawned), SceneLoadRetried));
+    world.run_system_once(report_scene_load_times).unwrap();
+    assert!(matches!(
+        &events(&mut world)[..],
+        [RuntimeAnalytics::SceneLoadFinished { success: true, elapsed, .. }]
+            if *elapsed >= std::time::Duration::from_secs(30)
     ));
 }
 
