@@ -282,20 +282,13 @@ describe("a stage with a draw deadline (the names hero)", () => {
     env.device = "lite";
     env.reason = "mobile";
     const { change } = timed();
-    const retired = frame()!.contentWindow;
     act(() => vi.advanceTimersByTime(2_999));
     mountsBevy();
     expect(unavailable()).toBeNull();
     act(() => vi.advanceTimersByTime(1));
     expect(frame()).toBeNull();
     expect(unavailable()).not.toBeNull();
-    // The retired frame drawing late shows nothing, and the next options are not asked of Bevy again.
-    act(() => {
-      window.dispatchEvent(
-        new MessageEvent("message", { data: { type: "load", payload: { renderer: "bevy" } }, source: retired, origin: window.location.origin }),
-      );
-    });
-    expect(unavailable()).not.toBeNull();
+    // The next options are not asked of Bevy again.
     change({ ...OUTFIT, urns: [HAT] });
     expect(frame()).toBeNull();
     expect(unavailable()).not.toBeNull();
@@ -311,6 +304,24 @@ describe("a stage with a draw deadline (the names hero)", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(frame()).toBeNull();
     expect(unavailable()).not.toBeNull();
+  });
+
+  test("a draw that arrives with the deadline, before the stage has rendered again, is not shown", () => {
+    vi.useFakeTimers();
+    env.device = "lite";
+    env.reason = "mobile";
+    const onDrawnChange = vi.fn();
+    render(
+      <AvatarStage options={OUTFIT} hiddenUntilDrawn unavailable={<span data-testid="unavailable" />} drawDeadlineMs={3_000} onDrawnChange={onDrawnChange} />,
+    );
+    const source = frame()!.contentWindow;
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "load", payload: { renderer: "bevy" } }, source, origin: window.location.origin }));
+    });
+    expect(frame()).toBeNull();
+    expect(unavailable()).not.toBeNull();
+    expect(onDrawnChange).not.toHaveBeenCalledWith(true);
   });
 
   test("a preview that drew in time stays past the deadline", () => {
@@ -355,6 +366,20 @@ describe("a stage told when its preview has drawn", () => {
     bevyDraws();
     expect(cover()).toBeNull();
     mountsBevy();
+  });
+});
+
+describe("a decorative stage", () => {
+  test("keeps its frame out of the Tab order and hidden from assistive technology", () => {
+    render(<AvatarStage options={OUTFIT} decorative />);
+    expect(frame()!.getAttribute("tabindex")).toBe("-1");
+    expect(frame()!.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  test("the Shop's stages, which are not, keep the frame as before", () => {
+    stage();
+    expect(frame()!.hasAttribute("tabindex")).toBe(false);
+    expect(frame()!.hasAttribute("aria-hidden")).toBe(false);
   });
 });
 

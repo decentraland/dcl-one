@@ -17,6 +17,7 @@ import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 // The avatar draws in the Bevy avatar preview iframe through the Shop's stage, loaded only in the browser.
 const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
 
+import avatarStyles from "./ProfileAvatar.module.css";
 import { CreationCard } from "./collectibles";
 import { useProfileBadges, useWornCollectibles } from "./hooks";
 
@@ -82,7 +83,7 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
 
 /**
  * The preview's view of the aside's avatar: the size and place the body snapshot shows it at, turned by dragging only
- * (no zoom, pan or turning on its own). `zoom` is calibrated for Bevy; under the Unity fallback the same value travels
+ * (no zoom, pan or turning on its own), with no floor shadow, which the frame's edge would cut. `zoom` is calibrated for Bevy; under the Unity fallback the same value travels
  * in the mount URL and may frame the avatar differently.
  */
 const PROFILE_AVATAR_VIEW = {
@@ -93,6 +94,7 @@ const PROFILE_AVATAR_VIEW = {
   disableAutoRotate: true,
   lockRadius: true,
   panning: false,
+  shadow: "off" as const,
   zoom: 22,
 };
 
@@ -135,13 +137,14 @@ function ProfileAvatar({ profile }: { profile: ProfileVM }) {
       preview={{
         ready: drawn,
         content: (
-          <div ref={box} style={{ position: "relative", width: "100%", height: "100%" }}>
+          <div ref={box} className={avatarStyles.previewBox}>
             {near ? (
               <Suspense fallback={null}>
                 <AvatarStage
                   options={{ ...PROFILE_AVATAR_VIEW, profile: profile.address }}
                   unityMode="marketplace"
                   hiddenUntilDrawn
+                  decorative
                   onDrawnChange={setDrawn}
                 />
               </Suspense>

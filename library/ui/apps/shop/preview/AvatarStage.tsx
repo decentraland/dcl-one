@@ -52,6 +52,11 @@ export type AvatarStageProps = {
    * no longer show it. For a host that keeps its own picture until then.
    */
   onDrawnChange?: (drawn: boolean) => void
+  /**
+   * The avatar is there for the eye only: its frame takes no Tab stop and is hidden from assistive technology. A
+   * pointer can still turn it where the host lets it.
+   */
+  decorative?: boolean
 }
 
 export function AvatarStage({
@@ -63,7 +68,8 @@ export function AvatarStage({
   unavailable,
   hiddenUntilDrawn = false,
   drawDeadlineMs = UNITY_LOAD_TIMEOUT_MS,
-  onDrawnChange
+  onDrawnChange,
+  decorative = false
 }: AvatarStageProps) {
   // A renderer that fails to start or stays silent sends the stage to the next one for the rest of its life.
   const [bevyFailed, setBevyFailed] = useState(false)
@@ -114,6 +120,7 @@ export function AvatarStage({
           options={{ ...options, ...rendererOptions(drawing, unityMode) }}
           loadTimeoutMs={drawDeadlineMs}
           concealed={hiddenUntilDrawn && !ready}
+          decorative={decorative}
           onLoad={() => answer({ drawn: true })}
           // A fresh iframe has drawn nothing yet, even for the same items (a renderer booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}

@@ -294,9 +294,14 @@ type Props = {
    * stage that shows nothing until the scene has drawn. Clearing it fades the scene in.
    */
   concealed?: boolean;
+  /**
+   * The frame shows an avatar for the eye only: it takes no Tab stop and is hidden from assistive technology, while a
+   * pointer can still turn the avatar.
+   */
+  decorative?: boolean;
 };
 
-export default function PreviewFrame({ detailAccount, options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false }: Props) {
+export default function PreviewFrame({ detailAccount, options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false, decorative = false }: Props) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const slot = useRef<HTMLDivElement>(null);
   const session = useContext(DetailFrame);
@@ -392,6 +397,10 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       node.className = styles.frame ?? "";
       node.title = "3D preview";
       node.allow = "autoplay";
+      if (decorative) {
+        node.tabIndex = -1;
+        node.setAttribute("aria-hidden", "true");
+      }
       node.src = mount.src;
       target.append(node);
     }
@@ -426,7 +435,7 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       }, duration);
       stash.parked = { node, mount, deadline: performance.now() + duration, held: live.current.held, account: detailAccount, scenes, timer };
     };
-  }, [handoff, mount, origin, detailAccount]);
+  }, [handoff, mount, origin, detailAccount, decorative]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -554,6 +563,8 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       allow="autoplay"
       title="3D preview"
       data-concealed={concealed || undefined}
+      tabIndex={decorative ? -1 : undefined}
+      aria-hidden={decorative || undefined}
     />
   );
 }

@@ -74,7 +74,8 @@ function inboxDescription(row: Notification) {
 const PreviewStage = lazy(() => import("@dcl/one-ui/apps/shop/preview").then((m) => ({ default: m.AvatarStage })));
 
 /**
- * The portrait's view: the size and place the body snapshot shows the avatar at, still, turned by dragging (no pan).
+ * The portrait's view: the size and place the body snapshot shows the avatar at, still, turned by dragging (no pan),
+ * with no floor shadow, which the frame's edge would cut.
  * Calibrated for Bevy, the portrait's only renderer.
  */
 const PORTRAIT_VIEW = {
@@ -84,6 +85,7 @@ const PORTRAIT_VIEW = {
   hideControls: true,
   disableAutoRotate: true,
   panning: false,
+  shadow: "off" as const,
   zoom: 15,
   offsetY: -0.09,
 };
@@ -104,6 +106,7 @@ function AccountPortrait({ address, snapshot }: { address: string; snapshot: Rea
         cover={snapshot}
         unavailable={snapshot}
         hiddenUntilDrawn
+        decorative
       />
     </Suspense>
   );

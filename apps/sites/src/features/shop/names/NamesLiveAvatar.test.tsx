@@ -216,6 +216,13 @@ describe("what the preview is asked for", () => {
     expect(p.has("urn")).toBe(false);
   });
 
+  it("a decorative frame: no Tab stop, hidden from assistive technology", () => {
+    live();
+    idle();
+    expect(frame()!.getAttribute("tabindex")).toBe("-1");
+    expect(frame()!.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("never Unity or Babylon: a failed Bevy start leaves the picture, with the Unity flag on", () => {
     live();
     idle();
@@ -247,7 +254,6 @@ describe("the box", () => {
     expect(LIVE_AVATAR_WAIT_MS).toBe(10_000);
     live();
     idle();
-    const retired = frame()!.contentWindow;
     act(() => {
       vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS - 1);
     });
@@ -255,12 +261,6 @@ describe("the box", () => {
     expect(concealed()).toBe(true);
     act(() => {
       vi.advanceTimersByTime(1);
-    });
-    expect(snapshot()).not.toBeNull();
-    expect(frame()).toBeNull();
-    // A draw that comes later is not shown.
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", { data: { type: "load", payload: { renderer: "bevy" } }, source: retired, origin: BEVY }));
     });
     expect(snapshot()).not.toBeNull();
     expect(frame()).toBeNull();

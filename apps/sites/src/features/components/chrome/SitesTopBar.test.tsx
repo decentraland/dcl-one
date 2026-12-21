@@ -652,6 +652,10 @@ describe("signed-in account portrait", () => {
     expect(src.searchParams.get("panning")).toBe("false");
     expect(src.searchParams.get("zoom")).toBe("15");
     expect(src.searchParams.get("offsetY")).toBe("-0.09");
+    expect(src.searchParams.get("shadow")).toBe("off");
+    // Decorative: the first Tab from the trigger does not land in the frame, and Escape keeps closing the menu.
+    expect(portrait()!.getAttribute("tabindex")).toBe("-1");
+    expect(portrait()!.getAttribute("aria-hidden")).toBe("true");
     expect(portrait()!.hasAttribute("data-concealed")).toBe(true);
     expect(snapshot()).toBeTruthy();
     draws();

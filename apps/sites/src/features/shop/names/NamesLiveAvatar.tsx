@@ -78,6 +78,7 @@ export default function NamesLiveAvatar({ account, snapshot }: { account: string
       unityMode="marketplace"
       unavailable={snapshot}
       hiddenUntilDrawn
+      decorative
       drawDeadlineMs={LIVE_AVATAR_WAIT_MS}
     />
   );

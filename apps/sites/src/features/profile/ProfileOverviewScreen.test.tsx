@@ -500,8 +500,18 @@ describe("ProfileOverviewScreen avatar", () => {
       expect(p.get("disableBackground")).toBe("true");
       expect(p.get("zoom")).toBe("22");
       expect(p.has("offsetY")).toBe(false);
+      expect(p.get("shadow")).toBe("off");
       expect(document.querySelector('iframe[src*="wearable-preview"]')).toBeNull();
       expect(WearablePreview).not.toHaveBeenCalled();
+    });
+
+    it("should keep the frame out of the Tab order and hidden from assistive technology, under the avatar's image role", async () => {
+      near();
+      await screen.findByTitle("3D preview");
+      expect(frame()!.getAttribute("tabindex")).toBe("-1");
+      expect(frame()!.getAttribute("aria-hidden")).toBe("true");
+      draws();
+      expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("aria-hidden")).toBe("false");
     });
 
     it("should show the snapshot while the preview loads", async () => {
@@ -532,6 +542,28 @@ describe("ProfileOverviewScreen avatar", () => {
       draws();
       fromFrame({ type: "error", payload: { message: "panicked", fatal: true } });
       expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
+    });
+  });
+
+  describe("when the device has no WebGL", () => {
+    it("should mount nothing and keep the snapshot", async () => {
+      device.reason = "no-webgl";
+      show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
+      near();
+      // Let the lazily loaded stage settle: it renders nothing where nothing can draw.
+      await waitFor(() => expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(frame()).toBeNull();
+      expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
+    });
+  });
+
+  describe("when the browser has no IntersectionObserver", () => {
+    it("should mount the preview at once", async () => {
+      vi.stubGlobal("IntersectionObserver", undefined);
+      show(profile({ bodyUrl: snapshot }), false, vi.fn(), true);
+      expect(await screen.findByTitle("3D preview")).toBeTruthy();
+      expect(observers).toHaveLength(0);
     });
   });
 
