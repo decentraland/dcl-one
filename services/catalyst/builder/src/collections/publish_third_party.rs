@@ -226,9 +226,8 @@ pub async fn publish(
     let held = state
         .items
         .blobs
-        .exist_multiple(&hashes.into_iter().collect::<Vec<_>>())
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+        .published_multiple(&hashes.into_iter().collect::<Vec<_>>())
+        .await?;
     let lost: std::collections::HashSet<Uuid> = named_hashes
         .iter()
         .filter(|(_, hash)| !held.get(hash).copied().unwrap_or(false))

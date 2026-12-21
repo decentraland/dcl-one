@@ -3,7 +3,8 @@
 
 import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { MetaTransactionError } from "../lib/metaTx";
-import { declined } from "../lib/tx";
+import { GaslessCancelFailedError } from "../lib/trades";
+import { declined, isTxPending, isTxReverted } from "../lib/tx";
 
 /** The wallet or the relay was asked and its answer was lost: the write may have gone out. */
 export class OutcomeUnknownError extends Error {
@@ -48,4 +49,23 @@ export function watchSends(provider: Eip1193Provider, onAnswered?: () => void): 
     },
     outcome: (e) => (asked && (answered || !walletRefused(e)) ? new OutcomeUnknownError() : e),
   };
+}
+
+/**
+ * One step of a write, with what its failure says: `OutcomeUnknownError` once the relay or the wallet had it and nothing proves
+ * that it sent nothing. A receipt, still pending or reverted, is an answer and goes on as it is. Each step is watched on its
+ * own: one that ended well says nothing of the next. A `MetaTransactionError` out of here is the relay's word that it sent
+ * nothing. `onAnswered`: the wallet signed or sent what it was asked.
+ */
+export async function guardStep<T>(provider: Eip1193Provider, run: (step: { provider: Eip1193Provider; onPosted: () => void }) => Promise<T>, onAnswered?: () => void): Promise<T> {
+  const watched = watchSends(provider, onAnswered);
+  let posted = false;
+  try {
+    return await run({ provider: watched.provider, onPosted: () => void (posted = true) });
+  } catch (thrown) {
+    const error = thrown instanceof GaslessCancelFailedError ? thrown.original : thrown;
+    if (isTxPending(error) || isTxReverted(error)) throw error;
+    if (posted) throw relayRefused(error) ? error : new OutcomeUnknownError();
+    throw watched.outcome(error);
+  }
 }

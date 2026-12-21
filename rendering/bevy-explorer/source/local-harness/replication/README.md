@@ -58,6 +58,9 @@ under the hosts in any case (`--hosts on`), the models send the observer's resyn
 clean and unstalled; the models' own cases without the hosts send them up a hop of the
 downlink's conditions, as the rig's cells do.
 
+The `shuttle` script runs a 24 m straight back and forth at 6 m/s, turning every 4 s, so read its
+Δv split into the straight and after a turn: most of its samples lie within 2 s of a turn.
+
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
 link_cases every_network_of_the_cells` fails when the two differ (the cells run no hosts) or a
@@ -196,7 +199,7 @@ Two players through the deployed Pulse server, one watching the other. This is d
 3. In B, select A with `/movement_profile <A's name or wallet>` (without one it reads the first
    remote player), then read `/foreign_movement` while A moves: `timeline.delay_target_ms` is the
    delay B's receiver holds for A, `timeline.extrapolating` whether it is playing past the newest
-   state, `timeline.far_tier` whether A is in the far band.
+   state, `interval` the measured gap between A's deltas (about 0.2 s in the far band).
 4. Play the scenarios above with A's keys and watch A in B's window: starts, stops and reversals
    without stepping back, popping or running past a stop.
 

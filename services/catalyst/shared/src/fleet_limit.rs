@@ -95,6 +95,11 @@ impl std::fmt::Debug for FleetReceipt<'_> {
 }
 
 impl FleetReceipt<'_> {
+    /// Expensive operations can decline a local-only admission during a store outage.
+    pub fn charged_globally(&self) -> bool {
+        self.shared.is_some()
+    }
+
     /// Gives the spend back to both tiers: the part of it that has not
     /// refilled yet. A shared refund that fails leaves the charge.
     pub async fn refund(self, pool: &PgPool) {

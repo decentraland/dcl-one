@@ -255,6 +255,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('optimizer.revert', (_event, path) => optimizer.revert(path));
   handle('optimizer.tools', () => optimizer.tools());
   handle('optimizer.installTools', (_event, path) => optimizer.installTools(path));
+  handle('optimizer.resizeTextures', (_event, textures) => optimizer.resizeTextures(textures));
   // session recorder (Record button: speech + editor actions for the AI assistant)
   handle('recording.start', (event, path, title, language) =>
     recording.start(event.sender, path, title, language),
