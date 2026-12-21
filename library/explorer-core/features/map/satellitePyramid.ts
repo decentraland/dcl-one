@@ -12,8 +12,10 @@ export const ORIGIN_X = -153 // parcel x at the atlas left edge
 export const ORIGIN_Y = 152 // parcel y at the atlas top edge
 
 // The base chunks: one pre-baked jpg (512 px) per chunk of the 8×8 grid, the same source and geometry
-// unity-explorer's SatelliteChunkController uses. A map draws them under the detail pyramid at every zoom.
-export const TILE_BASE_URL = 'https://media.githubusercontent.com/media/genesis-city/parcels/new-client-images/maps/lod-0/3/'
+// unity-explorer's SatelliteChunkController uses. A map draws them under the detail pyramid at every zoom. The commit is
+// the one mirror nodes pin (`SATELLITE_BASE_CHUNKS_COMMIT`, services/catalyst/config/src/posture.rs), not the moving
+// branch, so a host that reads them from here and a node's pinned set show the same imagery.
+export const TILE_BASE_URL = 'https://media.githubusercontent.com/media/genesis-city/parcels/62a56381989c6db753198e7e3e544e82a47050ab/maps/lod-0/3/'
 
 /** File {col}%2C{row}.jpg is the chunk at column `col` (left→right), row `row` (top→bottom). */
 export function tileUrl(col: number, row: number): string {
@@ -163,6 +165,8 @@ export type SatelliteManifest = ReadonlyMap<string, string>
 
 const BASE_SET_KEY = 'base'
 const VERSION = /^[A-Za-z0-9._-]{1,64}$/
+/** A version a tile source may name: one plain path segment. */
+const isVersion = (value: unknown): value is string => typeof value === 'string' && VERSION.test(value) && !/^\.+$/.test(value)
 
 /** The manifest's `sections` as a map, and its `base` set when it names one, or null when the document is not a manifest. */
 export function parseSatelliteManifest(json: unknown): SatelliteManifest | null {
@@ -172,10 +176,10 @@ export function parseSatelliteManifest(json: unknown): SatelliteManifest | null 
   if (typeof sections !== 'object' || sections === null || Array.isArray(sections)) return null
   const out = new Map<string, string>()
   for (const [key, version] of Object.entries(sections)) {
-    if (/^[0-7],[0-7]$/.test(key) && typeof version === 'string' && VERSION.test(version) && !/^\.+$/.test(version)) out.set(key, version)
+    if (/^[0-7],[0-7]$/.test(key) && isVersion(version)) out.set(key, version)
   }
   const base = (json as { base?: unknown }).base
-  if (typeof base === 'string' && VERSION.test(base) && !/^\.+$/.test(base)) out.set(BASE_SET_KEY, base)
+  if (isVersion(base)) out.set(BASE_SET_KEY, base)
   return out
 }
 

@@ -28,9 +28,11 @@ GRID = 8
 CHUNK_PIXELS = 512
 MAX_CHUNK_BYTES = 2 * 1024 * 1024
 # The community's repository, the chunks the maps have drawn so far. Name a commit, not the moving branch, so the
-# staged set can be made again.
+# staged set can be made again. The default is the commit mirror nodes read under their pin (`NODE_POSTURE=mirror`,
+# `SATELLITE_BASE_CHUNKS_COMMIT` in services/catalyst/config/src/posture.rs), so a set staged without `--ref` is the one
+# the maps draw today.
 DEFAULT_SOURCE = "https://media.githubusercontent.com/media/genesis-city/parcels/{ref}/maps/lod-0/3/{col}%2C{row}.jpg"
-DEFAULT_REF = "new-client-images"
+DEFAULT_REF = "62a56381989c6db753198e7e3e544e82a47050ab"
 VERSION = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
@@ -115,12 +117,20 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     stage_parser = sub.add_parser("stage")
     stage_parser.add_argument("--out", type=Path, required=True, help="folder that gets base/<version>/")
-    stage_parser.add_argument("--ref", default=DEFAULT_REF, help="branch, tag or commit of the community repository")
+    stage_parser.add_argument("--ref", default=DEFAULT_REF, help="commit of the community repository (default: the one mirror nodes pin)")
     stage_parser.add_argument("--source", help="URL template with {col} and {row}, instead of the community repository")
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--url", required=True, help="the node's satellite maps base, e.g. https://dcl.dev/satellite-maps")
     verify_parser.add_argument("--staged", type=Path, required=True, help="the base/<version> folder stage wrote")
     args = parser.parse_args(argv)
+    try:
+        return run(args, parser)
+    except (URLError, OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+def run(args, parser):
     if args.action == "stage":
         source = args.source or DEFAULT_SOURCE.replace("{ref}", args.ref)
         if "{col}" not in source or "{row}" not in source:

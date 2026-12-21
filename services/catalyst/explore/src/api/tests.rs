@@ -1537,7 +1537,8 @@ async fn satellite_map_base_set_the_tile_source_names_takes_over_from_the_pin() 
     assert_eq!(headers["x-satellite-source"], "upstream");
     assert_eq!(mock.hits("satellite:base/base-2/3,4.jpg"), 1);
 
-    // the pin is not read any more, and a chunk of it that was kept would not be served as the node's set
+    // while the tile source names a set, a chunk of the pin that is not kept is not read at either source (one that
+    // is kept is served from the cache before either is asked: the two sets must not share a version string)
     let (status, headers, _) =
         call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1577,6 +1578,53 @@ async fn satellite_map_pinned_base_chunks_are_read_while_the_tile_source_does_no
     let (status, _, _) = call(&app, "GET", "/satellite-maps/base/pin-1/3%2C4.jpg", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(mock.hits("satellite:pinned/pin-1/3,4.jpg"), 1);
+
+    // with no section published here the manifest has nothing to answer but the failure, so no client learns the pin
+    // and each keeps the community's chunks
+    let (status, _, _) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn satellite_map_manifest_advertises_the_pin_when_published_sections_stand_without_the_tile_source()
+ {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let down = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    // all 64 sections published here, at a version of the Bevy publisher's namespace
+    let published = TempDir(std::env::temp_dir().join(format!(
+        "catalyst-satellite-published-{}-{}",
+        std::process::id(),
+        addr.port()
+    )));
+    std::fs::create_dir_all(&published.0).unwrap();
+    let version = format!("bevy-{}", "a".repeat(56));
+    let version = version.as_str();
+    let sections: serde_json::Map<String, Value> = (0..8)
+        .flat_map(|sx| (0..8).map(move |sy| (format!("{sx},{sy}"), json!(version))))
+        .collect();
+    std::fs::write(
+        published.0.join("manifest.json"),
+        json!({ "sections": sections }).to_string(),
+    )
+    .unwrap();
+    let mut settings = Settings::for_tests(Sources {
+        satellite_maps: format!("http://{down}"),
+        ..sources_at(addr)
+    });
+    settings.satellite_maps_base = pinned_at(addr, "pin-1");
+    settings.satellite_maps_published_dir = Some(published.0.clone());
+    let node = node_without_db(settings).await;
+    let app = router(node.state.clone());
+
+    let (status, _, body) = call(&app, "GET", "/satellite-maps/manifest.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(manifest["base"], "pin-1", "{manifest}");
+    assert_eq!(manifest["sections"].as_object().unwrap().len(), 64);
 }
 
 #[tokio::test]

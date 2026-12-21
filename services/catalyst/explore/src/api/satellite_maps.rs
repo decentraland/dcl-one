@@ -25,7 +25,10 @@
 //! - **Pinned base set.** `SATELLITE_MAPS_BASE_SOURCE_URL` and `_VERSION` give the node a set of its own, read at a URL
 //!   template and named by a version (a commit of the repository it reads). While the upstream manifest names no set,
 //!   `manifest.json` advertises that version as `"base"` and the chunks are read through the same route and file
-//!   cache. A set the upstream names takes over from then on. Nothing the repository gets after the pin is read.
+//!   cache. While the upstream manifest names a set, the pinned one is not read; when the held manifest names none
+//!   again (a restart while the upstream is down), the pin serves again. Nothing the repository gets after the pin is
+//!   read. A tile source must not name its set with the pin's version: both are kept under that version, and a chunk
+//!   already kept is served before either source is asked.
 //!
 //! The mirror posture sets `SATELLITE_MAPS_UPSTREAM_URL` to the CDN's `dcl-dev/SatelliteMaps` prefix. When it is
 //! blank, or the asset-bundle CDN is off (`AB_CDN_ENABLED`), only locally published sections are available.
@@ -412,7 +415,8 @@ struct BaseChunk {
 
 impl BaseChunk {
     /// The chunk a request names: a version that passes [`dcl_satellite_tiles::is_version`] and `<col>,<row>.jpg` inside
-    /// the grid, where an encoded `%2C` is taken for `,`.
+    /// the grid. The route has decoded the path, so the comma is a `,`; a `%2C` left in the name (a client that encoded
+    /// the `%` too) is taken for one.
     fn parse(version: &str, name: &str) -> Option<Self> {
         fn int(s: &str) -> Option<u32> {
             if s.is_empty() || s.len() > 2 || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -446,8 +450,8 @@ impl BaseChunk {
 
 /// A source of the base chunks that is this node's own: a URL template for the chunk at a cell and a version, and the
 /// version it names (`SATELLITE_MAPS_BASE_SOURCE_URL` and `_VERSION`). While the tile source's manifest names no set,
-/// the manifest advertises this version as `"base"` and the chunks are read at the template's URL. A set the tile
-/// source names takes over, and this one is not read again.
+/// the manifest advertises this version as `"base"` and the chunks are read at the template's URL. While the tile
+/// source's manifest names a set, this one is not read; it is the fallback again whenever the held manifest names none.
 ///
 /// The version is the pin: a commit of the repository the template reads, so what the repository changes later reaches
 /// no client until the version does. It is also the chunk's path in the file cache, so a new pin is a new set.
@@ -958,8 +962,10 @@ async fn manifest(State(state): State<Shared>) -> Response {
             Err(_) => {}
         }
     }
-    // The set this node reads itself stands in until the tile source names one, so a tile source that is down, or has
-    // no set yet, still leaves the clients one to read through this node.
+    // The set this node reads itself stands in while the tile source's manifest names none: a tile source with no set
+    // yet, or a failed read when sections published here are complete. Without published sections, a failed read
+    // answers 502 above, so no client learns the pin then and each keeps the community's chunks, though the chunk
+    // route still serves the pinned set.
     if base.is_none() && serves_tiles(&state) {
         base = state.settings.satellite_maps_base.pin().map(str::to_owned);
     }

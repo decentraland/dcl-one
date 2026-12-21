@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { DETAIL_BASE_LEVEL, levelFor, tileRect } from '@explorer-core/features/map/atlas'
+import { TILE_BASE_URL } from '@explorer-core/features/map/satellitePyramid'
 import type { DetailTile, DetailView } from '@explorer-core/features/map/satelliteTiles'
 import { DEFAULT_VISIBLE_METERS, MIN_VISIBLE_METERS, loadZoom, saveRotation, saveZoom } from '@explorer-core/features/minimap/minimapPrefs'
 import { notifyHudScaleSubscribers } from '@explorer-core/lib/hudScale'
@@ -28,13 +29,13 @@ const detail = vi.hoisted(() => {
   }
   return { state, store, publish }
 })
-// the base chunks' source where no tile source names a set: the community's, at once
-const communityChunks = vi.hoisted(() => ({ ready: true, prefix: null }))
+// where the base chunks are read from: by default the community's, at once, as where no tile source names a set
+const chunkSource = vi.hoisted(() => ({ current: { ready: true, prefix: null as string | null } }))
 vi.mock('@explorer-core/features/map/satelliteTiles', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/satelliteTiles')>(),
   satelliteDetailForHost: () => detail.store,
   // no manifest read for the set a tile source may name
-  baseChunksForHost: () => ({ subscribe: () => () => undefined, getSnapshot: () => communityChunks })
+  baseChunksForHost: () => ({ subscribe: () => () => undefined, getSnapshot: () => chunkSource.current })
 }))
 // the zooms the minimap commits
 const zooms = vi.hoisted(() => [] as number[])
@@ -84,6 +85,7 @@ beforeEach(() => {
   saveZoom(DEFAULT_VISIBLE_METERS)
   detail.state.views = []
   detail.state.tiles = []
+  chunkSource.current = { ready: true, prefix: null }
   // its 240 px at --ui-scale 1
   layOut(
     () => 240,
@@ -97,6 +99,39 @@ afterEach(() => {
   vi.restoreAllMocks()
   if (pixelRatio) Object.defineProperty(window, 'devicePixelRatio', pixelRatio)
   else delete (window as { devicePixelRatio?: number }).devicePixelRatio
+})
+
+describe('the minimap base chunks', () => {
+  const NODE_SET = 'https://node.test/satellite-maps/base/v1'
+  const baseImages = (container: HTMLElement): string[] =>
+    Array.from(container.querySelectorAll('img'))
+      .map((img) => img.getAttribute('src') ?? '')
+      .filter((src) => src.startsWith(TILE_BASE_URL) || src.startsWith(NODE_SET))
+
+  it("draws the community's chunks where no tile source names a set", async () => {
+    const { container } = await renderMinimap()
+    await waitFor(() => expect(baseImages(container).length).toBeGreaterThan(0))
+    expect(baseImages(container).every((src) => src.startsWith(TILE_BASE_URL))).toBe(true)
+  })
+
+  it("draws the chunks from the tile source's set once its manifest names one", async () => {
+    chunkSource.current = { ready: true, prefix: NODE_SET }
+    const { container } = await renderMinimap()
+    await waitFor(() => expect(baseImages(container).length).toBeGreaterThan(0))
+    expect(baseImages(container).every((src) => src.startsWith(`${NODE_SET}/`) && src.endsWith('.jpg'))).toBe(true)
+  })
+
+  it('draws no chunk before the manifest has said where they are', async () => {
+    chunkSource.current = { ready: false, prefix: null }
+    const { container } = await renderMinimap()
+    // the satellite map is showing: it has reported the view it wants tiles for
+    await waitFor(() => expect(lastView()).not.toBeNull())
+    expect(baseImages(container)).toEqual([])
+    // and the chunks come once the manifest has answered
+    chunkSource.current = { ready: true, prefix: null }
+    detail.publish([])
+    await waitFor(() => expect(baseImages(container).length).toBeGreaterThan(0))
+  })
 })
 
 describe('the minimap satellite detail', () => {

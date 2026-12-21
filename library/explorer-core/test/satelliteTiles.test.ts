@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BASE_PX_PER_PARCEL, levelFor, type ParcelRect, type SatelliteManifest } from '../features/map/atlas'
-import { BaseChunks, SatelliteDetail, nextDetailView, type DetailView } from '../features/map/satelliteTiles'
+import { BaseChunks, SatelliteDetail, baseChunksForHost, nextDetailView, type DetailView } from '../features/map/satelliteTiles'
 import { parseSatelliteManifest } from '../features/map/satellitePyramid'
 
 const BASE = 'https://gateway.example.test/node/satellite-maps'
@@ -61,6 +61,73 @@ describe('BaseChunks', () => {
     chunks.subscribe(gone)()
     await vi.waitFor(() => expect(chunks.getSnapshot().ready).toBe(true))
     expect(gone).not.toHaveBeenCalled()
+  })
+
+  describe('over time', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+    const settle = () => vi.advanceTimersByTimeAsync(0)
+    const second = parseSatelliteManifest({ sections: { '3,3': 'v1' }, base: 'base-2' })
+
+    it('holds its answer for the next mount, and reads again only once the refresh deadline has passed', async () => {
+      const readManifest = vi.fn(async () => named)
+      const chunks = new BaseChunks(BASE, readManifest)
+      chunks.subscribe(vi.fn())
+      await settle()
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+      // a map that mounts again finds the set at once, and asks for nothing
+      chunks.subscribe(vi.fn())
+      await settle()
+      expect(chunks.getSnapshot().ready).toBe(true)
+      expect(readManifest).toHaveBeenCalledOnce()
+      // after the deadline the next mount reads again; a changed set arrives without the layer going blank
+      readManifest.mockImplementation(async () => second)
+      await vi.advanceTimersByTimeAsync(60_000)
+      const listener = vi.fn()
+      chunks.subscribe(listener)
+      expect(chunks.getSnapshot().ready).toBe(true)
+      await settle()
+      expect(readManifest).toHaveBeenCalledTimes(2)
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-2` })
+      expect(listener).toHaveBeenCalledOnce()
+    })
+
+    it('keeps the set it holds when a refresh fails', async () => {
+      const readManifest = vi.fn<() => Promise<SatelliteManifest | null>>(async () => named)
+      const chunks = new BaseChunks(BASE, readManifest)
+      chunks.subscribe(vi.fn())
+      await settle()
+      readManifest.mockImplementation(() => Promise.reject(new Error('down')))
+      await vi.advanceTimersByTimeAsync(60_000)
+      chunks.subscribe(vi.fn())
+      await settle()
+      expect(readManifest).toHaveBeenCalledTimes(2)
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+    })
+
+    it('draws the community\'s chunks once the manifest outlasts the deadline, and takes its answer when it comes', async () => {
+      let answer: (manifest: SatelliteManifest | null) => void = () => undefined
+      const readManifest = vi.fn(() => new Promise<SatelliteManifest | null>((resolve) => { answer = resolve }))
+      const chunks = new BaseChunks(BASE, readManifest, 3_000)
+      const listener = vi.fn()
+      chunks.subscribe(listener)
+      await vi.advanceTimersByTimeAsync(2_999)
+      expect(chunks.getSnapshot().ready).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: null })
+      expect(listener).toHaveBeenCalledOnce()
+      // another mount meanwhile does not start a second read
+      chunks.subscribe(vi.fn())
+      expect(readManifest).toHaveBeenCalledOnce()
+      answer(named)
+      await settle()
+      expect(chunks.getSnapshot()).toEqual({ ready: true, prefix: `${BASE}/base/base-1` })
+      expect(listener).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('is one per tile source, so a map that mounts again finds the answer held', () => {
+    expect(baseChunksForHost()).toBe(baseChunksForHost())
   })
 })
 

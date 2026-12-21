@@ -15126,11 +15126,11 @@
     },
     {
       "path": "library/explorer-core/features/map/satellitePyramid.ts",
-      "sha256": "811573a15d634dc943cc6088ce60fc06e5d135d9c46371402390d1b5e0f4a1ee"
+      "sha256": "c124cba14d95ad183443fa928fe5156902c03d356dd8dfde78359fdc8a21051e"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "09b00de316ac5c3ca32966aa181c07e65b67ec01e5159c43e72d6de5d27e31e6"
+      "sha256": "0b36956d9f48e2e060251c14fd4bf0da5b80b860e75941009bd8c7ce9c897bd8"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -15570,7 +15570,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "4c30cb152de27c40f187a3b17a24112055980948c613e62878f6b2fcd9b1b3e4"
+      "sha256": "438f3cb2f998d6b08f0bcef5e2541e3dee8c4993938d7520d92f236ec5cc364d"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",
@@ -19550,7 +19550,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
-      "sha256": "f55fbe9b83ba2447bb1d4448bf03b169a306cc0d2de80a79f7ea10b3e0077aa2"
+      "sha256": "e72e8cbdc001d1ea476036bbeb0f3f4a056b80cf7a3d0cde9b13c365f3a708a9"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
@@ -64095,6 +64095,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
       "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
       "kind": "test:runtime"
     },
     {

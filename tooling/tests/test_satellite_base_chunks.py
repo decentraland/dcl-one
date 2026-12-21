@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -116,6 +117,41 @@ class VerifyTest(unittest.TestCase):
             with serve({"/manifest.json": b'{"sections": {"3,3": "v"}}'}) as node:
                 problems = tool.verify(node, folder)
                 self.assertIn("the manifest names no base set", problems[-1])
+
+
+class MainTest(unittest.TestCase):
+    def test_a_node_or_source_that_does_not_answer_is_an_error_line_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for argv in (
+                ["verify", "--url", "http://127.0.0.1:9", "--staged", tmp],
+                ["stage", "--out", tmp, "--source", "http://127.0.0.1:9/{col}/{row}"],
+            ):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(tool.main(argv), 2)
+                self.assertTrue(err.getvalue().startswith("error: "), err.getvalue())
+
+
+class PinnedCommitTest(unittest.TestCase):
+    """The community's commit and URL are written where the node, the dev stack, this tool and the clients' fallback each
+    need them; one bump has to reach all four."""
+
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def read(self, relative):
+        return (self.ROOT / relative).read_text(encoding="utf-8")
+
+    def test_every_copy_names_the_same_commit_and_url(self):
+        posture = self.read("services/catalyst/config/src/posture.rs")
+        commit = re.search(r'SATELLITE_BASE_CHUNKS_COMMIT: &str = "([0-9a-f]{40})"', posture).group(1)
+        url = re.search(r'SATELLITE_BASE_CHUNKS_URL: &str = "([^"]+)"', posture).group(1)
+        self.assertEqual(tool.DEFAULT_REF, commit)
+        self.assertEqual(tool.DEFAULT_SOURCE.replace("{ref}", "{version}"), url)
+        dev = self.read("tooling/dev.py")
+        self.assertIn(f"'SATELLITE_MAPS_BASE_SOURCE_VERSION': '{commit}'", dev)
+        self.assertIn(f"'SATELLITE_MAPS_BASE_SOURCE_URL': '{url}'", dev)
+        client = self.read("library/explorer-core/features/map/satellitePyramid.ts")
+        self.assertIn(url.replace("{version}", commit).rsplit("{col}", 1)[0], client)
 
 
 if __name__ == "__main__":
