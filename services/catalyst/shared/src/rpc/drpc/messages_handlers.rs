@@ -89,65 +89,76 @@ impl ServerMessagesHandler {
         procedure_handler: ServerStreamsResponse,
     ) {
         tokio::spawn(async move {
-            match self
-                .open_server_stream(transport.clone(), message_number, port_id)
-                .await
-            {
-                Ok(open_ack_listener) => match open_ack_listener.await {
-                    Ok(_) => match procedure_handler.await {
-                        Ok(generator) => {
-                            if let Err(error) = self
-                                .streams_handler
-                                .send_streams_through_transport(
-                                    transport.clone(),
-                                    generator,
-                                    port_id,
-                                    message_number,
-                                )
-                                .await
-                            {
-                                error!(
-                                    "> ServerMessagesHandler > process_server_streams_request > Error while executing StreamsHandler::send_streams_through_transport - Error: {error:?}"
-                                );
-                                if !matches!(error, CommonError::TransportWasClosed) {
-                                    send_remote_error(
-                                        transport,
-                                        message_number,
-                                        ServerError::UnexpectedErrorOnTransport.into(),
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                        Err(procedure_remote_error) => {
-                            send_remote_error(transport, message_number, procedure_remote_error)
-                                .await
-                        }
-                    },
-                    Err(e) => {
-                        error!(
-                            "> ServerMessagesHandler > process_server_streams_request > Error on receiving on a open_ack_listener, sender seems to be dropped: {e:?}"
-                        );
-                    }
-                },
-                Err(error) => {
-                    error!(
-                        "> ServerMessagesHandler > process_server_streams_request > Erron on opening a server stream: {error:?}"
-                    );
-                    if !matches!(
-                        error,
-                        ServerResultError::Internal(ServerInternalError::TransportWasClosed)
-                    ) {
-                        send_remote_error(
-                            transport,
-                            message_number,
-                            ServerError::UnexpectedErrorOnTransport.into(),
-                        )
-                        .await;
-                    }
-                }
-            }
+            self.serve_stream(transport, message_number, port_id, procedure_handler)
+                .await;
         });
+    }
+
+    async fn serve_stream<T: Transport + ?Sized + 'static>(
+        &self,
+        transport: Arc<T>,
+        message_number: u32,
+        port_id: u32,
+        procedure_handler: ServerStreamsResponse,
+    ) {
+        let mut closed = transport.wait_closed();
+        let opening = tokio::select! {
+            biased;
+            _ = &mut closed => return,
+            result = self.open_server_stream(transport.clone(), message_number, port_id) => result,
+        };
+        let listener = match opening {
+            Ok(listener) => listener,
+            Err(ServerResultError::Internal(ServerInternalError::TransportWasClosed)) => return,
+            Err(error) => {
+                error!(?error, "Error opening a server stream");
+                send_remote_error(
+                    transport.clone(),
+                    message_number,
+                    ServerError::UnexpectedErrorOnTransport.into(),
+                )
+                .await;
+                return;
+            }
+        };
+        // A disconnect must release the opening listener. A completed receive
+        // means the sender was already removed or replaced.
+        let mut reservation = AckReservation {
+            handler: &self.streams_handler,
+            key: Some(ack_key(port_id, message_number, 0)),
+        };
+        let ack = tokio::select! {
+            biased;
+            _ = &mut closed => return,
+            ack = listener => ack.map(drop),
+        };
+        reservation.key = None;
+        if let Err(error) = ack {
+            error!(?error, "Stream open ACK sender dropped");
+            return;
+        }
+        drop(closed);
+        let generator = match procedure_handler.await {
+            Ok(generator) => generator,
+            Err(error) => {
+                send_remote_error(transport, message_number, error).await;
+                return;
+            }
+        };
+        if let Err(error) = self
+            .streams_handler
+            .send_streams_through_transport(transport.clone(), generator, port_id, message_number)
+            .await
+            && !matches!(error, CommonError::TransportWasClosed)
+        {
+            error!(?error, "Error sending a server stream");
+            send_remote_error(
+                transport,
+                message_number,
+                ServerError::UnexpectedErrorOnTransport.into(),
+            )
+            .await;
+        }
     }
 
     /// Runs the handler in a spawned task, so requests are processed concurrently.
@@ -185,60 +196,8 @@ impl ServerMessagesHandler {
     ) {
         tokio::spawn(async move {
             self.register_listener(client_stream_id, listener).await;
-            match self
-                .open_server_stream(transport.clone(), message_number, port_id)
-                .await
-            {
-                Ok(open_ack_listener) => match open_ack_listener.await {
-                    Ok(_) => match procedure_handler.await {
-                        Ok(generator) => {
-                            if let Err(err) = self
-                                .streams_handler
-                                .send_streams_through_transport(
-                                    transport.clone(),
-                                    generator,
-                                    port_id,
-                                    message_number,
-                                )
-                                .await
-                            {
-                                error!(
-                                    "> ServerMessagesHandler > process_bidir_streams_request > Error while executing StreamsHandler::send_streams_through_transport - Error: {err:?}"
-                                );
-                                if !matches!(err, CommonError::TransportWasClosed) {
-                                    send_remote_error(
-                                        transport,
-                                        message_number,
-                                        ServerError::UnexpectedErrorOnTransport.into(),
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                        Err(remote_error) => {
-                            send_remote_error(transport, message_number, remote_error).await;
-                        }
-                    },
-                    Err(_) => {
-                        error!(
-                            "> ServerMessagesHandler > process_bidir_streams_request > Error on receiving on a open_ack_listener, sender seems to be dropped"
-                        );
-                    }
-                },
-                Err(err) => {
-                    if !matches!(
-                        err,
-                        ServerResultError::Internal(ServerInternalError::TransportWasClosed)
-                    ) {
-                        send_remote_error(
-                            transport,
-                            message_number,
-                            ServerError::UnexpectedErrorOnTransport.into(),
-                        )
-                        .await;
-                    }
-                }
-            }
+            self.serve_stream(transport, message_number, port_id, procedure_handler)
+                .await;
         });
     }
 
@@ -640,9 +599,10 @@ impl StreamsHandler {
         transport
             .send(close_message.encode_to_vec())
             .await
-            .map_err(|_| CommonError::TransportError)?;
-
-        Ok(())
+            .map_err(|error| match error {
+                TransportError::Closed => CommonError::TransportWasClosed,
+                _ => CommonError::TransportError,
+            })
     }
 
     /// One message in flight at a time: each [`StreamMessage`] carries the next sequence id
@@ -662,7 +622,14 @@ impl StreamsHandler {
         }
         let mut sequence_number = 0;
         let mut was_closed_by_peer = false;
-        while let Some(item) = stream_generator.next_item().await {
+        let mut closed = transport.wait_closed();
+        // Disconnect and producer shutdown can happen together. Only a live peer
+        // needs a terminal frame when the producer finishes.
+        while let Some(item) = tokio::select! {
+            biased;
+            _ = &mut closed => return Err(CommonError::TransportWasClosed),
+            item = stream_generator.next_item() => item,
+        } {
             if item
                 .delivery
                 .as_ref()
@@ -697,7 +664,7 @@ impl StreamsHandler {
                     };
                     let ack = tokio::select! {
                         ack = listener => ack,
-                        _ = transport.wait_closed() => return Err(CommonError::TransportWasClosed),
+                        _ = &mut closed => return Err(CommonError::TransportWasClosed),
                     };
                     let ack_message = match ack {
                         Ok(msg) => match StreamMessage::decode(msg.as_slice()) {
@@ -732,17 +699,12 @@ impl StreamsHandler {
                         break;
                     }
                 }
-                Err(err) => {
-                    error!(
-                        "> StreamsHandler > send_streams_through_transport > Error while streaming a server stream {err:?}"
-                    );
-                    return Err(err);
-                }
+                Err(err) => return Err(err),
             }
         }
 
         if !was_closed_by_peer {
-            self.close_stream(transport, sequence_number, message_number, port_id)
+            self.close_stream(transport.clone(), sequence_number, message_number, port_id)
                 .await?;
         }
 
@@ -771,7 +733,15 @@ impl StreamsHandler {
             armed: true,
         };
         let mut sequence = 0;
-        while let Some(item) = generator.next_item().await {
+        let mut closed = transport.wait_closed();
+        while let Some(item) = tokio::select! {
+            biased;
+            _ = &mut closed => {
+                lifetime.armed = false;
+                return Err(CommonError::TransportWasClosed);
+            }
+            item = generator.next_item() => item,
+        } {
             let Some(delivery) = item.delivery else {
                 continue;
             };
@@ -809,9 +779,15 @@ impl StreamsHandler {
                     Ok(GuardedSend::Sent) => {
                         handed_off.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
+                    Err(TransportError::Closed) => {
+                        return Err(Failure::Fatal(CommonError::TransportWasClosed));
+                    }
                     Err(_) => return Err(Failure::Resync),
                 }
-                let bytes = rx.await.map_err(|_| Failure::Resync)?;
+                let bytes = tokio::select! {
+                    bytes = rx => bytes.map_err(|_| Failure::Resync)?,
+                    _ = &mut closed => return Err(Failure::Fatal(CommonError::TransportWasClosed)),
+                };
                 StreamMessage::decode(bytes.as_slice())
                     .map(Some)
                     .map_err(|_| Failure::Fatal(CommonError::ProtocolError))
@@ -858,7 +834,7 @@ impl StreamsHandler {
         }
         // A clean terminal frame is the existing caller's retry signal. Confirm physical
         // writer completion; failed cleanup retires the socket instead of a fatal RemoteError.
-        Self::close_bounded_stream(transport, sequence, message_number, port_id).await;
+        Self::close_bounded_stream(transport.clone(), sequence, message_number, port_id).await;
         lifetime.armed = false;
         Ok(())
     }
@@ -942,14 +918,13 @@ impl StreamsHandler {
             transport.send(message.encode_to_vec()).await
         };
         if let Err(error) = result {
+            if matches!(error, TransportError::Closed) {
+                return Err(CommonError::TransportWasClosed);
+            }
             error!(
                 "> StreamsHandler > send_stream > Error while sending through transport - message: {message:?} - Error: {error:?}"
             );
-            if !matches!(error, TransportError::Closed) {
-                return Err(CommonError::TransportError);
-            } else {
-                return Err(CommonError::TransportWasClosed);
-            }
+            return Err(CommonError::TransportError);
         }
 
         reservation.key = None;
@@ -1004,7 +979,14 @@ async fn send_remote_error<T: Transport + ?Sized>(
     mut remote_error: RemoteError,
 ) {
     fill_remote_error(&mut remote_error, message_number);
-    if let Err(err) = transport.send(remote_error.encode_to_vec()).await {
+    let result = tokio::select! {
+        biased;
+        _ = transport.wait_closed() => return,
+        result = transport.send(remote_error.encode_to_vec()) => result,
+    };
+    if let Err(err) = result
+        && !matches!(err, TransportError::Closed)
+    {
         error!(
             "> send_remote_error > Error while sending the remote error through a transport > RemoteError: {remote_error:?} - Error: {err:?}"
         )
@@ -1014,6 +996,153 @@ async fn send_remote_error<T: Transport + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc::drpc::transport::memory::MemoryTransport;
+    use std::time::Duration;
+
+    struct FailingTerminal {
+        writes: UnboundedSender<Vec<u8>>,
+        disconnected: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for FailingTerminal {
+        async fn receive(&self) -> Result<Vec<u8>, TransportError> {
+            unreachable!()
+        }
+
+        async fn send(&self, bytes: Vec<u8>) -> Result<(), TransportError> {
+            let terminal = matches!(
+                parse_header(&bytes),
+                Some((RpcMessageTypes::StreamMessage, _))
+            ) && StreamMessage::decode(bytes.as_slice()).unwrap().closed;
+            self.writes.send(bytes).unwrap();
+            if !terminal {
+                Ok(())
+            } else if self.disconnected {
+                Err(TransportError::Closed)
+            } else {
+                Err(std::io::Error::other("write failed").into())
+            }
+        }
+
+        async fn close(&self) {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_write_failure_reports_a_remote_error_only_on_a_live_transport() {
+        for disconnected in [true, false] {
+            let handler = Arc::new(ServerMessagesHandler::new());
+            let (writes, mut frames) = tokio::sync::mpsc::unbounded_channel();
+            let (generator, _) = Generator::create();
+            handler.clone().process_server_streams_request(
+                Arc::new(FailingTerminal {
+                    writes,
+                    disconnected,
+                }),
+                7,
+                1,
+                Box::pin(async move { Ok(generator) }),
+            );
+            let opening = frames.recv().await.unwrap();
+            assert_eq!(
+                parse_header(&opening),
+                Some((RpcMessageTypes::StreamMessage, 7))
+            );
+            let ack = StreamMessage {
+                message_identifier: build_message_identifier(RpcMessageTypes::StreamAck as u32, 7),
+                ack: true,
+                ..StreamMessage::decode(opening.as_slice()).unwrap()
+            };
+            handler
+                .streams_handler
+                .message_acknowledged_by_peer(7, ack.encode_to_vec());
+            let terminal = frames.recv().await.unwrap();
+            assert!(StreamMessage::decode(terminal.as_slice()).unwrap().closed);
+            if !disconnected {
+                let error = frames.recv().await.unwrap();
+                assert_eq!(
+                    parse_header(&error),
+                    Some((RpcMessageTypes::RemoteErrorResponse, 7))
+                );
+                assert_eq!(RemoteError::decode(error.as_slice()).unwrap().error_code, 5);
+            }
+            assert!(frames.recv().await.is_none(), "unexpected extra send");
+            assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_before_open_ack_releases_the_listener_and_procedure() {
+        let handler = Arc::new(ServerMessagesHandler::new());
+        let (peer, transport) = MemoryTransport::create();
+        let (generator, source) = Generator::create();
+        handler.clone().process_server_streams_request(
+            Arc::new(transport),
+            7,
+            1,
+            Box::pin(async move { Ok(generator) }),
+        );
+        peer.receive().await.unwrap();
+        assert_eq!(handler.streams_handler.pending_ack_count(), 1);
+        drop(peer);
+        tokio::time::timeout(Duration::from_secs(1), source.closed())
+            .await
+            .unwrap();
+        assert_eq!(handler.streams_handler.pending_ack_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_ends_idle_streams_without_waiting_for_a_producer() {
+        for bounded in [false, true] {
+            let (peer, transport) = MemoryTransport::create();
+            let (generator, source) = if bounded {
+                Generator::bounded(1, Duration::from_secs(30))
+            } else {
+                Generator::create()
+            };
+            let handler = StreamsHandler::new();
+            let send = handler.send_streams_through_transport(Arc::new(transport), generator, 1, 7);
+            tokio::pin!(send);
+            assert!(futures::poll!(&mut send).is_pending());
+            drop(peer);
+            let result = tokio::time::timeout(Duration::from_secs(1), send)
+                .await
+                .unwrap();
+            assert!(matches!(result, Err(CommonError::TransportWasClosed)));
+            assert!(source.r#yield(vec![]).await.is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_releases_a_bounded_ack_before_the_delivery_deadline() {
+        let (peer, transport) = MemoryTransport::create();
+        let (generator, source) = Generator::bounded(1, Duration::from_secs(30));
+        let encoded =
+            Generator::from_generator(generator, |item: StreamMessage| Some(item.encode_to_vec()));
+        source
+            .yield_guarded(
+                StreamMessage::default(),
+                Arc::new(|| Box::pin(async { Ok(true) })),
+            )
+            .await
+            .unwrap();
+        let handler = Arc::new(StreamsHandler::new());
+        let sender = handler.clone();
+        let task = tokio::spawn(async move {
+            sender
+                .send_streams_through_transport(Arc::new(transport), encoded, 1, 7)
+                .await
+        });
+        peer.receive().await.unwrap();
+        assert_eq!(handler.pending_ack_count(), 1);
+        drop(peer);
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(CommonError::TransportWasClosed)));
+        assert_eq!(handler.pending_ack_count(), 0);
+    }
 
     #[test]
     fn acknowledgements_are_inline_and_ignore_unmatched_or_cancelled_listeners() {

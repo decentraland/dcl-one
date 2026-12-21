@@ -346,9 +346,7 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                                     }
                                     Err(error) => {
                                         if matches!(error, TransportError::Closed) {
-                                            error!(
-                                                "> From a Transport > Transport is already closed. Breaking..."
-                                            );
+                                            debug!(transport_id = id, "RPC transport closed");
                                             if tx_cloned
                                                 .send(TransportNotification::CloseTransport(id))
                                                 .is_err()
