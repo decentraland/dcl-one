@@ -48,12 +48,11 @@ pub fn ended_id(network: &str, key: &str) -> Uuid {
     notice_cursor::notification_id("rental-ended", network, key)
 }
 
-/// Every published rent of the `tokens` (a select of `(rentals_address,
-/// contract_address, token_id)` over published rents `x`) with its period:
+/// Every published rent matching the candidate filter with its period:
 /// `head_*` the period's first rent, `days_so_far` its days through this
 /// rent, `total_days` all of them. `$1` the published block, `$2`/`$3` the
 /// LAND and Estate registries.
-fn rents(tokens: &str) -> String {
+fn rents(candidates: &str) -> String {
     format!(
         "
 WITH r AS (
@@ -62,9 +61,7 @@ WITH r AS (
         ORDER BY e.block_number, e.log_index) AS period
     FROM shop.rental_event e
     WHERE e.network = 'ethereum' AND e.kind = 'rented' AND e.block_number <= $1
-      AND (e.rentals_address, e.contract_address, e.token_id) IN (
-          SELECT x.rentals_address, x.contract_address, x.token_id FROM shop.rental_event x
-          WHERE x.network = 'ethereum' AND x.kind = 'rented' AND x.block_number <= $1 {tokens})
+      AND {candidates}
 ), p AS (
     SELECT r.*,
         first_value(r.block_number) OVER w AS head_block,
@@ -218,7 +215,11 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
         // Reconstruct full periods only for tokens in this page. An
         // extension may depend on a rent before the cursor.
         let rents = rents(
-            "AND (x.block_number, x.log_index) > ($4, $5) ORDER BY x.block_number, x.log_index LIMIT $6",
+            "(e.rentals_address, e.contract_address, e.token_id) IN (
+                SELECT x.rentals_address, x.contract_address, x.token_id FROM shop.rental_event x
+                WHERE x.network = 'ethereum' AND x.kind = 'rented' AND x.block_number <= $1
+                  AND (x.block_number, x.log_index) > ($4, $5)
+                ORDER BY x.block_number, x.log_index LIMIT $6)",
         );
         let rows: Vec<RentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{rents} SELECT {key} AS id_key, p.block_number, p.log_index, p.block_time AS started_at, \
@@ -357,10 +358,15 @@ async fn drain_ended(
     loop {
         let mut txn = pool.begin().await?;
         let (since_time, since_block, since_log) = lock(&mut txn, KIND_ENDED).await?;
-        // Only the tokens with a period that may end after the cursor: none
-        // ends later than its token's last rent plus all the token's days.
+        // Group only by token id for this upper bound to keep both
+        // addresses out of the history aggregate. Rental days are unsigned.
+        // A shared parcel and estate id can only increase the bound. The
+        // period windows still partition by both contracts and token id.
         let rents = rents(&format!(
-            "GROUP BY 1, 2, 3 HAVING max(x.block_time) + sum(x.rental_days) * {DAY} >= $4"
+            "e.token_id IN (
+                SELECT x.token_id FROM shop.rental_event x
+                WHERE x.network = 'ethereum' AND x.kind = 'rented' AND x.block_number <= $1
+                GROUP BY x.token_id HAVING max(x.block_time) + sum(x.rental_days) * {DAY} >= $4)"
         ));
         // Keep the first future deadline on the final page. Limit and
         // order before resolving parcel metadata and transaction keys.
@@ -497,6 +503,43 @@ mod tests {
             started_id("ethereum", "0xa:0:0xs"),
             ended_id("ethereum", "0xa:0:0xs")
         );
+    }
+
+    #[tokio::test]
+    async fn overlapping_land_and_estate_ids_keep_separate_periods_and_recipients() {
+        let Some(db) = PrivateDb::create("rentoverlap").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let mut hint = None;
+        let t = 1_700_000_000_i64;
+        let a = "0x00000000000000000000000000000000000000a1";
+        let b = "0x00000000000000000000000000000000000000b1";
+        seed(pool, KIND_ENDED, Some(t), 0, -1).await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.rental_event (network, block_number, log_index, block_time, rentals_address, kind, \
+             contract_address, token_id, signer, tenant, rental_days, price_per_day, is_extension, signature, tx_hash) \
+             VALUES ('ethereum', 1, 0, $1, '0xa', 'rented', $2, 7, $4, '0xc', 1, 1, false, 'a', '0x1'), \
+                    ('ethereum', 1, 1, $1, '0xa', 'rented', $3, 7, $5, '0xc', 2, 1, false, 'b', '0x2'), \
+                    ('ethereum', 2, 0, $1, '0xa', 'rented', $2, 7, $4, '0xc', 2, 1, true, 'c', '0x3')"
+        ).bind(t).bind(LAND_REGISTRY_MAINNET.to_ascii_lowercase())
+            .bind(ESTATE_REGISTRY_MAINNET.to_ascii_lowercase()).bind(a).bind(b).execute(pool).await.unwrap();
+        publish(pool, INDEXER_RENTALS, "ethereum", 3, t + 2 * DAY + 1).await;
+        assert_eq!(
+            drain_ended(pool, "", &mut hint).await.unwrap(),
+            Pass::Emitted(1)
+        );
+        assert_eq!(hint.unwrap().next, Some(t + 3 * DAY));
+        publish(pool, INDEXER_RENTALS, "ethereum", 4, t + 3 * DAY + 1).await;
+        assert_eq!(
+            drain_ended(pool, "", &mut hint).await.unwrap(),
+            Pass::Emitted(1)
+        );
+        let recipients: Vec<String> = sqlx::query_scalar(
+            "SELECT address FROM social.notifications WHERE type = 'rental_ended' ORDER BY occurred_at"
+        ).fetch_all(pool).await.unwrap();
+        assert_eq!(recipients, [b, a]);
+        db.drop().await;
     }
 
     #[tokio::test]
