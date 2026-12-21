@@ -30,6 +30,9 @@ file's `scripts` or `scenarios` (the rig's and the recorder's own). `model_gap` 
 and the self replica cannot model; every other case runs in both. A field the file does not
 define fails the parse.
 
+The `shuttle` script runs a 24 m straight back and forth at 6 m/s, turning every 4 s, so read its
+Δv split into the straight and after a turn: most of its samples lie within 2 s of a turn.
+
 Every network a rig cell runs under is the case of the same name (`n0` to `n10`, `weak-sender`,
 `drifting-sender`, `uplink-jitter`, `gap-2s`, `clean`), and `cargo test -p avatar --lib --
 link_cases every_network_of_the_cells` fails when the two differ or a case the models should run
