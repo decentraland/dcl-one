@@ -167,6 +167,27 @@ class ReplicationMetricsTest(unittest.TestCase):
                 self.assertAlmostEqual(m['back_straight_max_cm'], 100 * size, delta=0.05)
                 self.assertEqual(m['back_straight_pm'] > 0, counted, m)
 
+    def test_a_stop_overshoot_counts_from_as_farthest_point(self):
+        # after its jog east A stops at 4.5 s and slides back 6 cm over 0.32 s (down a slope, under 0.2 m/s), and B
+        # draws A 0.2 s late: B's drawing of A's own slide is no overshoot. A B that runs 10 cm past A's
+        # farthest point overshoots by those 10 cm, not by 16 from where A comes to rest
+        def slide(t):
+            x, z = player(t)
+            return x - 0.06 * min(max(t - 4.5, 0.0) / 0.32, 1.0), z
+
+        def bump(t):
+            return 0.10 * math.sin(math.pi * (t - 4.5) / 0.3) if 4.5 <= t < 4.8 else 0.0
+
+        for name, past, want in (('replica', lambda t: slide(t), 0.0),
+                                 ('overshoot', lambda t: (player(t)[0] + bump(t), player(t)[1]), 10.0)):
+            with self.subTest(name=name):
+                frames = [(k, t, slide(t), b and {**b, 'pos': past(t - 0.2)})
+                          for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0), wobble=0.0)]
+                write_recording(self.dir / 'custom__run.jsonl', frames)
+                (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+                self.assertEqual(m['stops'], 2)
+                self.assertAlmostEqual(m['stop_over_max_cm'], want, delta=0.3)
+
     def test_a_cell_pools_the_runs_values_and_seconds(self):
         # two quiet runs and one wobbling 10 cm: each run's own percentile and rate is the quiet runs', the
         # median of the runs' too, but over all the runs' points and minutes the wobbling run shows

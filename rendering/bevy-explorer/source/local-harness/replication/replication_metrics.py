@@ -42,8 +42,9 @@ velocity is the change over 0.1 s (backward difference on the grid). Teleports a
                  longest of them all; back_stop_n and back_turn_n count those starting near A's start or stop,
                  or in its turn
   stops, stop_over_max_cm   A's stops (from >= 2 m/s within 40 grid points to below 0.2 m/s for 0.4 s):
-                 the farthest B draws A past A's rest point along its last direction, from 0.3 s before to
-                 0.8 s after the stop at the lag; the largest over the stops
+                 the farthest B draws A past the farthest point A itself reaches along its last direction
+                 (up to 0.8 s after the stop, so that A sliding back counts as no overshoot), from 0.3 s
+                 before to 0.8 s after the stop at the lag; the largest over the stops
   hole_pm, hole300_pm, hole_max_ms   runs of B's frames drawn past the newest state that start while A,
                  B's median delay earlier (the lag when B records no delay), moves >= 1 m/s 0.05 s and
                  0.15 s in, cut where A slows below 1 m/s: >= 0.1 s and >= 0.3 s per minute of A's motion
@@ -393,10 +394,12 @@ def window_raw(A, B, t0, t1):
                 jj -= 1
             if speed[jj] >= 2.0 and va[jj] is not None:
                 ux, uz = va[jj][0] / speed[jj], va[jj][1] / speed[jj]
-                px, pz = ax[j + 20], az[j + 20]
+                # A's farthest point along that direction, from the start of the 0.1 s whose velocity is jj's,
+                # so that A's own slide back (down a slope) after the stop counts as no overshoot of B's
+                rest = max(ax[m] * ux + az[m] * uz for m in range(max(0, jj - VEL), min(n - 1, j + 48) + 1))
                 lo, hi = j + k - 18, min(n - 1, j + k + 48)
                 if lo > 0:
-                    overs.append(max(0.0, max((bx[m] - px) * ux + (bz[m] - pz) * uz for m in range(lo, hi + 1))))
+                    overs.append(max(0.0, max(bx[m] * ux + bz[m] * uz - rest for m in range(lo, hi + 1))))
             j += 24
         else:
             j += 1
