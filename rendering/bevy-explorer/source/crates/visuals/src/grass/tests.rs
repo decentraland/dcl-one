@@ -101,6 +101,10 @@ fn scatter_counts_per_setting() {
         }
     });
     let set = scatter(parcel, FULL_DENSITY, Some(&shore));
+    let refresh = scatter::scatter_flowers(parcel, FULL_DENSITY, Some(&shore));
+    assert!(refresh.blades.is_empty());
+    assert_eq!(refresh.flowers, set.flowers);
+    assert_eq!(refresh.reeds, set.reeds);
     assert_eq!(set.flowers.each_ref().map(Vec::len), [8; 2]);
     assert_eq!(set.reeds.len(), 16);
     assert!(set.reeds.iter().all(|reed| reed.offset.x < 8.0));

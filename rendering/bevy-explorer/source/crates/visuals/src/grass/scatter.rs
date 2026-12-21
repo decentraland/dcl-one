@@ -58,13 +58,25 @@ pub(crate) fn hash(p: IVec2) -> f32 {
 
 /// The rank of a cell in an ordered dither over a `size` square grid (a power of two): the
 /// cells ranked below any count are spread evenly over the grid.
-fn dither_rank(cell: IVec2, size: i32) -> u32 {
+const fn dither_rank(x: usize, y: usize, size: usize) -> u32 {
     if size == 1 {
         return 0;
     }
     let half = size / 2;
-    let quadrant = [[0, 2], [3, 1]][(cell.y / half) as usize][(cell.x / half) as usize];
-    4 * dither_rank(cell % half, half) + quadrant
+    let quadrant = [[0, 2], [3, 1]][y / half][x / half];
+    4 * dither_rank(x % half, y % half, half) + quadrant
+}
+
+/// Every parcel uses the same two grids. Compute their ranks at compile time.
+const fn dither_ranks<const N: usize>() -> [u32; N] {
+    let side = N.isqrt();
+    let mut ranks = [0; N];
+    let mut i = 0;
+    while i < N {
+        ranks[i] = dither_rank(i % side, i / side, side);
+        i += 1;
+    }
+    ranks
 }
 
 /// The parcel's instances at `per_parcel` blades (0 to 256). Blades stand one per metre cell,
@@ -73,13 +85,16 @@ fn dither_rank(cell: IVec2, size: i32) -> u32 {
 pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGreen>) -> ScatterSet {
     let per_parcel = per_parcel.min(FULL_DENSITY);
     let corner = parcel * PARCEL_METRES;
-    let mut set = ScatterSet::default();
+    let mut set = scatter_flowers(parcel, per_parcel, ground);
+    set.blades.reserve_exact(per_parcel as usize);
 
-    for index in 0..FULL_DENSITY as i32 {
-        let cell = IVec2::new(index % PARCEL_METRES, index / PARCEL_METRES);
-        if dither_rank(cell, PARCEL_METRES) >= per_parcel {
+    const RANKS: [u32; FULL_DENSITY as usize] = dither_ranks();
+    for (index, &rank) in RANKS.iter().enumerate() {
+        if rank >= per_parcel {
             continue;
         }
+        let index = index as i32;
+        let cell = IVec2::new(index % PARCEL_METRES, index / PARCEL_METRES);
         let jitter = hash(corner + cell);
         set.blades.push(Placement {
             offset: Vec2::new(jitter, hash(-corner + cell)) + cell.as_vec2(),
@@ -88,14 +103,27 @@ pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGree
         });
     }
 
+    set
+}
+
+/// A ground texture change only moves flowers and reeds. Their density still follows
+/// the blade setting, but they need none of the blade placements.
+pub(super) fn scatter_flowers(
+    parcel: IVec2,
+    per_parcel: u32,
+    ground: Option<&GroundGreen>,
+) -> ScatterSet {
+    let mut set = ScatterSet::default();
     let Some(ground) = ground else {
         return set;
     };
-    let sparse = SPARSE_SLOTS * per_parcel / FULL_DENSITY;
+    let corner = parcel * PARCEL_METRES;
+    let sparse = SPARSE_SLOTS * per_parcel.min(FULL_DENSITY) / FULL_DENSITY;
+    const RANKS: [u32; SPARSE_SLOTS as usize] = dither_ranks();
     let slots = || {
         (0..SPARSE_SLOTS as i32)
             .map(|slot| (slot, IVec2::new(slot % SPARSE_AXIS, slot / SPARSE_AXIS)))
-            .filter(move |(_, cell)| dither_rank(*cell, SPARSE_AXIS) < sparse)
+            .filter(move |(slot, _)| RANKS[*slot as usize] < sparse)
     };
     let green = |cell: IVec2| ground.at(corner + cell * SPARSE_CELL);
 

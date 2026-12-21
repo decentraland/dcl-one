@@ -470,7 +470,11 @@ fn build_parcels(
         let Ok((entity, mut grass, blades, flowers, children)) = pending.get_mut(entity) else {
             continue;
         };
-        let set = scatter(grass.parcel, config.per_parcel, ground.0.as_deref());
+        let set = if blades {
+            scatter(grass.parcel, config.per_parcel, ground.0.as_deref())
+        } else {
+            scatter::scatter_flowers(grass.parcel, config.per_parcel, ground.0.as_deref())
+        };
         let mut rebuild = Vec::new();
         if blades {
             grass.tufts = set.blades.len() as u32;
