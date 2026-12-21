@@ -1,0 +1,16 @@
+groups:
+  - name: catalyst-wallet-decisions
+    rules:
+      # The counter may first appear with a positive value. Check that
+      # initial sample as well as increments in an established series.
+      - alert: CatalystWalletDecisionIgnored
+        expr: |
+          max by (cluster, job) (
+            (increase(credits_wallet_flags_ignored_total{job="catalyst-serve"}[15m]) > 0)
+            or
+            (credits_wallet_flags_ignored_total{job="catalyst-serve"} > 0
+             unless credits_wallet_flags_ignored_total{job="catalyst-serve"} offset 15m)
+          )
+        labels: {team: operators, severity: critical}
+        annotations:
+          summary: 'Catalyst ignored a wallet flag decision. Check producers and reconcile decisions through the credits admin API.'

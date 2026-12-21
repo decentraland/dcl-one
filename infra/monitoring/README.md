@@ -179,3 +179,18 @@ commits before resuming.
 promtool check rules camera.rules.yml
 promtool test rules camera.test.yml
 ```
+
+## Wallet flag alerts
+
+Load `credits.rules.yml` and route `CatalystWalletDecisionIgnored` to the
+operators responsible for credits. Scrape each serving replica under
+`job="catalyst-serve"`. A counter increase or a new positive series raises
+one alert per cluster for the shared listener. A scrape gap can also make
+a series appear new. Verify the detector and reconcile missing flag and
+unflag decisions using the [wallet procedure](../containers/README.md#wallet-flag-decisions).
+Silence during a listener disconnect does not establish a successful cutover.
+
+```sh
+promtool check rules credits.rules.yml
+promtool test rules credits.test.yml
+```

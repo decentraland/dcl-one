@@ -188,7 +188,7 @@ pub struct RawSettings {
     /// `CATALYRST_CREDITS_ADMIN_TOKEN` (or `_FILE`): the operator bearer; unset refuses the admin routes.
     pub admin_token: Option<String>,
     /// When true, require an admin token at startup on writers.
-    pub wallet_flags_api_only: bool,
+    pub require_wallet_admin_token: bool,
     /// `CREDITS_READ_ADMIN_ADDRESSES` (empty): comma-separated wallets whose
     /// signed requests may read the credits reports.
     pub read_admin_addresses: String,
@@ -328,7 +328,7 @@ impl Default for RawSettings {
             goal_flags_source: goals::flags::Source::default(),
             writes_enabled: false,
             admin_token: None,
-            wallet_flags_api_only: false,
+            require_wallet_admin_token: false,
             read_admin_addresses: String::new(),
             write_admin_addresses: String::new(),
             admin_writes_require_bound_body: false,
@@ -516,7 +516,7 @@ impl Settings {
     pub fn parse(raw: RawSettings) -> anyhow::Result<Self> {
         let admin_token = non_empty(raw.admin_token);
         anyhow::ensure!(
-            !raw.wallet_flags_api_only || !raw.writes_enabled || admin_token.is_some(),
+            !raw.require_wallet_admin_token || !raw.writes_enabled || admin_token.is_some(),
             "CREDITS_WALLET_FLAGS_API_ONLY on a writer requires CATALYRST_CREDITS_ADMIN_TOKEN"
         );
         if raw.writes_enabled && admin_token.is_none() {
@@ -1662,12 +1662,12 @@ mod schema_tests {
     }
 
     #[test]
-    fn wallet_flags_api_only_requires_an_admin_on_writers() {
+    fn only_writers_enforce_the_wallet_admin_token_requirement() {
         let parse = |writes_enabled, token: Option<&str>| {
             Settings::parse(RawSettings {
                 writes_enabled,
                 admin_token: token.map(str::to_owned),
-                wallet_flags_api_only: true,
+                require_wallet_admin_token: true,
                 ..Default::default()
             })
         };

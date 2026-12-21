@@ -465,8 +465,8 @@ holds at once:
 | `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
 
 The budget beside the pools covers the job lease session, the credits balance listener
-(two while a stalled one closes) and the lock session of an index build. Each `serve` can
-also open one shared listener for periodic jobs. A pool opens connections as requests need
+(two while a stalled one closes) and the lock session of an index build. Every `serve` process
+opens one shared listener for job wakes and wallet flag observations. A pool opens connections as requests need
 them and closes one idle for 60 s. These figures are ceilings.
 
 With the defaults, one primary that syncs, three API replicas and an indexer can hold
@@ -542,6 +542,17 @@ increments `credits_wallet_flags_ignored_total` for each message it receives.
 Check for increases on any serving replica. Each subscribed replica sees
 the same notifications. A quiet counter during a disconnect is inconclusive.
 The observer never applies a command or logs wallet details.
+Load [the wallet alert](../monitoring/credits.rules.yml) before the cutover.
+Use the ignored counter for producer monitoring. Remove the received-counter
+panel when the last listener that applies decisions leaves the fleet.
+
+Before deployment, confirm that every producer uses the keyed API or has
+stopped. To roll back to notification delivery, pause producers, restore a
+release that has the leased wallet writer and set
+`CREDITS_WALLET_FLAGS_API_ONLY=false` on that release. Confirm the writer
+holds its lease and is listening. Reconcile missed decisions against the
+detector and admin audit before resuming delivery. PostgreSQL does not
+replay notifications.
 
 ## Magic account deletion
 

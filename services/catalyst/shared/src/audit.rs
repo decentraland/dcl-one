@@ -104,11 +104,6 @@ pub async fn record_targets<'e, 'a, E>(
 where
     E: PgExecutor<'e>,
 {
-    if let [target] = targets {
-        return record(executor, &entry.target(Some(target)))
-            .await
-            .map(drop);
-    }
     known_domain(&entry)?;
     if targets.is_empty() {
         return Ok(());
@@ -185,6 +180,29 @@ pub async fn record_after(pool: &PgPool, entry: &Entry<'_>) -> Option<i64> {
                 "failed to write the ops.admin_audit row (mutation already applied)"
             );
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_and_invalid_audit_batches_do_not_need_a_connection() {
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        pool.close().await;
+        let entry = Entry::new("test", "credits", "flag");
+        record_targets(&pool, entry, &[]).await.unwrap();
+        let invalid = Entry::new("test", "unknown", "flag");
+        let targets = ["first".to_owned(), "second".to_owned()];
+        for batch in [&targets[..0], &targets[..1], &targets[..]] {
+            let error = record_targets(&pool, invalid.clone(), batch)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, sqlx::Error::Protocol(message) if message.contains("unknown domain"))
+            );
         }
     }
 }
