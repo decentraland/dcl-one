@@ -29,6 +29,7 @@ pub mod sky_preset;
 pub mod structs;
 pub mod sync;
 pub mod terrain;
+pub mod text;
 pub mod token_bucket;
 pub mod trusted_realm;
 pub mod util;

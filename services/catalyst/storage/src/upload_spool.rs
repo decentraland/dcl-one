@@ -25,11 +25,47 @@ use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use futures::{StreamExt, stream};
 use tokio::io::AsyncWriteExt;
 
 use dcl_auth::{HashV0Writer, HashV1Writer};
 
 const WRITE_BUFFER_BYTES: usize = 256 * 1024;
+
+/// How to handle the other parts of a deployment when one store fails.
+pub enum UploadMode {
+    /// Single-tree Worlds deployments store one part at a time.
+    Sequential,
+    /// Store independent parts concurrently until the first failure.
+    Concurrent,
+    /// Finish the remaining parts after a local failure. A stalled view
+    /// always stops the batch to avoid paying the same wait for each part.
+    Drain,
+}
+
+/// Keep at most eight writes active, admitting a new one as each completes.
+/// The caller retains its spool and maps the failed hash to its own response.
+pub async fn store_uploads<H>(
+    writes: impl IntoIterator<Item = impl Future<Output = Result<(), (H, crate::StorageError)>>>,
+    mode: UploadMode,
+) -> Result<(), (H, crate::StorageError)> {
+    let width = if matches!(mode, UploadMode::Sequential) {
+        1
+    } else {
+        8
+    };
+    let mut writes = std::pin::pin!(stream::iter(writes).buffer_unordered(width));
+    let mut first = None;
+    while let Some(result) = writes.next().await {
+        if let Err((hash, error)) = result {
+            if !matches!(mode, UploadMode::Drain) || error.publication_incomplete() {
+                return Err((hash, error));
+            }
+            first.get_or_insert((hash, error));
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
 
 /// The lock file inside a directory claim: a regular file, so the lock also
 /// works where a directory cannot be opened for writing.
@@ -451,6 +487,41 @@ fn sweep(root: &Path, prefix: &str, kind: ClaimKind, min_age: Duration) -> usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_upload_batch_starts_one_new_write_per_free_slot() {
+        let started = std::cell::Cell::new(0);
+        let gate = tokio::sync::Semaphore::new(0);
+        let writes = (0..24).map(|_| async {
+            started.set(started.get() + 1);
+            gate.acquire().await.unwrap().forget();
+            Ok::<_, ((), crate::StorageError)>(())
+        });
+        let mut batch = std::pin::pin!(store_uploads(writes, UploadMode::Concurrent));
+        assert!(futures::poll!(&mut batch).is_pending());
+        assert_eq!(started.get(), 8);
+        gate.add_permits(1);
+        assert!(futures::poll!(&mut batch).is_pending());
+        assert_eq!(started.get(), 9);
+        gate.add_permits(23);
+        batch.await.unwrap();
+        assert_eq!(started.get(), 24);
+    }
+
+    #[tokio::test]
+    async fn a_visibility_timeout_stops_even_a_draining_batch() {
+        let started = std::cell::Cell::new(0);
+        let writes = (0..24).map(|_| async {
+            started.set(started.get() + 1);
+            Err(((), crate::StorageError::VisibilityTimeout))
+        });
+        let result = store_uploads(writes, UploadMode::Drain).await;
+        assert!(matches!(
+            result,
+            Err(((), crate::StorageError::VisibilityTimeout))
+        ));
+        assert!(started.get() <= 8);
+    }
 
     async fn wait_gone(dir: &Path) {
         for _ in 0..200 {

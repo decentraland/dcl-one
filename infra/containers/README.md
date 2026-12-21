@@ -5,7 +5,7 @@ are external. Explorer images: pipeline.
 
 | Output (local tag) | Command | State |
 | --- | --- | --- |
-| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
+| `image-apis` (`foundation-apis:nix`) | `catalyst serve`, `index`, `pulse`, `schema`; `cast-bot`; `cast-relay`; `catalyst-message-router` | `/data`; PostgreSQL, blobs |
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
@@ -17,10 +17,9 @@ are external. Explorer images: pipeline.
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 
-- Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
-- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. It serves no `/ws` and is not a second primary. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
-- `CONNECTOR_ROLE_LEASED=true` (default false) puts the primary's connector role under a job lease: a lost lease session closes every `/ws` socket until the primary has the lease again. It does not allow a second primary. See [the connector role under a lease](../../docs/adr/2026-12-11-connector-role-lease.md).
-- Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
+- For a replacement with API replicas, see [Rolling a Catalyst API](#rolling-a-catalyst-api). By default the fleet primary owns the connector and Cast. Stop an unleased connector before starting a replacement. A leased connector can hand off to another configured candidate.
+- An API replica with `COMMS_CLEANUP_STANDBY=true` can take four cleanup jobs. All serving replicas are eligible for the SQL-only `comms-webhook-compaction` lease. Use session-affine PostgreSQL connections. See [standby requirements](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
+- An API replica with `FLEET_JOBS_STANDBY=true` contends for eligible fleet job leases, so the jobs keep running while the primary is down. Configure connector candidacy separately. Use the same [`FLEET_JOBS_REQUIRE` list](../../docs/adr/2026-12-11-fleet-jobs-standby.md#checking-fleet-capabilities) on every contender. Give it the primary's settings, key files and storage mounts, and run both on one build: stop the standby, replace the primary, start the standby. See [fleet-jobs standby](../../docs/adr/2026-12-11-fleet-jobs-standby.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
 - Translation has no built-in upstream under any posture. An operator sets
   `TRANSLATE_BACKEND_URL` to a standalone translation engine's base address,
@@ -113,15 +112,19 @@ are external. Explorer images: pipeline.
   [node volume layout](../../docs/adr/2026-11-24-node-volume-layout.md)), so a worker on any node stores what `serve`
   on another reads. Its entrypoint is `tini`, which runs
   `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
-  otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
-  image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
-  `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
+  otherwise leave a zombie under `catalyst`. The worker and one-shot children use `HOME=/data` by default.
+  Only a persistent Bevy child uses the engine cache directory as `HOME`. This keeps
+  its state local across jobs while preserving the existing configuration and cache lookup
+  paths when reuse is disabled.
+  The image sets `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep the shader cache
+  off `serve`'s volume. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
   `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health check, `/health`:
-  200 once the worker has reached the database and 503 with the reason before that, while the database
-  is unreachable and after a renderer that could not start. Probe `/health` for readiness. It is not a
+  200 when ready and 503 during startup, while the database or guarded storage is unavailable,
+  and after a renderer that could not start. A failed storage probe pauses claims until the store
+  recovers. Probe `/health` for readiness. It is not a
   restart signal: a worker that cannot reach the database answers 503, and restarting it does not mend
   the database. `/health/ready` gives the same answer and `/health/live` answers 200 while the process
   is up, for probes already set on those paths. A probe or a scraper outside the pod cannot reach a loopback address:
@@ -153,6 +156,15 @@ are external. Explorer images: pipeline.
   node in that list, without them it would ask itself and draw nothing).
   On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
   a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
+  The worker starts a fresh process per job by default. With that batch size, set
+  `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS` to 2 through 8 to opt into Bevy reuse.
+  Higher values use eight. A retry starts with a fresh process.
+  It starts on demand and ends when the queue drains, a render fails, the worker stops or the
+  limit is reached. Each job has its own deadline. The worker still records
+  `profile_images_render_run_seconds` for every run, including startup when it occurs.
+  To disable reuse or run an older renderer, set `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=1`
+  (the binary default, also used for zero). Godot and batch sizes above one always start
+  a process per run.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
   allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
   leases, the renderer's time limit plus a minute.
@@ -169,6 +181,10 @@ are external. Explorer images: pipeline.
   body shapes, no secrets) and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set; its
   failure neither holds nor fails the profile-images image. Pair it
   with the APIs image of the same commit: the job speaks the builder's validator routes.
+- The APIs image sets `CAST_RELAY_BIN` to `cast-relay` (`nix build .#cast-relay`), the
+  process that forwards approved public broadcast media to a separate LiveKit audience room.
+  For local development, set `cast_relay_bin` in the stack's settings.json to the absolute
+  path of `result/bin/cast-relay`.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
@@ -183,6 +199,32 @@ are external. Explorer images: pipeline.
   corresponding source is Chromium's `third_party/ffmpeg` at the revision the `DEPS` of WebRTC
   commit `a545de4` pins (the archive's tag, `webrtc-a545de4-prefixed-2`). `cast-bot` itself is
   built from this tree, so it can be relinked against a modified libwebrtc.
+- Cast media uses the image's `CAST_FFMPEG_BIN` and `CAST_FFPROBE_BIN` for
+  clips embedded in PPTX. The headless FFmpeg executables come from the
+  locked nixpkgs input. They provide container probing and local audio and
+  video decoding in a separate process. The statically linked WebRTC codecs
+  do not provide these executables. The standalone FFmpeg 9.0.2 bin closure
+  measured 218 MiB on arm64 Darwin with `nix path-info -Sh`. Shared runtime
+  dependencies and platform differences affect the Linux image size.
+  The bot needs writable temporary storage for one
+  anonymous clip per playing session (up to 100 MiB each). Allow room for the
+  decoder and its audio and video tracks when setting `MAX_CONCURRENT_PRESENTATIONS`.
+  The presenter renders slides on demand. Complex Office effects can differ.
+  The primary answers `GET /cast-presenter-service/ping` with plain text `/ping`
+  even if all slots are occupied. Use an actual presentation to check media readiness.
+- The Drive endpoint `/cast-presenter-service/api/drive-video?fileId=…` accepts
+  a single forward byte range for a public video active in a presentation.
+  An operator can authorize additional public file IDs with the comma-separated
+  `DRIVE_VIDEO_ALLOWED_FILE_IDS` or `DRIVE_VIDEO_ALLOWED_FILE_IDS_FILE`.
+  Leave this empty to require playback. Session grants expire after 60 seconds
+  of pause and are checked throughout a transfer. The URL contains no room
+  token. Anyone with the ID can request the video during that window.
+  Only video MIME types are accepted. Forward ranges are capped at 8 MiB.
+  The node allows 64 concurrent transfers with up to eight per IPv4 address
+  or IPv6 /64. Preserve trusted client IP information through the proxy.
+  Transfers close after 30 seconds without progress.
+  `DRIVE_VIDEO_CORS_ORIGIN` optionally restricts browser reads to one origin.
+  Preserve Range and Content-Range through the edge and bypass shared caches.
 - Cast client composition: `CAST_PRESENTER_PUBLIC_URL=https://cast-presenter-service.<base domain>`
   on the APIs lets a client that composes the slides fetch the slide pictures (the Unity
   Explorer fetches them only from that host); unset or blank, clients show the bot's slide
@@ -190,24 +232,153 @@ are external. Explorer images: pipeline.
   record that points to the gateway and a certificate that covers it. Post-deploy check:
   `curl -s -o /dev/null -w '%{http_code}\n' https://cast-presenter-service.<base domain>/presentations/x/slides/x.png`
   prints `404`, the API's answer for an unknown slide; a DNS or TLS error or a `502` means that
-  the host does not reach the API. The Cast presenter's sessions live in the memory of one
-  `serve` process, so only the primary (`FLEET_JOBS_ENABLED=true`) mounts
-  `/cast-presenter-service`; an API replica answers `404` there. With more than one API
-  process, set `GATEWAY_PRIMARY_UPSTREAMS` on the gateway to the primary's address: it then
-  sends `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to it. The setting
-  takes one address, and the gateway warns at start when `GATEWAY_APIS_UPSTREAMS` lists
-  several servers and no primary is named. Without it, most slide requests answer
-  `404` and a client that composes the slides draws a black one. Presentations stop while
-  the primary is down, as `/ws` does.
+  the host does not reach the API. The Cast presenter's sessions live in one process. Set
+  `GATEWAY_PRIMARY_UPSTREAMS` to that process when running multiple API replicas.
+  If a different process serves a slide it can return 404 and the client draws a black slide.
+  See [Rolling a Catalyst API](#rolling-a-catalyst-api) for separate connector routing.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## Rolling a Catalyst API
+
+Roles default to one primary. A split deployment can use these settings. All rows
+run `catalyst serve`. Only one presenter may receive presentation traffic.
+
+| Role | FLEET_JOBS_ENABLED | CONNECTOR_ENABLED | CONNECTOR_ROLE_LEASED | CAST_PRESENTER_ENABLED |
+| --- | --- | --- | --- | --- |
+| Worker primary | true | false | false | false |
+| Ordinary API | false | false | false | false |
+| Each connector candidate | false | true | true | false |
+| Presenter | false | false | false | true |
+
+**Single-primary deployments also require reconnect support.** The primary
+always takes `comms-connector-primary`, even with `CONNECTOR_ROLE_LEASED=false`.
+A PostgreSQL restart, failover or keepalive timeout that loses the lease closes
+all signalling sockets on the holder with code 1012. Clients must retry 503
+responses until a candidate reacquires the lease. Existing LiveKit rooms can
+continue during this gap. See the [connector lease decision](../../docs/adr/2026-12-11-connector-role-lease.md).
+
+**A sustained NATS outage closes signalling sockets even on a single primary.**
+Set `CLUSTER_BROKER_GRACE_MS` consistently on candidates (default 10000,
+range 3000–300000). The grace period starts at observed readiness loss.
+For a silent partition, allow about seven seconds on an idle link for the
+five-second inbox probe and its two-second deadline, plus scheduling and
+sampling time. Short recoveries pause a handoff. Resetting the outage clock
+requires a healthy link for half the grace period (five seconds by default).
+After yielding, a candidate waits the normal standby interval and verifies
+the same stable recovery before competing again.
+
+Test loss of just one candidate's broker connection while PostgreSQL stays
+reachable. The affected process should keep serving ordinary HTTP and refuse
+new socket upgrades. Once the grace period expires, an unhealthy holder
+should close sockets with 1012, drain its subscriber and yield the lease.
+Allow for draining, the standby poll and gateway convergence. Verify a fresh
+assignment on the successor. Restore the original link and check that the
+successor retains ownership. Every candidate that observes a broker outage
+before competing waits for stable recovery, including one that has never
+held the lease. If a shared broker repeatedly recovers for less than half
+the grace period, the connector can remain unowned and upgrades return 503.
+
+1. Check schema overlap with both builds and compatibility of
+   the application and worker protocols. Budget database connections and storage
+   for all overlapping processes. Verify the shared volumes and NATS before routing.
+
+   **Relay schema upgrade.** Run the candidate's `catalyst schema migrate` while
+   the incumbent serves traffic. Adding a relay foreign key tries the lock on
+   `economy.transactions` once with `NOWAIT`. An active purchase, autovacuum
+   or autoanalyze can cause `55P03` (could not obtain lock on that table).
+   Keep the incumbent serving and retry the migration job after the conflicting
+   transaction finishes. Space out retries and defer the rollout to a quieter
+   window if contention persists. Before switching traffic, run
+   `catalyst schema status` with both builds and verify that both pass.
+
+2. **Deploy [gateway PR #5110](https://github.com/decentraland/dcl-one/pull/5110)
+   before splitting the routes.** Earlier gateways send connector sockets to the
+   presenter, which returns 404. Point `GATEWAY_PRIMARY_UPSTREAMS` at the presenter. Set
+   `GATEWAY_CONNECTOR_UPSTREAMS` to two stable candidate addresses or one filtered service on a gateway that supports this override.
+   Keep the existing routes until those destinations are ready. For the initial cutover
+   stop the unleased connector before allowing leased candidates to start. Never mix
+   unleased and leased owners. This one-time transition can interrupt signalling.
+3. Give every candidate the same database, `JOB_LEASE_NAMESPACE`, NATS, LiveKit
+   settings, control audience and authentication material. Keep `JOB_LEASES_ENABLED=true`
+   with session-affine connections. Even the default primary now takes the lease.
+   If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
+   exactly one connector is ready and the other refuses upgrades with 503.
+4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
+   for HTTP selection and `/health/connector` for connector selection. Inspect
+   `/health` for dependency diagnostics. Keep connector selection independent
+   of HTTP readiness. A failed required storage check withdraws the replica
+   from the HTTP pool, but its connector lease and socket upgrades can remain
+   healthy. Shared database and NATS failures can leave HTTP readiness green.
+   Exercise a representative read and write on the new replica before retiring
+   the old one.
+   When using individual process addresses, the full gateway can
+   [probe API and connector readiness independently](../gateway/README.md#active-readiness).
+   Include [cross-replica publication and failover](../../services/catalyst/docs/storage.md)
+   in the rollout checks.
+5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
+   (default 0, maximum 300000) to cover measured probe, discovery and gateway
+   convergence. During that delay the listener still serves requests. Allow additional
+   termination time for socket shutdown (18 seconds), workers (30 seconds) and
+   outstanding HTTP responses. Set the orchestrator grace period above the configured
+   delay plus 48 seconds and the longest outstanding request. Observe the last new assignment at every gateway.
+6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
+   connector lease. When the owner exits, clients reconnect after close code 1012.
+   The holder releases its lease during worker shutdown after the socket drain.
+   A client that retries immediately can receive 503 while the old owner drains
+   or the next candidate waits to poll. Honor `Retry-After` and retry with jitter.
+   By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
+   For faster takeover on dedicated candidates set `JOB_LEASE_KEEPALIVE_MS=3000`
+   and `JOB_LEASE_POLL_MS=3000` together. This limits the polling interval to
+   3.75 seconds and increases database activity for every leased job on those
+   processes. Discovery and client retry add to the gap. Verify a new upgrade and island assignment.
+   Before reverting to an unleased build, stop all leased candidates.
+   Confirm the pinned destination accepts upgrades before resuming traffic.
+
+Keep the presenter running during API rolls. To replace it, block new presentation
+uploads at ingress, finish pending uploads and continue serving slides. Verify
+the latest `Cast presenter occupancy` count for this process is zero using complete,
+ordered logs from startup. If logs are missing, verify occupancy before stopping. Then replace its process
+and restore uploads. Killing an occupied presenter ends those presentations.
 
 ## API process count
 
 Set `FLEET_API_PROCESSES` on every `serve` process, the primary included, to the number
 of `serve` processes the gateway spreads API requests over. It defaults to 1. Change it
 in the same rollout that changes the replica count.
+
+Set `FLEET_API_SURGE` to the maximum extra processes during a rolling replacement
+(default 0). This adds to the peak connection budget and applies fleet startup
+checks without changing the denominator for client limits. Declare the same
+surge on maintenance commands. If the peak exceeds one, every API must use
+`NATS_URL`, even with `SERVE_STANDALONE=true`.
+
+Set `FLEET_JOBS_PROCESSES` to the peak count of general job contenders among
+these processes, including standbys. Set `FLEET_SYNC_PROCESSES` to the peak
+number opening a sync pool. Use the same counts throughout the deployment.
+Both counts are optional. Each sync pool belongs to a job contender, so
+`FLEET_SYNC_PROCESSES` cannot exceed `FLEET_JOBS_PROCESSES`. The declared
+counts must fit the peak and include each process's role.
+A worker in a multi-process deployment with job leases
+disabled must explicitly declare `FLEET_JOBS_PROCESSES=1`. Use this exception
+only when the deployment prevents overlapping workers, including during
+replacement. Connector candidates and job standbys always require leases.
+Use direct or session-pooled PostgreSQL connections for locks and listeners.
+
+Before increasing the count or enabling a jobs standby, provision the content,
+item files and any configured evidence roots on all replicas. Check write
+access as the service user. A missing root prevents startup and an unwritable
+root keeps a new replica unready. Use a surge rollout and wait for the new
+replica's `/health/ready` to return 200 before draining an existing one.
+Declare the same API count for `profile-images` and storage maintenance commands.
+A peak above one or `FLEET_JOBS_STANDBY=true` makes writable storage
+required by default. For a temporary overlap of two processes, set
+`FLEET_API_SURGE=1` on both and configure shared NATS first. For a single
+brokerless process, keep surge at zero and use `STORAGE_REQUIRE_AVAILABLE=true`
+to enforce the same storage checks. Replace it without overlap. See
+[storage availability checks](../../services/catalyst/docs/storage.md#runtime-availability-checks)
+for rollout and rollback settings.
 
 A limit on one identity that is kept in process memory is divided by it, rounded up and
 never below 1, so the node's total is about the configured value and never below it:
@@ -319,16 +490,40 @@ what to size it from.
 
 At startup `serve` logs what it can open and what the server admits to its role (the server's
 `max_connections` less its reserved slots, lowered by the role's or the database's
-`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 5 for each of the other
-`FLEET_API_PROCESSES` is more than that; `catalyst index` warns about its own ceiling. Neither
-refuses to start: the check cannot see the other processes' settings, or the limit of a pooler in
-front of the server.
+`CONNECTION LIMIT`). It warns when the peak estimate exceeds that limit. Multiply
+`PG_POOL_SIZE + 5` by the peak API count and add one sync pool per
+`FLEET_SYNC_PROCESSES`. Without that setting, a process with sync enabled
+counts all declared general job contenders. With both role counts omitted,
+the estimate assumes every peer has the local role. Use the explicit sync
+count for mixed deployments. The estimate assumes identical pool sizes.
+
+At the default sizes, two sync contenders can open 162 connections.
+With `FLEET_API_SURGE=1`, an identical replacement raises the peak to 243.
+If only one of the three opens a sync pool, set `FLEET_SYNC_PROCESSES=1`
+for an estimate of 211. Two API-only processes need up to 130 before surge.
+Add indexers, other services and maintenance headroom separately.
+`catalyst index` warns about its own ceiling. Neither process refuses to start
+on a budget warning. Check the pooler limit and actual pool settings separately.
 
 Past the server's limit PostgreSQL refuses the new connection. The pool keeps trying for its
 acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
 A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Switching wallet flags to the admin API
+
+Before switching, inspect the multi-accounting detector as well as manual
+scripts. Its PostgreSQL transport sends both flags and unflags in the
+detector transaction. For the API transport, persist each outgoing decision
+and its key atomically with that transaction, then send after commit. Give
+each batch of up to 100 addresses a separate key. Retain pending decisions
+across restarts until acknowledged and preserve order for overlapping wallets.
+
+Monitor `credits_wallet_flags_received_total` on all writers before cutover.
+An increase on any replica means the channel was still in use. The leased
+listener counts each received message before validation, once across internal
+retries. This measures traffic, including malformed messages. Use the audit
+history to verify applied decisions. A quiet period alone cannot establish
+that producers have switched, particularly during listener downtime.
 
 1. Inventory all producers, including manual scripts. Keep detection policy,
    exemptions and enrollment checks upstream. A raw `addressesLinked`
@@ -435,7 +630,7 @@ python3 tooling/image-smoke.py
   compiles, the build builds the Sites dependencies, so those failures report
   within minutes.
 - Image caches separate Catalyst dependencies, Sites dependencies/toolchain and
-  the compiled API (`catalyst` and `cast-bot`), Sites app and UI gallery (`ui-gallery`) runtime closures, keyed by exact Nix derivation
+  the compiled API (`catalyst`, `cast-bot`, `cast-relay` and `message-router`), Sites app and UI gallery (`ui-gallery`) runtime closures, keyed by exact Nix derivation
   identities and architecture. The Sites app (`sites-app`) is the compiled server and
   client with their production dependencies; the Explorer build and the docs media are
   assembled beside it as their own store paths, so neither changes its identity or its
@@ -534,7 +729,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Scene streaming keys (`/scene-stream-access`, the Admin Toolkit's "Live stream") are LiveKit Ingress RTMP endpoints: the APIs ask the external LiveKit's Ingress service for one and hand out the `url` and `stream_key` it answers. The deployment runs [LiveKit Ingress](https://github.com/livekit/ingress) beside its LiveKit server, both on one Redis: the server's config sets `redis` and `ingress.rtmp_base_url` (the public `rtmp://<host>:<port>/x` a streaming app pushes to), and the ingress config sets the same `api_key`/`api_secret` and `redis`, `ws_url` (the server's signaling URL), `rtmp_port` (public TCP) and `whip_port: -1` (the APIs create RTMP ingresses only). Without Redis, `/scene-stream-access` answers 500 (`ingress not connected (redis required)`); with Redis but no ingress process, it hands out keys that nothing listens for. The ingress refuses a stream with `server capacity exceeded` unless `cpu_cost.min_idle_ratio` of the machine's CPU (default 30%) stays idle after the stream's `rtmp_cpu_cost`. `tooling/dev.py` runs the same pair locally.
 - Run `schema apply` (empty) or `schema migrate` as a job before the new API. Never reset an existing database.
 
-**Fleet job upgrade.** A primary running with `FLEET_API_PROCESSES=1`
+**Fleet job upgrade.** A primary running with one API and zero surge
 keeps its configured providers, including when `NODE_POSTURE` is unset.
 Count plain API replicas as well as the primary. If the count is already
 greater than one, set the same
@@ -542,8 +737,23 @@ greater than one, set the same
 on every fleet job contender **before upgrading**. Also set the list before
 adding a standby, increasing the count or overlapping two versions.
 
+Before upgrading to a version that validates the peak API count, check
+`FLEET_API_PROCESSES` plus `FLEET_API_SURGE`. When the sum exceeds one:
+
+- Configure the same `NATS_URL` on all APIs. Startup now fails without a
+  broker URL even when `SERVE_STANDALONE=true`.
+- Enable `JOB_LEASES_ENABLED=true` on workers. An unleased worker now fails
+  startup unless `FLEET_JOBS_PROCESSES=1` and the deployment guarantees
+  one worker even during replacement. Connector candidates and standbys
+  still need leases.
+- Set `FLEET_SYNC_PROCESSES=1` on all APIs if only the primary opens a sync
+  pool, including during replacement. With neither role count set, a sync
+  primary assumes all peers open sync pools. At four APIs with default
+  sizes that raises its estimate from 276 to 324 connections. If a second
+  sync worker can overlap, count it too.
+
 With job leases enabled, the following requirements apply to standbys and
-to primaries running with `FLEET_API_PROCESSES > 1`. Plain API replicas
+to primaries with a peak API count above one. Plain API replicas
 do not contend for these jobs.
 
 - If only one world owner source is available, declare `world-names` or
@@ -551,6 +761,8 @@ do not contend for these jobs.
   configured through `MARKETPLACE_NFT_INDEX_ENABLED` or `MARKETPLACE_SUBGRAPH_URL`.
 - For a collection-only Credits index with `CREDITS_USAGE_INDEX_ENABLED=true`
   and `OPS_WRITES_ENABLED=false`, declare `credits-usage-collect`.
+
+Run `catalyst schema migrate` before rolling out index workers to create `meta.index_head`. Deploy the [index alerts](../monitoring/README.md#index-alerts) and verify that an upgraded worker has recorded a head for each active endpoint and chain. Older writers leave observations empty. A rollback can retain the table.
 
 Event poster upgrade: run `catalyst schema migrate` before deploying the API. Step `0050_explore_poster_avif` allows mirrored AVIF posters to be stored with their detected media type and preserves existing poster rows.
 
@@ -857,7 +1069,9 @@ and lowercases the rest, then adds and validates a check that keeps place ids lo
 holds an exclusive lock on the table for its first run and is safe to run again.
 Keep the pre-run database backup: rollback must restore it.
 
-Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the `rental-listing-status` job and the listing refresh route read and write; existing cancellations keep no reason.
+Run `catalyst schema migrate` before deploying the [rental offer changes](../../docs/adr/2026-12-18-rental-offer-lifecycle.md). Deploy index workers first. Verify the LAND owner can drain `signatures.rental_recheck` before replacing the old API workers.
+
+Rental listing status upgrade: run `catalyst schema migrate` before deploying the API. Step `0056_signatures_rental_cancel_reason` adds the nullable `signatures.rentals.cancel_reason`, which the `rentals` index fold, the ownership checks and the listing refresh route read and write; existing cancellations keep no reason.
 
 World-admission upgrade: the release script
 `schemas/releases/world-scene-ban-keys.sql` requires a maintenance window. Stop old API and
@@ -906,6 +1120,7 @@ stored metadata. Explicit custom icon URLs and navigation links stay intact.
 
 - `NOTIFICATIONS_BROADCAST_HORIZON_DAYS` now defaults to 0: producer broadcasts are kept and listed forever, as upstream. Set it to 90 to keep the previous hide-and-prune behaviour.
 - Without `SENDGRID_API_KEY`, a sender, a template or `SENDGRID_API_URL`, notification emails stay pending (expiring after `NOTIFICATION_DELIVERY_MAX_AGE_SECS`) instead of ending skipped. `SENDGRID_EMAIL_FROM` and `SENDGRID_EMAIL_TEMPLATE_ID` are accepted as fallbacks.
+- `SENDGRID_ACCOUNT_API_KEY` overrides the shared key for Account confirmation only. To send just those confirmations, set this key, `SENDGRID_FROM_EMAIL`, `SENDGRID_VALIDATE_EMAIL_TEMPLATE_ID` and the local account page URL in `ACCOUNT_BASE_URL`. Leave `SENDGRID_API_KEY` unset to keep Credits, receipts, referrals and other notification mail disabled.
 - confirm-email runs Turnstile only while `TURNSTILE_SECRET_KEY` is set and the `dapps-turnstile-verification` flag is on (`FF_URL` or a local flag override); the node warns at start when the secret is set and the flag is off.
 - set-email and confirm-email refuse the domains of `DISPOSABLE_EMAIL_DOMAINS_URL` and the `dapps-credits-blacklisted-domains` flag variant. Only `NODE_POSTURE=mirror` sets the URL; under island, journey or no posture it is empty and no disposable domain is refused unless the URL is set. A download with fewer than `DISPOSABLE_EMAIL_DOMAINS_MIN` (1000) domains keeps the previous list; lower it for a shorter list of your own.
 
@@ -1003,3 +1218,9 @@ systemctl --user status satellite-map-publisher.service
 ```
 
 On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.
+
+### Marketplace execution tracking
+
+Set `MARKETPLACE_EXECUTIONS_IDLE_SECS` on both API and tracking replicas to enable longer sleeps when no transaction receipt is due. The default of `0` keeps fixed polling. Only values above `MARKETPLACE_EXECUTIONS_TRACK_INTERVAL_SECS` enable the change, up to 60 seconds. A pass that processes receipts keeps the usual interval.
+
+After commit a new submission signals the local wake task without waiting for another database checkout. That task sends at most one notification per active interval per writer. A full pool, timeout or failed send leaves a single pending signal for the next interval. Monitor `dcl_job_wake_batches_total` by outcome (sent, busy, error or timeout). Wakes can shorten an idle sleep only after the active interval has elapsed. The next known receipt deadline can shorten an idle sleep. If a wake is missed or an older API writes the submission, discovery can take an idle interval during healthy operation. Enable the setting on writers first and turn it off on trackers first when rolling back. Lease handoff and error backoff can add time.

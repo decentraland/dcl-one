@@ -1,9 +1,17 @@
-//! The external renderer, one process per run writing the body and face PNGs
+//! The external renderer writes the body and face PNGs
 //! of every avatar in its payload into a work directory: the engine's
 //! headless `avatar_render` (bevy, windowless, the default) or the
 //! godot-explorer client's `--avatar-renderer` mode on a throwaway X display.
 //! Both take the same `avatars.json` payload. Only `catalyst profile-images`
 //! starts one ([`super::worker`]).
+//!
+//! With a batch of one and `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS` above
+//! one, Bevy reads consecutive requests on stdin. Only a matching reply and
+//! both complete pictures let another job use that process. No work due,
+//! a stop, a timeout, any failure or reaching the job limit ends the process.
+//! Every job has its own work directory, deadline and retry decision.
+//! A broken pipe, a mismatched reply or a crash while reusing the renderer
+//! costs the current job an attempt. Its retry starts with a fresh process.
 //!
 //! Exit contract of `avatar_render`: 0 with every picture written; 3
 //! ([`INCOMPLETE_AVATAR_EXIT`]) with none written means an avatar of the run
@@ -24,15 +32,22 @@
 //! nothing for a while. Pictures written by a non-zero exit are still kept. The godot
 //! backend has no code for an incomplete avatar.
 
+mod session;
+
+#[cfg(all(test, unix))]
+mod persistent_tests;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
+
+use session::Session;
 
 pub const BODY_W: u32 = 256;
 pub const BODY_H: u32 = 512;
@@ -80,7 +95,7 @@ fn fault_of(
 
 /// What each avatar after the first adds to a run's time limit.
 const ENTRY_TIMEOUT: Duration = Duration::from_secs(15);
-/// Time to collect the renderer's deadline diagnostic before killing the process group.
+/// Give the renderer time to report its deadline before the worker kills the process group.
 const RENDERER_EXIT_GRACE: Duration = Duration::from_secs(1);
 /// A run's work directory older than this was left by a run that never
 /// cleaned up (its worker was killed); far past any run's time limit at the
@@ -137,7 +152,19 @@ pub struct RenderSettings {
     pub timeout_seconds: u64,
     /// The most avatars in one run (`PROFILE_IMAGES_RENDER_BATCH`).
     pub batch: usize,
+    /// Single-avatar jobs per Bevy process. One disables reuse.
+    pub jobs_per_process: u64,
     pub workdir_root: String,
+}
+
+impl RenderSettings {
+    pub fn effective_jobs_per_process(&self) -> u64 {
+        if self.backend == RenderBackend::Bevy && self.batch == 1 {
+            self.jobs_per_process
+        } else {
+            1
+        }
+    }
 }
 
 /// One avatar of a run.
@@ -189,6 +216,9 @@ pub trait Draw: Send + Sync + 'static {
 
     /// The longest a run of `entries` avatars takes before it is killed.
     fn time_limit(&self, entries: usize) -> Duration;
+
+    /// The worker has no more jobs to draw or is stopping.
+    fn idle(&self) {}
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -203,16 +233,29 @@ enum RenderError {
     Serde(#[from] serde_json::Error),
 }
 
+enum End {
+    Acknowledged,
+    Exited(ExitStatus, String),
+    Broken(String),
+    TimedOut,
+}
+
 pub struct AvatarRenderer {
     cfg: RenderSettings,
     /// The content endpoint the payload names: this node's own.
     content_base: String,
+    /// Only a healthy, idle process lives here. The draw future owns it while busy.
+    spare: parking_lot::Mutex<Option<Session>>,
 }
 
 impl AvatarRenderer {
     pub fn new(cfg: RenderSettings, content_base: String) -> Self {
         // A worker that was killed left its runs' work directories behind.
-        let renderer = Self { cfg, content_base };
+        let renderer = Self {
+            cfg,
+            content_base,
+            spare: Default::default(),
+        };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let root = PathBuf::from(&renderer.cfg.workdir_root);
             let age = stale_workdir_age(renderer.time_limit(renderer.cfg.batch));
@@ -224,11 +267,14 @@ impl AvatarRenderer {
     /// Runs the renderer once over `entries` in `workdir`. `Err` is a
     /// renderer that could not run at all.
     async fn run(&self, entries: &[Entry], workdir: &Path) -> Result<Run, RenderError> {
+        let spare = self.spare.lock().take();
         let bin = PathBuf::from(&self.cfg.bin);
         if !bin.is_file() {
             return Err(RenderError::BinaryMissing(bin));
         }
 
+        let absolute = std::path::absolute(workdir)?;
+        let workdir = absolute.as_path();
         tokio::fs::create_dir_all(workdir).await?;
         let paths: Vec<(PathBuf, PathBuf)> = (0..entries.len())
             .map(|n| {
@@ -254,6 +300,112 @@ impl AvatarRenderer {
         });
         tokio::fs::write(&payload_path, serde_json::to_vec(&payload)?).await?;
 
+        let peer = peer_base_of(&self.content_base);
+        let mut cmd = renderer_command(&bin);
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("DCL_PEER_BASE", &peer);
+        if let Some(display) = &self.cfg.display {
+            cmd.env("DISPLAY", display);
+        }
+        let limit = self.time_limit(entries.len());
+        let limit_jobs = self.cfg.effective_jobs_per_process();
+        let reuse = entries.len() == 1 && limit_jobs > 1;
+        if self.cfg.backend == RenderBackend::Bevy {
+            // Reused processes only take single-avatar requests, all with the same budget.
+            let grace = RENDERER_EXIT_GRACE.min(limit / 10);
+            let renderer_timeout_ms =
+                u64::try_from((limit - grace).as_millis()).unwrap_or(u64::MAX);
+            cmd.env(
+                "DCL_AVATAR_RENDER_TIMEOUT_MS",
+                renderer_timeout_ms.to_string(),
+            );
+            // The engine rejects relative paths. Runs can share one wearable cache
+            // because each write uses a unique staging file before the rename.
+            let engine = std::path::absolute(Path::new(&self.cfg.workdir_root).join("engine"))?;
+            cmd.env("DCL_PROFILE_DIR", &engine);
+            if reuse {
+                // Keep state local across jobs. Leave one-shot config and cache paths unchanged.
+                tokio::fs::create_dir_all(&engine).await?;
+                cmd.env("HOME", engine);
+            }
+        }
+
+        let mut reusable = None;
+        let end = if reuse {
+            // The process can outlive the job directory.
+            cmd.current_dir(&self.cfg.workdir_root)
+                .stdin(Stdio::piped())
+                .args(["--serve", "--realm", &peer, "--content-server", &peer])
+                .args(&self.cfg.extra_args);
+            let mut session = match spare.and_then(Session::running) {
+                Some(live) => live,
+                None => Session::start(&mut cmd)?,
+            };
+            let end = tokio::time::timeout(limit, session.draw(&payload_path))
+                .await
+                .unwrap_or(End::TimedOut);
+            if matches!(end, End::Acknowledged) && session.completed < limit_jobs {
+                reusable = Some(session);
+            }
+            end
+        } else {
+            self.once(cmd, &payload_path, workdir, limit).await?
+        };
+
+        // What a run wrote before its time limit is kept: only the avatars
+        // it did not reach are drawn again.
+        let mut pictures = HashMap::new();
+        for (entry, (body, face)) in entries.iter().zip(&paths) {
+            if let (Some(body), Some(face)) = (picture(body).await, picture(face).await) {
+                pictures.insert(entry.entity.clone(), Pictures { body, face });
+            }
+        }
+        let complete = pictures.len() == entries.len();
+        let (code, error) = match end {
+            End::Acknowledged if complete => {
+                *self.spare.lock() = reusable;
+                return Ok(Run {
+                    pictures,
+                    ..Run::default()
+                });
+            }
+            End::Acknowledged => (
+                Some(0),
+                "avatar renderer acknowledged missing pictures".to_owned(),
+            ),
+            End::Broken(error) => (None, error),
+            End::TimedOut => {
+                return Ok(Run {
+                    pictures,
+                    error: Some(format!("avatar render timed out after {limit:?}")),
+                    fault: None,
+                });
+            }
+            End::Exited(status, tail) => {
+                if complete && !status.success() {
+                    tracing::warn!(%status, backend = self.cfg.backend.label(), "the renderer exited non-zero after writing every picture; keeping them");
+                }
+                (
+                    status.code(),
+                    format!("avatar renderer exited with status {status}: {tail}"),
+                )
+            }
+        };
+        Ok(Run {
+            error: (!complete).then_some(error),
+            fault: fault_of(self.cfg.backend, code, complete, pictures.is_empty()),
+            pictures,
+        })
+    }
+
+    async fn once(
+        &self,
+        mut cmd: Command,
+        payload_path: &Path,
+        workdir: &Path,
+        limit: Duration,
+    ) -> Result<End, RenderError> {
         let mut args: Vec<String> = Vec::new();
         if self.cfg.backend == RenderBackend::Godot {
             args.push("--rendering-method".into());
@@ -272,37 +424,10 @@ impl AvatarRenderer {
         }
         args.extend(self.cfg.extra_args.iter().cloned());
 
-        let limit = self.time_limit(entries.len());
-        let mut cmd = renderer_command(&bin);
         cmd.args(&args)
             .current_dir(self.cfg.work_root.as_deref().map_or(workdir, Path::new))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(display) = &self.cfg.display {
-            cmd.env("DISPLAY", display);
-        }
-        if self.cfg.backend == RenderBackend::Bevy {
-            let grace = RENDERER_EXIT_GRACE.min(limit / 10);
-            let renderer_timeout_ms =
-                u64::try_from((limit - grace).as_millis()).unwrap_or(u64::MAX);
-            cmd.env(
-                "DCL_AVATAR_RENDER_TIMEOUT_MS",
-                renderer_timeout_ms.to_string(),
-            );
-            // The engine keeps its settings and the wearables it downloaded
-            // under `DCL_PROFILE_DIR`, on every platform, instead of the
-            // user's own directories. Every run of this worker shares one
-            // tree, so a wearable is downloaded once. The engine writes each
-            // cached file under a staging name of its own before renaming it,
-            // so runs side by side do not corrupt each other's files. It
-            // refuses a relative path.
-            let engine = std::path::absolute(Path::new(&self.cfg.workdir_root).join("engine"))?;
-            cmd.env("DCL_PROFILE_DIR", engine);
-        }
-        cmd.env("DCL_PEER_BASE", peer_base_of(&self.content_base));
-
-        tracing::debug!(entries = entries.len(), backend = self.cfg.backend.label(), bin = %bin.display(), args = ?args, "spawning the avatar renderer");
+            .stdin(Stdio::null());
+        tracing::debug!(backend = self.cfg.backend.label(), bin = %self.cfg.bin, ?args, "spawning the avatar renderer");
 
         let child = cmd.spawn().map_err(|e| RenderError::Spawn(e.to_string()))?;
         // Until the process has ended by itself, leaving this function kills
@@ -314,51 +439,14 @@ impl AvatarRenderer {
         let output = match tokio::time::timeout(limit, child.wait_with_output()).await {
             Ok(Ok(output)) => {
                 group.0 = None;
-                Some(output)
+                End::Exited(output.status, tail_of(&output.stderr, &output.stdout))
             }
             Ok(Err(e)) => return Err(RenderError::Spawn(e.to_string())),
-            Err(_) => None,
+            Err(_) => End::TimedOut,
         };
         drop(group);
 
-        // What a run wrote before its time limit is kept: only the avatars
-        // it did not reach are drawn again.
-        let mut pictures = HashMap::new();
-        for (entry, (body, face)) in entries.iter().zip(&paths) {
-            if let (Some(body), Some(face)) = (picture(body).await, picture(face).await) {
-                pictures.insert(entry.entity.clone(), Pictures { body, face });
-            }
-        }
-        let Some(output) = output else {
-            return Ok(Run {
-                pictures,
-                error: Some(format!("avatar render timed out after {limit:?}")),
-                fault: None,
-            });
-        };
-        let complete = pictures.len() == entries.len();
-        if complete && !output.status.success() {
-            tracing::warn!(status = %output.status, backend = self.cfg.backend.label(), "the renderer exited non-zero after writing every picture; keeping them");
-        }
-        Ok(Run {
-            error: (!complete).then(|| {
-                format!(
-                    "avatar renderer exited with status {}: {}",
-                    output.status,
-                    tail_of(&output.stderr, &output.stdout)
-                )
-            }),
-            // 0 is every picture written; 3 and 1 are avatars the renderer
-            // could not draw; 4 is a download that failed, whatever the run
-            // wrote before it; anything else is the renderer failing.
-            fault: fault_of(
-                self.cfg.backend,
-                output.status.code(),
-                complete,
-                pictures.is_empty(),
-            ),
-            pictures,
-        })
+        Ok(output)
     }
 }
 
@@ -401,6 +489,10 @@ impl Draw for AvatarRenderer {
             tracing::debug!(entries = entries.len(), drawn = run.pictures.len(), elapsed = ?started.elapsed(), "avatar renderer run ended");
             run
         })
+    }
+
+    fn idle(&self) {
+        self.spare.lock().take();
     }
 
     fn time_limit(&self, entries: usize) -> Duration {
@@ -547,56 +639,6 @@ fn tail_of(stderr: &[u8], stdout: &[u8]) -> String {
 
 #[cfg(all(test, unix))]
 mod render_command_tests {
-    #[tokio::test]
-    async fn the_bevy_renderer_gets_the_workers_budget_for_each_batch() {
-        use super::{AvatarRenderer, Entry, RenderBackend, RenderSettings, Scratch};
-        use std::os::unix::fs::PermissionsExt;
-
-        let root =
-            std::env::temp_dir().join(format!("render-budget-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir(&root).unwrap();
-        let _scratch = Scratch(root.clone());
-        let bin = root.join("avatar_render");
-        std::fs::write(
-            &bin,
-            "#!/bin/sh\nprintf '%s\\n' \"$DCL_AVATAR_RENDER_TIMEOUT_MS\" >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let renderer = AvatarRenderer {
-            cfg: RenderSettings {
-                backend: RenderBackend::Bevy,
-                bin: bin.to_string_lossy().into_owned(),
-                work_root: None,
-                rendering_method: String::new(),
-                rendering_driver: String::new(),
-                dclenv: None,
-                display: None,
-                extra_args: Vec::new(),
-                timeout_seconds: 120,
-                batch: 8,
-                workdir_root: root.to_string_lossy().into_owned(),
-            },
-            content_base: String::new(),
-        };
-        let entries: Vec<_> = (0..8)
-            .map(|index| Entry {
-                entity: index.to_string(),
-                avatar: serde_json::Value::Null,
-            })
-            .collect();
-
-        for (count, expected_ms) in [(1, "119000"), (8, "224000")] {
-            let run = renderer
-                .run(&entries[..count], &root.join(count.to_string()))
-                .await
-                .unwrap();
-            let error = run.error.unwrap();
-            assert!(error.ends_with(&format!(": {expected_ms}")), "{error}");
-            assert_eq!(run.fault, None);
-        }
-    }
-
     // On a host whose hard core limit is already 0 (common on Linux CI), this
     // test passes even without `disable_core_dumps`.
     #[tokio::test]

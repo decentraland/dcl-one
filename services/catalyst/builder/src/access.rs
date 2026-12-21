@@ -99,11 +99,21 @@ pub struct OnCommittee {
     member: String,
 }
 
-/// May read the collection; `full` also reads its unpublished items.
+/// Who reads a collection or an item: its team, who edits its items (the
+/// owner, the on-chain managers, a linked provider's managers) and alone
+/// reads their unsent changes; the committee; or any signer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Team,
+    Committee,
+    Public,
+}
+
+/// May read the collection; a `full` read has its unpublished items too.
 #[derive(Debug)]
 pub struct CollectionRead {
     id: Uuid,
-    full: bool,
+    view: View,
     programmatic: bool,
 }
 
@@ -118,11 +128,11 @@ pub struct CollectionEdit {
     registry: Option<Registry>,
 }
 
-/// May read the item; `full` also reads what only its owner's side sees.
+/// May read the item.
 #[derive(Debug)]
 pub struct ItemRead {
     id: Uuid,
-    full: bool,
+    view: View,
 }
 
 /// May save the item into `collection` (none: no collection).
@@ -251,8 +261,11 @@ impl CollectionRead {
     pub fn id(&self) -> Uuid {
         self.id
     }
+    pub fn view(&self) -> View {
+        self.view
+    }
     pub fn full(&self) -> bool {
-        self.full
+        self.view != View::Public
     }
 
     /// Whether a third-party collection's provider is programmatic: the
@@ -414,8 +427,8 @@ impl ItemRead {
     pub fn id(&self) -> Uuid {
         self.id
     }
-    pub fn full(&self) -> bool {
-        self.full
+    pub fn view(&self) -> View {
+        self.view
     }
 }
 
@@ -478,7 +491,11 @@ impl CollectionSync {
     pub fn full_read(&self) -> CollectionRead {
         CollectionRead {
             id: self.id,
-            full: true,
+            view: if self.committee {
+                View::Committee
+            } else {
+                View::Team
+            },
             programmatic: false,
         }
     }
@@ -936,6 +953,15 @@ pub async fn known_committee_member(state: &SharedState, signer: &Signer) -> Opt
         })
 }
 
+/// How `s` reads what any signer may: the committee more, when it can tell.
+async fn public_view(state: &State, s: &str) -> View {
+    if known_committee(state, Since::read(), s).await {
+        View::Committee
+    } else {
+        View::Public
+    }
+}
+
 /// How `s` reads the collection `c`: in full with a role on it; a
 /// published one as any signer, in full for a known committee member.
 /// `None` when refused: a collection never submitted for review is its role
@@ -946,16 +972,16 @@ async fn collection_read(
     id: Uuid,
     s: &str,
 ) -> Option<CollectionRead> {
-    let full = if c.role(s) {
-        true
+    let view = if c.role(s) {
+        View::Team
     } else if c.published {
-        known_committee(state, Since::read(), s).await
+        public_view(state, s).await
     } else {
         return None;
     };
     Some(CollectionRead {
         id,
-        full,
+        view,
         programmatic: c.programmatic,
     })
 }
@@ -988,7 +1014,7 @@ pub async fn read_collection(
             {
                 Some(programmatic) => Ok(CollectionRead {
                     id,
-                    full: true,
+                    view: View::Team,
                     programmatic,
                 }),
                 None => Err(stale),
@@ -1070,7 +1096,7 @@ async fn listed_collection(
             {
                 Some(programmatic) => Ok(Listed::OwnDraft(CollectionRead {
                     id,
-                    full: true,
+                    view: View::Team,
                     programmatic,
                 })),
                 None => Err(stale),
@@ -1112,8 +1138,7 @@ async fn listed_collection(
 /// shows them ([`collection_items`]), or one the node's content serves
 /// ([`served`]); the collection's owner, the provider's
 /// manager (the item's owner for an item with no collection) read any, and
-/// the committee any of a published collection. `full` is false for a caller
-/// who reads only what any signer may; for an item any signer reads the
+/// the committee any of a published collection; for an item any signer reads the
 /// committee only widens the view, without waiting, as in
 /// [`collection_items`].
 pub async fn read_item(
@@ -1137,7 +1162,10 @@ pub async fn read_item(
         None => i.owner == s,
     };
     if owns {
-        return Ok(ItemRead { id, full: true });
+        return Ok(ItemRead {
+            id,
+            view: View::Team,
+        });
     }
     let public = match &parent {
         Some(c) if c.published && (i.minted || (c.third_party && i.published)) => Ok(true),
@@ -1146,11 +1174,16 @@ pub async fn read_item(
     };
     drop(conn);
     if let Ok(true) = public {
-        let full = known_committee(state, Since::read(), s).await;
-        return Ok(ItemRead { id, full });
+        return Ok(ItemRead {
+            id,
+            view: public_view(state, s).await,
+        });
     }
     if parent.is_some_and(|c| c.published) && on_committee(state, Since::read(), s).await? {
-        return Ok(ItemRead { id, full: true });
+        return Ok(ItemRead {
+            id,
+            view: View::Committee,
+        });
     }
     public?;
     Err(ApiError::forbidden("Unauthorized").with_data(json!({ "id": raw, "eth_address": s })))
@@ -1914,7 +1947,7 @@ impl ThirdPartyPublish {
     pub fn full_read(&self) -> CollectionRead {
         CollectionRead {
             id: self.id,
-            full: true,
+            view: View::Team,
             programmatic: third_parties::provider(&self.registry, &self.provider)
                 .is_some_and(|p| p.is_programmatic),
         }
@@ -2279,6 +2312,8 @@ pub struct CuratedState {
     /// The signer is the collection's creator: the chain's once the copy
     /// holds it, the stored owner before.
     pub creator: bool,
+    /// The signer holds a role on the collection, on the committee or not.
+    pub role: bool,
     pub third_party: bool,
     pub contract: Option<String>,
     pub published: bool,
@@ -2385,6 +2420,7 @@ async fn curated_state(
     Ok(CuratedState {
         name,
         creator: c.creator.as_deref().unwrap_or(&c.stored_owner) == curator.signer,
+        role: c.role(&curator.signer),
         third_party: c.third_party,
         contract: c.contract,
         published: c.published,
@@ -2421,11 +2457,12 @@ pub async fn publisher(
 /// holds an upload record for it: an entry of its contents
 /// (`item_contents.named_by`), or its video (`items.video_named_by`), which
 /// the videos route must have written (`uploaded_contents.video`), so bytes
-/// that reached the store another way never open as an item's video. It
-/// starts from the hash's upload records, in upload order, so it never
-/// visits a name written by a wallet without the bytes, and a published
-/// file's first uploader answers first.
-const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by, u.video FROM builder.uploaded_contents u \
+/// that reached the store another way never open as an item's video. A file
+/// nobody sent to review (`items.sent_files`) doesn't count. Or an active
+/// wearable or emote names it ([`SERVED_FILE`]). It starts from the hash's upload
+/// records, in upload order, so it never visits a name written by a wallet
+/// without the bytes, and a published file's first uploader answers first.
+const PUBLIC_FILE: &str = "(EXISTS (SELECT 1 FROM (SELECT u.uploaded_by, u.video FROM builder.uploaded_contents u \
        WHERE u.hash = {hash} ORDER BY u.created_at, u.uploaded_by OFFSET 0) w \
      CROSS JOIN LATERAL (SELECT 1 FROM builder.item_contents ic \
        JOIN builder.items i ON i.id = ic.item_id \
@@ -2433,12 +2470,20 @@ const PUBLIC_FILE: &str = "EXISTS (SELECT 1 FROM (SELECT u.uploaded_by, u.video 
        {chain_join} \
        WHERE ic.hash = {hash} AND ic.named_by = w.uploaded_by \
          AND CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+         AND (i.sent_files IS NULL OR {hash} = ANY(i.sent_files)) \
        UNION ALL SELECT 1 FROM builder.items i \
        JOIN builder.collections c ON c.id = i.collection_id \
        {chain_join} \
        WHERE i.video = {hash} AND i.video_named_by = w.uploaded_by AND w.video \
          AND CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
-       LIMIT 1) named)";
+         AND (i.sent_files IS NULL OR {hash} = ANY(i.sent_files)) \
+       LIMIT 1) named) OR {served})";
+
+/// Whether this node's content serves the hash `{hash}` as a file of an
+/// active wearable or emote, to anyone.
+const SERVED_FILE: &str = "EXISTS (SELECT 1 FROM content.content_files cf \
+       JOIN content.deployments d ON d.id = cf.deployment \
+       WHERE cf.content_hash = {hash} AND d.deleter_deployment IS NULL AND d.entity_type IN ('wearable', 'emote'))";
 
 /// The items naming the hash `$1`, in an entry or as their video, whose
 /// name counts: its writer holds an upload record, the videos route's for a
@@ -2448,12 +2493,14 @@ const BACKED: &str = "(SELECT ic.item_id FROM builder.uploaded_contents u \
      UNION ALL SELECT v.id FROM builder.uploaded_contents u \
        JOIN builder.items v ON v.video = u.hash AND v.video_named_by = u.uploaded_by WHERE u.hash = $1 AND u.video)";
 
-/// [`FILE_READ`]'s answer: public, the signer's own, and the providers
-/// with their virtual third parties' managers.
+/// [`FILE_READ`]'s answer: public, the signer's own, the providers with
+/// their virtual third parties' managers, and a standard collection the
+/// chain copy, of any age, gives the signer a role on.
 type FileAnswer = (
     bool,
     bool,
     sqlx::types::Json<Vec<(String, Option<Vec<String>>)>>,
+    Option<Uuid>,
 );
 
 /// The most providers a file read checks the signer against.
@@ -2465,18 +2512,27 @@ const FILE_READ: &str = "SELECT p.public, o.own, CASE WHEN p.public OR o.own OR 
            FROM (SELECT DISTINCT i.collection_id AS id FROM {backed} b JOIN builder.items i ON i.id = b.item_id) named \
            JOIN builder.collections c ON c.id = named.id \
            WHERE c.third_party_id IS NOT NULL ORDER BY 1 LIMIT $3) t \
-         LEFT JOIN builder.virtual_third_parties v ON v.id = t.id), '[]'::jsonb) END \
+         LEFT JOIN builder.virtual_third_parties v ON v.id = t.id), '[]'::jsonb) END, \
+       CASE WHEN p.public OR o.own OR $2::text IS NULL THEN NULL ELSE (SELECT c.id \
+         FROM (SELECT DISTINCT i.collection_id AS id FROM {backed} b JOIN builder.items i ON i.id = b.item_id) named \
+         JOIN builder.collections c ON c.id = named.id {chain_join} \
+         WHERE c.third_party_id IS NULL AND (lower(chain.creator) = $2 \
+           OR EXISTS (SELECT 1 FROM unnest(chain.managers) m WHERE lower(m) = $2)) LIMIT 1) END \
      FROM (SELECT {public} AS public OFFSET 0) p \
      CROSS JOIN LATERAL (SELECT CASE WHEN p.public OR $2::text IS NULL THEN false ELSE ( \
          EXISTS (SELECT 1 FROM builder.uploaded_contents WHERE hash = $1 AND uploaded_by = $2) \
          OR EXISTS (SELECT 1 FROM {backed} b JOIN builder.items i ON i.id = b.item_id \
-           LEFT JOIN builder.collections c ON c.id = i.collection_id \
-           WHERE c.third_party_id IS NULL AND COALESCE(c.eth_address, i.eth_address) = $2)) END AS own) o";
+           LEFT JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
+           WHERE c.third_party_id IS NULL AND chain.contract_address IS NULL AND COALESCE(c.eth_address, i.eth_address) = $2)) END AS own OFFSET 0) o";
 
 /// [`PUBLIC_FILE`] for the hash `hash` (a bound parameter or a column), with
 /// the published rule of [`chain_state::published_by_any_pass`].
 fn public_file_sql(hash: &str) -> String {
-    with_published_rule(&PUBLIC_FILE.replace("{hash}", hash))
+    with_published_rule(
+        &PUBLIC_FILE
+            .replace("{served}", SERVED_FILE)
+            .replace("{hash}", hash),
+    )
 }
 
 /// The bytes and files of every upload record of `wallet`'s
@@ -2498,7 +2554,7 @@ pub(crate) async fn uploaded(
 }
 
 /// The hashes a published item names in a name whose writer holds an upload
-/// record for them ([`PUBLIC_FILE`] as a set): from each collection to its
+/// record for them ([`PUBLIC_FILE`] as a set, [`SERVED_FILE`] aside): from each collection to its
 /// items' names, so a count is linear in the names and the records, however
 /// many wallets hold one hash.
 const PUBLIC_HASHES: &str = "SELECT ic.hash FROM builder.collections c {chain_join} \
@@ -2506,10 +2562,12 @@ const PUBLIC_HASHES: &str = "SELECT ic.hash FROM builder.collections c {chain_jo
        JOIN builder.item_contents ic ON ic.item_id = i.id \
        JOIN builder.uploaded_contents u ON u.hash = ic.hash AND u.uploaded_by = ic.named_by \
        WHERE CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+         AND (i.sent_files IS NULL OR ic.hash = ANY(i.sent_files)) \
      UNION SELECT i.video FROM builder.collections c {chain_join} \
        JOIN builder.items i ON i.collection_id = c.id \
        JOIN builder.uploaded_contents u ON u.hash = i.video AND u.uploaded_by = i.video_named_by \
-       WHERE CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END";
+       WHERE CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+         AND (i.sent_files IS NULL OR i.video = ANY(i.sent_files))";
 
 /// Bytes and files of upload records per wallet listed (`None`: the rest)
 /// and of all of them (the grouping flag set).
@@ -2627,19 +2685,23 @@ pub(crate) async fn unpublished(
 
 /// Whether an item of the collection `$2` names the hash `$1`, in an entry
 /// or as its video, and that name counts as in [`BACKED`]; unless `$3`, only
-/// a published item's name does ([`PUBLIC_FILE`]).
+/// a published item's name does ([`PUBLIC_FILE`]). Or the content serves it
+/// ([`SERVED_FILE`]).
 const GRANTED_FILE: &str = "SELECT EXISTS (SELECT 1 FROM builder.item_contents ic \
        JOIN builder.items i ON i.id = ic.item_id \
        JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
        WHERE ic.hash = $1 AND i.collection_id = $2 \
          AND EXISTS (SELECT 1 FROM builder.uploaded_contents u WHERE u.hash = ic.hash AND u.uploaded_by = ic.named_by) \
-         AND ($3 OR CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END)) \
+         AND ($3 OR (CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+           AND (i.sent_files IS NULL OR $1 = ANY(i.sent_files))))) \
      OR EXISTS (SELECT 1 FROM builder.items i \
        JOIN builder.collections c ON c.id = i.collection_id {chain_join} \
        WHERE i.video = $1 AND i.collection_id = $2 \
          AND EXISTS (SELECT 1 FROM builder.uploaded_contents u \
            WHERE u.hash = i.video AND u.uploaded_by = i.video_named_by AND u.video) \
-         AND ($3 OR CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END))";
+         AND ($3 OR (CASE WHEN c.third_party_id IS NOT NULL THEN {curated} ELSE {published} END \
+           AND (i.sent_files IS NULL OR $1 = ANY(i.sent_files))))) \
+     OR {served}";
 
 /// `sql` with the published rule of [`chain_state::published_by_any_pass`].
 fn with_published_rule(sql: &str) -> String {
@@ -2658,25 +2720,25 @@ pub(crate) fn file_read_sql() -> String {
 }
 
 pub(crate) fn granted_file_sql() -> String {
-    with_published_rule(GRANTED_FILE)
+    with_published_rule(&GRANTED_FILE.replace("{served}", &SERVED_FILE.replace("{hash}", "$1")))
 }
 
 /// `GET /v1/storage/contents/:hash` and its `exists` probe: who may read an
-/// item file. Anyone, signed or not, while a published item names the hash
-/// in an entry, or as its video, whose writer holds an upload record for it (a standard item is
-/// published once its collection is; a third-party item once it has an item
-/// curation, [`ITEM_CURATED`]). A signer also reads a file it uploaded
-/// itself, and one that such a name, in an item it has a role on, names: the
-/// owner of its standard collection, or of an item with no collection, and a
-/// manager of its third-party collection's provider. The registry
-/// ([`provider_managers`]) is read only for a signed request of a file no
-/// other branch opens that a third-party item names. The committee opens
-/// nothing here: an approval deploys every file the item names, so a hash
-/// copied from a private item would be published through the curator.
-/// `None` refuses: a hash that is not a canonical CID or that the node
-/// withholds (`content::Denylist`) is refused before any read, and a private
-/// file is refused as an absent one. Reads no fresh chain fact
-/// ([`chain_state::published_by_any_pass`]).
+/// item file. Anyone, signed or not, while [`PUBLIC_FILE`] holds. A signer
+/// also reads a file it uploaded itself, and one that an item it has a role
+/// on names, in a name that counts ([`BACKED`]): the creator and managers
+/// the chain gives its standard collection, the stored owner of a collection
+/// the chain copy doesn't hold or of an item with no collection, and a
+/// manager of its third-party collection's provider. The chain copy decides
+/// who is public and who may have a role at any age
+/// ([`chain_state::published_by_any_pass`]); only a signer it names a role
+/// for waits for a fresh one, and only a signed request of a file no other
+/// branch opens that a third-party item names reads the registry
+/// ([`provider_managers`]). The committee opens nothing here: an approval
+/// deploys every file the item names, so a hash copied from a private item
+/// would be published through the curator. `None` refuses: a hash that is not
+/// a canonical CID or that the node withholds (`content::Denylist`) is
+/// refused before any read, and a private file is refused as an absent one.
 pub async fn read_file(
     state: &SharedState,
     signer: Option<&Signer>,
@@ -2694,7 +2756,8 @@ pub async fn read_file(
 
 /// `GET /v1/storage/preview/:grant/contents/:hash`: a file an item of the
 /// granted collection names ([`GRANTED_FILE`]), to a signer with a role on it;
-/// to any other, the committee included, a published item's alone. Who
+/// to any other, the committee included, a published item's alone; or one the
+/// node's content serves to anyone. Who
 /// uploaded it never matters, so an uploader with no role can't probe which
 /// collection names its file. Never public.
 pub async fn read_granted_file(
@@ -2738,18 +2801,31 @@ async fn file_decision(
     hash: &str,
 ) -> Result<bool, ApiError> {
     let since = Since::read();
-    let (public, own, named): FileAnswer = sqlx::query_as(sqlx::AssertSqlSafe(file_read_sql()))
-        .bind(hash)
-        .bind(signer)
-        .bind(FILE_PROVIDERS)
-        .fetch_one(state.items.pool())
-        .await?;
+    let (public, own, named, on_chain): FileAnswer =
+        sqlx::query_as(sqlx::AssertSqlSafe(file_read_sql()))
+            .bind(hash)
+            .bind(signer)
+            .bind(FILE_PROVIDERS)
+            .fetch_one(state.items.pool())
+            .await?;
     if public || own {
         return Ok(true);
     }
-    let Some(signer) = signer.filter(|_| !named.0.is_empty()) else {
+    let Some(signer) = signer else {
         return Ok(false);
     };
+    if let Some(id) = on_chain {
+        let (mut conn, view) = decision(state).await?;
+        if collection(&mut conn, &view, id, None)
+            .await?
+            .is_some_and(|c| c.role(signer))
+        {
+            return Ok(true);
+        }
+    }
+    if named.0.is_empty() {
+        return Ok(false);
+    }
     let registry = registry(state, since).await?;
     Ok(named.0.iter().any(|(provider, listed)| {
         has_manager(
@@ -2870,7 +2946,7 @@ pub(crate) mod granted {
     pub fn read(id: Uuid) -> CollectionRead {
         CollectionRead {
             id,
-            full: true,
+            view: View::Team,
             programmatic: false,
         }
     }
@@ -2892,7 +2968,10 @@ pub(crate) mod granted {
     }
 
     pub fn item(id: Uuid) -> ItemRead {
-        ItemRead { id, full: true }
+        ItemRead {
+            id,
+            view: View::Team,
+        }
     }
 
     pub fn save(signer: &str, id: Uuid, collection: Option<Uuid>) -> ItemSave {

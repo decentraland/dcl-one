@@ -3269,7 +3269,8 @@ pub struct AudioEmitter {
     pub volume: f32,
     pub global: bool,
     pub seek_time: Option<f32>,
-    /// This write asks a clip that is playing to jump to `seek_time`.
+    /// This write asks for the clip to play again from `seek_time`, replacing a play that has
+    /// started.
     pub seek: bool,
     pub ty: AudioType,
     /// How the sound fades with its distance to the listener, unless `global`.

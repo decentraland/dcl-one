@@ -254,17 +254,22 @@ class Comparison(unittest.TestCase):
 
     def test_the_phases_differ_so_that_changes_are_observable(self):
         first, final, second = (psd.snapshot_state(1, p) for p in ("first", "final", "second"))
-        self.assertNotEqual(first["peers"], final["peers"])
         self.assertNotEqual(first["islands"], final["islands"])
         self.assertNotEqual(first["discovery"], final["discovery"])
         self.assertNotEqual(first["members"], final["members"])
-        self.assertNotEqual(second["peers"], final["peers"])
+        self.assertNotEqual(second["members"], final["members"])
+
+    def test_every_snapshot_carries_an_empty_peer_list_for_the_base(self):
+        for phase in ("first", "final", "second"):
+            self.assertEqual(psd.snapshot_state(1, phase)["peers"], [])
 
     def test_the_first_phase_holds_none_of_the_final_counts(self):
         first = psd.snapshot_state(1, "first")
         genesis = [m for m in first["members"] if m["realm"] == psd.GENESIS]
-        for count in (len(first["peers"]), len(first["members"]), len(genesis)):
+        for count in (len(first["members"]), len(genesis)):
             self.assertNotIn(count, psd.FINAL_COUNTS)
+        # The `/metrics` wait reads the Genesis gauge: the first phase cannot satisfy it.
+        self.assertFalse(psd.FINAL_GENESIS_GAUGE.endswith(f" {len(genesis)}\n"))
 
     def test_every_gap_stage_moves_a_listed_genesis_member(self):
         # What the statistics routes list: Genesis members with a parcel.

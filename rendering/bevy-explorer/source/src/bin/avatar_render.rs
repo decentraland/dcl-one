@@ -1,11 +1,16 @@
 //! Renders profile avatars to PNGs, headless: the node's `social::profile_images`
-//! runs one per entity when a profile's own snapshot files are not in its store.
+//! requests pictures when a profile's own snapshot files are not in its store.
 //! The payload file is the one the Godot client's `--avatar-renderer` reads:
 //!
 //! ```text
-//! avatar_render --avatars <payload.json> [--realm <catalyst root>] [--content-server <catalyst root>]
+//! avatar_render (--avatars <payload.json> | --serve) [--realm <catalyst root>] [--content-server <catalyst root>]
 //!               [--settle-frames N] [--job-timeout-ms N | --max-frames N]
 //! ```
+//!
+//! `--serve` reads one JSON line per run from stdin, `{"id":"<token>","path":"<absolute path>"}`.
+//! The file is the same payload as for `--avatars`. Changing baseUrl between requests exits 2.
+//! On success the renderer flushes `@avatar_render <token> 0` on stdout, then waits for input.
+//! EOF ends the process successfully. A failed run ends it with the usual exit code and no reply.
 //!
 //! `payload.json` is `{"baseUrl": <content url>, "payload": [{"entity", "destPath",
 //! "width", "height", "faceDestPath", "faceWidth", "faceHeight", "faceZoom", "avatar"}]}`,
@@ -60,21 +65,19 @@
 //! category, and defaults are fetched before the merge). A wearable that the content server
 //! does not hold, or that has no model for the body, is left out and is not a failure.
 //!
-//! Each shot is drawn at its full size only for the frames that take the picture, since on a
-//! software Vulkan driver a frame costs about as much as a frame of the whole picture. Until
-//! then a shot's camera draws to a target 16 times smaller on a side (`Shot::warm`), with the
-//! same settings, so the engine loads the avatar and compiles every pipeline it needs (which
-//! depend on the camera's settings, not on the target's size) while drawing almost nothing.
-//! Once every avatar is built, a build being done once its models and the textures of their
-//! materials have loaded, and the render world has drawn the built avatars with no pipeline
-//! left to compile (`PipelinesReport`), the cameras switch to their full targets. The pictures
-//! are taken once every camera reports its target's full size, the render world has drawn a
-//! frame at that size with no pipeline left to compile, and `--settle-frames` frames have
-//! passed since the switch or the last rebuild, whichever came later (default 0).
-//! `--job-timeout-ms` bounds the run by elapsed time (default 180,000 ms), so faster loading
-//! frames still give slow downloads the same time to finish. An explicit `--max-frames`
-//! uses a frame limit instead. The profile-images worker supplies its batch timeout through
-//! `DCL_AVATAR_RENDER_TIMEOUT_MS`. A readback gets at least 30 frames after it is requested.
+//! While avatars load, each camera draws to a target 16 times smaller on each side.
+//! This lets the engine compile the same pipelines with less work on software Vulkan.
+//! Once all avatars have loaded their models and textures and a frame has rendered
+//! with no pipelines left to compile, the cameras switch to their full targets.
+//! They stay at full size through any rebuild, settling and screenshot readback.
+//! Capture waits for a frame at full size with no pending pipelines and for
+//! `--settle-frames` frames after the switch or last rebuild, whichever came later
+//! (default 0).
+//!
+//! `--job-timeout-ms` bounds each job by elapsed time (default 180,000 ms). An explicit
+//! `--max-frames` uses a frame limit instead. The profile-images worker supplies the
+//! budget through `DCL_AVATAR_RENDER_TIMEOUT_MS`. Each request starts a new budget.
+//! A readback gets at least 30 frames after it is requested.
 //! Exits 0 once every file is written, and:
 //! - 3 ([`EXIT_INCOMPLETE_AVATAR`]), writing no file, when an avatar could not be drawn
 //!   complete for a reason a retry cannot fix: a failure listed above that is not one of exit
@@ -139,10 +142,14 @@ const DEFAULT_FACE_SIZE: (u32, u32) = (256, 256);
 /// The height in metres of the head frame when the payload names none.
 const DEFAULT_FACE_ZOOM: f32 = 0.55;
 
-use common::sync::MutexExt;
+use common::{sync::MutexExt, util::DespawnWith};
 use std::{
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        mpsc::{Receiver, TryRecvError},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -165,6 +172,7 @@ use bevy::{
         Render, RenderApp, RenderSet,
     },
 };
+use collectibles::{wearables::Wearable, Collectibles};
 use common::{
     profile::{AvatarWireFormat, SerializedProfile},
     structs::{AppConfig, GraphicsSettings, SceneImposterBake},
@@ -207,9 +215,6 @@ struct Shot {
     path: PathBuf,
     /// the render, `picture::supersample_factor` times the picture on a side
     target: Handle<Image>,
-    /// what the camera draws to until the picture is taken: the target, [`WARM_DIVISOR`] times
-    /// smaller on a side, in the same format
-    warm: Handle<Image>,
     /// the picture's size
     size: (u32, u32),
     transform: Transform,
@@ -227,6 +232,7 @@ struct Job {
 
 #[derive(Resource)]
 struct Jobs {
+    session: Option<Session>,
     jobs: Vec<Job>,
     settle_frames: u32,
     limit: RenderLimit,
@@ -250,6 +256,7 @@ impl RenderLimit {
 #[derive(Resource)]
 struct Booths {
     live: Vec<LiveBooth>,
+    started: u32,
 }
 
 /// A job's booth avatar, with the entity of the job it photographs.
@@ -257,10 +264,6 @@ struct LiveBooth {
     entity: String,
     booth: BoothInstance,
 }
-
-/// The full-size image this camera switches to before capture.
-#[derive(Component)]
-struct ShotCamera(Handle<Image>);
 
 /// What the render world last drew: the main world's frame it extracted and how many pipelines
 /// were still compiling after it. Shared by the two worlds; the render world writes it.
@@ -356,23 +359,10 @@ fn picture_size(
 
 /// A shot of a picture of `size`: its render target is the picture's size times the
 /// supersample factor.
-fn shot(
-    images: &mut Assets<Image>,
-    path: PathBuf,
-    size: (u32, u32),
-    transform: Transform,
-    projection: Projection,
-) -> Shot {
-    let factor = picture::supersample_factor(size.0, size.1);
-    let (width, height) = (size.0 * factor, size.1 * factor);
+fn shot(path: PathBuf, size: (u32, u32), transform: Transform, projection: Projection) -> Shot {
     Shot {
         path: png_path(&path),
-        target: picture::target_image(images, width, height),
-        warm: picture::target_image(
-            images,
-            (width / WARM_DIVISOR).max(1),
-            (height / WARM_DIVISOR).max(1),
-        ),
+        target: default(), // allocated by setup on the Bevy thread
         size,
         transform,
         projection,
@@ -414,12 +404,87 @@ fn usage(message: &str) -> AppExit {
     AppExit::from_code(EXIT_BAD_ARGUMENTS)
 }
 
+#[derive(Deserialize)]
+struct Request {
+    id: String,
+    path: PathBuf,
+}
+
+struct Session {
+    id: Option<String>,
+    inbox: Mutex<Receiver<Result<Prepared, String>>>,
+}
+
+struct Prepared {
+    started: Instant,
+    id: String,
+    jobs: Vec<Job>,
+}
+
+fn inbox(base_url: String) -> Mutex<Receiver<Result<Prepared, String>>> {
+    picture::stdin_jobs(move |mut input, sender| {
+        while let Some(request) = read_request(&mut input).transpose() {
+            let result = request.and_then(|request| {
+                let started = Instant::now();
+                let payload = read_payload(&request.path)?;
+                if payload.base_url != base_url {
+                    return Err("baseUrl changed between requests".into());
+                }
+                Ok(Prepared {
+                    started,
+                    id: request.id,
+                    jobs: prepare(payload)?,
+                })
+            });
+            let failed = result.is_err();
+            if sender.send(result).is_err() || failed {
+                break;
+            }
+        }
+    })
+}
+
+fn read_request(input: impl BufRead) -> Result<Option<Request>, String> {
+    const MAX_BYTES: u64 = 8192;
+    let mut line = String::new();
+    if input
+        .take(MAX_BYTES + 1)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?
+        == 0
+    {
+        return Ok(None);
+    }
+    if line.len() as u64 > MAX_BYTES || !line.ends_with('\n') {
+        return Err("expected a request line of at most 8192 bytes".into());
+    }
+    let request: Request = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    if !picture::valid_id(&request.id) || !request.path.is_absolute() {
+        return Err("expected a valid request id and an absolute path".into());
+    }
+    Ok(Some(request))
+}
+
+fn read_payload(path: &Path) -> Result<Payload, String> {
+    let payload: Payload = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if payload.payload.is_empty() {
+        return Err("the payload lists no avatars".into());
+    }
+    Ok(payload)
+}
+
 fn main() -> AppExit {
-    let started = Instant::now();
     let mut args = pico_args::Arguments::from_env();
-    let Ok(payload_path) = args.value_from_str::<_, PathBuf>("--avatars") else {
-        return usage("--avatars <payload.json> is required");
+    let serve = args.contains("--serve");
+    let Ok(path) = args.opt_value_from_str::<_, PathBuf>("--avatars") else {
+        return usage("invalid --avatars path");
     };
+    if serve == path.is_some() {
+        return usage("supply either --avatars <payload.json> or --serve");
+    }
     let realm: Option<String> = args.opt_value_from_str("--realm").ok().flatten();
     let content_server: Option<String> = args.opt_value_from_str("--content-server").ok().flatten();
     let settle_frames: u32 = match args.opt_value_from_str("--settle-frames") {
@@ -455,16 +520,19 @@ fn main() -> AppExit {
         return usage(&format!("unexpected arguments {rest:?}"));
     }
 
-    let payload: Payload = match std::fs::read(&payload_path)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
-    {
-        Ok(payload) => payload,
-        Err(e) => return usage(&format!("{}: {e}", payload_path.display())),
+    let (payload_path, id) = match path {
+        Some(path) => (path, None),
+        None => match read_request(io::stdin().lock()) {
+            Ok(Some(request)) => (request.path, Some(request.id)),
+            Ok(None) => return AppExit::Success,
+            Err(e) => return usage(&e),
+        },
     };
-    if payload.payload.is_empty() {
-        return usage("the payload lists no avatars");
-    }
+    let started = Instant::now();
+    let payload = match read_payload(&payload_path) {
+        Ok(payload) => payload,
+        Err(e) => return usage(&e),
+    };
     let content_base = payload.base_url.trim_end_matches('/');
     let root = content_base
         .strip_suffix("/content")
@@ -492,48 +560,84 @@ fn main() -> AppExit {
         ..base_config
     };
 
-    let mut app = offline_app(final_config, &realm, content_server.unwrap_or(root));
+    let content_server = content_server.unwrap_or(root);
+    let mut app = offline_app(final_config, &realm, content_server);
     picture::add_avatar_plugins(&mut app);
 
+    let session = id.map(|id| Session {
+        id: Some(id),
+        inbox: inbox(payload.base_url.clone()),
+    });
+    if session.is_some() {
+        app.add_systems(
+            Update,
+            (
+                take_job.run_if(|jobs: Res<Jobs>| jobs.jobs.is_empty()),
+                setup
+                    .run_if(not(resource_exists::<Booths>))
+                    .run_if(|jobs: Res<Jobs>| !jobs.jobs.is_empty()),
+                drive_capture.run_if(resource_exists::<Booths>),
+                pace,
+            )
+                .chain(),
+        );
+    } else {
+        app.add_systems(Startup, setup);
+        app.add_systems(Update, drive_capture);
+    }
+    let jobs = match prepare(payload) {
+        Ok(jobs) => jobs,
+        Err(e) => return usage(&e),
+    };
+    app.insert_resource(Jobs {
+        session,
+        jobs,
+        settle_frames,
+        limit,
+        started,
+    });
+    app.init_resource::<RenderState>();
+    let report = PipelinesReport::default();
+    app.insert_resource(report.clone());
+    app.sub_app_mut(RenderApp)
+        .insert_resource(report)
+        .add_systems(Render, report_pipelines.in_set(RenderSet::Cleanup));
+    log_panics::init();
+    app.add_systems(Update, end_on_frozen_pose_failure);
+    app.run()
+}
+
+fn prepare(payload: Payload) -> Result<Vec<Job>, String> {
     let mut jobs = Vec::new();
     for (ix, entry) in payload.payload.into_iter().enumerate() {
         let entity = entry.entity.unwrap_or_else(|| format!("avatar-{ix}"));
-        let shape = match shape_of(&entity, &entry.avatar) {
-            Ok(shape) => shape,
-            Err(e) => return usage(&e),
-        };
+        let shape = shape_of(&entity, &entry.avatar)?;
         if entry.dest_path.as_os_str().is_empty() {
-            return usage(&format!("{entity}: destPath is empty"));
+            return Err(format!("{entity}: destPath is empty"));
         }
-        let body_size = match picture_size(
+        let body_size = picture_size(
             &entity,
             "body",
             entry.width,
             entry.height,
             DEFAULT_BODY_SIZE,
-        ) {
-            Ok(size) => size,
-            Err(e) => return usage(&e),
-        };
+        )?;
         // the face is checked only when the entry asks for one
         let face = match entry
             .face_dest_path
             .filter(|path| !path.as_os_str().is_empty())
         {
             Some(path) => {
-                let size = match picture_size(
+                let size = picture_size(
                     &entity,
                     "face",
                     entry.face_width,
                     entry.face_height,
                     DEFAULT_FACE_SIZE,
-                ) {
-                    Ok(size) => size,
-                    Err(e) => return usage(&e),
-                };
+                )?;
                 let zoom = entry.face_zoom.unwrap_or(DEFAULT_FACE_ZOOM);
                 if !(zoom.is_finite() && zoom > 0.0) {
-                    return usage(&format!("{entity}: faceZoom must be above 0, not {zoom}"));
+                    return Err(format!("{entity}: faceZoom must be above 0, not {zoom}"));
                 }
                 Some((path, size, zoom))
             }
@@ -542,13 +646,11 @@ fn main() -> AppExit {
         for path in std::iter::once(&entry.dest_path).chain(face.as_ref().map(|(path, ..)| path)) {
             if let Some(dir) = path.parent() {
                 if let Err(e) = std::fs::create_dir_all(dir) {
-                    return usage(&format!("{}: {e}", dir.display()));
+                    return Err(format!("{}: {e}", dir.display()));
                 }
             }
         }
-        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
         let mut shots = vec![shot(
-            &mut images,
             entry.dest_path,
             body_size,
             // eye at (0, 1.25, -3.5) pitched 5 degrees down: the centre line meets the
@@ -559,7 +661,6 @@ fn main() -> AppExit {
         )];
         if let Some((path, size, zoom)) = face {
             shots.push(shot(
-                &mut images,
                 path,
                 size,
                 Transform::from_xyz(0.0, 1.70, -1.25).looking_at(Vec3::Y * 1.70, Vec3::Y),
@@ -574,22 +675,7 @@ fn main() -> AppExit {
         });
     }
 
-    app.insert_resource(Jobs {
-        jobs,
-        settle_frames,
-        limit,
-        started,
-    });
-    app.init_resource::<RenderState>();
-    let report = PipelinesReport::default();
-    app.insert_resource(report.clone());
-    app.sub_app_mut(RenderApp)
-        .insert_resource(report)
-        .add_systems(Render, report_pipelines.in_set(RenderSet::Cleanup));
-    app.add_systems(Startup, setup);
-    log_panics::init();
-    app.add_systems(Update, (drive_capture, end_on_frozen_pose_failure));
-    app.run()
+    Ok(jobs)
 }
 
 /// A frozen pose whose clip could not be loaded ends the run: a T-pose is never photographed.
@@ -603,7 +689,17 @@ fn end_on_frozen_pose_failure(
     }
 }
 
-fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut commands: Commands) {
+/// The full-size target that this camera switches to before capture.
+#[derive(Component)]
+struct ShotCamera(Handle<Image>);
+
+fn setup(
+    mut booth: PhotoBooth,
+    mut jobs: ResMut<Jobs>,
+    config: Res<AppConfig>,
+    frame: Res<FrameCount>,
+    mut commands: Commands,
+) {
     // the booth's own camera renders a placeholder; the shots have cameras of their own
     let placeholder = Extent3d {
         width: 16,
@@ -611,24 +707,35 @@ fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut com
         depth_or_array_layers: 1,
     };
     let mut booths = Vec::new();
-    for job in &jobs.jobs {
+    for job in &mut jobs.jobs {
+        let instance = booth
+            .spawn_booth(job.layer.clone(), job.shape.clone(), placeholder)
+            .frozen(&mut commands);
+        let owner = instance.camera;
         booths.push(LiveBooth {
             entity: job.entity.clone(),
-            booth: booth
-                .spawn_booth(job.layer.clone(), job.shape.clone(), placeholder)
-                .frozen(&mut commands),
+            booth: instance,
         });
-        for shot in &job.shots {
+        for shot in &mut job.shots {
+            let (w, h) = shot.size;
+            let factor = picture::supersample_factor(w, h);
+            shot.target = picture::target_image(&mut booth.images, w * factor, h * factor);
+            let warm = picture::target_image(
+                &mut booth.images,
+                (w * factor / WARM_DIVISOR).max(1),
+                (h * factor / WARM_DIVISOR).max(1),
+            );
             commands.spawn((
+                ShotCamera(shot.target.clone()),
+                DespawnWith(owner),
                 Camera3d::default(),
                 Camera {
                     // as a texture camera
                     hdr: true,
                     clear_color: ClearColorConfig::Custom(Color::NONE),
-                    target: RenderTarget::Image(shot.warm.clone().into()),
+                    target: RenderTarget::Image(warm.into()),
                     ..default()
                 },
-                ShotCamera(shot.target.clone()),
                 shot.projection.clone(),
                 // the engine's tonemapping, grading and bloom, and a flat ambient; no light is
                 // spawned
@@ -651,13 +758,68 @@ fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut com
             ));
         }
     }
-    commands.insert_resource(Booths { live: booths });
+    commands.insert_resource(Booths {
+        live: booths,
+        started: frame.0,
+    });
+}
+
+/// Cleanup is part of the current request. Throttle only after acknowledging it.
+fn pace(jobs: Res<Jobs>, config: ResMut<AppConfig>) {
+    picture::pace(
+        jobs.session.as_ref().is_some_and(|s| s.id.is_some()),
+        config,
+    );
+}
+
+/// Wait for the previous booth's cameras to leave before reusing their render layers.
+fn take_job(
+    cameras: Query<(), With<ShotCamera>>,
+    mut jobs: ResMut<Jobs>,
+    mut state: ResMut<RenderState>,
+    mut wearables: ResMut<Collectibles<Wearable>>,
+    mut exit: EventWriter<AppExit>,
+) {
+    if !cameras.is_empty() {
+        return;
+    }
+    let Some(session) = &mut jobs.session else {
+        return;
+    };
+    if let Some(id) = session.id.take() {
+        let mut out = io::stdout().lock();
+        if writeln!(out, "@avatar_render {id} 0")
+            .and_then(|_| out.flush())
+            .is_err()
+        {
+            exit.write(AppExit::from_code(EXIT_FAILED));
+            return;
+        }
+    }
+    let request = match session.inbox.lock_ignore_poison().try_recv() {
+        Ok(Ok(request)) => request,
+        Ok(Err(e)) => {
+            exit.write(usage(&e));
+            return;
+        }
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => {
+            exit.write(AppExit::Success);
+            return;
+        }
+    };
+    // Resolve mutable URNs again, including those previously reported missing.
+    *wearables = default();
+    session.id = Some(request.id);
+    jobs.started = request.started;
+    jobs.jobs = request.jobs;
+    *state = default();
 }
 
 fn drive_capture(
     mut commands: Commands,
     mut state: ResMut<RenderState>,
-    jobs: Res<Jobs>,
+    mut jobs: ResMut<Jobs>,
     booths: Res<Booths>,
     frame: Res<FrameCount>,
     builds: Query<
@@ -672,7 +834,8 @@ fn drive_capture(
 ) {
     let expected: usize = jobs.jobs.iter().map(|job| job.shots.len()).sum();
     let elapsed = jobs.started.elapsed();
-    let limit_reached = jobs.limit.reached(elapsed, frame.0);
+    let frames = frame.0.wrapping_sub(booths.started);
+    let limit_reached = jobs.limit.reached(elapsed, frames);
     if state.captured {
         let written = state.written.lock_ignore_poison();
         if written.len() < expected {
@@ -694,7 +857,7 @@ fn drive_capture(
                     .collect();
                 eprintln!(
                     "avatar_render: pictures not read back after {} frames: {}",
-                    frame.0,
+                    frames,
                     missing.join(", ")
                 );
                 exit.write(AppExit::from_code(EXIT_FAILED));
@@ -711,11 +874,15 @@ fn drive_capture(
                 }
             }
         }
-        exit.write(if failed {
-            AppExit::from_code(EXIT_FAILED)
+        drop(written);
+        if failed {
+            exit.write(AppExit::from_code(EXIT_FAILED));
+        } else if jobs.session.is_none() {
+            exit.write(AppExit::Success);
         } else {
-            AppExit::Success
-        });
+            jobs.jobs.clear();
+            commands.remove_resource::<Booths>();
+        }
         return;
     }
 
@@ -790,7 +957,7 @@ fn drive_capture(
             "avatar_render: {entities:?} reached its limit after {:.1}s ({} frames) \
              while {phase}; pipelines waiting: {waiting}",
             elapsed.as_secs_f32(),
-            frame.0
+            frames
         );
         if let Some((actual, expected)) = size_mismatch {
             eprintln!("avatar_render: a camera renders at {actual:?}, expected {expected:?}");
@@ -868,6 +1035,128 @@ fn drive_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_reads_one_request_at_a_time_and_stops_at_eof() {
+        let path = std::env::current_dir()
+            .unwrap()
+            .join("with spaces/avatars.json");
+        let line = |id| format!("{}\n", serde_json::json!({"id":id, "path":path}));
+        let input = line("job-1") + &line("job-2");
+        let mut reader = input.as_bytes();
+        for id in ["job-1", "job-2"] {
+            let request = read_request(&mut reader).unwrap().unwrap();
+            assert_eq!(request.id, id);
+            assert_eq!(request.path, path);
+        }
+        assert!(read_request(reader).unwrap().is_none());
+    }
+
+    #[test]
+    fn serve_rejects_an_invalid_id_path_or_frame() {
+        let path = std::env::current_dir().unwrap().join("avatars.json");
+        for line in [
+            format!("{}\n", serde_json::json!({"id":"a\nb", "path":path})),
+            format!("{}\n", serde_json::json!({"id":"a", "path":"relative"})),
+            format!(
+                "{}\n",
+                serde_json::json!({"id":"x".repeat(8192), "path":path})
+            ),
+            serde_json::json!({"id":"a", "path":path}).to_string(),
+        ] {
+            assert!(read_request(line.as_bytes()).is_err());
+        }
+    }
+
+    fn after_capture(next: Result<Prepared, String>) -> App {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        assert!(sender.send(next).is_ok());
+        let mut app = App::new();
+        app.init_resource::<Collectibles<Wearable>>();
+        app.init_resource::<AppConfig>();
+        app.init_resource::<RenderState>();
+        app.insert_resource(Jobs {
+            session: Some(Session {
+                id: Some("first".into()),
+                inbox: Mutex::new(receiver),
+            }),
+            jobs: vec![],
+            settle_frames: 0,
+            limit: RenderLimit::Frames(100),
+            started: Instant::now(),
+        });
+        app.add_systems(Update, (take_job, pace).chain());
+        app
+    }
+
+    #[test]
+    fn the_next_job_starts_with_fresh_capture_state() {
+        let started = Instant::now();
+        let mut app = after_capture(Ok(Prepared {
+            started,
+            id: "next".into(),
+            jobs: vec![Job {
+                entity: "avatar".into(),
+                shape: AvatarShape::from(&UserProfile::default()),
+                layer: RenderLayers::layer(FIRST_LAYER),
+                shots: vec![],
+            }],
+        }));
+        app.world_mut().resource_mut::<Jobs>().started = started - Duration::from_secs(5);
+        app.insert_resource(RenderState {
+            ready_at: Some(33),
+            full_size_at: Some(40),
+            captured: true,
+            captured_at: 63,
+            ..default()
+        });
+        app.update();
+        let jobs = app.world().resource::<Jobs>();
+        assert_eq!(jobs.session.as_ref().unwrap().id.as_deref(), Some("next"));
+        assert_eq!(jobs.jobs[0].entity, "avatar");
+        assert_eq!(jobs.started, started);
+        let state = app.world().resource::<RenderState>();
+        assert_eq!(state.ready_at, None);
+        assert_eq!(state.full_size_at, None);
+        assert!(!state.captured);
+        assert_eq!(state.captured_at, 0);
+    }
+
+    #[test]
+    fn cleanup_stays_uncapped_and_delays_the_reply_and_the_next_request() {
+        let mut app = after_capture(Err("bad next request".to_owned()));
+        let camera = app.world_mut().spawn(ShotCamera(default())).id();
+        let fps = |app: &App| app.world().resource::<AppConfig>().graphics.fps_target;
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<Jobs>()
+                .session
+                .as_ref()
+                .unwrap()
+                .id
+                .as_deref(),
+            Some("first")
+        );
+        assert_eq!(fps(&app), common::structs::UNCAPPED_FPS);
+        assert!(app.should_exit().is_none());
+
+        app.world_mut().despawn(camera);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<Jobs>()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .is_none());
+        assert_eq!(fps(&app), picture::IDLE_FPS);
+        assert_eq!(
+            app.should_exit(),
+            Some(AppExit::from_code(EXIT_BAD_ARGUMENTS))
+        );
+    }
 
     #[test]
     fn uncapped_loading_frames_do_not_exhaust_the_elapsed_time_limit() {

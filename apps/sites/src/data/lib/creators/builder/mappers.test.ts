@@ -207,6 +207,15 @@ describe('item mappers', () => {
     })
   })
 
+  describe('when the node withholds the changes of an item never approved', () => {
+    it('should read its name with no text, data or files', () => {
+      const withheld = { description: null, thumbnail: null, metrics: null, contents: {}, data: { representations: [] } }
+      const item = fromRemoteItem({ ...remote, ...withheld, unsent_changes: 'withheld' })
+      expect(item).toMatchObject({ name: 'Pirate Hat', description: '', thumbnail: '', unsentChanges: 'withheld' })
+      expect(item.metrics).toBeUndefined()
+    })
+  })
+
   describe('toRemoteItem', () => {
     it('maps the write-direction wire shape the legacy builder sends', () => {
       const item: Item = {

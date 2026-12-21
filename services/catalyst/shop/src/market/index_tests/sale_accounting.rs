@@ -430,6 +430,39 @@ async fn sales_accounting_publishes_one_common_prefix_and_rechecks_inputs_after_
     db.drop().await;
 }
 
+// Compare complete logical rows, preserving multiplicity and exact NUMERIC values.
+// The synthetic earlier execution tests prefix retention separately. Wall clock
+// timestamps of receipt and creator attempts are local to each run.
+async fn sale_rows(pool: &PgPool, table: &str, first: u64) -> Vec<String> {
+    let filter = if table == "sale_execution" {
+        format!(" WHERE block_number >= {first}")
+    } else {
+        String::new()
+    };
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT (to_jsonb(r) - 'receipt_attempted_at' - 'creator_attempted_at')::text
+         FROM shop.{table} r{filter} ORDER BY 1"
+    )))
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn check_settled_amounts(pool: &PgPool) {
+    let (count, balanced): (i64, Option<bool>) = sqlx::query_as(
+        "SELECT count(*),bool_and(p.gross = coalesce((
+             SELECT sum(o.amount) FROM shop.sale_payout o
+             WHERE (o.network,o.block_number,o.log_index,o.payment_ordinal)
+                 = (p.network,p.block_number,p.log_index,p.ordinal)),0))
+         FROM shop.sale_payment p WHERE p.settled",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(count > 0);
+    assert_eq!(balanced, Some(true));
+}
+
 #[tokio::test]
 async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_groups() {
     use crate::market::{sale_fold, sale_terms};
@@ -507,28 +540,6 @@ async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_grou
                 .bind(block as i64+2).execute(&db.pool).await.unwrap();
         }
         let hash = chain.hash_of(block);
-        let mut dbtx = db.pool.begin().await.unwrap();
-        if fork {
-            sqlx::query("DELETE FROM shop.nft_event")
-                .execute(&mut *dbtx)
-                .await
-                .unwrap();
-            sqlx::query("DELETE FROM shop.sale_fee_change")
-                .execute(&mut *dbtx)
-                .await
-                .unwrap();
-        }
-        for name in ["nft", "sales", "trade_events"] {
-            sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
-                full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
-             VALUES ($1,'ethereum',1,1,$2,$3,true,$2,timezone('UTC',now()),1,$2,0)
-             ON CONFLICT(indexer,network) DO UPDATE SET last_block_hash=excluded.last_block_hash,
-                sale_dirty_from=least(chain_cursor.sale_dirty_from,excluded.last_block),sale_history_revision=chain_cursor.sale_history_revision+1")
-                .bind(name).bind(block as i64).bind(&hash).execute(&mut *dbtx).await.unwrap();
-        }
-        sqlx::query("INSERT INTO shop.nft(network,contract_address,token_id,item_id,minted_block,minted_at,transferred_block,transferred_log,transferred_at)
-          VALUES('ethereum',$1,$2::bigint,$2::bigint,1,1,1,0,1)")
-            .bind(asset).bind(id as i64).execute(&mut *dbtx).await.unwrap();
         let fee1 = sale_price / U256::from(100u8);
         let fee2 = sale_price / U256::from(50u8);
         let mut logs = vec![
@@ -545,27 +556,84 @@ async fn sales_accounting_replays_fees_in_log_order_and_removes_empty_reorg_grou
                 market_event(seller, id, 7),
             ]);
         }
-        let mut receipt = Vec::new();
-        for log in &mut logs {
-            log.transaction_hash = Some(tx_hash.clone());
-            let mut raw = log_json(log);
-            raw["blockHash"] = json!(hash);
-            receipt.push(raw);
-            if log.topics[0] == nft_index::TOPIC_ORDER_SUCCESSFUL {
-                let e = nft_index::decode_log(log, time).unwrap().unwrap();
-                nft_index::insert_events(&mut dbtx, net, &[e])
+        let clean = if fork {
+            Some(ScratchDb::create().await.unwrap())
+        } else {
+            None
+        };
+        for (fresh, pool) in
+            std::iter::once((false, &db.pool)).chain(clean.iter().map(|db| (true, &db.pool)))
+        {
+            if fresh {
+                sqlx::query("INSERT INTO shop.nft_contract(network,contract_address,walked_from_block) VALUES($1,$2,$3)")
+                    .bind(net.db_name()).bind(asset).bind(block as i64).execute(pool).await.unwrap();
+            }
+            let mut dbtx = pool.begin().await.unwrap();
+            if fork && !fresh {
+                sqlx::query("DELETE FROM shop.nft_event")
+                    .execute(&mut *dbtx)
+                    .await
+                    .unwrap();
+                sqlx::query("DELETE FROM shop.sale_fee_change")
+                    .execute(&mut *dbtx)
                     .await
                     .unwrap();
             }
-        }
-        sale_terms::write(&mut dbtx, net, &logs).await.unwrap();
-        dbtx.commit().await.unwrap();
-        chain.receipts.lock().insert(
-            tx_hash.clone(),
-            json!({"status":"0x1","blockNumber":format!("0x{block:x}"),
+            for name in ["nft", "sales", "trade_events"] {
+                sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
+                full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
+             VALUES ($1,'ethereum',1,1,$2,$3,true,$2,timezone('UTC',now()),1,$2,0)
+             ON CONFLICT(indexer,network) DO UPDATE SET last_block_hash=excluded.last_block_hash,
+                sale_dirty_from=least(chain_cursor.sale_dirty_from,excluded.last_block),sale_history_revision=chain_cursor.sale_history_revision+1")
+                .bind(name).bind(block as i64).bind(&hash).execute(&mut *dbtx).await.unwrap();
+            }
+            sqlx::query("INSERT INTO shop.nft(network,contract_address,token_id,item_id,minted_block,minted_at,transferred_block,transferred_log,transferred_at)
+          VALUES('ethereum',$1,$2::bigint,$2::bigint,1,1,1,0,1)")
+            .bind(asset).bind(id as i64).execute(&mut *dbtx).await.unwrap();
+            let mut receipt = Vec::new();
+            for log in &mut logs {
+                log.transaction_hash = Some(tx_hash.clone());
+                let mut raw = log_json(log);
+                raw["blockHash"] = json!(hash);
+                receipt.push(raw);
+                if log.topics[0] == nft_index::TOPIC_ORDER_SUCCESSFUL {
+                    let e = nft_index::decode_log(log, time).unwrap().unwrap();
+                    nft_index::insert_events(&mut dbtx, net, &[e])
+                        .await
+                        .unwrap();
+                }
+            }
+            sale_terms::write(&mut dbtx, net, &logs).await.unwrap();
+            dbtx.commit().await.unwrap();
+            chain.receipts.lock().insert(
+                tx_hash.clone(),
+                json!({"status":"0x1","blockNumber":format!("0x{block:x}"),
             "blockHash":hash,"transactionHash":tx_hash,"logs":receipt}),
-        );
-        sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+            );
+            sale_fold::pass(pool, &rpc, net).await.unwrap();
+            check_settled_amounts(pool).await;
+        }
+        if let Some(clean) = clean {
+            for table in [
+                "sale_execution",
+                "sale_asset",
+                "sale_payment",
+                "sale_payout",
+                "sale_analytics_day",
+                "sale_item_day",
+                "sale_account_day",
+                "sale_account_total",
+                "sale_first_purchase",
+                "nft_last_sale",
+            ] {
+                assert_eq!(
+                    sale_rows(&db.pool, table, block).await,
+                    sale_rows(&clean.pool, table, block).await,
+                    "{table}"
+                );
+            }
+            clean.drop().await;
+        }
         if fork {
             assert!(
                 sqlx::query_scalar::<_, bool>(
@@ -3342,6 +3410,7 @@ enum ReceiptScenario {
     Normal,
     Fork,
     Cancel,
+    ChangedInput,
     Defer,
 }
 
@@ -3501,8 +3570,12 @@ async fn fold_many_receipts_stalled(
             one_read: false,
         });
     }
-    let failed = if matches!(scenario, ReceiptScenario::Cancel) {
-        // Cancel after applying the receipts, while the closing witness is held.
+    let failed = if matches!(
+        scenario,
+        ReceiptScenario::Cancel | ReceiptScenario::ChangedInput
+    ) {
+        // A stalled closing witness follows every receipt and creator call.
+        // The account builder can still settle and every pool slot is free.
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         *chain.gate_at.lock() = Some((block, gate.clone()));
         let waiting = async {
@@ -3510,16 +3583,58 @@ async fn fold_many_receipts_stalled(
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
+        let jobs = crate::jobs::Jobs::new();
+        let ctx = crate::market::market_tests::job_ctx(&jobs).await;
+        let fold = crate::market::sale_fold::scheduled_pass(&db.pool, &rpc, net, &ctx);
+        tokio::pin!(fold);
         tokio::select! {
-            result = crate::market::sale_fold::pass(&db.pool, &rpc, net) => {
-                panic!("fold ended before cancellation: {result:?}")
+            result = &mut fold => {
+                panic!("fold ended before the closing witness: {result:?}")
             }
             reached = tokio::time::timeout(std::time::Duration::from_secs(30), waiting) => {
                 reached.expect("fold reached the closing witness");
             }
         }
-        gate.add_permits(1);
-        None
+        if matches!(scenario, ReceiptScenario::ChangedInput) {
+            let changed = sqlx::query("UPDATE shop.nft_event SET tx_hash='0x' || repeat('a',64)
+                    WHERE network='matic' AND log_index=(SELECT max(log_index) FROM shop.nft_event)")
+                .execute(&db.pool).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            gate.add_permits(1);
+            Some(format!("{:#}", fold.await.unwrap_err()))
+        } else {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let mut held = Vec::new();
+                for _ in 0..SCRATCH_POOL_SIZE {
+                    held.push(db.pool.acquire().await.unwrap());
+                }
+                let point: i64 = sqlx::query_scalar("SELECT txid_current()")
+                    .fetch_one(&mut *held[0])
+                    .await
+                    .unwrap();
+                while !sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_settled($1)")
+                    .bind(point)
+                    .fetch_one(&mut *held[0])
+                    .await
+                    .unwrap()
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("a stalled provider must leave the pool and settlement point free");
+            ctx.cancel.cancel();
+            let error = tokio::time::timeout(std::time::Duration::from_secs(2), fold)
+                .await
+                .expect("the provider read should stop on lease loss")
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::Interrupted
+            );
+            gate.add_permits(1);
+            None
+        }
     } else if matches!(scenario, ReceiptScenario::Defer) {
         // An exhausted budget still admits batches. A rejected one leaves the
         // receipt unresolved for a later pass instead of trying each call.
@@ -3802,25 +3917,25 @@ fn measured_fold(
 }
 
 #[test]
-fn cancellation_at_the_sales_witness_records_one_abandoned_transaction() {
+fn a_stalled_sales_witness_leaves_account_settlement_free_until_cancellation() {
     let Some((out, committed, abandoned, deferred)) = measured_fold(false, ReceiptScenario::Cancel)
     else {
         return;
     };
-    assert_eq!((committed, abandoned, deferred), (0, 1, 0));
+    assert_eq!((committed, abandoned, deferred), (0, 0, 0));
     assert!(out.states.is_empty() && out.payouts.is_empty());
     assert!(out.fold_session.is_empty());
 }
 
 /// Every receipt shares the opening header. A fork after that read must
-/// invalidate every write, even when every receipt matches the old hash.
+/// prevent the publication transaction, even when every receipt matches the old hash.
 #[test]
-fn a_fork_after_the_sales_opening_header_rolls_back_the_fold() {
+fn a_fork_after_the_sales_opening_header_prevents_the_fold() {
     let Some((out, committed, abandoned, deferred)) = measured_fold(false, ReceiptScenario::Fork)
     else {
         return;
     };
-    assert_eq!((committed, abandoned, deferred), (0, 1, 0));
+    assert_eq!((committed, abandoned, deferred), (0, 0, 0));
     assert!(
         out.failed
             .as_deref()
@@ -3831,6 +3946,24 @@ fn a_fork_after_the_sales_opening_header_rolls_back_the_fold() {
     assert!(out.states.is_empty() && out.payouts.is_empty());
     assert!(out.fold_session.is_empty());
     assert!(!out.calls.iter().any(|tag| tag == "head"));
+}
+
+#[test]
+fn a_changed_execution_invalidates_staged_receipts_and_rolls_back_the_window() {
+    let Some((out, committed, abandoned, deferred)) =
+        measured_fold(false, ReceiptScenario::ChangedInput)
+    else {
+        return;
+    };
+    assert_eq!((committed, abandoned, deferred), (0, 1, 0));
+    assert!(
+        out.failed
+            .as_deref()
+            .is_some_and(|e| e.contains("sales receipt inputs changed")),
+        "{:?}",
+        out.failed
+    );
+    assert!(out.states.is_empty() && out.payouts.is_empty() && out.fold_session.is_empty());
 }
 
 /// The fold reads its receipt batches [`RPC_READS_IN_FLIGHT`] at a time and
@@ -3903,18 +4036,16 @@ async fn sales_receipts_of_refused_batches_are_read_alone_within_the_bound() {
     assert_many_receipts_settled(&out);
 }
 
-/// The fold's transaction bounds its own idle time at 5 minutes
-/// (`sale_fold::FOLD_IDLE_TIMEOUT`) with `SET LOCAL`, and the
-/// connection goes back to the pool with the pool's 30 s.
+/// Publication uses the pool's normal idle limit after collecting provider evidence.
 #[tokio::test]
-async fn the_sales_fold_transaction_sets_its_own_idle_bound_and_leaks_none() {
+async fn the_sales_fold_transaction_keeps_the_pool_idle_bound() {
     let Some(out) = fold_many_receipts(false).await else {
         return;
     };
     let [(pid, bound)] = &out.fold_session[..] else {
         panic!("one publication write: {:?}", out.fold_session);
     };
-    assert_eq!(bound, "5min", "idle bound inside the fold's transaction");
+    assert_eq!(bound, "30s", "idle bound inside the fold's transaction");
     assert_eq!(out.pool_sessions.len(), SCRATCH_POOL_SIZE);
     assert!(
         out.pool_sessions.iter().any(|(p, _)| p == pid),
@@ -3929,13 +4060,11 @@ async fn the_sales_fold_transaction_sets_its_own_idle_bound_and_leaks_none() {
     assert_many_receipts_settled(&out);
 }
 
-/// A receipt read answered after 35 s, past the pool's 30 s idle bound, in
-/// real time (the bound is the server's clock): the fold's session survives
-/// it, and the pass settles every payment. Without the fold's own bound the
-/// server ends the session and the pass fails.
+/// A receipt read that exceeds the pool's idle bound can still settle every
+/// payment because the publication transaction starts after the read.
 #[tokio::test]
 #[ignore = "slow: stalls one receipt read for 35 s of real time"]
-async fn slow_a_receipt_read_past_the_pool_idle_bound_keeps_the_sales_fold_session() {
+async fn slow_sales_publish_after_a_receipt_read_exceeds_the_pool_idle_bound() {
     let Some(out) = fold_many_receipts_stalled(
         false,
         Some(std::time::Duration::from_secs(35)),

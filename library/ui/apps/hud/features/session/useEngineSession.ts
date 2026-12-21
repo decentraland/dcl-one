@@ -48,11 +48,12 @@ import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
 import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
 import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, keyHintFor, setBindingsSnapshot, useBindingsSnapshot } from '../../lib/bindingLabels'
-import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { dispatchCancelLayer, dispatchOtherAction } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
 import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
 import { COMMUNITY_DELETED_NOTIFICATIONS, COMMUNITY_REQUEST_NOTIFICATIONS, COMMUNITY_REREAD_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import { nextRequestId } from '@explorer-core/engine/requestIds'
+import { receiveItemCreator, setItemCreatorRequester } from '../backpack/itemCreatorStore'
 import { beginProfileSave, finishProfileSave, profileChanged, profileReadFailed, receiveOwnProfile, receiveProfile, seedProfiles, setOwnProfile, setProfileRequester } from './profileStore'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
 import { getCursor } from '@explorer-core/features/pointer/cursorStore'
@@ -507,6 +508,8 @@ export interface CommunitiesState {
   list: Community[]
   /** `list` has been read for this account. */
   loaded: boolean
+  /** The last read of `list` failed; it is asked again the next time the page opens. */
+  failed: boolean
   /** The browse grid, a page at a time. */
   browse: CommunityBrowse
   /** Read the grid's first page for a search ('' for every community), replacing the grid. */
@@ -1232,16 +1235,36 @@ function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
 // `renderBusy` probe is best-effort (the engine build may not even expose `#shader-compiling`), so a
 // long cap turned a missed probe into a multi-second frozen-looking hold with the engine idle.
 const MIN_REVEAL_MS = 300
-const MAX_REVEAL_MS = 1500
+export const MAX_REVEAL_MS = 1500
 // While loading, the engine streams scenes and `visible` can briefly drop between one finishing
 // and the next starting. Revealing the world in that gap flashes the HUD (chat + sidebar) in and
 // out, so we only drop the loader once loading has been stably clear for this long.
-const REVEAL_DEBOUNCE_MS = 600
+export const REVEAL_DEBOUNCE_MS = 600
+// A bridge restart can lose a teleport reply. Drop the temporary cover after a short
+// wait. A longer stall can still delay the scene loader past this deadline.
+export const TELEPORT_REPLY_TIMEOUT_MS = 3000
 // The longest the Backpack's preview stays shut waiting for the engine's avatarPreviewReady: a bridge
 // that never sends it must not hide the preview for good.
 const AVATAR_PREVIEW_READY_TIMEOUT_MS = 3000
 // Likewise the minimap's Camera style, waiting for minimapReady.
 const MINIMAP_CAMERA_READY_TIMEOUT_MS = 3000
+
+// A loaded scene and a teleport without a loading update can both have models waiting
+// for shaders or textures. Give the renderer time to finish, with a cap for a stuck probe.
+function waitForRender(delay: number, busy: () => boolean | undefined, reveal: () => void): () => void {
+  const startedAt = performance.now()
+  let timer: ReturnType<typeof setTimeout>
+  const tick = (): void => {
+    const remaining = MAX_REVEAL_MS - (performance.now() - startedAt)
+    if (remaining <= 0 || !busy()) {
+      reveal()
+      return
+    }
+    timer = setTimeout(tick, Math.min(120, Math.ceil(remaining)))
+  }
+  timer = setTimeout(tick, delay)
+  return () => clearTimeout(timer)
+}
 
 /** A timeout started and cleared at will, and cleared on unmount. */
 function useFallbackTimer(ms: number): { start: (fire: () => void) => void; clear: () => void } {
@@ -1698,6 +1721,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     }
   })
   const [communitiesLoaded, setCommunitiesLoaded] = useState(false)
+  const [communitiesFailed, setCommunitiesFailed] = useState(false)
+  // a read under way is no longer a failed one
+  const requestCommunities = useCallback(() => {
+    setCommunitiesFailed(false)
+    driverRef.current?.send({ kind: 'getCommunities' })
+  }, [])
   const [signinStageReady, setSigninStageReady] = useState(false)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
   const previewOpen = useRef(false)
@@ -1797,13 +1826,22 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // the latest counts: an earlier one is answered as superseded when a newer one replaces it.
   const travelSeq = useRef(0)
   const [travellingTo, setTravellingTo] = useState<string | null>(null)
-  // Chat's /goto answers once its request ends: the line for each outcome, by travel id. A teleport
-  // inside the realm takes its id from below zero, apart from the realm changes' own. One of each
-  // waits at a time: a realm change replaces the one before it, which is told so, and a teleport
-  // inside the realm is answered in the frame the engine reads it, so one still waiting when the
-  // next is asked for has lost its answer (the bridge scene started again).
+  // Only /goto records chat replies. Menu and /goto teleports share negative ids inside a
+  // realm. Realm changes use positive ids. The engine answers an in-realm /goto in the frame
+  // it reads it, so the next one discards a reply lost during a bridge restart.
   const gotoReplies = useRef(new Map<number, { ok: string; failed: (reason: string) => string }>())
-  const gotoTeleportSeq = useRef(0)
+  const teleportSeq = useRef(0)
+  // Cover HUD teleports from menus, the minimap and coordinate links. Scene updates carry
+  // no travel id, so a nearby scene can finish loading before the engine accepts the request.
+  const [pendingTeleport, setPendingTeleport] = useState<{ id: number; accepted: boolean } | null>(null)
+  useEffect(() => {
+    if (pendingTeleport == null) return
+    const release = () => setPendingTeleport((current) => current === pendingTeleport ? null : current)
+    // An already loaded parcel may never report loading. Allow time for a delayed update.
+    if (pendingTeleport.accepted) return waitForRender(REVEAL_DEBOUNCE_MS, () => driverRef.current?.renderBusy?.(), release)
+    const timer = setTimeout(release, TELEPORT_REPLY_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [pendingTeleport])
   // Counts the /goto commands typed: one that waits to learn its parcel gives way to a later one.
   const gotoSeq = useRef(0)
   const pushSystemMessageRef = useRef<(message: string) => void>(() => undefined)
@@ -2236,6 +2274,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     lastShopRequest.current = null
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
+    setItemCreatorRequester((urn) => driver.send({ kind: 'getItemCreator', urn }))
     setMapTransport((msg) => driver.send(msg))
     nearbyPlayers.setTransport((on) => driver.send({ kind: 'watchMapPlayers', on }))
 
@@ -2351,6 +2390,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setAuth((a) => (a == null ? a : { code: msg.code }))
           break
         case 'sceneLoading':
+          if (msg.state.visible) setPendingTeleport((pending) => pending?.accepted ? null : pending)
           setSceneLoading(msg.state)
           break
         case 'textureOptimization':
@@ -2681,6 +2721,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'userProfile':
           receiveProfile(msg.address, msg.profile, msg.requestId)
           break
+        case 'itemCreator':
+          receiveItemCreator(msg.urn, msg.creator)
+          break
         case 'profileChanged':
           profileChanged(msg.address, msg.version)
           break
@@ -2717,7 +2760,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           const joined = fresh.filter((n) => n.type === 'community_request_to_join_accepted').map((n) => n.metadata?.communityId).filter((id): id is string => typeof id === 'string')
           if (joined.length > 0) {
             if (communitiesOpenRef.current) {
-              driverRef.current?.send({ kind: 'getCommunities' })
+              requestCommunities()
               if (communityBrowsePage.current > 0) loadCommunityBrowse(communityBrowseRef.current.search)
             }
           }
@@ -2774,6 +2817,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'requestFailed':
           fetchedRef.current.delete(msg.request)
           console.error(`[bridge] ${msg.request} failed:`, msg.error)
+          if (msg.request === 'getCommunities') setCommunitiesFailed(true)
           if (msg.request === 'saveProfile' && profileSubmit.current) settleProfileSave({ ok: false, requestId: msg.profileSaveId })
           if (msg.request === 'getUserProfile' && msg.profileRead != null) {
             profileReadFailed(msg.profileRead.address, msg.profileRead.requestId)
@@ -2846,6 +2890,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'communities':
           setCommunities(msg.communities.map(withSavedPicture))
           setCommunitiesLoaded(true)
+          setCommunitiesFailed(false)
           break
         case 'community': {
           // one community for a card, kept apart from the browse list (replaced if already there);
@@ -3185,8 +3230,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             gotoReplies.current.delete(msg.travelId)
             if (!banned) pushSystemMessageRef.current(msg.ok ? reply.ok : reply.failed(msg.message ?? 'unknown error'))
           }
-          // a teleport inside the realm: no realm was left, and no loader shown
-          if (msg.travelId < 0) break
+          if (msg.travelId < 0) {
+            setPendingTeleport((pending) => {
+              if (pending?.id !== msg.travelId) return pending
+              return msg.ok ? { ...pending, accepted: true } : null
+            })
+            break
+          }
           if (msg.ok) {
             travelCount.traveled()
             setArrivedRealm(msg.realm)
@@ -3651,6 +3701,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       gotoReplies.current.delete(id)
       pushSystemMessageRef.current(GOTO_CANCELED)
     }
+    setPendingTeleport(null)
     setTravellingTo(msg.realm)
     driverRef.current?.send({ ...msg, travelId })
     return travelId
@@ -3717,7 +3768,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       const { spawnPoint } = plan
       if (plan.kind === 'teleport') {
-        const travelId = --gotoTeleportSeq.current
+        const travelId = --teleportSeq.current
         for (const id of gotoReplies.current.keys()) if (id < 0) gotoReplies.current.delete(id)
         gotoReplies.current.set(travelId, { ok: plan.reply, failed: (reason) => `🔴 Error: ${reason}` })
         driverRef.current?.send({ kind: 'teleport', x: plan.x, y: plan.y, spawnPoint, travelId })
@@ -3856,9 +3907,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
       fetchedRef.current.add(kind)
-      driverRef.current?.send({ kind })
+      if (kind === 'getCommunities') requestCommunities()
+      else driverRef.current?.send({ kind })
     },
-    []
+    [requestCommunities]
   )
   const loadLobbyEvents = eventsData.loadLobby
   const warmLobby = useCallback(() => {
@@ -4287,7 +4339,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const takePhoto = useCallback(() => {
     driverRef.current?.send({ kind: 'takePhoto' })
   }, [])
+  // A failed read asked again reads as loading until its answer.
   const loadGalleryPhoto = useCallback((id: string) => {
+    setGalleryMetas((prev) => {
+      if (prev[id] !== null) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
     driverRef.current?.send({ kind: 'getGalleryPhoto', id })
   }, [])
   // A reply that never comes (the bridge scene reloaded mid-request) resolves null after
@@ -4404,7 +4463,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   const teleport = useCallback((x: number, y: number) => {
     setLobbyOpen(false)
-    driverRef.current?.send({ kind: 'teleport', x, y })
+    const travelId = --teleportSeq.current
+    setPendingTeleport({ id: travelId, accepted: false })
+    driverRef.current?.send({ kind: 'teleport', x, y, travelId })
   }, [])
   const teleportToPlace = useCallback(
     (x: number, y: number) => {
@@ -5553,6 +5614,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setActiveVoiceChatsLoaded(false)
     setCommunities([])
     setCommunitiesLoaded(false)
+    setCommunitiesFailed(false)
     resetEvents()
     setCommunityCards({})
     setCommunityInvites(null)
@@ -5594,6 +5656,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setAutoGraphicsNotice(null)
     setBanConfirmed(false)
     travelSeq.current++
+    setPendingTeleport(null)
     setTravellingTo(null)
   }, [closeAllPanels, resetEvents, setUiHidden])
   const logout = useCallback(() => signOut(true), [signOut])
@@ -5998,19 +6061,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     prevSceneVisible.current = visible
     if (!justLoaded || typeof driverRef.current?.renderBusy !== 'function') return
     setRevealing(true)
-    const startedAt = performance.now()
-    let timer: ReturnType<typeof setTimeout>
-    const tick = (): void => {
-      const elapsed = performance.now() - startedAt
-      const stillRendering = driverRef.current?.renderBusy?.() === true
-      if ((elapsed >= MIN_REVEAL_MS && !stillRendering) || elapsed >= MAX_REVEAL_MS) {
-        setRevealing(false)
-        return
-      }
-      timer = setTimeout(tick, 120)
-    }
-    timer = setTimeout(tick, MIN_REVEAL_MS)
-    return () => clearTimeout(timer)
+    return waitForRender(MIN_REVEAL_MS, () => driverRef.current?.renderBusy?.(), () => setRevealing(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sceneLoading?.visible])
 
@@ -6024,18 +6075,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
   // (on native the engine relay itself sends no loading state at all).
   const loadingNow = travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing
-  const [loaderActive, setLoaderActive] = useState(true)
+  const [holdingLoader, setHoldingLoader] = useState(true)
+  // Show the loader in the same render that closes the page. Only the reveal waits on an effect.
+  const loaderActive = pendingTeleport != null || loadingNow || holdingLoader
   useEffect(() => {
     if (loadingNow) {
-      setLoaderActive(true)
+      setHoldingLoader(true)
       return
     }
     // No engine to stream scenes (mock / tests) → nothing to bridge, reveal immediately.
     if (typeof driverRef.current?.renderBusy !== 'function') {
-      setLoaderActive(false)
+      setHoldingLoader(false)
       return
     }
-    const t = setTimeout(() => setLoaderActive(false), REVEAL_DEBOUNCE_MS)
+    const t = setTimeout(() => setHoldingLoader(false), REVEAL_DEBOUNCE_MS)
     return () => clearTimeout(t)
   }, [loadingNow])
 
@@ -6418,6 +6471,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       else setLobbyOpen(false)
       return
     }
+    dispatchOtherAction()
     // the startup lobby mounts only what it opens itself; the world's hotkeys wait for the world
     if (phase === 'lobby') return
     if (hasOpenPopup()) return
@@ -6657,7 +6711,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, loaded: communitiesLoaded, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, photos: communityPhotos, loadMorePhotos: loadMoreCommunityPhotos, retryPhotos: retryCommunityPhotos, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, events: communityEvents, loadEvents: loadCommunityEvents, loadMoreEvents: loadMoreCommunityEvents, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, loaded: communitiesLoaded, failed: communitiesFailed, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, photos: communityPhotos, loadMorePhotos: loadMoreCommunityPhotos, retryPhotos: retryCommunityPhotos, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, events: communityEvents, loadEvents: loadCommunityEvents, loadMoreEvents: loadMoreCommunityEvents, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },

@@ -45,7 +45,7 @@ use super::trade_events::{self, AssetMeta, StoredTrade};
 use crate::shared::identity::{Address, ZERO_ADDRESS};
 use crate::shared::notifications::format_mana;
 use crate::shared::notifications::{
-    NewNotification, insert_in_app_notifications, queue_notifications,
+    NewNotification, insert_in_app_notifications, queue_shop_notifications,
 };
 use crate::types::{
     ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
@@ -678,7 +678,7 @@ async fn drain(
             notice_cursor::report_lag(producer, published, since_block);
             break;
         };
-        let (added, pending) = queue_notifications(&mut *txn, &batch).await?;
+        let (added, pending) = queue_shop_notifications(&mut *txn, &batch).await?;
         emitted += added + insert_in_app_notifications(&mut *txn, &inbox).await?;
         notice_cursor::advance(&mut txn, producer, None, done_block, done_log).await?;
         txn.commit().await?;
@@ -1087,9 +1087,10 @@ mod tests {
         );
 
         sqlx::query(
-            "INSERT INTO social.subscriptions (address,email) VALUES ($1,'creator@example.org')",
+            "INSERT INTO social.subscriptions (address,email,details) VALUES ($1,'creator@example.org',$2)",
         )
         .bind(CREATOR)
+        .bind(json!({"message_type":{"item_sold":{"in_app":false,"email":true}}}))
         .execute(&pool)
         .await
         .unwrap();
@@ -1126,8 +1127,9 @@ mod tests {
 
         let sold = stored(&pool, KIND_ITEM_SOLD).await;
         assert_eq!(sold.len(), 4);
-        let mail: (i64, i64) = sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE d.state='pending'), count(*) FILTER (WHERE d.state='skipped')
+        let (pending, skipped, hidden): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE d.state='pending'), count(*) FILTER (WHERE d.state='skipped'),
+                    count(*) FILTER (WHERE NOT n.in_app AND n.read AND n.read_at IS NOT NULL)
              FROM social.notifications n JOIN social.notification_deliveries d ON d.notification_id=n.id
              WHERE n.type='item_sold' AND n.address=$1 AND d.channel='email'",
         )
@@ -1135,7 +1137,15 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(mail, (2, 1), "only the two listings queue mail");
+        assert_eq!(
+            hidden, 3,
+            "both listing sales honor the mute just like the inbox-only signed bid sale"
+        );
+        assert_eq!(
+            (pending, skipped),
+            (2, 1),
+            "only the two listings queue mail"
+        );
         let listing = sold
             .iter()
             .find(|(a, m)| a == CREATOR && m["network"] == "MATIC")

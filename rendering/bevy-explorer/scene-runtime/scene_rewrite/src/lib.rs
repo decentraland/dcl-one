@@ -5,15 +5,26 @@
 
 pub mod carried;
 pub mod census;
+mod codecs;
 pub mod core;
 pub mod fit;
+mod grammar;
 mod print;
 mod read;
 pub mod seams;
+mod support;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use core::Rewritten;
+
+/// A bundle rewritten, or why it is left as it is; and either way what of the components it
+/// defines the engine has not got or would read as something else, which does not stop it
+/// running.
+pub struct Rewrite {
+    pub done: Result<Rewritten, String>,
+    pub unsupported: Option<String>,
+}
 
 /// What every rewrite needs besides the bundle, read once.
 pub struct Rewriter {
@@ -40,10 +51,28 @@ impl Rewriter {
         })
     }
 
-    /// The bundle rewritten. An error that begins `not rewritten` is a bundle to be run as it
-    /// is: one of no SDK there is a table for, or not in a form the rewrite takes.
-    pub fn rewrite(&self, bundle: &str) -> Result<Rewritten, String> {
-        let bundle = seams::Script::of(bundle.to_owned(), "the bundle")?;
-        core::rewritten(&bundle, &self.tables, &self.library, core::Odd::default())
+    /// The bundle rewritten. An error that begins `core::LEFT` is a bundle to be run as it is:
+    /// one of no SDK there is a table for, or not in a form the rewrite takes.
+    pub fn rewrite(&self, bundle: &str) -> Rewrite {
+        let bundle = match seams::Script::of(bundle.to_owned(), "the bundle") {
+            Ok(bundle) => bundle,
+            Err(why) => {
+                return Rewrite {
+                    done: Err(why),
+                    unsupported: None,
+                }
+            }
+        };
+        let shapes = codecs::shapes(&bundle);
+        Rewrite {
+            unsupported: core::unsupported(&shapes),
+            done: core::rewritten(
+                &bundle,
+                &shapes,
+                &self.tables,
+                &self.library,
+                core::Odd::default(),
+            ),
+        }
     }
 }
