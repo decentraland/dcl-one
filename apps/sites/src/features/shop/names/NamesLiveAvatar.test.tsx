@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
 import "../test-setup";
 // The visitor's live avatar in the NAMEs hero: who gets one, when it starts, which visits keep the picture, what the
-// preview is asked for, and the empty box it keeps until the preview has drawn.
+// Bevy preview is asked for, and the empty box it keeps until the preview has drawn.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ChromeAuthContext, type ChromeAuth } from "@dcl/one-ui";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import { ShopHarness } from "../land/testkit-react";
 import { stubClient } from "../land/testkit";
 import NamesHub from "./NamesHub";
 import NamesLiveAvatar, { LIVE_AVATAR_WAIT_MS } from "./NamesLiveAvatar";
 
-const PREVIEW = "https://wearable-preview.decentraland.org";
+const BEVY = window.location.origin;
+// The hero's camera, as the mount URL carries it: the avatar where the snapshot stands in the 1:2 box, with no floor.
+const HERO_CAMERA = { disableAutoCenter: "true", offsetY: "1", zoomScale: "0.765", shadow: "off", glow: "off" };
 const ACCOUNT = "0x0000000000000000000000000000000000000b0b";
 const BODY = "https://example.com/body.png";
 
@@ -27,9 +30,11 @@ const concealed = () => frame()!.hasAttribute("data-concealed");
 
 function fromPreview(data: unknown) {
   act(() => {
-    window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: PREVIEW }));
+    window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: BEVY }));
   });
 }
+
+const draws = () => fromPreview({ type: "load", payload: { renderer: "bevy" } });
 
 /** Lets the page's load-then-idle wait run out (jsdom has no requestIdleCallback: the wait is a 1ms timer). */
 function idle() {
@@ -54,10 +59,12 @@ beforeEach(() => {
   env.reason = "connection-ok";
   setReadyState("complete");
   setConnection({ effectiveType: "4g" });
+  primeRemoteFlags({ "dapps-unity-wearable-preview": true });
 });
 
 afterEach(() => {
   cleanup();
+  primeRemoteFlags(null);
   vi.useRealTimers();
   Reflect.deleteProperty(document, "readyState");
   setConnection(undefined);
@@ -190,20 +197,32 @@ describe("which visits keep the picture", () => {
 });
 
 describe("what the preview is asked for", () => {
-  it("the visitor's profile with the hero's fixed camera, in Babylon, on a transparent background", () => {
+  it("the visitor's profile in this site's Bevy preview, still, with no controls, on a transparent background, from the hero's camera", () => {
     live();
     idle();
-    expect(frame()!.src.startsWith(`${PREVIEW}/?`)).toBe(true);
+    const src = new URL(frame()!.src);
+    expect(src.origin).toBe(BEVY);
+    expect(src.pathname).toBe("/avatar-preview/");
     const p = params();
     expect(p.get("profile")).toBe(ACCOUNT);
+    expect(p.get("mode")).toBe("marketplace");
     expect(p.get("type")).toBe("avatar");
     expect(p.get("disableBackground")).toBe("true");
-    expect(p.get("disableFadeEffect")).toBe("true");
-    expect(p.get("disableAutoCenter")).toBe("true");
-    expect(p.get("offsetY")).toBe("0.95");
-    expect(p.get("zoomScale")).toBe("0.676");
-    for (const renderer of ["unity", "bevy", "mode"]) expect(p.has(renderer)).toBe(false);
+    expect(p.get("disableLoader")).toBe("true");
+    expect(p.get("disableAutoRotate")).toBe("true");
+    expect(p.get("hideControls")).toBe("true");
+    for (const [key, value] of Object.entries(HERO_CAMERA)) expect(p.get(key)).toBe(value);
+    expect(p.has("unity")).toBe(false);
     expect(p.has("urn")).toBe(false);
+  });
+
+  it("never Unity or Babylon: a failed Bevy start leaves the picture, with the Unity flag on", () => {
+    live();
+    idle();
+    fromPreview({ type: "error", payload: { message: "renderer failed to start" } });
+    expect(frame()).toBeNull();
+    expect(snapshot()).not.toBeNull();
+    expect(document.querySelector('iframe[src*="wearable-preview"]')).toBeNull();
   });
 });
 
@@ -219,7 +238,7 @@ describe("the box", () => {
     idle();
     expect(snapshot()).toBeNull();
     expect(concealed()).toBe(true);
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    draws();
     expect(snapshot()).toBeNull();
     expect(concealed()).toBe(false);
   });
@@ -228,6 +247,7 @@ describe("the box", () => {
     expect(LIVE_AVATAR_WAIT_MS).toBe(10_000);
     live();
     idle();
+    const retired = frame()!.contentWindow;
     act(() => {
       vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS - 1);
     });
@@ -235,6 +255,12 @@ describe("the box", () => {
     expect(concealed()).toBe(true);
     act(() => {
       vi.advanceTimersByTime(1);
+    });
+    expect(snapshot()).not.toBeNull();
+    expect(frame()).toBeNull();
+    // A draw that comes later is not shown.
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "load", payload: { renderer: "bevy" } }, source: retired, origin: BEVY }));
     });
     expect(snapshot()).not.toBeNull();
     expect(frame()).toBeNull();
@@ -246,7 +272,7 @@ describe("the box", () => {
     act(() => {
       vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS - 1);
     });
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    draws();
     act(() => {
       vi.advanceTimersByTime(LIVE_AVATAR_WAIT_MS);
     });

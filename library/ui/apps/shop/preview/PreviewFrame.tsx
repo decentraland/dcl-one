@@ -32,12 +32,23 @@ export type PreviewFrameOptions = {
   disableAutoRotate?: boolean;
   /** The camera's distance, as a percentage of the framed view (Bevy and Babylon). */
   zoom?: number;
-  /** Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon). */
+  /**
+   * Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon); aims it from
+   * the avatar's feet instead of its middle (Bevy).
+   */
   disableAutoCenter?: boolean;
-  /** Moves the model up (positive) or down, in scene units (Babylon). */
+  /** Moves the model up (positive) or down, in scene units (Babylon); raises the camera's aim, in metres (Bevy). */
   offsetY?: number;
-  /** Scales the framed view about its centre: under 1 draws the model smaller (Babylon). */
+  /** Scales the framed view about its centre: under 1 draws the model smaller (Babylon and Bevy). */
   zoomScale?: number;
+  /** `off`: no floor shadow under the avatar (Bevy). */
+  shadow?: "off";
+  /** `off`: no glow around the avatar's feet (Bevy). */
+  glow?: "off";
+  /** The wheel does not zoom (Bevy). */
+  lockRadius?: boolean;
+  /** `false`: a right drag does not pan the camera (Bevy). */
+  panning?: boolean;
   wheelZoom?: number;
   wheelStart?: number;
   /** Hides the renderer's own controls (Unity's and Bevy's view switcher, emote and sound buttons); Babylon draws none. */

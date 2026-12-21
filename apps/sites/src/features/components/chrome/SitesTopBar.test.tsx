@@ -43,9 +43,9 @@ vi.mock("@/data/lib/shop/checkout/chain/rpc", async (importOriginal) => ({
   shopChainReader: () => ({ call: callBalance }),
 }));
 
-vi.mock("../../wearable-preview/WearablePreview", () => ({
-  default: vi.fn(({ profile }: { profile?: string }) => <canvas data-profile={profile} />),
-}));
+// The three.js renderer: the top bar must never load it.
+vi.mock("../../wearable-preview/WearablePreview", () => ({ default: vi.fn(() => null) }));
+vi.mock("../../shop/detail/lib/pickRenderer", () => ({ pickRenderer: () => ({ renderer: "full", reason: "connection-ok" }) }));
 
 let baseAuth: ChromeAuth;
 function Host({
@@ -619,75 +619,97 @@ describe("signed-in account portrait", () => {
   let view: ReturnType<typeof render>;
   const trigger = () => screen.getByRole("button", { name: "Account: Ada" });
   const snapshot = () => document.querySelector<HTMLImageElement>('img[src="/body.png"]');
-  const portrait = () => document.querySelector("canvas[data-profile]");
-  const status = (value: "ready" | "empty" | "error") =>
-    act(() => vi.mocked(WearablePreview).mock.lastCall![0].onStatus?.(value));
+  const portrait = () => document.querySelector<HTMLIFrameElement>('iframe[title="3D preview"]');
+  const opened = () => screen.findByTitle("3D preview");
+  const fromPortrait = (data: unknown) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data, source: portrait()!.contentWindow, origin: window.location.origin }));
+    });
+  const draws = () => fromPortrait({ type: "load", payload: { renderer: "bevy" } });
+  const fails = () => fromPortrait({ type: "error", payload: { message: "renderer failed to start" } });
 
   beforeEach(() => {
     desktop = Object.assign(new EventTarget(), { matches: true });
     const matchMedia = window.matchMedia;
     vi.stubGlobal("matchMedia", (query: string) =>
       query === "(min-width: 1024px)" ? desktop : matchMedia(query));
+    // A full device with the Unity flag on: the portrait still never mounts Unity.
+    primeRemoteFlags({ "dapps-unity-wearable-preview": true });
     auth = { ...baseAuth, signedIn: true, name: "Ada", account: shopAccount, bodyUrl: "/body.png", avatarUrl: "/face.png" };
     view = render(<Host pathname={`/profile/${otherAccount}`} auth={auth} />);
   });
 
-  it("should render the signed-in account on open and restore its snapshot after a renderer failure", () => {
+  it("should mount the Bevy preview only while the menu is open, with the snapshot until it draws", async () => {
     expect(portrait()).toBeNull();
     fireEvent.click(trigger());
-    expect(portrait()?.getAttribute("data-profile")).toBe(shopAccount);
-    const loadingImage = snapshot()!;
-    expect(loadingImage).toBeTruthy();
-    status("ready");
-    expect(snapshot()).toBeNull();
-    fireEvent.error(loadingImage);
-    expect(portrait()).toBeTruthy();
-    status("error");
+    await opened();
+    const src = new URL(portrait()!.src);
+    expect(src.origin).toBe(window.location.origin);
+    expect(src.pathname).toBe("/avatar-preview/");
+    expect(src.searchParams.get("profile")).toBe(shopAccount);
+    expect(src.searchParams.get("mode")).toBe("marketplace");
+    expect(src.searchParams.get("disableAutoRotate")).toBe("true");
+    expect(src.searchParams.get("panning")).toBe("false");
+    expect(src.searchParams.get("zoom")).toBe("15");
+    expect(src.searchParams.get("offsetY")).toBe("-0.09");
+    expect(portrait()!.hasAttribute("data-concealed")).toBe(true);
     expect(snapshot()).toBeTruthy();
-    expect(portrait()).toBeNull();
+    draws();
+    expect(snapshot()).toBeNull();
+    expect(portrait()!.hasAttribute("data-concealed")).toBe(false);
     fireEvent.click(trigger());
     expect(portrait()).toBeNull();
+    expect(WearablePreview).not.toHaveBeenCalled();
+  });
+
+  it("should show the snapshot after a failed start and never fall back to Unity", async () => {
+    fireEvent.click(trigger());
+    await opened();
+    fails();
+    expect(portrait()).toBeNull();
+    expect(snapshot()).toBeTruthy();
+    expect(document.querySelector('iframe[src*="wearable-preview"]')).toBeNull();
+    fireEvent.click(trigger());
     view.rerender(<Host auth={{ ...auth, account: otherAccount }} />);
     fireEvent.click(trigger());
-    expect(portrait()?.getAttribute("data-profile")).toBe(otherAccount);
+    await waitFor(() => expect(new URL(portrait()!.src).searchParams.get("profile")).toBe(otherAccount));
     expect(snapshot()).toBeTruthy();
   });
 
-  it("should release the desktop portrait on resize and recreate it when the open panel becomes wide again", () => {
+  it("should release the desktop portrait on resize and recreate it when the open panel becomes wide again", async () => {
     fireEvent.click(trigger());
-    const first = portrait();
-    expect(first).toBeTruthy();
+    const first = await opened();
     act(() => { desktop.matches = false; desktop.dispatchEvent(new Event("change")); });
     expect(portrait()).toBeNull();
     expect(trigger().querySelector("img")?.getAttribute("src")).toBe("/face.png");
     act(() => { desktop.matches = true; desktop.dispatchEvent(new Event("change")); });
-    expect(portrait()).toBeTruthy();
+    await waitFor(() => expect(portrait()).toBeTruthy());
     expect(portrait()).not.toBe(first);
   });
 
-  it("should try the viewer without a snapshot and keep the menu usable after an empty avatar", () => {
+  it("should try the preview without a snapshot and leave the portrait empty after a failure", async () => {
     view.rerender(<Host auth={{ ...auth, bodyUrl: undefined }} />);
     fireEvent.click(trigger());
-    expect(portrait()?.getAttribute("data-profile")).toBe(shopAccount);
-    const slot = portrait()!.parentElement!.parentElement!;
-    status("empty");
+    await opened();
+    const slot = portrait()!.parentElement!;
+    fails();
     expect(slot.childElementCount).toBe(0);
     expect(trigger().querySelector("img")?.getAttribute("src")).toBe("/face.png");
     expect(screen.getByRole("link", { name: "View Profile" })).toBeTruthy();
     fireEvent.click(trigger());
     fireEvent.click(trigger());
-    expect(portrait()?.getAttribute("data-profile")).toBe(shopAccount);
+    await opened();
+    expect(new URL(portrait()!.src).searchParams.get("profile")).toBe(shopAccount);
   });
 
-  it("should finish loading the same viewer after a broken snapshot and release it on error", () => {
+  it("should finish loading the same preview after a broken snapshot and release it on error", async () => {
     fireEvent.click(trigger());
-    const loading = portrait();
-    expect(loading).toBeTruthy();
+    const loading = await opened();
     fireEvent.error(snapshot()!);
     expect(snapshot()).toBeNull();
-    status("ready");
+    draws();
     expect(portrait()).toBe(loading);
-    status("error");
+    fromPortrait({ type: "error", payload: { message: "panicked", fatal: true } });
     expect(portrait()).toBeNull();
     expect(snapshot()).toBeNull();
     expect(screen.getByRole("link", { name: "View Profile" })).toBeTruthy();

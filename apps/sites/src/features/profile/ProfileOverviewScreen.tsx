@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type RefObject } from "react";
 
 import {
   AvatarBody,
@@ -14,7 +14,8 @@ import { playUrl } from "@/data/lib/catalyst/bases";
 import type { ProfileBadge } from "@/data/lib/catalyst/social/badges";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-import WearablePreview from "../wearable-preview/WearablePreview";
+// The avatar draws in the Bevy avatar preview iframe through the Shop's stage, loaded only in the browser.
+const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
 
 import { CreationCard } from "./collectibles";
 import { useProfileBadges, useWornCollectibles } from "./hooks";
@@ -79,22 +80,73 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
   );
 }
 
+/**
+ * The preview's view of the aside's avatar: the size and place the body snapshot shows it at, turned by dragging only
+ * (no zoom, pan or turning on its own). `zoom` is calibrated for Bevy; under the Unity fallback the same value travels
+ * in the mount URL and may frame the avatar differently.
+ */
+const PROFILE_AVATAR_VIEW = {
+  urns: [],
+  disableBackground: true,
+  disableLoader: true,
+  hideControls: true,
+  disableAutoRotate: true,
+  lockRadius: true,
+  panning: false,
+  zoom: 22,
+};
+
+/** How near the viewport the avatar's box comes before its preview mounts. */
+const NEAR_VIEWPORT = "120px";
+
+/** Whether the element has come near the viewport; once it has, it stays so. True where nothing can tell. */
+function useNearViewport(ref: RefObject<HTMLElement | null>): boolean {
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNear(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: NEAR_VIEWPORT },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [ref]);
+  return near;
+}
+
 function ProfileAvatar({ profile }: { profile: ProfileVM }) {
-  const [ready, setReady] = useState(false);
+  // The body snapshot stays until the preview has drawn, and for good when nothing can draw.
+  const [drawn, setDrawn] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const near = useNearViewport(box);
   return (
     <AvatarBody
       imageUrl={profile.bodyUrl || undefined}
       name={profile.name}
       preview={{
-        ready,
+        ready: drawn,
         content: (
-          <WearablePreview
-            profile={profile.address}
-            controls="rotate"
-            spin={false}
-            pauseOffscreen
-            onStatus={(status) => setReady(status === "ready")}
-          />
+          <div ref={box} style={{ position: "relative", width: "100%", height: "100%" }}>
+            {near ? (
+              <Suspense fallback={null}>
+                <AvatarStage
+                  options={{ ...PROFILE_AVATAR_VIEW, profile: profile.address }}
+                  unityMode="marketplace"
+                  hiddenUntilDrawn
+                  onDrawnChange={setDrawn}
+                />
+              </Suspense>
+            ) : null}
+          </div>
         ),
       }}
     />

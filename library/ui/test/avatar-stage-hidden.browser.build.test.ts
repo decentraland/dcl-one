@@ -9,7 +9,7 @@ describe('when an avatar stage is hidden until its preview has drawn', () => {
   it('should draw the preview transparent, still laid out, while a stage without it shows its preview', async () => {
     // The previews never load here: what's measured is the stage's own frame.
     await browser.session.send('Network.enable', {})
-    await browser.session.send('Network.setBlockedURLs', { urls: ['*wearable-preview*'] })
+    await browser.session.send('Network.setBlockedURLs', { urls: ['*avatar-preview*', '*wearable-preview*'] })
     await browser.session.navigate(browser.origin)
     await waitForFixture(
       'two preview frames',
