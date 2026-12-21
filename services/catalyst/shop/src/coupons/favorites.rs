@@ -177,44 +177,54 @@ pub async fn run_once(
     now: NaiveDateTime,
     listings: Listings<'_>,
 ) -> anyhow::Result<(usize, u64)> {
+    // Keep activation in its own statement. A concurrent first pass waits
+    // here and sees the winner's cutoff in its next snapshot.
     sqlx::query(
-        "INSERT INTO shop.favorite_discount_cursor (id, started_at) VALUES (1, $1) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO shop.favorite_discount_cursor (id, started_at) \
+         SELECT 1, $1 WHERE NOT EXISTS (SELECT 1 FROM shop.favorite_discount_cursor) \
+         ON CONFLICT (id) DO NOTHING",
     )
     .bind(now)
     .execute(pool)
     .await?;
-    sqlx::query(
-        "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) \
-         SELECT c.id, $1 FROM shop.coupons c \
-         CROSS JOIN shop.favorite_discount_cursor cur \
-         LEFT JOIN shop.coupon_favorites_announcement a ON a.coupon_id = c.id \
-         LEFT JOIN shop.coupon_state s ON s.coupon_id = c.id \
-         WHERE a.notified_at IS NULL AND ( \
-           c.expires_at <= $1 + make_interval(secs => $2) \
-           OR GREATEST(c.effective_since, c.created_at) <= $1 - make_interval(secs => $3) \
-           OR GREATEST(c.effective_since, c.created_at) < cur.started_at \
-           OR COALESCE(a.attempts, 0) >= $4 \
-           OR COALESCE(s.cancelled, false) OR COALESCE(s.revoked, false) \
-           OR COALESCE(s.uses, 0) >= (c.checks->>'uses')::numeric) \
-         ON CONFLICT (coupon_id) DO UPDATE SET notified_at = EXCLUDED.notified_at",
+    // Classify unannounced coupons once per wake. Sibling statements share
+    // a snapshot, so exclude terminal rows explicitly from the due page.
+    // Retry times and future starts are checked on every fallback pass too.
+    let coupons: Vec<PendingCoupon> = sqlx::query_as(
+        "WITH pending AS MATERIALIZED ( \
+           SELECT c.id, c.discount_ppm, c.effective_since, a.next_attempt_at, \
+                  COALESCE(a.attempts, 0) AS attempts, ( \
+                    c.expires_at <= $1 + make_interval(secs => $2) \
+                    OR GREATEST(c.effective_since, c.created_at) <= $1 - make_interval(secs => $3) \
+                    OR GREATEST(c.effective_since, c.created_at) < cur.started_at \
+                    OR COALESCE(a.attempts, 0) >= $4 \
+                    OR COALESCE(s.cancelled, false) OR COALESCE(s.revoked, false) \
+                    OR COALESCE(s.uses, 0) >= (c.checks->>'uses')::numeric \
+                  ) IS TRUE AS terminal \
+           FROM shop.coupons c \
+           CROSS JOIN shop.favorite_discount_cursor cur \
+           LEFT JOIN shop.coupon_favorites_announcement a ON a.coupon_id = c.id \
+           LEFT JOIN shop.coupon_state s ON s.coupon_id = c.id \
+           WHERE a.notified_at IS NULL \
+         ), closed AS ( \
+           INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) \
+           SELECT id, $1 FROM pending WHERE terminal \
+           ON CONFLICT (coupon_id) DO UPDATE SET notified_at = EXCLUDED.notified_at \
+           WHERE coupon_favorites_announcement.notified_at IS NULL \
+         ), due AS ( \
+           SELECT * FROM pending WHERE NOT terminal AND effective_since <= $1 \
+             AND (next_attempt_at IS NULL OR next_attempt_at <= $1) \
+           ORDER BY attempts, discount_ppm DESC, effective_since, id LIMIT $5 \
+         ) \
+         SELECT c.id, c.discount_ppm, c.collections, \
+                GREATEST(c.effective_since, c.created_at) AS effective_since, c.expires_at \
+         FROM due JOIN shop.coupons c ON c.id = due.id \
+         ORDER BY due.attempts, due.discount_ppm DESC, due.effective_since, due.id",
     )
     .bind(now)
     .bind(f64::from(MIN_TIME_LEFT_SECS))
     .bind(f64::from(MAX_ANNOUNCE_AGE_SECS))
     .bind(MAX_ATTEMPTS)
-    .execute(pool)
-    .await?;
-    let coupons: Vec<PendingCoupon> = sqlx::query_as(
-        "SELECT c.id, c.discount_ppm, c.collections, \
-                GREATEST(c.effective_since, c.created_at) AS effective_since, c.expires_at \
-         FROM shop.coupons c \
-         LEFT JOIN shop.coupon_favorites_announcement a ON a.coupon_id = c.id \
-         WHERE a.notified_at IS NULL AND c.effective_since <= $1 \
-           AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= $1) \
-         ORDER BY COALESCE(a.attempts, 0), c.discount_ppm DESC, c.effective_since \
-         LIMIT $2",
-    )
-    .bind(now)
     .bind(COUPONS_PER_RUN)
     .fetch_all(pool)
     .await?;
@@ -633,6 +643,61 @@ mod tests {
         .unwrap();
         assert!(closed.is_some(), "history is closed, not announced");
         db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_single_snapshot_separates_terminal_future_and_retrying_coupons() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("favdue").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let now = crate::shared::now_utc().trunc_subsecs(3);
+        let missing = |_: PendingCoupon| -> BoxFuture<'static, anyhow::Result<Vec<Discounted>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        };
+        let base = "https://example.org";
+        assert_eq!(run_once(pool, base, now, &missing).await.unwrap(), (0, 0));
+        sqlx::query(
+            "INSERT INTO shop.coupons (network, chain_id, signer, signature, hashed_signature, state_key, coupon_manager, coupon_address, checks, \
+                discount_type, discount_ppm, root, collections, effective_since, expires_at, created_at) \
+             SELECT 'MATIC', 137, '0x00', k, k, k, '0x00', '0x00', '{\"uses\":1}', 1, 100000, '0x00', '{}', \
+                $1::timestamp + CASE WHEN k='future' THEN interval '10 minutes' ELSE interval '0' END, \
+                $1 + CASE WHEN k='short' THEN interval '6 hours' ELSE interval '2 days' END, $1 \
+             FROM unnest(ARRAY['future','retry','short','used','revoked','cancelled','exhausted']) k",
+        ).bind(now).execute(pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO shop.coupon_state (coupon_id, cancelled, revoked, uses) \
+             SELECT id, signature='cancelled', signature='revoked', (signature='used')::int FROM shop.coupons; \
+             INSERT INTO shop.coupon_favorites_announcement (coupon_id, attempts) \
+             SELECT id, 6 FROM shop.coupons WHERE signature='exhausted'",
+        ).execute(pool).await.unwrap();
+        assert_eq!(run_once(pool, base, now, &missing).await.unwrap(), (1, 0));
+        let closed: Vec<String> = sqlx::query_scalar(
+            "SELECT signature FROM shop.coupons c JOIN shop.coupon_favorites_announcement a ON c.id=a.coupon_id \
+             WHERE a.notified_at IS NOT NULL ORDER BY signature",
+        ).fetch_all(pool).await.unwrap();
+        assert_eq!(
+            closed,
+            ["cancelled", "exhausted", "revoked", "short", "used"]
+        );
+        assert_eq!(
+            run_once(pool, base, now + D::seconds(299), &missing)
+                .await
+                .unwrap(),
+            (0, 0)
+        );
+        assert_eq!(
+            run_once(pool, base, now + D::seconds(300), &missing)
+                .await
+                .unwrap(),
+            (1, 0)
+        );
+        assert_eq!(
+            run_once(pool, base, now + D::minutes(10), &missing)
+                .await
+                .unwrap(),
+            (1, 0)
+        );
     }
 
     /// The caps are read under the announcements' lock: a pass that waits for
