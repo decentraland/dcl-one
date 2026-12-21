@@ -292,6 +292,7 @@ pub struct Rpc<'a> {
     /// One read's own count, kept the same way beside `sent`.
     also: Option<&'a std::sync::atomic::AtomicUsize>,
     strict_status: bool,
+    pub(crate) timestamp_flights: Option<&'a crate::logs::TimestampFlights>,
     cooldowns: Option<&'a Cooldowns>,
     cost: Option<&'a RpcCost>,
 }
@@ -306,9 +307,19 @@ impl<'a> Rpc<'a> {
             sent: None,
             also: None,
             strict_status: false,
+            timestamp_flights: None,
             cooldowns: None,
             cost: None,
         }
+    }
+
+    /// Opt in to overlapping timestamp reads within this network supervisor.
+    pub fn with_timestamp_flights(
+        mut self,
+        flights: Option<&'a crate::logs::TimestampFlights>,
+    ) -> Self {
+        self.timestamp_flights = flights;
+        self
     }
 
     /// Record endpoint failures for the scheduler that owns these walks.

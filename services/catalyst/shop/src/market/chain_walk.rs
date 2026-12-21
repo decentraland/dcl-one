@@ -233,6 +233,8 @@ pub struct IndexSettings {
     pub committee_enabled: bool,
     /// Enable bounded backoff for projections with an idle delay cap.
     pub idle_backoff: bool,
+    /// Share concurrent hash-pinned timestamp batches within a network supervisor.
+    pub share_timestamps: bool,
     /// `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`: Polygon providers and slots.
     pub third_party_registry_enabled: bool,
     /// `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`: the Polygon collection factories and collections,
@@ -283,6 +285,7 @@ impl Default for IndexSettings {
             sales_enabled: false,
             committee_enabled: false,
             idle_backoff: false,
+            share_timestamps: false,
             third_party_registry_enabled: false,
             collections_enabled: false,
             collections_owned: Vec::new(),

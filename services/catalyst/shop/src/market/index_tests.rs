@@ -8032,6 +8032,38 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
 }
 
 #[tokio::test]
+async fn concurrent_timestamp_fallbacks_share_one_http_batch_only_when_enabled() {
+    let http = crate::http::Outbound::for_tests();
+    for (enabled, expected) in [(false, 3), (true, 1)] {
+        let chain = FakeChain::new(110, vec![], 1000, 100);
+        let url = serve(chain.clone()).await;
+        let flights = enabled.then(crate::chain_index::logs::TimestampFlights::default);
+        let source = chain_walk::RpcSource::new(
+            Rpc::at(&http, &url).with_timestamp_flights(flights.as_ref()),
+        );
+        let header = crate::chain_index::rpc::BlockHeader {
+            number: 101,
+            hash: chain.hash_of(101),
+            timestamp: time_of(101),
+        };
+        let mut log = log_at(ALICE, vec![], vec![], 100, 0);
+        log.block_timestamp = None;
+        log.block_hash = Some(chain.hash_of(100));
+        let read = || walker::window_times(&source, std::slice::from_ref(&log), &header);
+        let (a, b, c) = tokio::join!(read(), read(), read());
+        let mut sends = 0;
+        for times in [a, b, c] {
+            let times = times.unwrap();
+            assert_eq!(times.value[&100], time_of(100));
+            sends += times.requests;
+        }
+        assert_eq!(sends, expected);
+        assert_eq!(chain.batches.load(Ordering::SeqCst), expected);
+        assert_eq!(read().await.unwrap().requests, 1);
+    }
+}
+
+#[tokio::test]
 async fn a_window_timestamp_requires_the_right_block_and_never_overrides_a_supplied_time() {
     let http = crate::http::Outbound::for_tests();
     let chain = FakeChain::new(110, vec![], 1000, 100);
@@ -12402,6 +12434,7 @@ mod supervisor {
             pool: st.pool.clone(),
             http: st.http.clone(),
             cooldowns: Default::default(),
+            timestamp_flights: None,
             settings: st.settings.market.indexes.clone(),
             projections,
             member_deadline: Duration::from_secs(60),

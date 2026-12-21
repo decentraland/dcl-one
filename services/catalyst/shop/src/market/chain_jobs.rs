@@ -180,6 +180,7 @@ pub struct NetworkConfig {
     pub pool: PgPool,
     pub http: crate::http::Outbound,
     pub cooldowns: crate::chain_index::rpc::Cooldowns,
+    pub timestamp_flights: Option<crate::chain_index::logs::TimestampFlights>,
     pub settings: IndexSettings,
     pub projections: Vec<Projection>,
     /// Maximum idle time for a solo gate (five times this for the whole
@@ -624,6 +625,7 @@ fn dispatch_group(
             &config.pool,
             crate::chain_index::rpc::Rpc::at(&config.http, &url)
                 .with_cooldowns(&config.cooldowns)
+                .with_timestamp_flights(config.timestamp_flights.as_ref())
                 .with_cost(&cost),
             &config.settings,
             walkers,
@@ -1371,6 +1373,7 @@ async fn attempt(
                 chain_walk::RpcSource::new(
                     crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
                         .with_cooldowns(&network_config.cooldowns)
+                        .with_timestamp_flights(network_config.timestamp_flights.as_ref())
                         .with_cost(&cost),
                 )
                 .recording(&recorder),
@@ -1834,6 +1837,12 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 pool: state.pool.clone(),
                 http: state.http.clone(),
                 cooldowns: Default::default(),
+                timestamp_flights: state
+                    .settings
+                    .market
+                    .indexes
+                    .share_timestamps
+                    .then(Default::default),
                 settings: state.settings.market.indexes.clone(),
                 projections,
                 member_deadline: Duration::from_secs(60),
@@ -2337,6 +2346,7 @@ mod tests {
                 .unwrap(),
             http: crate::http::Outbound::for_tests(),
             cooldowns: Default::default(),
+            timestamp_flights: None,
             settings: IndexSettings::default(),
             projections,
             member_deadline: Duration::from_secs(60),

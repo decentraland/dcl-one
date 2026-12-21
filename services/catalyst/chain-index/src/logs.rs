@@ -24,6 +24,9 @@
 //! - every request a window sends counts, as it goes out: those that narrow
 //!   its range and an address-count refusal after them included.
 
+mod timestamps;
+pub use timestamps::TimestampFlights;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -470,7 +473,11 @@ pub(crate) async fn block_times(
     if wanted.is_empty() {
         return Ok((times, 0));
     }
-    let (headers, requests) = rpc.block_headers(&wanted).await?;
+    let read = rpc.block_headers(&wanted);
+    let (headers, requests) = match rpc.timestamp_flights {
+        Some(flights) => flights.read(rpc.url(), &wanted, logs, read).await?,
+        None => read.await?,
+    };
     for (number, header) in headers {
         let number = i64::try_from(number)
             .map_err(|_| RpcError::Rpc(format!("block header {number} is past i64")))?;
@@ -523,7 +530,7 @@ mod tests {
         }
     }
 
-    fn observed_log() -> RpcLog {
+    pub(super) fn observed_log() -> RpcLog {
         RpcLog {
             address: "0xaa".into(),
             topics: vec!["0xbb".into(), "0xcc".into()],

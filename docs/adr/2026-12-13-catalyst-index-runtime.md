@@ -433,6 +433,16 @@ authorization decision unavailable.
 
 ## Performance and alternatives
 
+With `MARKETPLACE_INDEX_SHARE_TIMESTAMPS=true` a Shop supervisor can
+share a single in-flight batch of up to 100 missing timestamps between
+walks on the same endpoint. Every height and log hash must match and the
+returned headers must confirm those hashes. Only the sender counts the RPC.
+A second walk waits up to 250 ms before using its own provider request.
+Cancellation or an error also releases waiters. No completed result is
+cached. Each walk reads its own opening, checkpoint and closing evidence.
+This is off by default. Compare sends per accepted window and tail latency
+before enabling it for workloads with concurrent timestamp fallbacks.
+
 Grouping saves repeated header reads and overlapping log queries when
 writers align. Independent polling preserves progress when they diverge.
 A single shared cursor would make a slow writer delay its peers or lose
