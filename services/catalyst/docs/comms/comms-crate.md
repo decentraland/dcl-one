@@ -376,9 +376,10 @@ and unready during transport failures, failed LiveKit WebSocket upgrades and HTT
 or 5xx responses from the token route or LiveKit validation. Retries continue with jitter.
 The delay grows from 1–2 to 15–30 seconds, with the configured delay as a floor.
 An upgrade can return 401 or 403 during an outage. A 401 or 403 from the token route or
-LiveKit's `/rtc/validate` confirms a denial. A confirmed denial, malformed grant or other
-non-transient failure at or beyond the fast attempt budget exits the process for its
-supervisor to restart. Shutdown interrupts both connection attempts and retry waits.
+the LiveKit SDK's validation request (`/rtc/validate` or `/rtc/v1/validate`) confirms a
+denial. A confirmed denial, malformed grant or other non-transient failure at or beyond
+the fast attempt budget exits the process for its supervisor to restart. Shutdown
+interrupts both connection attempts and retry waits.
 
 After a final disconnect it connects again, except for a client-initiated
 disconnect, a duplicate identity, a deleted room and the SIP reasons, after which the process
@@ -402,9 +403,11 @@ The stage is `token_setup`, `token_request`, `token_validation` or `livekit`. Th
 there is no HTTP error status.
 
 Alert when `livekit_connection_status == 0` persists, for example for five minutes.
-Monitor missing scrapes separately. Check the failure counter and the cause in the retry
-logs. Prolonged DNS or TLS failures, missing LiveKit configuration on the gatekeeper
+Monitor missing scrapes separately. Check the failure counter and the cause in the router's
+retry logs. Prolonged DNS or TLS failures, missing LiveKit configuration on the gatekeeper
 (503) and token signing failures (500) can all keep the router retrying indefinitely.
+The router's connection diagnostics omit URLs, credentials and response bodies.
+Enabling dependency logs can expose upstream error text.
 
 Build it with `cargo build -p catalyst-message-router --features livekit`; without the
 feature the crate's library and tests build without libwebrtc.

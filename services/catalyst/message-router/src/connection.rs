@@ -104,8 +104,8 @@ impl Stage {
     }
 }
 
-/// Keep only safe diagnostic fields. The original errors can contain URLs, credentials
-/// or arbitrary response bodies, including in their source chains.
+/// The router's connection diagnostics retain only safe fields. The original errors can
+/// contain URLs, credentials or arbitrary response bodies, including in their source chains.
 #[derive(Debug, thiserror::Error)]
 #[error("{} failed ({cause}{})", .stage.label(), .status.map(|s| format!(", HTTP {s}")).unwrap_or_default())]
 pub struct ConnectError {
@@ -145,8 +145,8 @@ impl From<livekit::prelude::RoomError> for ConnectError {
         let (cause, transient) = match error {
             RoomError::Engine(EngineError::Connection(_)) => ("engine connection", true),
             RoomError::Engine(EngineError::Signal(signal)) => match signal {
-                // An upgrade can report 401/403 during an outage. Only /rtc/validate
-                // can establish an authorization failure.
+                // An upgrade can report 401/403 during an outage. The SDK's separate
+                // validation request can confirm an authorization failure.
                 SignalError::Handshake { status } => {
                     return Self {
                         stage: Stage::LiveKit,
