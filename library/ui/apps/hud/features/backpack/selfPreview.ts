@@ -35,8 +35,10 @@ export function failureNotice(failures: SelfPreviewFailure[]): string | null {
   return `A collection could not be loaded: ${FAILURE_REASON[reason]}.`
 }
 
-/** The key of the toast that says a refresh changed the preview, or that it stopped updating. */
+/** The key of the toast that says a refresh changed the preview. */
 export const SELF_PREVIEW_UPDATE_TOAST = 'self-preview-update'
+/** The key of the sticky toast that says the preview stopped updating, apart so an update keeps it. */
+export const SELF_PREVIEW_UNREACHABLE_TOAST = 'self-preview-unreachable'
 
 export const SELF_PREVIEW_UNREACHABLE = 'The preview is not updating: the Builder could not be reached.'
 

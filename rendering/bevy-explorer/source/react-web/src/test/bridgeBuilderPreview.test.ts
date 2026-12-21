@@ -49,13 +49,16 @@ vi.mock('../../bridge-scene/src/system-helpers', () => ({
   waitMs: async () => await new Promise<void>((resolve) => clock.waits.push(resolve))
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-const look = vi.hoisted(() => ({ unequipped: [] as string[][], order: [] as string[] }))
+const look = vi.hoisted(() => ({ unequipped: [] as string[][], order: [] as string[], onUnequip: null as (() => void) | null }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({
   currentLook: () => null,
   editLook: () => {},
+  forceRenderStillWorn: async (forceRender: string[]) => forceRender,
   unequip: async (urns: string[]) => {
+    if (urns.length === 0) return
     look.unequipped.push(urns)
     look.order.push('unequip')
+    look.onUnequip?.()
   }
 }))
 const account = vi.hoisted(() => ({ listeners: [] as Array<() => void>, arrivals: [] as Array<() => void>, player: '0xme' as string | null }))
@@ -662,6 +665,94 @@ describe('refreshing a collection', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(registered).toHaveLength(1)
     expect(s.updates()).toEqual([])
+  })
+
+  it('has the engine read a poll-applied file again on the nudge that follows its upload', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew' })))
+    await s.poll()
+    await s.poll()
+    expect(registered).toHaveLength(2)
+    expect(registered[1].reread).toBeUndefined()
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered).toHaveLength(3))
+    expect(registered[2].reread).toBe(true)
+    // read again once only
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(registered).toHaveLength(3)
+  })
+
+  it('runs one more refresh for a nudge that comes while one runs', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    let release: (() => void) | null = null
+    http.signedBody.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return listing(wearable(ITEM_A, 'Hat'))
+    })
+    s.answer(listing(wearable(ITEM_A, 'Cap')))
+    const calls = http.signedBody.mock.calls.length
+    void s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(release).not.toBeNull())
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    release!()
+    await vi.waitFor(() => expect(registered).toHaveLength(2))
+    expect(http.signedBody.mock.calls.length).toBe(calls + 2)
+  })
+
+  it('drops the collection when the engine answers a refresh as failed', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    answers.byCollection.set(C1, { status: 'failed', reason: 'not-found' })
+    s.answer(listing(wearable(ITEM_A, 'Cap')))
+    await s.poll()
+    answers.byCollection.clear()
+    expect(look.unequipped).toEqual([[URN_A]])
+    expect(await s.builder.builderDrafts([C1], 'wearable')).toEqual([])
+  })
+
+  it('does not count an engine refusal as the builder unreachable', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    const setPreview = api.BevyApi.setPreviewCollection
+    api.BevyApi.setPreviewCollection = async () => {
+      throw new Error('refused')
+    }
+    s.answer(listing(wearable(ITEM_A, 'Cap')))
+    for (let n = 0; n < 4; n++) await s.poll()
+    api.BevyApi.setPreviewCollection = setPreview
+    expect(s.updates()).toEqual([])
+  })
+
+  it('drops a refresh whose account changed while a draft came off', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body')])
+    look.onUnequip = () => {
+      account.player = null
+      for (const listener of account.listeners) listener()
+    }
+    s.answer(listing(wearable(ITEM_A, 'Hat')))
+    await s.poll()
+    look.onUnequip = null
+    expect(look.unequipped).toEqual([[URN_B]])
+    expect(registered).toHaveLength(1)
+  })
+
+  it('keeps on the look and primed an item moved to another previewed collection', async () => {
+    const modules = await load({ ...NONE, builderCollections: [C1, C2] })
+    const lists = new Map([
+      [`/v1/collections/${C1}/items`, listing(wearable(ITEM_A, 'Hat'))],
+      [`/v1/collections/${C2}/items`, listing(wearable(ITEM_A, 'Hat'))]
+    ])
+    http.signedBody.mockImplementation(async (url: string) => lists.get(url.replace(host.builder, '')))
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const page = ctxFor((ctx) => modules.selfPreview.registerSelfPreview(ctx))
+    await page.ask('hello')
+    lists.set(`/v1/collections/${C1}/items`, listing())
+    await page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [] }))
+    expect(look.unequipped.flat()).toEqual([])
+    expect((await modules.builder.builderDrafts([C1, C2], 'wearable')).map((d) => d.urn)).toEqual([URN_A])
   })
 
   it('never refreshes before the first load ends', async () => {

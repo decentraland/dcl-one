@@ -29,6 +29,29 @@ pub fn builder_granted_base(builder_api: &str, grant: &str) -> String {
     format!("{builder_api}{BUILDER_GRANT_PATH}{grant}/contents/")
 }
 
+const DRAFT_HASH_PREFIX: &str = "builder-preview-";
+
+/// A draft's hash: derived from the item's content, so an edited item's files get new asset paths;
+/// a file re-uploaded under the same name would otherwise load as the old one.
+pub fn draft_hash(item_id: &str, print: u64) -> String {
+    format!("{DRAFT_HASH_PREFIX}{item_id}-{print:016x}")
+}
+
+/// The scene a permission answer is kept for. A draft's smart wearable scene keeps its answers
+/// across edits, so the content part of its hash is left out.
+pub fn permission_scene(scene: &str) -> std::borrow::Cow<'_, str> {
+    let stable = || {
+        let rest = scene.strip_prefix(DRAFT_HASH_PREFIX)?;
+        let id = rest.get(..36)?;
+        let print = rest.get(36..53)?.strip_prefix('-')?;
+        print
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+            .then(|| format!("{DRAFT_HASH_PREFIX}{id}{}", &rest[53..]))
+    };
+    stable().map_or(std::borrow::Cow::Borrowed(scene), std::borrow::Cow::Owned)
+}
+
 /// `value` as a lowercase hyphenated UUID, or `None` if it is not one.
 pub fn lowercase_uuid(value: &str) -> Option<String> {
     uuid::Uuid::try_parse(value)
@@ -103,6 +126,27 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_scene_keeps_its_permissions_across_edits() {
+        let id = "8a5e2f4c-1d3b-4e6f-9a0b-2c4d6e8f0a1b";
+        let scene = |print| format!("{}-sw-male", draft_hash(id, print));
+        assert_eq!(
+            permission_scene(&scene(1)),
+            permission_scene(&scene(u64::MAX))
+        );
+        assert_eq!(
+            permission_scene(&scene(1)),
+            format!("builder-preview-{id}-sw-male")
+        );
+        for other in [
+            "bafkreiscene-sw-male",
+            "builder-preview-x",
+            "builder-preview-é",
+        ] {
+            assert_eq!(permission_scene(other), other);
+        }
+    }
 
     #[test]
     fn a_list_of_blanks_and_commas_names_no_value() {

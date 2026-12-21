@@ -38,6 +38,7 @@ import {
   SELF_PREVIEW_INACTIVE,
   SELF_PREVIEW_NOTICE,
   SELF_PREVIEW_TOAST,
+  SELF_PREVIEW_UNREACHABLE_TOAST,
   SELF_PREVIEW_UPDATE_TOAST,
   updateNotice,
   type SelfPreviewState
@@ -3538,8 +3539,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'selfPreviewUpdate': {
           const notice = updateNotice(msg)
-          if (notice == null) dismissToast(SELF_PREVIEW_UPDATE_TOAST)
-          else if (notice.error) showToast(notice.text, { key: SELF_PREVIEW_UPDATE_TOAST, tone: 'error', duration: null, dismissible: true })
+          if (notice == null) dismissToast(SELF_PREVIEW_UNREACHABLE_TOAST)
+          else if (notice.error) showToast(notice.text, { key: SELF_PREVIEW_UNREACHABLE_TOAST, tone: 'error', duration: null, dismissible: true })
           else showToast(notice.text, { key: SELF_PREVIEW_UPDATE_TOAST })
           break
         }

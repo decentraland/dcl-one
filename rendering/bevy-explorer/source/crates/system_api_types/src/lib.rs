@@ -228,6 +228,10 @@ pub struct PreviewCollection {
     /// One of the session's launch collection ids.
     pub collection_id: String,
     pub items: Vec<PreviewItem>,
+    /// Reads the kept items' files again: an earlier read may have come before their upload.
+    #[serde(default)]
+    #[ts(optional)]
+    pub reread: Option<bool>,
 }
 
 /// Why the engine reads none of a collection's files.

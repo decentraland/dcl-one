@@ -83,6 +83,9 @@ type Watch = {
   /** Items whose listing names a file the engine was not handed yet, by the listing seen: a poll
    *  can list an item between its save and its files' upload, so it waits for a second sighting. */
   held: Map<string, string>
+  /** Items a poll applied with new files: an upload slower than two polls was read too early, so
+   *  the nudge /create sends after it has the engine read them again. */
+  unconfirmed: Set<string>
 }
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
@@ -211,7 +214,7 @@ identity.onPlayer(() => {
 function fail(id: string, reason: SelfPreviewFailure['reason']): void {
   const gone = loaded.find((c) => c.id === id)
   // after an outage the engine keeps the drafts, and whoever wears one still resolves it
-  if (gone != null && lostFor(reason)) forget(gone.mapped.map((m) => m.draft.urn))
+  if (gone != null && lostFor(reason)) forget(onlyIn(id, gone.mapped.map((m) => m.draft.urn)))
   loaded = loaded.filter((c) => c.id !== id)
   watches.delete(id)
   failures = [...failures.filter((f) => f.collectionId !== id), { collectionId: id, reason }]
@@ -224,6 +227,23 @@ function forget(urns: string[]): void {
 }
 
 const lostFor = (reason: SelfPreviewFailure['reason']): boolean => reason === 'no-access' || reason === 'not-found'
+
+/** `urns` but those another loaded collection holds: an item moved between two previewed
+ *  collections keeps its urn. */
+function onlyIn(id: string, urns: string[]): string[] {
+  const elsewhere = new Set(loaded.filter((c) => c.id !== id).flatMap((c) => c.mapped.map((m) => m.draft.urn)))
+  return urns.filter((urn) => !elsewhere.has(urn))
+}
+
+/** `id` failed: a collection lost for good takes its drafts off the look first. */
+async function drop(id: string, reason: SelfPreviewFailure['reason'], started: number): Promise<void> {
+  const current = loaded.find((c) => c.id === id)
+  if (current != null && lostFor(reason)) await unequip(onlyIn(id, current.mapped.map((k) => k.draft.urn)))
+  if (started !== generation) return
+  fail(id, reason)
+  changed?.()
+  draftsChanged()
+}
 
 function draftsChanged(): void {
   for (const listener of draftsChangedListeners) listener()
@@ -302,7 +322,16 @@ export async function loadBuilderCollections(ids: string[]): Promise<void> {
 }
 
 function newWatch(now: number, c: Loaded): Watch {
-  const watch: Watch = { next: 0, running: false, again: null, failures: 0, unreachable: false, backoffMs: 0, held: new Map() }
+  const watch: Watch = {
+    next: 0,
+    running: false,
+    again: null,
+    failures: 0,
+    unreachable: false,
+    backoffMs: 0,
+    held: new Map(),
+    unconfirmed: new Set()
+  }
   watch.next = now + intervalOf(watch, c)
   return watch
 }
@@ -326,7 +355,9 @@ export function pollBuilderCollections(): void {
 
 /** /create saved a change to `id`: lists it again now. An id this session did not load is ignored. */
 export function nudgeBuilderCollection(id: string): void {
-  if (settled && watches.has(id)) void refresh(id, 'nudge')
+  const watch = watches.get(id)
+  // a builder that asked to slow down is asked again only when the backoff runs out
+  if (settled && watch != null && (watch.backoffMs === 0 || Date.now() >= watch.next)) void refresh(id, 'nudge')
 }
 
 async function refresh(id: string, why: 'poll' | 'nudge'): Promise<void> {
@@ -364,7 +395,10 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
     const status = statusOf(e)
     const reason = listingFailure(status)
     if (lostFor(reason)) return await lose(id, reason, started)
-    if (status === 429) watch.backoffMs = Math.min(refreshTiming.maxBackoffMs, Math.max(watch.backoffMs, refreshTiming.intervalMs) * 2)
+    if (status === 429) {
+      const base = intervalOf(watch, loaded.find((c) => c.id === id))
+      watch.backoffMs = Math.min(refreshTiming.maxBackoffMs, base * 2)
+    }
     return missed(watch)
   }
   // an answer that is not a listing would read as every draft deleted
@@ -376,6 +410,7 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
   const knownFiles = new Set(current.sent.flatMap((m) => m.item.contents.map(([, hash]) => hash)))
   const send: Mapped[] = []
   const applied: Mapped[] = []
+  const withNewFiles = new Set<string>()
   const held = new Map<string, string>()
   for (const m of mapped) {
     const previous = before.get(m.item.id)
@@ -392,35 +427,35 @@ async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, star
     }
     send.push(m)
     applied.push(m)
+    if (newFile) withNewFiles.add(m.item.id)
   }
   watch.held = held
   const listedIds = new Set(mapped.map((m) => m.item.id))
   const removed = current.mapped.filter((k) => !listedIds.has(k.item.id))
   const unsent = current.sent.some((m) => !listedIds.has(m.item.id))
-  if (applied.length === 0 && !unsent) return reached(watch, false)
+  const reread = why === 'nudge' && watch.unconfirmed.size > 0
+  if (applied.length === 0 && !unsent && !reread) return reached(watch, false)
 
-  if (removed.length > 0) await unequip(removed.map((k) => k.draft.urn))
+  if (removed.length > 0) await unequip(onlyIn(id, removed.map((k) => k.draft.urn)))
   if (started !== generation) return
   let urns: Partial<Record<string, string>>
   try {
-    const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: send.map((m) => m.item) })
+    const items = send.map((m) => m.item)
+    const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items, ...(reread ? { reread } : {}) })
     if (started !== generation) return
-    if (result?.status === 'failed') {
-      if (lostFor(result.reason)) await unequip(current.mapped.map((k) => k.draft.urn))
-      fail(id, result.reason)
-      changed?.()
-      draftsChanged()
-      return
-    }
+    if (result?.status === 'failed') return await drop(id, result.reason, started)
     urns = result?.urns ?? {}
   } catch (e) {
+    // the builder answered; the next poll tries again
     console.error('[builderPreview] the engine refused a refresh', String(e))
-    return missed(watch)
+    return
   }
+  if (why === 'nudge') watch.unconfirmed.clear()
+  else for (const itemId of withNewFiles) watch.unconfirmed.add(itemId)
   if (started !== generation || !loaded.includes(current)) return
   const kept = named(send, urns)
   const keptUrns = new Set(kept.map((k) => k.draft.urn))
-  forget(current.mapped.map((k) => k.draft.urn).filter((urn) => !keptUrns.has(urn)))
+  forget(onlyIn(id, current.mapped.map((k) => k.draft.urn).filter((urn) => !keptUrns.has(urn))))
   const next: Loaded = { id, mapped: kept, sent: send }
   loaded = loaded.map((c) => (c === current ? next : c))
   prime(next)
@@ -460,17 +495,13 @@ function missed(watch: Watch): void {
 /** The account can no longer read `id`, or it is gone: its drafts come off the look and out of the
  *  engine, and it is no longer listed. */
 async function lose(id: string, reason: SelfPreviewFailure['reason'], started: number): Promise<void> {
-  const current = loaded.find((c) => c.id === id)
-  if (current == null) return
-  await unequip(current.mapped.map((k) => k.draft.urn))
+  if (!loaded.some((c) => c.id === id)) return
+  await drop(id, reason, started)
   if (started !== generation) return
+  // with no item listed the engine renews no grant for it
   await BevyApi.setPreviewCollection?.({ collectionId: id, items: [] }).catch((e: unknown) => {
     console.error('[builderPreview] the engine refused to drop a collection', String(e))
   })
-  if (started !== generation) return
-  fail(id, reason)
-  changed?.()
-  draftsChanged()
 }
 
 /** The collections that could not be loaded, for the page. */
@@ -547,14 +578,9 @@ export function registerBuilderPreview(onChange: () => void, onUpdate: (update: 
       'selfPreviewEvents',
       async () => await open(),
       async (event) => {
-        const collection = loaded.find((c) => c.id === event.collectionId)
-        if (event.kind !== 'failed' || collection == null) return
-        const reason = event.reason ?? 'unavailable'
-        // the engine took them out already
-        if (lostFor(reason)) await unequip(collection.mapped.map((m) => m.draft.urn))
-        fail(event.collectionId, reason)
-        changed?.()
-        draftsChanged()
+        if (event.kind !== 'failed' || !loaded.some((c) => c.id === event.collectionId)) return
+        // the engine took the drafts out already
+        await drop(event.collectionId, event.reason ?? 'unavailable', generation)
       }
     )
   }

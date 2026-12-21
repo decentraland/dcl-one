@@ -90,10 +90,10 @@ suite drives these pages with every service faked; see its README.
   builder serves preview grants (`GET /v1/collections/{id}/preview-access` and its granted file route); elsewhere
   the Backpack says the collection could not be loaded. With the flag off or unreadable, it opens the desktop
   explorer through a `decentraland://` link; if the tab keeps focus for about 750ms, the download page opens. The
-  action waits for the flag's answer. Both are hidden at 900px and below. An item save, reset, move, delete or bulk
-  upload that succeeds posts the collection id on the `dcl-builder-preview` `BroadcastChannel`
-  (`nudgeCollectionPreview`), so a `/play` tab previewing it in this browser reloads the drafts at once instead of at
-  its next poll.
+  action waits for the flag's answer. Both are hidden at 900px and below. When /create refetches a collection's items
+  after a write (save, reset, move, delete, bulk upload) it posts the collection id on the `dcl-builder-preview`
+  `BroadcastChannel` (`nudgeCollectionPreview`), so a `/play` tab previewing it in this browser reloads the drafts at
+  once instead of at its next poll.
 - **Items are filtered and paged in the browser**: builder-api cannot filter items by type.
 - **Item status column** shows only on collections approved on chain and only while a row says more than Published.
   Tags and a wearable's metrics are ignored when comparing an item with its Catalyst entity (the Shop reads tags from

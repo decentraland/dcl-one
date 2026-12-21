@@ -468,3 +468,14 @@ describe('Passport and Backpack deployments', () => {
     expect(draft.hasDraft()).toBe(false)
   })
 })
+
+describe('taking drafts off the look', () => {
+  it('drops the force-render override of a category nothing worn holds any more', async () => {
+    player = { ...account('0xabc'), wearables: ['urn:shirt', 'urn:hat'], forceRender: ['upper_body', 'hat'] as never[] }
+    resolveDefs.mockResolvedValue(new Map([['urn:shirt', { data: { category: 'upper_body' } }]]))
+    setAvatar.mockResolvedValue(1)
+    const { draft } = await bridge()
+    await draft.unequip(['urn:hat'])
+    expect(setAvatar).toHaveBeenCalledWith({ equip: { wearableUrns: ['urn:shirt'], emoteUrns: [], forceRender: ['upper_body'] } })
+  })
+})

@@ -6,6 +6,7 @@ import {
   SELF_PREVIEW_NOTICE,
   SELF_PREVIEW_TOAST,
   SELF_PREVIEW_UNREACHABLE,
+  SELF_PREVIEW_UNREACHABLE_TOAST,
   SELF_PREVIEW_UPDATE_TOAST,
   failureNotice
 } from '../../features/backpack/selfPreview'
@@ -24,6 +25,7 @@ function loading(h: Harness, visible: boolean): void {
 afterEach(() => {
   act(() => dismissToast(SELF_PREVIEW_TOAST))
   act(() => dismissToast(SELF_PREVIEW_UPDATE_TOAST))
+  act(() => dismissToast(SELF_PREVIEW_UNREACHABLE_TOAST))
 })
 
 // DOMAIN: the self-preview session. A session launched to preview items saves nothing; the
@@ -66,6 +68,9 @@ describe('self preview domain', () => {
       update([], [], 'unreachable')
       expect(screen.getByText(SELF_PREVIEW_UNREACHABLE)).toBeInTheDocument()
       act(() => vi.advanceTimersByTime(60_000))
+      expect(screen.getByText(SELF_PREVIEW_UNREACHABLE)).toBeInTheDocument()
+      // another collection's update keeps the notice
+      update(['Hat'], [])
       expect(screen.getByText(SELF_PREVIEW_UNREACHABLE)).toBeInTheDocument()
       update([], [])
       expect(screen.queryByText(SELF_PREVIEW_UNREACHABLE)).toBeNull()

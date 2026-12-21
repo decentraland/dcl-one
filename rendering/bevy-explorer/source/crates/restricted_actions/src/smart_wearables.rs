@@ -553,7 +553,7 @@ fn follow_replaced(
         }
         let hash = wearables.get_hash(&event.urn).ok();
         if sw.model.replaced(&urn, hash.as_deref()) {
-            info!("smart wearable {urn} changed: resolving it again");
+            debug!("smart wearable {urn} changed: resolving it again");
         }
     }
 }

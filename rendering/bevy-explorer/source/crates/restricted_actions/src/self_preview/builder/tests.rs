@@ -33,6 +33,7 @@ fn collection(items: Vec<PreviewItem>) -> PreviewCollection {
     PreviewCollection {
         collection_id: COLLECTION.to_owned(),
         items,
+        reread: None,
     }
 }
 
@@ -305,7 +306,7 @@ fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
     let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item(), emote()];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     assert_eq!(registered.count(PreviewItemKind::Wearable), 1);
     assert_eq!(registered.count(PreviewItemKind::Emote), 1);
     assert!(drafts
@@ -330,13 +331,13 @@ fn an_unchanged_item_is_not_registered_again() {
     let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item()];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     // moved where no registration points: registering again would bring it back
     assert_eq!(drafts.ipfs.rebase(&granted(), "moved"), 1);
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 0);
     registered.items[0].metadata = r#"{"name":"Cap"}"#.to_owned();
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1, "the edit");
     assert_eq!(
         drafts.ipfs.rebase("moved", "moved"),
@@ -356,7 +357,7 @@ fn the_answer_names_only_the_items_that_registered() {
         ..emote()
     };
     registered.items = vec![item(), unreadable];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     let PreviewCollectionResult::Registered { urns } = registered.registered_answer() else {
         panic!("not registered");
     };
@@ -381,9 +382,9 @@ fn a_draft_missing_from_a_new_list_is_unregistered() {
     let mut drafts = system.get_mut(&mut world);
     let mut registered = entry(granted(), CollectionState::Registered, None);
     registered.items = vec![item(), emote()];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     registered.items = vec![item()];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     assert_eq!(kinds(&registered), [(PreviewItemKind::Wearable, ITEM)]);
     assert_eq!(
         drafts.ipfs.rebase(&granted(), &granted()),
@@ -396,11 +397,11 @@ fn a_draft_missing_from_a_new_list_is_unregistered() {
         kind: PreviewItemKind::Emote,
         ..item()
     }];
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     assert_eq!(kinds(&registered), [(PreviewItemKind::Emote, ITEM)]);
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1);
     registered.items[0].metadata = "[]".to_owned();
-    apply_items(&mut registered, API, &mut drafts, false);
+    apply_items(&mut registered, API, &mut drafts, false, &[]);
     assert!(registered.registered.is_empty());
     assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 0);
 }
@@ -419,7 +420,7 @@ fn an_account_change_drops_every_grant_and_draft() {
         CollectionState::Registered,
         Some(grant(0)),
     ));
-    apply_items(&mut state.collections[0], API, &mut drafts, false);
+    apply_items(&mut state.collections[0], API, &mut drafts, false, &[]);
     state.follow_account(Some(Address::repeat_byte(1)), &mut drafts);
     assert_eq!(
         state.collections[0].generation, 0,
@@ -485,7 +486,7 @@ fn app(collection: Registered) -> App {
              mut drafts: Drafts,
              mut state: ResMut<PreviewCollections>| {
                 let mut collection = collection.0;
-                apply_items(&mut collection, API, &mut drafts, false);
+                apply_items(&mut collection, API, &mut drafts, false, &[]);
                 state.collections.push(collection);
             },
             collection,
@@ -909,7 +910,7 @@ fn apply(
     reread: bool,
 ) -> usize {
     let mut drafts = system.get_mut(world);
-    apply_items(entry, API, &mut drafts, reread);
+    apply_items(entry, API, &mut drafts, reread, &[]);
     told(world)
 }
 
@@ -1051,5 +1052,25 @@ fn an_edit_back_to_the_version_before_keeps_its_files() {
         ipfs.rebase(&granted(), &granted()),
         2,
         "both versions are held"
+    );
+}
+
+#[test]
+fn an_item_moved_to_another_previewed_collection_stays_registered() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut from = entry(granted(), CollectionState::Registered, None);
+    let ipfs = world.resource::<IpfsResource>().clone();
+    apply(&mut world, &mut system, &mut from, false);
+    let elsewhere = from.registered.clone();
+    from.items.clear();
+    let mut drafts = system.get_mut(&mut world);
+    apply_items(&mut from, API, &mut drafts, false, &elsewhere);
+    assert!(from.registered.is_empty());
+    assert_eq!(from.updates, 1);
+    assert_eq!(
+        ipfs.rebase(&granted(), &granted()),
+        1,
+        "the other collection's copy is kept"
     );
 }

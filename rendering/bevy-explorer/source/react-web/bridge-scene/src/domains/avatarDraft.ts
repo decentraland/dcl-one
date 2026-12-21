@@ -83,19 +83,36 @@ export function editLook(change: Partial<AvatarLook>): void {
   draft = { ...from, ...change }
 }
 
+// Unequipping an item drops its category's force-render override.
+export async function forceRenderStillWorn(forceRender: string[], wearables: string[]): Promise<string[]> {
+  if (forceRender.length === 0) return forceRender
+  const defs = await resolveDefsByUrn('wearables', await catalystBase(), wearables.map(itemUrn))
+  const worn = new Set(wearables.map((u) => defs.get(itemUrn(u))?.data?.category))
+  return forceRender.filter((c) => worn.has(c))
+}
+
+// each unequip reads the look the one before it set, so two of them don't undo each other
+let unequipping: Promise<void> = Promise.resolve()
+
 /** Takes `urns` off the look: off the open Backpack's draft, else off the player. */
-export async function unequip(urns: string[]): Promise<void> {
+export function unequip(urns: string[]): Promise<void> {
+  unequipping = unequipping.then(() => takeOff(urns)).catch((e: unknown) => console.error('[avatar] unequip', e))
+  return unequipping
+}
+
+async function takeOff(urns: string[]): Promise<void> {
   const gone = new Set(urns.map(itemUrn))
   const kept = (urn: string): boolean => !gone.has(itemUrn(urn))
   const look = currentLook()
   if (look == null || (look.wearables.every(kept) && look.emotes.every(kept))) return
   const wearables = look.wearables.filter(kept)
   const emotes = look.emotes.map((urn) => (kept(urn) ? urn : ''))
+  const forceRender = await forceRenderStillWorn(look.forceRender, wearables)
   if (hasDraft()) {
-    editLook({ wearables, emotes })
+    editLook({ wearables, emotes, forceRender })
     return
   }
-  await BevyApi.setAvatar({ equip: { wearableUrns: wearables, emoteUrns: emotes, forceRender: look.forceRender } })
+  await BevyApi.setAvatar({ equip: { wearableUrns: wearables, emoteUrns: emotes, forceRender } })
 }
 
 /** Whether the look has unsaved edits. */

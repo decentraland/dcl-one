@@ -9,4 +9,8 @@ export type PreviewCollection = {
 /**
  * One of the session's launch collection ids.
  */
-collectionId: string, items: Array<PreviewItem>, };
+collectionId: string, items: Array<PreviewItem>, 
+/**
+ * Reads the kept items' files again: an earlier read may have come before their upload.
+ */
+reread?: boolean, };

@@ -22,8 +22,8 @@ use common::{
     gateway::Gateway,
     rpc::{RpcResultSender, RpcStreamSender},
     self_preview::{
-        builder_granted_base, builder_unsigned_base, lowercase_uuid, SelfPreview,
-        BUILDER_STORAGE_PATH,
+        builder_granted_base, builder_unsigned_base, draft_hash as item_hash, lowercase_uuid,
+        SelfPreview, BUILDER_STORAGE_PATH,
     },
     util::{is_loopback_url, TaskCompat, TaskExt},
 };
@@ -142,6 +142,37 @@ impl Held {
     }
 }
 
+/// Unregisters `held`, unless another collection holds the same item: one moved between two
+/// previewed collections keeps its urn and, for the same content, its hash.
+fn drop_draft(drafts: &mut Drafts, held: &Held, elsewhere: &[Held]) {
+    if !elsewhere
+        .iter()
+        .any(|h| h.kind == held.kind && h.id == held.id)
+    {
+        drafts.unregister(held.kind, &held.id, &held.hashes());
+    }
+}
+
+/// The drafts every collection but the one at `at` holds.
+fn held_elsewhere(collections: &[Registered], at: usize) -> Vec<Held> {
+    collections
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != at)
+        .flat_map(|(_, c)| c.registered.iter().cloned())
+        .collect()
+}
+
+/// Takes every draft of the collection at `at` off whoever shows it.
+fn drop_drafts(collections: &mut [Registered], at: usize, drafts: &mut Drafts) {
+    let elsewhere = held_elsewhere(collections, at);
+    let entry = &mut collections[at];
+    for held in std::mem::take(&mut entry.registered) {
+        drop_draft(drafts, &held, &elsewhere);
+        entry.updates += 1;
+    }
+}
+
 impl Registered {
     fn live(&self) -> bool {
         matches!(
@@ -242,12 +273,6 @@ pub(super) fn signs_for(builder_api: &str, page_origin: Option<&str>) -> bool {
                 .is_some_and(|own| normalised(own) == builder_api),
             None => is_loopback_url(builder_api),
         }
-}
-
-/// Derived from the item's content, so an edited item's files get new asset paths: a file
-/// re-uploaded under the same name would otherwise load as the old one.
-fn item_hash(item_id: &str, print: u64) -> String {
-    format!("builder-preview-{item_id}-{print:016x}")
 }
 
 /// The items of `collection` the engine can load; an error refuses the whole collection.
@@ -430,8 +455,14 @@ impl Drafts<'_> {
 /// Makes the registered drafts `entry`'s kept items, read under its base: one the list no longer
 /// holds, or that no longer registers, is dropped, and one that changed is registered under a new
 /// hash. Whoever shows a changed one is told; with `reread`, whoever shows any kept one, since an
-/// earlier read of its files may have been refused.
-fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, reread: bool) {
+/// earlier read of its files may have been refused. An item `elsewhere` holds stays registered.
+fn apply_items(
+    entry: &mut Registered,
+    builder_api: &str,
+    drafts: &mut Drafts,
+    reread: bool,
+    elsewhere: &[Held],
+) {
     drafts.ipfs.add_private_prefix(
         &format!("{builder_api}{BUILDER_STORAGE_PATH}"),
         &builder_unsigned_base(builder_api),
@@ -443,7 +474,7 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
             .iter()
             .any(|i| i.kind == held.kind && i.id == held.id)
         {
-            drafts.unregister(held.kind, &held.id, &held.hashes());
+            drop_draft(drafts, held, elsewhere);
             entry.updates += 1;
         }
     }
@@ -491,6 +522,13 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
             }
         }
     }
+}
+
+fn lost(reason: PreviewFailureReason) -> bool {
+    matches!(
+        reason,
+        PreviewFailureReason::NoAccess | PreviewFailureReason::NotFound
+    )
 }
 
 fn fingerprint(item: &PreviewItem) -> u64 {
@@ -724,6 +762,7 @@ impl PreviewCollections {
             entry.items.clear();
             for held in std::mem::take(&mut entry.registered) {
                 drafts.unregister(held.kind, &held.id, &held.hashes());
+                entry.updates += 1;
             }
         }
     }
@@ -755,15 +794,10 @@ impl PreviewCollections {
         entry.grant = None;
         let dead = dead_base(&builder_api(), &entry.id);
         move_to(entry, &drafts.ipfs, dead);
-        if matches!(
-            reason,
-            PreviewFailureReason::NoAccess | PreviewFailureReason::NotFound
-        ) {
-            for held in std::mem::take(&mut entry.registered) {
-                drafts.unregister(held.kind, &held.id, &held.hashes());
-                entry.updates += 1;
-            }
+        if lost(reason) {
+            drop_drafts(&mut self.collections, at, drafts);
         }
+        let entry = &self.collections[at];
         warn!("self preview: collection {} failed: {reason:?}", entry.id);
         senders.failed(&entry.id, reason);
     }
@@ -815,11 +849,18 @@ pub(super) fn set_preview_collection(
                 state.collections.len() - 1
             }
         };
+        let elsewhere = held_elsewhere(&state.collections, at);
         let entry = &mut state.collections[at];
         entry.items = items;
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature
-            apply_items(entry, &builder_api(), &mut drafts, false);
+            apply_items(
+                entry,
+                &builder_api(),
+                &mut drafts,
+                collection.reread == Some(true),
+                &elsewhere,
+            );
             sender.send(Ok(entry.registered_answer()));
             continue;
         }
@@ -915,6 +956,7 @@ pub(super) fn drive_grants(
                 if granted.clock_offset.is_some() {
                     state.clock_offset = granted.clock_offset;
                 }
+                let elsewhere = held_elsewhere(&state.collections, at);
                 let entry = &mut state.collections[at];
                 move_to(entry, &drafts.ipfs, granted.base_url);
                 entry.state = if granted.grant.is_some() {
@@ -928,7 +970,7 @@ pub(super) fn drive_grants(
                 });
                 // a read refused meanwhile failed for good where it was shown
                 if std::mem::take(&mut entry.denied) || !matches!(purpose, Purpose::Renew) {
-                    apply_items(entry, &builder_api, &mut drafts, true);
+                    apply_items(entry, &builder_api, &mut drafts, true, &elsewhere);
                 }
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
@@ -939,6 +981,9 @@ pub(super) fn drive_grants(
             Err(reason) => match purpose {
                 Purpose::Register(waiting) => {
                     state.collections[at].state = CollectionState::Failed(reason);
+                    if lost(reason) {
+                        drop_drafts(&mut state.collections, at, &mut drafts);
+                    }
                     for sender in waiting {
                         sender.send(Ok(PreviewCollectionResult::Failed { reason }));
                     }
@@ -984,8 +1029,10 @@ pub(super) fn drive_grants(
     let now = state.calibrated_now();
     for at in 0..state.collections.len() {
         let entry = &state.collections[at];
+        // one listed with no item, as after its access was lost, signs again when it lists one
         if !entry.busy
             && entry.state == CollectionState::Registered
+            && !entry.items.is_empty()
             && entry.grant.is_some_and(|g| renewal_due(g, now))
         {
             state.spawn(at, Purpose::Renew, &wallet, &drafts.ipfs);
@@ -994,12 +1041,14 @@ pub(super) fn drive_grants(
 
     let state = &mut *state;
     for base in drafts.ipfs.take_private_denied() {
-        for entry in &mut state.collections {
+        for at in 0..state.collections.len() {
+            let elsewhere = held_elsewhere(&state.collections, at);
+            let entry = &mut state.collections[at];
             if entry.base_url == base {
                 entry.denied = true;
             } else if entry.old_base.as_ref() == Some(&base) && entry.live() {
                 // asked before the files moved, refused after
-                apply_items(entry, &builder_api, &mut drafts, true);
+                apply_items(entry, &builder_api, &mut drafts, true, &elsewhere);
             }
         }
     }

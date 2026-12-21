@@ -7,12 +7,12 @@
 //         and its builder collections' drafts (./builderPreview), listed before it.
 import { getPlayer } from '@dcl/sdk/players'
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl, type ItemDef } from './collections'
+import { resolveDefsByUrnChecked, thumbnailUrl, type ItemDef } from './collections'
 import { resolveShopUrls } from './marketplace'
 import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
 import type { Wearable } from '@explorer-core/engine/protocol'
-import { currentLook, editLook } from './avatarDraft'
+import { currentLook, editLook, forceRenderStillWorn } from './avatarDraft'
 import { bodyShapesOf, splitBodyShape } from '@explorer-core/engine/bodyShape'
 import { itemHides, type HideData } from '@explorer-core/engine/avatarHides'
 import { identity } from '../identity'
@@ -370,14 +370,6 @@ export async function sendEquipped(ctx: Ctx): Promise<void> {
     forceRender: look.forceRender,
     colors: { skin: look.skin ?? undefined, hair: look.hair ?? undefined, eyes: look.eyes ?? undefined }
   })
-}
-
-// Unequipping an item drops its category's force-render override.
-async function forceRenderStillWorn(forceRender: string[], wearables: string[]): Promise<string[]> {
-  if (forceRender.length === 0) return forceRender
-  const defs = await resolveDefsByUrn('wearables', await catalystBase(), wearables.map(itemUrn))
-  const worn = new Set(wearables.map((u) => defs.get(itemUrn(u))?.data?.category))
-  return forceRender.filter((c) => worn.has(c))
 }
 
 export function registerWearables(ctx: Ctx): void {

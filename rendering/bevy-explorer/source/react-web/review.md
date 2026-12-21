@@ -548,7 +548,10 @@ with the failures once the builder collections have loaded (`bridge-scene/src/do
   shown grid page, emotes and equipped set again.
 - **Notices**: a sticky, dismissible toast on landing (once per session), and a `status` notice
   named `Preview session` in the Backpack's card, never cut off in a 16:9 window. A builder
-  collection that could not be loaded adds a second line (`failureNotice`).
+  collection that could not be loaded adds a second line (`failureNotice`). A refresh that changed
+  drafts shows a 5-second toast naming them; three failed listings in a row show a sticky,
+  dismissible error toast under its own key, so an update toast never replaces it, until a listing
+  succeeds (`updateNotice`).
 - **Outfits**: a save the engine refuses while previewing shows the engine's reason
   (`outfitSaveFailed`'s `refusal`); any other failure keeps the generic error.
 - Mock: `?mock=1&mockSelfPreview=on` (`drafts` lists drafts, `failed` adds a failure). Tests:
