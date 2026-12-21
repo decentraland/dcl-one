@@ -1840,29 +1840,31 @@ async fn pending_heights(
     through: Option<i64>,
     max_heights: usize,
 ) -> sqlx::Result<Vec<i64>> {
-    // Seek on collection_hint_pending_idx. Above the walk boundary
-    // (or -1), a non-null hash and a greater block are exactly the
-    // collection_hint_proof_height predicate.
-    // DECIDE_FACTORY_HINTS handles legacy rows under lock.
+    // Seek on proof height so legacy rows sort below every page boundary.
+    // Only finite heights from read_block reach the final bigint cast.
     // Both halves use one snapshot. A full suffix leaves a zero limit
     // for the wrap, so we never need to sort the full set of heights.
     let limit = i64::try_from(max_heights.saturating_add(1)).unwrap_or(i64::MAX);
     sqlx::query_scalar(
         "WITH suffix AS (
-             SELECT DISTINCT read_block FROM shop.collection_hint
-             WHERE network = $1 AND finalized AND NOT verified AND read_hash IS NOT NULL
-               AND read_block > GREATEST($2::bigint, $3::bigint)
-             ORDER BY read_block LIMIT $4
+             SELECT DISTINCT shop.collection_hint_proof_height(read_hash, read_block) AS height
+             FROM shop.collection_hint
+             WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE
+               AND shop.collection_hint_proof_height(read_hash, read_block)
+                   > GREATEST($2::bigint, $3::bigint)::numeric
+             ORDER BY height LIMIT $4
          ), wrap AS (
-             SELECT DISTINCT read_block FROM shop.collection_hint
-             WHERE network = $1 AND finalized AND NOT verified AND read_hash IS NOT NULL
-               AND read_block > $2 AND read_block <= $3
-             ORDER BY read_block LIMIT ($4 - (SELECT count(*) FROM suffix))
+             SELECT DISTINCT shop.collection_hint_proof_height(read_hash, read_block) AS height
+             FROM shop.collection_hint
+             WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE
+               AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric
+               AND shop.collection_hint_proof_height(read_hash, read_block) <= $3::bigint::numeric
+             ORDER BY height LIMIT ($4 - (SELECT count(*) FROM suffix))
          )
-         SELECT read_block FROM (
-             SELECT 1 AS part, read_block FROM suffix
-             UNION ALL SELECT 2, read_block FROM wrap
-         ) page ORDER BY part, read_block",
+         SELECT height::bigint FROM (
+             SELECT 1 AS part, height FROM suffix
+             UNION ALL SELECT 2, height FROM wrap
+         ) page ORDER BY part, height",
     )
     .bind(ChainNet::Matic.db_name())
     .bind(walked.unwrap_or(-1).max(-1))
@@ -4986,7 +4988,15 @@ mod tests {
         let http = crate::http::Outbound::for_tests();
         let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
         let rpc = Rpc::at(&http, &url);
-        for (rows, density) in [(0, 1), (100, 1), (10_000, 100), (10_000, 1), (50_000, 1)] {
+        for (rows, density, legacy) in [
+            (0, 1, 0),
+            (100, 1, 0),
+            (10_000, 100, 0),
+            (10_000, 1, 0),
+            (50_000, 1, 0),
+            (50_000, 500, 0),
+            (50_000, 1, 48_000),
+        ] {
             sqlx::query("TRUNCATE shop.collection_hint")
                 .execute(&pool)
                 .await
@@ -4994,10 +5004,12 @@ mod tests {
             sqlx::query(
                 "INSERT INTO shop.collection_hint
                  (network, factory, idx, address, finalized, read_block, read_hash)
-                 SELECT 'matic','f',n,n::text,true,n/$2,'h' FROM generate_series(0,$1::int - 1) n",
+                 SELECT 'matic','f',n,n::text,true,n/$2,CASE WHEN n >= $3 THEN 'h' END
+                 FROM generate_series(0,$1::int - 1) n",
             )
             .bind(rows)
             .bind(density)
+            .bind(legacy)
             .execute(&pool)
             .await
             .unwrap();
@@ -5021,8 +5033,8 @@ mod tests {
                     let page = pending_heights(&pool, None, Some(through), HEIGHTS_PER_GATE)
                         .await
                         .unwrap();
-                    assert_eq!(page.len(), (rows / density).min(101) as usize);
-                    assert_eq!(page[9], 0);
+                    assert_eq!(page.len(), ((rows - legacy) / density).min(101) as usize);
+                    assert_eq!(page[9], i64::from(legacy / density));
                 }
                 if i >= 3 {
                     samples.push(start.elapsed());
@@ -5030,7 +5042,7 @@ mod tests {
             }
             samples.sort_unstable();
             eprintln!(
-                "pending_pages rows={rows} density={density} p50={:?} p95={:?}",
+                "pending_pages rows={rows} density={density} legacy={legacy} p50={:?} p95={:?}",
                 samples[9], samples[18]
             );
         }
