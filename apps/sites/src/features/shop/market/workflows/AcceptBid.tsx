@@ -6,110 +6,25 @@
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
 import { Button, Dropdown, EmptyState, GeneralLeftArrow, ShopLoadMore, Table, useMediaQuery, type TableColumn } from "@dcl/one-ui";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { formatEther } from "viem";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
 import { sameAddress } from "@shop/model/address";
-import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
-import { explorerAddressUrl } from "@shop/checkout/chain/explorer";
-import { marketplaceVersion } from "@shop/market/lib/contracts";
-import { chainLabel, isPolygon } from "@shop/model/chain";
 import { shopPath } from "@shop/route-pages";
-import { patchManageCaches } from "../../seller/lib/manage-cache";
+import { AccountCell } from "../../components/AccountName";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchBidsByAsset, type Bid } from "@shop/market/lib/api";
-import { acceptablePrice, acceptBid, bidPrice, cancelBid, isBidExpired, isBidTrade, OfferMismatchError } from "../purchase/bids";
-import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, NetworkNotice, shortAddr, useShopProvider, useWrite, WalletGate, WriteStatus } from "../components/kit";
+import { AcceptOfferDialog } from "../components/AcceptOfferDialog";
+import { CancelOfferDialog } from "../components/CancelOfferDialog";
+import { acceptablePrice, bidPrice, isBidExpired } from "../purchase/bids";
+import { EnsureQueryClient, LoadFailure, Loading, ManaAmount, manaNetworkOf, useShopProvider } from "../components/kit";
 import { useIsOwner, WithRouteToken, type TokenRecord } from "../components/TokenAction";
-import { ConfirmValueModal, distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
+import { distanceToNow, TokenActionRoot } from "../pages/tokenActionUi";
+import { offerKey, tokenKey, useCancelledOffers, useCancelLockedOffers, useOfferAcceptLocked } from "../store/cancelledOffers";
 import emptyBids from "./empty-bids.png";
 import "./acceptbid.css";
-
-/**
- * What a signed offer may ask its owner first: to let the marketplace it was signed for take the token. That covers the whole
- * collection and outlives the sale, so it is said before the wallet asks. A legacy offer takes the token straight away.
- */
-function ApprovalNotice({ bid }: { bid: Bid }) {
-  const contract = isBidTrade(bid) ? (bid.tradeContractAddress ?? null) : null;
-  const version = contract && marketplaceVersion({ contract, chainId: bid.chainId });
-  if (!contract || !version) return null;
-  const name = `Decentraland Marketplace ${version}`;
-  const explorer = explorerAddressUrl(bid.chainId, contract);
-  return (
-    <p className="shop-ta-confirm__hint" data-testid="shop-accept-approval">
-      This offer uses{" "}
-      {explorer ? (
-        <a href={explorer} target="_blank" rel="noopener noreferrer" aria-label={`${name} (opens in a new tab)`}>
-          {name}
-        </a>
-      ) : (
-        name
-      )}{" "}
-      on {chainLabel(bid.chainId)}. If you haven&apos;t approved it, you&apos;ll be asked to let it transfer all your tokens in this collection until you revoke that permission.
-    </p>
-  );
-}
-
-function AcceptConfirm({ token, bid, onDone, onBack }: { token: TokenRecord; bid: Bid; onDone: () => void; onBack: () => void }) {
-  const qc = useQueryClient();
-  const { account } = useShopWallet();
-  const provider = useShopProvider();
-  const write = useWrite();
-  const price = acceptablePrice(bid);
-  const network = manaNetworkOf(bid.chainId);
-  // Its row says why. Without a price to type again there is nothing to confirm.
-  if (price === null) return null;
-  return (
-    <WalletGate what="Accepting a bid">
-      <ConfirmValueModal
-        testId="shop-accept-confirm"
-        value={formatEther(price)}
-        mana={network}
-        busy={write.busy}
-        content={
-          <>
-            <p>
-              You are about to accept a bid on <b>{token.name}</b> for <ManaAmount wei={price} network={network} />.
-            </p>
-            <p className="shop-ta-confirm__hint">
-              {token.name} goes to {shortAddr(bid.bidder)} and you receive the MANA. This cannot be undone.
-            </p>
-            {token.isOnSale ? <p className="shop-ta-confirm__hint">Your open listing for this item stops working once it is sold.</p> : null}
-            {token.openRentalId ? <p className="shop-ta-confirm__hint">This LAND has an open rental listing; accepting ends it.</p> : null}
-            <ApprovalNotice bid={bid} />
-            <p>Please re-enter the price to confirm:</p>
-          </>
-        }
-        footer={
-          <>
-            {!isPolygon(bid.chainId) ? <NetworkNotice chainId={bid.chainId} /> : null}
-            <WriteStatus state={write.state} />
-          </>
-        }
-        onCancel={onBack}
-        onConfirm={() =>
-          void write.run("Confirm in your wallet…", "Bid accepted. The MANA is on its way to your wallet.", async (progress, review) => {
-            const hash = await acceptBid({ provider: provider!, review, bid, token, onSubmitted: () => progress("Waiting for the network to confirm…") }).catch((e: unknown) => {
-              // The list is read again, so going back shows the offer as it is now.
-              if (e instanceof OfferMismatchError) void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-              throw e;
-            });
-            patchManageCaches(qc, { address: account ?? undefined, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
-            await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-            await qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-            // The bid's MANA reaches the seller's wallet: the header's balances read it again.
-            void qc.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] });
-            onDone();
-            return hash;
-          })
-        }
-      />
-    </WalletGate>
-  );
-}
 
 /** The most bids the server answers at once. */
 const BIDS_PAGE = 100;
@@ -129,11 +44,14 @@ function dateAndMonth(ms: number): string {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
-/** A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. */
-function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void }) {
-  const qc = useQueryClient();
+/**
+ * A bid's MANA and what can be done with it here: its owner accepts it, its bidder cancels it. A cancellation on its way, or
+ * that went out or may have, isn't offered again: the row says so until the page is reloaded or the list drops the bid.
+ */
+function BidOffer({ bid, canAccept, isMine, onAccept, onCancel }: { bid: Bid; canAccept: boolean; isMine: boolean; onAccept: () => void; onCancel: () => void }) {
   const provider = useShopProvider();
-  const write = useWrite();
+  const gone = useCancelledOffers().has(offerKey(bid));
+  const cancelSent = useCancelLockedOffers().has(offerKey(bid));
   const price = bidPrice(bid);
   const offered = canAccept && !isBidExpired(bid);
   const unreadable = offered && acceptablePrice(bid) === null;
@@ -143,19 +61,10 @@ function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: b
       <div className="shop-bids__offer">
         {price === null ? "—" : <ManaAmount wei={price} network={manaNetworkOf(bid.chainId)} />}
         <span className="shop-bids__actions">
-          {isMine ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!provider || write.busy || write.state.kind === "done"}
-              onClick={() =>
-                void write.run("Cancelling your bid…", "Bid cancelled.", async (_progress, review) => {
-                  const hash = await cancelBid({ provider: provider!, review, bid });
-                  await qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-                  return hash;
-                })
-              }
-            >
+          {isMine && gone ? <span>Cancelled</span> : null}
+          {isMine && !gone && cancelSent ? <span>Cancel pending</span> : null}
+          {isMine && !gone && !cancelSent ? (
+            <Button variant="secondary" size="sm" disabled={!provider} onClick={onCancel}>
               Cancel
             </Button>
           ) : null}
@@ -171,7 +80,6 @@ function BidOffer({ bid, canAccept, isMine, onAccept }: { bid: Bid; canAccept: b
           {price === null ? "We can't read this offer's price, so it can't be accepted." : "This offer is for 0 MANA, so it can't be accepted."}
         </p>
       ) : null}
-      <WriteStatus state={write.state} />
     </>
   );
 }
@@ -181,7 +89,12 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
   const { account } = useShopWallet();
   const navigate = useNavigate();
   const [reviewing, setReviewing] = useState<Bid | null>(null);
-  const [accepted, setAccepted] = useState(false);
+  const [cancelling, setCancelling] = useState<Bid | null>(null);
+  /**
+   * An acceptance of an offer on its token is on its way, or the token went to a bidder, or may have: the lists say so a little
+   * later, and no other offer is accepted from this page meanwhile.
+   */
+  const accepted = useOfferAcceptLocked(tokenKey(token));
   const [sortBy, setSortBy] = useState<SortBy>("most_expensive");
   const bids = useInfiniteQuery({
     queryKey: ["bids-by-asset", token.contractAddress, token.tokenId, sortBy],
@@ -207,8 +120,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       return;
     }
     opened.current = true;
-    if (bid && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
-  }, [owner, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+    if (bid && !accepted && !isBidExpired(bid) && acceptablePrice(bid) !== null) setReviewing(bid);
+  }, [owner, accepted, linkedId, bids.data, rows, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   // A bid picked by hand settles the link too: its bid, found later, never takes the place of this one or opens after it.
   const review = (bid: Bid) => {
     opened.current = true;
@@ -226,9 +139,9 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
       id: "from",
       header: "From",
       cell: (bid) => (
-        <Link className="shop-bids__from" to={shopPath("account", { address: bid.bidder })} title={bid.bidder} data-testid="shop-token-bid">
-          {isMine(bid) ? "You" : shortAddr(bid.bidder)}
-        </Link>
+        <span className="shop-bids__from">
+          <AccountCell address={bid.bidder} you={isMine(bid)} testId="shop-token-bid" />
+        </span>
       ),
       rowHeader: true,
     },
@@ -239,7 +152,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
           { id: "published", header: "Published date", cell: (bid: Bid) => dateAndMonth(bid.createdAt) },
           { id: "expires", header: "Expiration date", cell: (bid: Bid) => (isBidExpired(bid) ? "Expired" : distanceToNow(bid.expiresAt, { addSuffix: true })) },
         ]),
-    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={owner} isMine={isMine(bid)} onAccept={() => review(bid)} /> },
+    { id: "offer", header: "Offer", cell: (bid) => <BidOffer bid={bid} canAccept={owner && !accepted} isMine={isMine(bid)} onAccept={() => review(bid)} onCancel={() => setCancelling(bid)} /> },
   ];
 
   return (
@@ -263,14 +176,7 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </h2>
             <Dropdown variant="secondary" label="Sort by" options={SORT_OPTIONS} value={sortBy} onChange={setSortBy} />
           </div>
-          {accepted ? (
-            <div className="shop-ta-done shop-bids__done" data-testid="shop-accept-done">
-              <p role="status">
-                Bid accepted. <b>{token.name}</b> is going to its new owner.
-              </p>
-              <Link to={shopPath("myItems")}>Back to My items</Link>
-            </div>
-          ) : bids.isPending ? (
+          {bids.isPending ? (
             <div className="shop-bids__status">
               <Loading label="Loading bids…" />
             </div>
@@ -301,7 +207,8 @@ export function AcceptBidView({ token }: { token: TokenRecord }) {
             </>
           )}
         </section>
-        {reviewing && !accepted ? <AcceptConfirm key={reviewing.id} token={token} bid={reviewing} onBack={() => setReviewing(null)} onDone={() => setAccepted(true)} /> : null}
+        {reviewing ? <AcceptOfferDialog key={reviewing.id} token={token} bid={reviewing} onClose={() => setReviewing(null)} /> : null}
+        {cancelling ? <CancelOfferDialog key={cancelling.id} asset={token} bid={cancelling} managed={false} onClose={() => setCancelling(null)} /> : null}
       </div>
     </TokenActionRoot>
   );

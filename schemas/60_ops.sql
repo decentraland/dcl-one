@@ -132,6 +132,18 @@ CREATE TABLE credits.wallet_flags (
     CONSTRAINT wallet_flags_address_check CHECK (address ~ '^0x[0-9a-f]{40}$')
 );
 
+-- One receipt per keyed HTTP decision, retained across unflag and operator
+-- unblock. The hashes cover the operation key and normalized decision. Only
+-- DELETE needs a result independent of the request (whether a row existed).
+CREATE TABLE credits.wallet_flag_receipts (
+    key_hash bytea PRIMARY KEY,
+    decision_hash bytea NOT NULL,
+    deleted boolean NOT NULL DEFAULT false,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT wallet_flag_receipts_hashes_check CHECK (
+        octet_length(key_hash) = 32 AND octet_length(decision_hash) = 32)
+);
+
 -- The append-only money fact: every movement of a wallet's balance, tagged
 -- with the bucket it moved. credit = grant, claim, purchase, refund; debit =
 -- spend, consume, expire (the sign is the kind's, `amount` is never
@@ -1356,10 +1368,10 @@ CREATE TABLE ops.abgen_conversion (
     CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
 );
 
--- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER
--- BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) and the open
--- rows' count and oldest age: only the open rows are indexed, so the index is
--- the size of the backlog while sent rows accumulate.
+-- The initial check compares the earliest queued or sending deadline to
+-- the current time. The claim takes the first eligible row
+-- in index order with FOR UPDATE SKIP LOCKED. The open count and oldest age
+-- use the same index, which stays proportional to the backlog as sent rows accumulate.
 CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
     WHERE status IN ('queued', 'sending');
 -- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY

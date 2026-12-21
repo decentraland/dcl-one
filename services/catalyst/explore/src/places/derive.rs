@@ -1,9 +1,8 @@
 //! The place catalogue derived from this node's own scene deployments (the
 //! old `place-catalog-sync`, `PLACES_DERIVE_FROM_CONTENT`), a job over
-//! `content.deployments` that composes with the places mirror:
+//! `content.deployments`.
 //!
-//! - [`DeriveScope::All`] (`PLACES_DERIVE_FROM_CONTENT` without
-//!   `PLACES_MIRROR_UPSTREAM`, the old production mode): every active scene
+//! - With [`DeriveScope::All`] (`PLACES_DERIVE_FROM_CONTENT`), every active scene
 //!   becomes a place row, `raw.source = "content"`, keyed by the UUIDv5 of
 //!   its base parcel so a scene keeps one id across redeployments.
 //! - [`DeriveScope::Local`] (every other node): only the scenes this node
@@ -46,7 +45,9 @@ use anyhow::Result;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
+use tokio::time::Instant;
 
+use super::derive_control::{self, POLL_INTERVAL, RebuildIntent};
 use super::ingestion_notices::{
     Change, Kind, Notices, PassNotices, Problem, Pruned, SceneError, commit_with_notices,
 };
@@ -59,7 +60,6 @@ pub const PAGE: i64 = 1000;
 /// row it can hold.
 pub const BEFORE_FIRST_SCENE: i32 = i32::MIN;
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(300);
-const WORLD_UPDATE_INTERVAL: Duration = Duration::from_secs(2);
 const WORLD_UPDATE_MAX_RETRY: Duration = Duration::from_secs(30);
 const WORLD_UPDATE_BATCH: usize = 64;
 
@@ -603,7 +603,12 @@ async fn refresh_queued_worlds(
     content_public_url: &str,
     notices: Option<&Notices>,
 ) -> sqlx::Result<usize> {
-    let mut tx = pool.begin().await?;
+    // SKIP LOCKED applies only to the queue claim. Limit each lock wait in
+    // this transaction, including table, projection and later row locks.
+    // A timeout rolls back the marks so the next attempt can retry them.
+    let mut tx = pool
+        .begin_with("BEGIN; SET LOCAL lock_timeout = '1s'")
+        .await?;
     let worlds: Vec<String> = sqlx::query_scalar(
         "DELETE FROM explore.world_place_updates WHERE world_name IN (
              SELECT world_name FROM explore.world_place_updates
@@ -761,14 +766,35 @@ fn record_poi_candidate(tagged: &mut Option<Vec<String>>, id: &str) {
     }
 }
 
-type FullPass = Result<(PassSummary, Result<super::poi::SyncSummary>)>;
+// A busy writer defers POI sync while the catalogue pass still completes.
+type FullPass = Result<(PassSummary, Result<Option<super::poi::SyncSummary>>)>;
 
 fn needs_poi_repair(previous: Option<&FullPass>) -> bool {
-    !matches!(previous, Some(Ok((_, Ok(_)))))
+    !matches!(previous, Some(Ok((_, Ok(Some(_))))))
+}
+
+/// A successful unrestricted check covers the next day. A first failed
+/// derive must leave time for a repair even on a short-lived owner.
+fn update_repair_deadline(
+    next: &tokio::sync::watch::Sender<tokio::time::Instant>,
+    unrestricted: bool,
+    failures: u32,
+    result: &FullPass,
+) -> bool {
+    let needs_repair = needs_poi_repair(Some(result));
+    if matches!(result, Ok((_, Ok(None)))) {
+        // The active repair may have read the list before this pass committed.
+        next.send_replace(tokio::time::Instant::now() + super::poi::BUSY_RETRY);
+    } else if unrestricted && !needs_repair {
+        next.send_replace(tokio::time::Instant::now() + super::poi::INTERVAL);
+    } else if unrestricted && failures == 0 && result.is_err() {
+        next.send_replace(tokio::time::Instant::now());
+    }
+    needs_repair
 }
 
 /// One full pass as the job runs it: the derive pass, then the
-/// points-of-interest list applied ([`super::poi::sync`]), since a newly
+/// points-of-interest list applied ([`super::poi::sync_after_derive`]), since a newly
 /// derived row carries no `poi` until then. The sync's outcome is returned
 /// beside the pass: its failure leaves the pass's result standing.
 async fn run_full_pass(
@@ -778,6 +804,7 @@ async fn run_full_pass(
     storage: Option<&crate::storage::Storage>,
     notices: Option<&Notices>,
     full_repair: bool,
+    poi_writer: &tokio::sync::Mutex<()>,
 ) -> FullPass {
     let mut tagged = (!full_repair).then(Vec::new);
     let pass = derive_catalogue(
@@ -789,9 +816,14 @@ async fn run_full_pass(
         &mut tagged,
     )
     .await?;
+    let Ok(_writer) = poi_writer.try_lock() else {
+        return Ok((pass, Ok(None)));
+    };
     Ok((
         pass,
-        super::poi::sync_after_derive(pool, tagged.as_deref()).await,
+        super::poi::sync_after_derive(pool, tagged.as_deref())
+            .await
+            .map(Some),
     ))
 }
 
@@ -1181,6 +1213,134 @@ pub(super) async fn upsert_page(
     Ok(())
 }
 
+/// Poll the daily deadline independently of catalogue I/O in the same job.
+/// An update sent while a repair runs replaces the delay that repair returns.
+async fn repair_schedule<F, Fut>(
+    mut updates: tokio::sync::watch::Receiver<tokio::time::Instant>,
+    cancel: &tokio_util::sync::CancellationToken,
+    mut repair: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Duration>,
+{
+    let mut deadline = *updates.borrow_and_update();
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            changed = updates.changed() => {
+                if changed.is_err() { return; }
+                deadline = *updates.borrow_and_update();
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                tracing::debug!(late_ms = %deadline.elapsed().as_millis(), "daily POI repair due");
+                let Some(wait) = cancel.run_until_cancelled(repair()).await else { return; };
+                deadline = tokio::time::Instant::now() + wait;
+            }
+        }
+    }
+}
+
+struct PollSchedule {
+    next_update: Instant,
+    next_request: Instant,
+    update_delay: Duration,
+    // None while the control row is unreadable. A successful standalone
+    // read starts the cooldown, even after a long outage.
+    combine_after: Option<Instant>,
+}
+
+#[derive(Default)]
+struct PollResult {
+    refreshed: Option<sqlx::Result<usize>>,
+    request: Option<sqlx::Result<RebuildIntent>>,
+}
+
+impl PollSchedule {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            next_update: now + POLL_INTERVAL,
+            next_request: now + POLL_INTERVAL,
+            update_delay: POLL_INTERVAL,
+            combine_after: Some(now),
+        }
+    }
+
+    fn can_combine(&self, at: Instant) -> bool {
+        self.update_delay == POLL_INTERVAL && self.combine_after.is_some_and(|until| until <= at)
+    }
+
+    fn refreshed(&mut self, worlds: usize, finished: Instant) {
+        self.update_delay = POLL_INTERVAL;
+        self.next_update = if worlds == WORLD_UPDATE_BATCH {
+            finished
+        } else if self.next_request > finished && self.can_combine(self.next_request) {
+            // Keep the request deadline set by the read, even when refreshing
+            // the batch took time. Only bring a world check forward.
+            (finished + POLL_INTERVAL).min(self.next_request)
+        } else {
+            finished + POLL_INTERVAL
+        };
+    }
+
+    async fn poll(&mut self, pool: &PgPool, url: &str, notices: Option<&Notices>) -> PollResult {
+        let now = Instant::now();
+        let mut result = PollResult::default();
+        if self.next_update <= now && self.next_request <= now && self.can_combine(now) {
+            match derive_control::read_with_queue(pool).await {
+                Ok(poll) => {
+                    let checked = Instant::now();
+                    self.next_request = checked + POLL_INTERVAL;
+                    result.request = Some(Ok(poll.intent));
+                    if !poll.queued {
+                        self.refreshed(0, checked);
+                        return result;
+                    }
+                }
+                // The queue cannot cause a missing singleton. The refresh
+                // still runs, but another control read would be redundant.
+                Err(error @ sqlx::Error::RowNotFound) => result.request = Some(Err(error)),
+                Err(error) => {
+                    // Either table may be unavailable. Check each separately
+                    // and let those paths report their own failures.
+                    self.combine_after = Some(Instant::now() + WORLD_UPDATE_MAX_RETRY);
+                    tracing::debug!(%error, "polling world updates and place rebuild requests separately");
+                }
+            }
+        }
+
+        if self.next_update <= now {
+            let refreshed = refresh_queued_worlds(pool, url, notices).await;
+            let finished = Instant::now();
+            match refreshed {
+                Ok(worlds) => self.refreshed(worlds, finished),
+                Err(_) => {
+                    self.update_delay = (self.update_delay * 2).min(WORLD_UPDATE_MAX_RETRY);
+                    self.next_update = finished + self.update_delay;
+                }
+            }
+            result.refreshed = Some(refreshed);
+        }
+        if self.next_request <= now {
+            let request = match result.request {
+                Some(missing) => missing,
+                None => derive_control::read(pool).await,
+            };
+            let checked = Instant::now();
+            self.next_request = checked + POLL_INTERVAL;
+            if request.is_ok() {
+                self.combine_after
+                    .get_or_insert(checked + WORLD_UPDATE_MAX_RETRY);
+            } else {
+                self.combine_after = None;
+            }
+            result.request = Some(request);
+        }
+        result
+    }
+}
+
 /// Registers the periodic derive job (`places-derive`).
 pub fn spawn_job(
     jobs: &Jobs,
@@ -1194,7 +1354,10 @@ pub fn spawn_job(
     tracing::info!(scope = ?scope, interval_secs = interval.as_secs(), "place catalogue: deriving from content deployments");
     let full_pass = jobs
         .periodic_cfg(PeriodicCfg::every(interval).with_error_backoff(Duration::from_secs(3600)));
+    jobs.register_nested_lease(JOB_NAME, super::poi::JOB_NAME);
+    let leases = jobs.leases().cloned();
     jobs.spawn_leased(JOB_NAME, move |ctx| {
+        let leases = leases.clone();
         let (pool, url, storage, notices) = (
             pool.clone(),
             content_public_url.clone(),
@@ -1203,93 +1366,99 @@ pub fn spawn_job(
         );
         let full_pass = full_pass.clone();
         async move {
-            let next_full = tokio::time::sleep(full_pass.first_delay(JOB_NAME));
-            let next_update = tokio::time::sleep(WORLD_UPDATE_INTERVAL);
-            let next_request = tokio::time::sleep(super::derive_control::POLL_INTERVAL);
-            tokio::pin!(next_full, next_update, next_request);
-            let mut requests = super::derive_control::Requests::new(full_pass.interval);
-            let mut failures: u32 = 0;
-            let mut update_delay = WORLD_UPDATE_INTERVAL;
-            let mut full_poi_repair = needs_poi_repair(None);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = ctx.cancel.cancelled() => return Ok(()),
-                    _ = &mut next_full => {
-                        let requested = requests.begin(&pool).await;
-                        let result = run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair).await;
-                        full_poi_repair = needs_poi_repair(Some(&result));
-                        let wait = match result {
-                            Ok((out, poi)) => {
-                                failures = 0;
-                                requests.finish(&pool, &ctx, requested).await;
-                                let poi = match poi {
-                                    Ok(poi) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
-                                    Err(error) => {
-                                        tracing::warn!(%error, "poi category sync after the place derive failed");
-                                        ctx.error(format!("poi category sync: {error}"));
-                                        String::new()
-                                    }
-                                };
-                                ctx.progress(format!("{} places derived, {} pruned{poi}", out.derived, out.pruned));
-                                full_pass.interval
-                            }
-                            Err(error) => {
-                                failures = failures.saturating_add(1);
-                                requests.failed();
-                                tracing::warn!(%error, "place catalogue reconciliation failed");
-                                ctx.error(error.to_string());
-                                if notices.is_some()
-                                    && let Err(error) = super::ingestion_notices::pass_failed(
-                                        &pool,
-                                        failures,
-                                        Utc::now().naive_utc(),
-                                    )
-                                    .await
-                                {
-                                    tracing::warn!(%error, "place ingestion failure notice not queued");
-                                }
-                                full_pass.wait_after_failure(failures)
-                            }
-                        };
-                        ctx.pass_done();
-                        next_full.as_mut().reset(tokio::time::Instant::now() + wait);
+            let poi_writer = tokio::sync::Mutex::new(());
+            let (next_repair, updates) = tokio::sync::watch::channel(tokio::time::Instant::now() + super::poi::INTERVAL);
+            let repairs = repair_schedule(updates, &ctx.cancel, || async {
+                match super::poi::daily_repair(&pool, leases.as_ref(), &poi_writer).await {
+                    Ok(Some(out)) => {
+                        tracing::info!(added = out.added, removed = out.removed, "daily poi repair completed");
+                        super::poi::INTERVAL
                     }
-                    _ = &mut next_update => {
-                        let wait = match refresh_queued_worlds(&pool, &url, notices.as_ref()).await {
-                            Ok(worlds) => {
-                                update_delay = WORLD_UPDATE_INTERVAL;
-                                if worlds > 0 {
-                                    ctx.progress(format!("{worlds} world listings refreshed"));
-                                }
-                                if worlds == WORLD_UPDATE_BATCH {
-                                    Duration::ZERO
-                                } else {
-                                    WORLD_UPDATE_INTERVAL
-                                }
-                            }
-                            Err(error) => {
-                                update_delay = (update_delay * 2).min(WORLD_UPDATE_MAX_RETRY);
-                                tracing::warn!(%error, retry_in_secs = update_delay.as_secs(), "queued world place refresh failed");
-                                ctx.error(error.to_string());
-                                update_delay
-                            }
-                        };
-                        next_update.as_mut().reset(tokio::time::Instant::now() + wait);
-                    }
-                    // An operator's request brings the next full pass forward, unless
-                    // the last one failed. Below the world refresh, so a due refresh
-                    // runs between two requested passes.
-                    _ = &mut next_request => {
-                        if let Some(at) = requests.due(&pool, &ctx).await
-                            && at < next_full.deadline()
-                        {
-                            next_full.as_mut().reset(at);
-                        }
-                        next_request.as_mut().reset(tokio::time::Instant::now() + super::derive_control::POLL_INTERVAL);
+                    Ok(None) => super::poi::BUSY_RETRY,
+                    Err(error) => {
+                        tracing::warn!(%error, "daily poi repair failed");
+                        super::poi::ERROR_RETRY
                     }
                 }
-            }
+            });
+            let derive = async {
+                let next_full = tokio::time::sleep(full_pass.first_delay(JOB_NAME));
+                tokio::pin!(next_full);
+                let mut polls = PollSchedule::new();
+                let mut requests = derive_control::Requests::new(full_pass.interval);
+                let mut failures: u32 = 0;
+                let mut full_poi_repair = needs_poi_repair(None);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = ctx.cancel.cancelled() => return Ok(()),
+                        _ = &mut next_full => {
+                            let requested = requests.begin(&pool).await;
+                            let result = run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair, &poi_writer).await;
+                            full_poi_repair = update_repair_deadline(&next_repair, full_poi_repair, failures, &result);
+                            let wait = match result {
+                                Ok((out, poi)) => {
+                                    failures = 0;
+                                    requests.finish(&pool, &ctx, requested).await;
+                                    let poi = match poi {
+                                        Ok(Some(poi)) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
+                                        Ok(None) => ", poi sync deferred until the writer is available".to_owned(),
+                                        Err(error) => {
+                                            tracing::warn!(%error, "poi category sync after the place derive failed");
+                                            ctx.error(format!("poi category sync: {error}"));
+                                            String::new()
+                                        }
+                                    };
+                                    ctx.progress(format!("{} places derived, {} pruned{poi}", out.derived, out.pruned));
+                                    full_pass.interval
+                                }
+                                Err(error) => {
+                                    failures = failures.saturating_add(1);
+                                    requests.failed();
+                                    tracing::warn!(%error, "place catalogue reconciliation failed");
+                                    ctx.error(error.to_string());
+                                    if notices.is_some()
+                                        && let Err(error) = super::ingestion_notices::pass_failed(
+                                            &pool,
+                                            failures,
+                                            Utc::now().naive_utc(),
+                                        )
+                                        .await
+                                    {
+                                        tracing::warn!(%error, "place ingestion failure notice not queued");
+                                    }
+                                    full_pass.wait_after_failure(failures)
+                                }
+                            };
+                            ctx.pass_done();
+                            next_full.as_mut().reset(tokio::time::Instant::now() + wait);
+                        }
+                        _ = tokio::time::sleep_until(polls.next_update.min(polls.next_request)) => {
+                            let result = polls.poll(&pool, &url, notices.as_ref()).await;
+                            match result.refreshed {
+                                Some(Ok(worlds)) if worlds > 0 => {
+                                    ctx.progress(format!("{worlds} world listings refreshed"));
+                                }
+                                Some(Err(error)) => {
+                                    tracing::warn!(%error, retry_in_secs = polls.update_delay.as_secs(), "queued world place refresh failed");
+                                    ctx.error(error.to_string());
+                                }
+                                _ => {}
+                            }
+                            // A due world batch runs before a request can bring
+                            // the full pass forward, including on a shared read.
+                            if let Some(request) = result.request
+                                && let Some(at) = requests.due(request, &ctx)
+                                && at < next_full.deadline()
+                            {
+                                next_full.as_mut().reset(at);
+                            }
+                        }
+                    }
+                }
+            };
+            let (outcome, ()) = tokio::join!(derive, repairs);
+            outcome
         }
     });
 }
@@ -1297,6 +1466,369 @@ pub fn spawn_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Exercise each deadline without pausing the database driver's clock.
+    impl PollSchedule {
+        fn updates_due(&mut self) {
+            self.next_update = Instant::now();
+        }
+
+        fn request_in(&mut self, delay: Duration) {
+            self.next_request = Instant::now() + delay;
+        }
+
+        fn finish_cooldown(&mut self) {
+            assert!(
+                self.combine_after
+                    .is_some_and(|until| until > Instant::now())
+            );
+            self.combine_after = Some(Instant::now());
+        }
+    }
+
+    async fn poll_both(schedule: &mut PollSchedule, pool: &PgPool) -> PollResult {
+        schedule.updates_due();
+        schedule.request_in(Duration::ZERO);
+        schedule.poll(pool, "/content", None).await
+    }
+
+    #[test]
+    fn empty_and_partial_refreshes_align_without_delaying_a_request() {
+        for worlds in [0, 1] {
+            let mut schedule = PollSchedule::new();
+            let request_at = schedule.next_request;
+            schedule.refreshed(worlds, request_at - POLL_INTERVAL / 2);
+            assert_eq!(schedule.next_update, request_at);
+            assert_eq!(schedule.next_request, request_at);
+
+            // A request that fell due during the refresh stays due. It must
+            // not trigger another immediate refresh of a drained queue.
+            for finished in [request_at, request_at + POLL_INTERVAL] {
+                schedule.refreshed(worlds, finished);
+                assert_eq!(schedule.next_update, finished + POLL_INTERVAL);
+                assert_eq!(schedule.next_request, request_at);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quiet_poll_skips_delete_and_a_later_commit_drains_in_pages() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let asked = derive_control::request(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let mut schedule = PollSchedule::new();
+        assert_eq!(schedule.next_update, schedule.next_request);
+
+        // This session's uncommitted mark is invisible. SHARE lets the worker
+        // read but would block even a DELETE that returned no rows.
+        let mut edit = pool.begin().await.unwrap();
+        mark_world_dirty(&mut edit, "late.dcl.eth").await.unwrap();
+        sqlx::query("LOCK TABLE explore.world_place_updates IN SHARE MODE")
+            .execute(&mut *edit)
+            .await
+            .unwrap();
+        let quiet = tokio::time::timeout(Duration::from_secs(5), poll_both(&mut schedule, pool))
+            .await
+            .expect("an empty queue needs no DELETE");
+        assert!(quiet.refreshed.is_none());
+        assert_eq!(quiet.request.unwrap().unwrap(), asked);
+        assert_eq!(schedule.next_update, schedule.next_request);
+        edit.commit().await.unwrap();
+
+        // A visible mark held by another edit is still work. The regular
+        // transaction skips its lock and leaves it for a later poll.
+        let mut edit = pool.begin().await.unwrap();
+        mark_world_dirty(&mut edit, "late.dcl.eth").await.unwrap();
+        let locked = poll_both(&mut schedule, pool).await;
+        assert_eq!(locked.refreshed.unwrap().unwrap(), 0);
+        edit.rollback().await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO explore.world_place_updates (world_name)
+             SELECT i || '.dcl.eth' FROM generate_series(1, 99) i",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let first = poll_both(&mut schedule, pool).await;
+        assert_eq!(first.refreshed.unwrap().unwrap(), 64);
+        assert_eq!(first.request.unwrap().unwrap(), asked);
+        assert!(schedule.next_update <= Instant::now());
+        let second = schedule.poll(pool, "/content", None).await;
+        assert_eq!(second.refreshed.unwrap().unwrap(), 36);
+        assert!(schedule.next_update > Instant::now());
+        assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 0);
+        assert_eq!(derive_control::read(pool).await.unwrap(), asked);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn queue_and_projection_lock_waits_leave_requests_visible_and_marks_retryable() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_locks",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let asked = derive_control::request(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        for projection in [false, true] {
+            mark_world_dirty(&mut pool.acquire().await.unwrap(), "queued.dcl.eth")
+                .await
+                .unwrap();
+            let mut held = pool.begin().await.unwrap();
+            if projection {
+                lock_world_projection(&mut held).await.unwrap();
+            } else {
+                sqlx::query("LOCK TABLE explore.world_place_updates IN ACCESS EXCLUSIVE MODE")
+                    .execute(&mut *held)
+                    .await
+                    .unwrap();
+            }
+            let mut schedule = PollSchedule::new();
+            let result =
+                tokio::time::timeout(Duration::from_secs(8), poll_both(&mut schedule, pool))
+                    .await
+                    .expect("the pending request is visible before the lock is released");
+            let error = result.refreshed.unwrap().unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("55P03")
+            );
+            assert_eq!(result.request.unwrap().unwrap(), asked);
+            assert_eq!(schedule.update_delay, 2 * POLL_INTERVAL);
+            held.rollback().await.unwrap();
+            assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 1);
+            let retry = poll_both(&mut schedule, pool).await;
+            assert_eq!(retry.refreshed.unwrap().unwrap(), 1);
+            assert_eq!(retry.request.unwrap().unwrap(), asked);
+            assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 0);
+        }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn blocked_control_read_falls_back_to_a_world_refresh_and_stays_separate() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_lock",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        mark_world_dirty(&mut pool.acquire().await.unwrap(), "queued.dcl.eth")
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE explore.place_derive_control IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let mut schedule = PollSchedule::new();
+        let fallback = tokio::time::timeout(Duration::from_secs(8), poll_both(&mut schedule, pool))
+            .await
+            .expect("both control reads are bounded");
+        assert_eq!(fallback.refreshed.unwrap().unwrap(), 1);
+        assert!(fallback.request.unwrap().is_err());
+        assert!(!schedule.can_combine(Instant::now() + 2 * WORLD_UPDATE_MAX_RETRY));
+        held.commit().await.unwrap();
+
+        let separate = poll_both(&mut schedule, pool).await;
+        assert_eq!(separate.refreshed.unwrap().unwrap(), 0);
+        assert!(separate.request.unwrap().is_ok());
+        let request_at = schedule.next_request;
+        schedule.refreshed(0, request_at - POLL_INTERVAL / 2);
+        assert!(schedule.next_update > request_at);
+        schedule.finish_cooldown();
+        assert!(poll_both(&mut schedule, pool).await.refreshed.is_none());
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_missing_control_row_allows_a_backlog_to_drain_and_keeps_polls_separate() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_missing",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        sqlx::query("DELETE FROM explore.place_derive_control")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore.world_place_updates (world_name)
+             SELECT i || '.dcl.eth' FROM generate_series(1, 100) i",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let mut schedule = PollSchedule::new();
+        let first = poll_both(&mut schedule, pool).await;
+        assert!(matches!(first.request, Some(Err(sqlx::Error::RowNotFound))));
+        assert_eq!(first.refreshed.unwrap().unwrap(), 64);
+        assert!(schedule.next_update <= Instant::now());
+        let second = schedule.poll(pool, "/content", None).await;
+        assert_eq!(second.refreshed.unwrap().unwrap(), 36);
+        assert_eq!(derive_control::queued_worlds(pool).await.unwrap(), 0);
+
+        let offline = poll_both(&mut schedule, pool).await;
+        assert!(matches!(
+            offline.request,
+            Some(Err(sqlx::Error::RowNotFound))
+        ));
+        assert_eq!(offline.refreshed.unwrap().unwrap(), 0);
+        assert!(!schedule.can_combine(Instant::now() + 2 * WORLD_UPDATE_MAX_RETRY));
+
+        sqlx::query("INSERT INTO explore.place_derive_control DEFAULT VALUES")
+            .execute(pool)
+            .await
+            .unwrap();
+        let recovered = poll_both(&mut schedule, pool).await;
+        assert!(recovered.request.unwrap().is_ok());
+        assert_eq!(recovered.refreshed.unwrap().unwrap(), 0);
+        assert!(schedule.can_combine(Instant::now() + WORLD_UPDATE_MAX_RETRY));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn queue_failures_back_off_independently_and_recover_without_delaying_a_check() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "derive_poll_retry",
+            crate::db::scratch::Schema::Full,
+            3,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let asked = derive_control::request(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE explore.world_place_updates RENAME TO updates_away")
+            .execute(pool)
+            .await
+            .unwrap();
+        let mut schedule = PollSchedule::new();
+        let fallback = poll_both(&mut schedule, pool).await;
+        assert!(fallback.refreshed.unwrap().is_err());
+        assert_eq!(fallback.request.unwrap().unwrap(), asked);
+        assert_eq!(schedule.update_delay, Duration::from_secs(4));
+        let retry = schedule.next_update;
+        schedule.request_in(Duration::ZERO);
+        let request_only = schedule.poll(pool, "/content", None).await;
+        assert!(request_only.refreshed.is_none());
+        assert_eq!(request_only.request.unwrap().unwrap(), asked);
+        assert_eq!(schedule.next_update, retry);
+
+        schedule.request_in(Duration::from_secs(60));
+        for secs in [8, 16, 30, 30] {
+            schedule.updates_due();
+            let update_only = schedule.poll(pool, "/content", None).await;
+            assert!(update_only.refreshed.unwrap().is_err());
+            assert!(update_only.request.is_none());
+            assert_eq!(schedule.update_delay, Duration::from_secs(secs));
+        }
+        sqlx::query("ALTER TABLE explore.updates_away RENAME TO world_place_updates")
+            .execute(pool)
+            .await
+            .unwrap();
+        schedule.updates_due();
+        let request_at = schedule.next_request;
+        let recovered = schedule.poll(pool, "/content", None).await;
+        assert_eq!(recovered.refreshed.unwrap().unwrap(), 0);
+        assert!(recovered.request.is_none());
+        assert_eq!(schedule.update_delay, POLL_INTERVAL);
+        assert!(schedule.next_update <= request_at);
+        assert_eq!(schedule.next_request, request_at);
+        db.drop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_derive_during_repair_overrides_the_successful_repair_deadline() {
+        use super::super::poi;
+        use tokio::time::{Instant, advance};
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let start = Instant::now();
+        let (next, updates) = tokio::sync::watch::channel(start + Duration::from_secs(2));
+        let started = tokio::sync::Notify::new();
+        let finish = tokio::sync::Notify::new();
+        let repair = repair_schedule(updates, &cancel, || async {
+            started.notify_one();
+            finish.notified().await;
+            poi::INTERVAL
+        });
+        let catalogue = async {
+            started.notified().await;
+            assert_eq!(start.elapsed(), Duration::from_secs(2));
+            // The running repair may have read the list before derivation
+            // committed. Its success must not postpone the requested retry.
+            let deferred = Ok((PassSummary::default(), Ok(None)));
+            let retry = Instant::now() + poi::BUSY_RETRY;
+            assert!(update_repair_deadline(&next, false, 0, &deferred));
+            advance(Duration::from_secs(5)).await;
+            finish.notify_one();
+            started.notified().await;
+            assert_eq!(Instant::now(), retry);
+            cancel.cancel();
+        };
+        tokio::time::timeout(2 * poi::BUSY_RETRY, async {
+            tokio::join!(catalogue, repair)
+        })
+        .await
+        .expect("the repair ignored the earlier deadline from derivation");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn daily_repair_deadline_follows_unrestricted_passes_only() {
+        use super::super::poi;
+        use tokio::time::{Instant, advance};
+        let (next, _) = tokio::sync::watch::channel(Instant::now() + poi::INTERVAL);
+        let failed = Err(anyhow::anyhow!("derive"));
+        let success = Ok((
+            PassSummary::default(),
+            Ok(Some(poi::SyncSummary::default())),
+        ));
+        advance(Duration::from_secs(30)).await;
+        assert!(update_repair_deadline(&next, true, 0, &failed));
+        assert_eq!(*next.borrow(), Instant::now());
+        next.send_replace(Instant::now() + poi::BUSY_RETRY);
+        let retry = *next.borrow();
+        advance(Duration::from_secs(10)).await;
+        assert!(update_repair_deadline(&next, true, 1, &failed));
+        assert_eq!(*next.borrow(), retry);
+        assert!(!update_repair_deadline(&next, true, 2, &success));
+        let tomorrow = Instant::now() + poi::INTERVAL;
+        assert_eq!(*next.borrow(), tomorrow);
+        advance(poi::ERROR_RETRY).await;
+        assert!(!update_repair_deadline(&next, false, 0, &success));
+        assert_eq!(*next.borrow(), tomorrow);
+    }
 
     #[test]
     fn poi_repair_follows_failed_passes_and_overflow_discards_the_candidates() {
@@ -1308,10 +1840,7 @@ mod tests {
         )))));
         assert!(!needs_poi_repair(Some(&Ok((
             PassSummary::default(),
-            Ok(super::super::poi::SyncSummary {
-                added: 0,
-                removed: 0
-            })
+            Ok(Some(super::super::poi::SyncSummary::default()))
         )))));
         let mut ids = Some(Vec::new());
         for _ in 0..4096 {
@@ -2502,6 +3031,49 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn busy_poi_writer_defers_sync_until_an_unrestricted_pass() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let writer = tokio::sync::Mutex::new(());
+        let guard = writer.lock().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_full_pass(
+                &pool,
+                DeriveScope::All,
+                "/content",
+                None,
+                None,
+                false,
+                &writer,
+            ),
+        )
+        .await
+        .expect("catalogue waited for the daily POI writer");
+        assert!(matches!(result, Ok((_, Ok(None)))));
+        let start = tokio::time::Instant::now();
+        let (next, _) = tokio::sync::watch::channel(start + super::super::poi::INTERVAL);
+        let unrestricted = update_repair_deadline(&next, false, 0, &result);
+        assert!(unrestricted);
+        assert!(*next.borrow() >= start + super::super::poi::BUSY_RETRY);
+        assert!(*next.borrow() <= tokio::time::Instant::now() + super::super::poi::BUSY_RETRY);
+        drop(guard);
+        let result = run_full_pass(
+            &pool,
+            DeriveScope::All,
+            "/content",
+            None,
+            None,
+            unrestricted,
+            &writer,
+        )
+        .await;
+        assert!(!update_repair_deadline(&next, unrestricted, 0, &result));
+        assert!(*next.borrow() >= start + super::super::poi::INTERVAL);
+    }
+
     /// A full pass gives a newly derived scene on a listed parcel `poi`, and
     /// a failing sync still reports the pass and keeps its rows.
     #[tokio::test]
@@ -2537,12 +3109,20 @@ mod tests {
             .await
             .unwrap();
 
-        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, true)
-            .await
-            .unwrap();
+        let (pass, poi) = run_full_pass(
+            &pool,
+            DeriveScope::All,
+            "/content",
+            None,
+            None,
+            true,
+            &tokio::sync::Mutex::new(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(pass.derived, 2);
         assert_eq!(
-            poi.unwrap(),
+            poi.unwrap().unwrap(),
             super::super::poi::SyncSummary {
                 added: 1,
                 removed: 0
@@ -2558,11 +3138,19 @@ mod tests {
         crate::api::lists::set_local(&pool, crate::api::lists::POIS, "72,72", true)
             .await
             .unwrap();
-        let (_, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, false)
-            .await
-            .unwrap();
+        let (_, poi) = run_full_pass(
+            &pool,
+            DeriveScope::All,
+            "/content",
+            None,
+            None,
+            false,
+            &tokio::sync::Mutex::new(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            poi.unwrap(),
+            poi.unwrap().unwrap(),
             super::super::poi::SyncSummary {
                 added: 1,
                 removed: 1
@@ -2575,11 +3163,19 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let (_, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, false)
-            .await
-            .unwrap();
+        let (_, poi) = run_full_pass(
+            &pool,
+            DeriveScope::All,
+            "/content",
+            None,
+            None,
+            false,
+            &tokio::sync::Mutex::new(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            poi.unwrap(),
+            poi.unwrap().unwrap(),
             super::super::poi::SyncSummary {
                 added: 1,
                 removed: 1
@@ -2601,9 +3197,17 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, true)
-            .await
-            .unwrap();
+        let (pass, poi) = run_full_pass(
+            &pool,
+            DeriveScope::All,
+            "/content",
+            None,
+            None,
+            true,
+            &tokio::sync::Mutex::new(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(pass.derived, 3);
         assert!(poi.is_err());
         assert!(categories("74,74").await.is_empty());

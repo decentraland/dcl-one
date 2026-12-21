@@ -1233,7 +1233,7 @@ mod module_sources {
     use crate::comms::{
         gatekeeper::bus::InProcessBus,
         protocol::bus::statistics::{
-            Change, Frames, Member, Peer, SNAPSHOTS_SUBJECT, Snapshot, Update, frames,
+            Change, Frames, Member, SNAPSHOTS_SUBJECT, Snapshot, Update, frames,
         },
         stats,
     };
@@ -1344,13 +1344,7 @@ mod module_sources {
             pool: pool.clone(),
             denylist: Arc::new(crate::content::Denylist::default()),
         });
-        // The archive still reads the heartbeat peer; the `/hot-scenes` route reads the member.
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: "historical".into(),
-                position: [368., 0., 384.],
-                time: 1,
-            }],
             members: vec![genesis_member(1, (23, 24))],
             taken_at_ms: 1,
             ..Default::default()
@@ -1797,6 +1791,17 @@ mod module_sources {
     #[tokio::test]
     async fn archive_rejects_count_overflow_instead_of_saturating() {
         use prost::Message;
+        // The listed member's parcel has no scene.
+        struct Empty;
+        #[async_trait]
+        impl stats::content::Source for Empty {
+            async fn fetch(
+                &self,
+                _: &[String],
+            ) -> Result<Vec<crate::content::OrderedJson>, stats::content::Error> {
+                Ok(Vec::new())
+            }
+        }
         let bus = Arc::new(InProcessBus::new());
         let reader = Arc::new(stats::Reader::default());
         let _subscription = reader.subscribe(bus.as_ref());
@@ -1805,6 +1810,8 @@ mod module_sources {
                 data: vec![
                     crate::comms::protocol::archipelago::archipelago::IslandData {
                         id: "oversized-capacity".into(),
+                        // A listed Genesis member keeps the island in the archive.
+                        peers: vec![format!("0x{:040x}", 1)],
                         max_peers: u32::MAX,
                         center: Some(Default::default()),
                         ..Default::default()
@@ -1812,16 +1819,17 @@ mod module_sources {
                 ],
             }
             .encode_to_vec(),
+            members: vec![genesis_member(1, (0, 0))],
+            taken_at_ms: 1,
             ..Default::default()
         };
         for frame in frames(&snapshot, uuid::Uuid::nil(), 1, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        assert!(
-            super::super::sources::observe(&reader, &NoContent, "")
-                .await
-                .is_err()
-        );
+        let error = super::super::sources::observe(&reader, &Empty, "")
+            .await
+            .expect_err("a capacity above i32 is refused, not saturated");
+        assert!(error.downcast_ref::<std::num::TryFromIntError>().is_some());
     }
 
     fn numeric_snapshot() -> Snapshot {
@@ -1832,27 +1840,14 @@ mod module_sources {
             },
         };
         use prost::Message;
+        let wallet = |n: u32| format!("0x{n:040x}");
         Snapshot {
-            peers: [
-                ("negative", [-0.5, 0., 0.]),
-                ("large", [f64::from(2_f32.powi(35)), 0., 0.]),
-                ("zErO", [-0., 0., -0.]),
-                ("extreme", [f64::from(f32::MAX), 0., -f64::from(f32::MAX)]),
-                ("nonfinite", [f64::NAN, f64::INFINITY, f64::NEG_INFINITY]),
-            ]
-            .into_iter()
-            .map(|(address, position)| Peer {
-                address: address.into(),
-                position,
-                time: 1_700_000_000_123,
-            })
-            .collect(),
+            // The roster keeps its repeats and an unknown id; wallet 2 has no parcel, so it is
+            // not a listed peer either.
             islands: IslandStatusMessage {
                 data: vec![IslandData {
                     id: "supported".into(),
-                    peers: ["negative", "unknown", "large", "negative", "nonfinite"]
-                        .map(str::to_owned)
-                        .to_vec(),
+                    peers: vec![wallet(1), "unknown".into(), wallet(3), wallet(1), wallet(2)],
                     max_peers: 0,
                     center: Some(Position {
                         x: 0.1,
@@ -1903,8 +1898,7 @@ mod module_sources {
         let bus = InProcessBus::new();
         let _subscription = reader.subscribe(&bus);
         let mut snapshot = numeric_snapshot();
-        // The about answers read the population's members, not the heartbeat peers or the
-        // discovery count: two Genesis members on negative and zero parcels, one in a World.
+        // The about answers read the population's members, not the discovery count: two Genesis members on negative and zero parcels, one in a World.
         let member =
             |wallet: &str, realm: &str, parcel| crate::comms::protocol::bus::statistics::Member {
                 wallet: wallet.into(),
@@ -1976,8 +1970,6 @@ mod module_sources {
                 "userParcels":[[-1,0],[0,0]],
             }])
         );
-        // The heartbeat peers are still held, and none of them is an input to these answers.
-        assert_eq!(reader.snapshot().peers.len(), 5);
         drop(app);
         drop(content);
         std::fs::remove_dir_all(files).unwrap();
@@ -2086,14 +2078,15 @@ mod module_sources {
         content.wait_for_fetch().await;
         let update = Update::Change {
             revision: 2,
-            change: Change::Remove("zErO".into()),
+            change: Change::Islands(Vec::new()),
         };
         for frame in Frames::new(&update, uuid::Uuid::nil(), 2, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        let live = reader.snapshot();
-        assert_eq!(live.peers.len(), 4);
-        assert!(live.peers.iter().all(|peer| peer.address != "zErO"));
+        assert!(
+            reader.snapshot().islands.is_empty(),
+            "the topology moved on"
+        );
         let removal = Update::Change {
             revision: 3,
             change: Change::Members {
@@ -2107,7 +2100,6 @@ mod module_sources {
         }
         assert_eq!(reader.population().total(), 4, "the view moved on");
         publish_snapshot(&bus, &Snapshot::default(), 4);
-        assert!(reader.snapshot().peers.is_empty());
         assert_eq!(reader.population().total(), 0);
         let during: i64 = sqlx::query_scalar("SELECT count(*) FROM presence.snapshots")
             .fetch_one(&pool)
@@ -2203,7 +2195,7 @@ mod module_sources {
             island,
             (
                 "supported".into(),
-                4,
+                3,
                 Some(0),
                 vec![Some(f64::from(0.1_f32)), Some(2.), Some(3.)],
                 Some(1.0000000001)

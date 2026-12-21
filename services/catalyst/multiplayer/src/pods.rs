@@ -20,8 +20,9 @@ use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 
 use crate::assignment::{
-    ANNOTATION_ENGINE_IMAGE, ANNOTATION_FAILED_AT, ANNOTATION_ROOM_EMPTY_SINCE,
-    ANNOTATION_SUPERVISOR_IMAGE, Assignment,
+    ANNOTATION_DO_NOT_DISRUPT, ANNOTATION_ENGINE_IMAGE, ANNOTATION_FAILED_AT,
+    ANNOTATION_ROOM_EMPTY_SINCE, ANNOTATION_SCENE_HOST_SANDBOX, ANNOTATION_SUPERVISOR_IMAGE,
+    Assignment,
 };
 use crate::config::Cli;
 use crate::content::{default_genesis_about, realm_of_about};
@@ -57,6 +58,7 @@ pub struct PodTemplate {
     pub engine_image: String,
     pub supervisor_image: String,
     pub engine_args: Vec<String>,
+    scene_host_sandbox: Option<&'static str>,
     pub memory_request: String,
     pub cpu_request: String,
     pub memory_limit: String,
@@ -127,6 +129,7 @@ impl PodTemplate {
             engine_image: cli.engine_image.clone(),
             supervisor_image: cli.supervisor_image.clone(),
             engine_args,
+            scene_host_sandbox: cli.require_scene_host_sandbox.then_some("require"),
             memory_request: cli.memory_request.clone(),
             cpu_request: cli.cpu_request.clone(),
             memory_limit: cli.memory_limit.clone(),
@@ -157,6 +160,9 @@ impl PodTemplate {
             "headless".to_owned(),
         ];
         command.extend(self.engine_args.iter().cloned());
+        if let Some(mode) = self.scene_host_sandbox {
+            command.extend(["--scene-host-sandbox".to_owned(), mode.to_owned()]);
+        }
         command
     }
 
@@ -347,6 +353,13 @@ impl PodTemplate {
             },
         ];
         let mut annotations = assignment.annotations();
+        // This blocks Karpenter consolidation. Drift can still start when the NodeClaim
+        // has a terminationGracePeriod. During a drain, the controller can stop an empty
+        // room as usual, and Karpenter can delete the pod to meet the node deadline.
+        annotations.insert(ANNOTATION_DO_NOT_DISRUPT.into(), "true".into());
+        if let Some(mode) = self.scene_host_sandbox {
+            annotations.insert(ANNOTATION_SCENE_HOST_SANDBOX.into(), mode.into());
+        }
         annotations.insert(ANNOTATION_ENGINE_IMAGE.into(), self.engine_image.clone());
         annotations.insert(
             ANNOTATION_SUPERVISOR_IMAGE.into(),
@@ -607,7 +620,7 @@ impl Pods {
         }
     }
 
-    /// Idempotent: a pod already gone is success. `uid` (and `resource_version`, when the
+    /// Idempotent: a pod already gone returns `Ok(false)`. `uid` (and `resource_version`, when the
     /// decision was made on a snapshot of the pod) must still match, so a recreated or changed
     /// pod is never deleted on a stale reading.
     pub async fn delete(
@@ -615,7 +628,7 @@ impl Pods {
         name: &str,
         uid: Option<&str>,
         resource_version: Option<&str>,
-    ) -> kube::Result<()> {
+    ) -> kube::Result<bool> {
         let params = DeleteParams {
             preconditions: Some(kube::api::Preconditions {
                 uid: uid.map(str::to_owned),
@@ -623,7 +636,31 @@ impl Pods {
             }),
             ..DeleteParams::default()
         };
-        self.api.delete_opt(name, &params).await.map(|_| ())
+        self.api
+            .delete_opt(name, &params)
+            .await
+            .map(|deleted| deleted.is_some())
+    }
+
+    pub(crate) async fn claim_restarts(
+        &self,
+        name: &str,
+        version: &str,
+        counts: &str,
+        manager: &str,
+    ) -> kube::Result<()> {
+        let patch = serde_json::json!({"metadata":{
+            "resourceVersion":version,
+            "annotations":{(crate::assignment::ANNOTATION_LOGGED_RESTARTS):counts}
+        }});
+        let params = PatchParams {
+            field_manager: Some(manager.into()),
+            ..Default::default()
+        };
+        self.api
+            .patch(name, &params, &Patch::Merge(&patch))
+            .await
+            .map(|_| ())
     }
 
     /// Stamps `failed-at` once, on that version of the pod.
@@ -698,6 +735,40 @@ mod tests {
             content_url: "https://node.example.org/content".into(),
             execution_id: "e".into(),
         }
+    }
+
+    #[test]
+    fn scene_pods_request_protection_from_karpenter_eviction() {
+        let pod = template().pod(&assignment());
+        assert_eq!(
+            pod.metadata.annotations.unwrap()[ANNOTATION_DO_NOT_DISRUPT],
+            "true"
+        );
+    }
+
+    #[test]
+    fn required_confinement_records_the_mode_and_changes_only_the_engine_command_in_the_spec() {
+        let cli = crate::config::tests::parse(&["--require-scene-host-sandbox"]).unwrap();
+        let pod = PodTemplate::from_cli(&cli).unwrap().pod(&assignment());
+        let default = PodTemplate::from_cli(&crate::config::tests::parse(&[]).unwrap())
+            .unwrap()
+            .pod(&assignment());
+        assert_eq!(
+            pod.metadata.annotations.unwrap()[ANNOTATION_SCENE_HOST_SANDBOX],
+            "require"
+        );
+        assert!(
+            !default
+                .metadata
+                .annotations
+                .unwrap()
+                .contains_key(ANNOTATION_SCENE_HOST_SANDBOX)
+        );
+        let spec = pod.spec.unwrap();
+        let mut expected = default.spec.unwrap();
+        let command = expected.containers[0].command.as_mut().unwrap();
+        command.extend(["--scene-host-sandbox".to_owned(), "require".to_owned()]);
+        assert_eq!(spec, expected);
     }
 
     #[test]

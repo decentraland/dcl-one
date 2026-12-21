@@ -841,7 +841,7 @@ mod bench;
 #[cfg(test)]
 mod tests {
     use super::super::{
-        GcOptions, Pins, collect, lock_store_exclusive, lock_store_exclusive_within,
+        GcOptions, Pins, UnlinkBatch, collect, lock_store_exclusive, lock_store_exclusive_within,
         published_among, referenced_among, referenced_rows_among_in, referenced_rows_among_on,
         scan_scenes, unlink_orphans_on,
     };
@@ -967,7 +967,7 @@ mod tests {
         assert_eq!((report.candidates, report.removed), (1, 0), "{report:?}");
         let scan = scan_scenes(&pool, &keys).await.unwrap();
         let mut lock = lock_store_exclusive(&pool).await.unwrap();
-        let failed = unlink_orphans_on(&mut lock, tree, &keys, &scan)
+        let failed = unlink_orphans_on(&mut lock, UnlinkBatch(tree), &keys, &scan)
             .await
             .unwrap();
         lock.commit().await.unwrap();
@@ -1164,13 +1164,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(sweep(&pool).await.unwrap(), SWEEP_BATCH.unsigned_abs());
-        assert_eq!(sweep(&pool).await.unwrap(), 3);
+        let mut renewal = pool.begin().await.unwrap();
+        sqlx::query("UPDATE ops.blob_handoff_pins SET expires_at = timezone('UTC', now()) + interval '1 minute'
+                     WHERE cid = (SELECT cid FROM ops.blob_handoff_pins WHERE cid LIKE 'expired-%' LIMIT 1)")
+            .execute(&mut *renewal).await.unwrap();
+        assert_eq!(sweep(&pool).await.unwrap(), 2);
+        renewal.commit().await.unwrap();
         assert_eq!(sweep(&pool).await.unwrap(), 0);
         let left: Vec<String> = sqlx::query_scalar("SELECT cid FROM ops.blob_handoff_pins")
             .fetch_all(&pool)
             .await
             .unwrap();
-        assert_eq!(left, ["live"]);
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().any(|cid| cid == "live"));
+        assert!(left.iter().any(|cid| cid.starts_with("expired-")));
     }
 
     /// [`INLINE_LIMIT`] as a length.

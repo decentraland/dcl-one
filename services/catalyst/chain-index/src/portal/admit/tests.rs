@@ -1399,6 +1399,74 @@ async fn scripted_rpc(script: Vec<Value>) -> (String, Arc<AtomicUsize>) {
     (format!("http://127.0.0.1:{}", addr.port()), seen)
 }
 
+#[tokio::test]
+async fn rpc_cost_follows_the_sending_source_through_retries_failure_and_cancellation() {
+    use crate::rpc::{Rpc, RpcCost};
+
+    let recorder = dcl_metrics::Registry::new(&[crate::rpc::FAMILIES])
+        .unwrap()
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    let (url, seen) = scripted_rpc(vec![
+        narrowing(),
+        json!({"result":[]}),
+        json!({"status":429, "error":{"message":"over quota"}}),
+        json!({"hold":true}),
+    ])
+    .await;
+    let http = crate::http::Outbound::for_tests();
+    let rpc = Rpc::at(&http, &url);
+    let shared = RpcCost::group("matic");
+    let solo = RpcCost::new("sales", "matic", "solo");
+    let close = RpcCost::new("sales", "matic", "close");
+    let sent = AtomicUsize::new(0);
+    let read = AtomicUsize::new(0);
+    let source = rpc.with_cost(&shared).counting(&sent).also_counting(&read);
+    source
+        .get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+        .await
+        .unwrap();
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+    assert_eq!(read.load(Ordering::SeqCst), 2);
+    assert!(
+        rpc.with_cost(&solo)
+            .get_logs_matching(100, 200, &json!([A]), &json!([T0]))
+            .await
+            .is_err()
+    );
+
+    // Cancel a batch after the server sees it and before any response.
+    let source = rpc.with_cost(&close);
+    let requests = [json!({"id":1}), json!({"id":2})];
+    tokio::select! {
+        result = source.batch(&requests) => panic!("unexpected reply {result:?}"),
+        () = async {
+            while seen.load(Ordering::SeqCst) < 4 {
+                tokio::task::yield_now().await;
+            }
+        } => {},
+        () = tokio::time::sleep(Duration::from_secs(5)) => panic!("batch never arrived"),
+    }
+    let scrape = handle.render();
+    for sample in [
+        r#"catalyst_index_rpc_sends_total{indexer="shared",network="matic",phase="group"} 2"#,
+        r#"catalyst_index_rpc_refusals_total{indexer="shared",network="matic",phase="group"} 1"#,
+        r#"catalyst_index_rpc_sends_total{indexer="sales",network="matic",phase="solo"} 1"#,
+        r#"catalyst_index_rpc_refusals_total{indexer="sales",network="matic",phase="solo"} 1"#,
+        r#"catalyst_index_rpc_sends_total{indexer="sales",network="matic",phase="close"} 1"#,
+        r#"catalyst_chain_rpc_sends_total{method="eth_getLogs"} 3"#,
+        r#"catalyst_chain_rpc_sends_total{method="batch"} 1"#,
+    ] {
+        assert!(
+            scrape.lines().any(|line| line == sample),
+            "{sample} missing from {scrape}"
+        );
+    }
+}
+
 /// Count actual HTTP requests for an ordinary catch-up window and a failed one.
 #[tokio::test]
 async fn log_range_request_costs() {
@@ -2382,4 +2450,25 @@ async fn a_hold_another_reader_set_ends_with_one_probe() {
         "{reached:?}"
     );
     assert_eq!(portal.page_count(), 1, "one probe");
+}
+
+#[tokio::test]
+async fn observations_record_each_log_retry_and_the_final_empty_success() {
+    let http = crate::http::Outbound::for_tests();
+    let mut script = vec![json!({"error":{"message":"unrecognized"}}); 3];
+    script.push(json!({"result":[]}));
+    let (url, _) = scripted_rpc(script).await;
+    let cost = crate::rpc::RpcCost::new("shared", "matic", "group");
+    let rpc = crate::rpc::Rpc::at(&http, &url).with_cost(&cost);
+    let rows = crate::observe::capture(async {
+        rpc.get_logs_bounded(100, 10_099, &json!([A]), &json!([T0]), 4)
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(rows.len(), 4);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["ordinal"], i + 1);
+        assert_eq!(row["logs"], if i == 3 { json!(0) } else { Value::Null });
+    }
 }

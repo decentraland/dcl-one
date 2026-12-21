@@ -1,10 +1,10 @@
 // The HUD's navigation column: loose 42px circles down the left edge, as unity-explorer's sidebar.
 // The top group holds the "..." handle, Me, Backpack, Map, Discover, Shop, System, the
 // notifications bell and, where this build offers the scene editor, Create; the bottom group holds
-// the world tools (scene permissions, portable experiences), Volume, Emotes, Friends, Camera, Nearby
-// Voice and Chat. Me, Discover, System, Volume and Camera each open a panel beside the column, one
-// at a time; Map shows and hides the minimap (whose footer holds the skybox time), and Backpack,
-// Shop and Create open their pages.
+// the world tools (scene permissions, once its list is designed, and portable experiences), Volume,
+// Emotes, Friends, Camera, Nearby Voice and Chat. Me, Discover, System, Volume and Camera each
+// open a panel beside the column, one at a time; Map shows and hides the minimap (whose footer
+// holds the skybox time), and Backpack, Shop and Create open their pages.
 
 import { GeneralCollapseExpandHorizontally, GeneralDebug, MaskIcon, MenuList, MenuPanel, MenuRow } from '@dcl/one-ui'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
@@ -61,6 +61,7 @@ import debugIcon from '../../assets/sidebar-icons/debug.png'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { NearbyVoiceWidget } from '../voice/NearbyVoiceWidget'
 import { PermissionsPopover } from '../permissions/PermissionsPopover'
+import { PERMISSIONS_LIST_SHOWN } from '../permissions/config'
 import { PortablesPopover, portablesTooltip, showPortables } from '../portables/PortablesPopover'
 import { useNearbyVoice } from '../voice/useNearbyVoice'
 import { isNativeHud } from '@hud-host'
@@ -143,7 +144,8 @@ export function Sidebar({
   const [voiceAnchor, setVoiceAnchor] = useState<HTMLElement | null>(null)
   const [permissionsAnchor, setPermissionsAnchor] = useState<HTMLElement | null>(null)
   const [portablesAnchor, setPortablesAnchor] = useState<HTMLElement | null>(null)
-  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null)
+  // the notifications lie beside the column too, so they hold it out as its own popovers do
+  const autoHide = useAutoHide(configOpen || panel != null || voiceAnchor != null || permissionsAnchor != null || portablesAnchor != null || session.notifications.open)
   const nearby = useNearbyVoice(session)
   const closePanel = useCallback(() => setPanel(null), [])
   const closeVoice = useCallback(() => setVoiceAnchor(null), [])
@@ -163,14 +165,21 @@ export function Sidebar({
   const closePortables = useCallback(() => setPortablesAnchor(null), [])
   const isOpen = (id: PanelId): boolean => panel?.id === id
   const [shopHere] = useState(shopInWorld)
-  // The notifications lie where the top panels and the minimap open, and no outside press closes
-  // them: whichever of those opens next takes their place.
-  const closeNotifications = (): void => {
-    if (session.notifications.open) session.notifications.toggle()
-  }
+  // The notifications are one of the column's panels: no outside press closes them, but any panel,
+  // popover or menu the column opens takes their place, and they close whatever the column has open.
+  const closeNotifications = session.notifications.close
+  const notificationsOpen = session.notifications.open
+  useEffect(() => {
+    if (!notificationsOpen) return
+    setPanel(null)
+    setVoiceAnchor(null)
+    setPermissionsAnchor(null)
+    setPortablesAnchor(null)
+    setConfigOpen(false)
+  }, [notificationsOpen])
   const togglePanel = (id: PanelId) => (e: React.MouseEvent<HTMLElement>): void => {
     const anchor = e.currentTarget
-    if (panel?.id !== id && OVER_MAP.has(id)) closeNotifications()
+    if (panel?.id !== id) closeNotifications()
     setPanel((p) => (p?.id === id ? null : { id, anchor }))
   }
   // The Backpack opens over everything, as the Shop does, so a panel open beside the column closes first.
@@ -250,7 +259,10 @@ export function Sidebar({
             aria-expanded={configOpen}
             active={configOpen}
             title="Sidebar settings"
-            onClick={() => setConfigOpen((o) => !o)}
+            onClick={() => {
+              if (!configOpen) closeNotifications()
+              setConfigOpen((o) => !o)
+            }}
           >
             <span className={styles.handlePill}>
               <DotsGlyph />
@@ -318,20 +330,24 @@ export function Sidebar({
           )}
         </div>
         <div className={styles.group}>
-          {/* the badge counts refusals a stored rule decided that the player has not looked at */}
-          <IconButton
-            icon="permissions"
-            label="Scene permissions"
-            badge={session.permissions.unseenDenied}
-            active={permissionsAnchor != null}
-            quiet={permissionsAnchor != null}
-            onClick={(e) => {
-              const button = e.currentTarget
-              session.permissions.markSeen()
-              session.permissions.loadRules()
-              setPermissionsAnchor((a) => (a == null ? button : null))
-            }}
-          />
+          {/* the badge counts refusals a stored rule decided that the player has not looked at; the
+              button waits for the list's design (features/permissions/config.ts) */}
+          {PERMISSIONS_LIST_SHOWN && (
+            <IconButton
+              icon="permissions"
+              label="Scene permissions"
+              badge={session.permissions.unseenDenied}
+              active={permissionsAnchor != null}
+              quiet={permissionsAnchor != null}
+              onClick={(e) => {
+                const button = e.currentTarget
+                session.permissions.markSeen()
+                session.permissions.loadRules()
+                if (permissionsAnchor == null) closeNotifications()
+                setPermissionsAnchor((a) => (a == null ? button : null))
+              }}
+            />
+          )}
           {/* in the column only while the engine lists a portable */}
           {portablesShown && (
             <IconButton
@@ -343,6 +359,7 @@ export function Sidebar({
               quiet={portablesAnchor != null}
               onClick={(e) => {
                 const button = e.currentTarget
+                if (portablesAnchor == null) closeNotifications()
                 setPortablesAnchor((a) => (a == null ? button : null))
               }}
             />
@@ -395,6 +412,7 @@ export function Sidebar({
             quiet={voiceAnchor != null}
             onClick={(e) => {
               const button = e.currentTarget
+              if (voiceAnchor == null) closeNotifications()
               setVoiceAnchor((a) => (a == null ? button : null))
             }}
           >
@@ -409,6 +427,7 @@ export function Sidebar({
           {/* the count shows only while the chat is closed */}
           <IconButton
             icon="chat"
+            data-rail-chat=""
             art={railArt(chatArt, chatOnArt, session.chat.open)}
             label="Chat"
             shortcut={keyHintFor(snap, 'ChatPanel')}
@@ -513,7 +532,7 @@ export function Sidebar({
           onClose={closeVoice}
         />
       )}
-      {permissionsAnchor != null && (
+      {PERMISSIONS_LIST_SHOWN && permissionsAnchor != null && (
         <PermissionsPopover
           anchor={permissionsAnchor}
           visit={session.permissions.visit}

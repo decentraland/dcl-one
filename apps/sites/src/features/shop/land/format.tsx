@@ -37,6 +37,9 @@ export function Mana({ wei, text, network = "ethereum", suffix }: { wei?: bigint
   );
 }
 
+/** The MANA a price is in, by the network its row names. */
+export const manaNetwork = (network?: string) => (network === "MATIC" || network === "polygon" ? "polygon" : "ethereum");
+
 /** The MANA a figure beside an (aria-hidden) mark is in, for assistive technology: " MANA on Ethereum". */
 export function ManaName({ network = "ethereum" }: { network?: "ethereum" | "polygon" }) {
   return <span className={accessibility.visuallyHidden}> {useCurrencyName({ network })}</span>;

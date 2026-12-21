@@ -23,14 +23,16 @@ use super::validator::{
     verdict,
 };
 
-const CURATOR_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
-const STRANGER_KEY: &str = "0x3333333333333333333333333333333333333333333333333333333333333333";
+pub(super) const CURATOR_KEY: &str =
+    "0x2222222222222222222222222222222222222222222222222222222222222222";
+pub(super) const STRANGER_KEY: &str =
+    "0x3333333333333333333333333333333333333333333333333333333333333333";
 const MANAGER_KEY: &str = "0x4444444444444444444444444444444444444444444444444444444444444444";
 const NOT_FOUND: &str = r#"{"data":{},"error":"Not found","ok":false}"#;
 
 /// The `builder` flags document with the automated review on and the review
 /// flow holding `flow`.
-async fn set_flags(pool: &PgPool, flow: Value) {
+pub(super) async fn set_flags(pool: &PgPool, flow: Value) {
     sqlx::query("DELETE FROM explore_api.feature_flags WHERE app = 'builder'")
         .execute(pool)
         .await
@@ -45,7 +47,7 @@ async fn set_flags(pool: &PgPool, flow: Value) {
 }
 
 /// A node with the review flow on and `curator` on the committee.
-async fn flow_node() -> Option<Node> {
+pub(super) async fn flow_node() -> Option<Node> {
     flow_node_with(Options::default()).await
 }
 
@@ -105,7 +107,7 @@ async fn collection_curation(pool: &PgPool, collection: Uuid, status: &str) {
     .unwrap();
 }
 
-async fn newest(pool: &PgPool, collection: Uuid) -> (String, Option<String>) {
+pub(super) async fn newest(pool: &PgPool, collection: Uuid) -> (String, Option<String>) {
     sqlx::query_as(
         "SELECT status, reviewed_by FROM builder.collection_curations WHERE collection_id = $1 \
          ORDER BY created_at DESC LIMIT 1",
@@ -138,7 +140,13 @@ fn path(id: Uuid, route: &str) -> String {
     format!("/v1/collections/{id}/{route}")
 }
 
-async fn post(node: &Node, key: &str, id: Uuid, route: &str, body: Value) -> (u16, Value) {
+pub(super) async fn post(
+    node: &Node,
+    key: &str,
+    id: Uuid,
+    route: &str,
+    body: Value,
+) -> (u16, Value) {
     call(&node.app, Some(key), "POST", &path(id, route), Some(body)).await
 }
 
@@ -174,7 +182,7 @@ fn kept(result: &Value) -> Value {
     kept
 }
 
-async fn reject_as_curator(node: &Node, id: Uuid) {
+pub(super) async fn reject_as_curator(node: &Node, id: Uuid) {
     let (status, body) = call(
         &node.app,
         Some(CURATOR_KEY),
@@ -188,7 +196,11 @@ async fn reject_as_curator(node: &Node, id: Uuid) {
 
 /// A published collection the validator rejected: its newest review is the
 /// validator's rejection.
-async fn rejected_by_validator(node: &Node, name: &str, items: usize) -> (Uuid, Vec<Uuid>) {
+pub(super) async fn rejected_by_validator(
+    node: &Node,
+    name: &str,
+    items: usize,
+) -> (Uuid, Vec<Uuid>) {
     let (id, items) = published(node, name, items).await;
     collection_curation(&node.pool, id, "pending").await;
     let (_, claimed) = claim(node).await;
@@ -1431,6 +1443,9 @@ async fn a_changes_submission_with_the_flow_on_waits_for_the_running_review_and_
         before,
         "refused before anything is written"
     );
+    assert_eq!(claim(&node).await.0, 204, "the edit was never sent");
+    let (status, body) = post(&node, OWNER_KEY, id, "curation", json!({})).await;
+    assert_eq!(status, 200, "{body}");
     let (_, claimed) = claim(&node).await;
     assert_eq!(
         verdict(&node, id, &result_of(&claimed, "passed")).await.0,

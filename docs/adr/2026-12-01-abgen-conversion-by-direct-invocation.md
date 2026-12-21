@@ -111,11 +111,7 @@ no other content server. Such a row is verified as any other: it ends `converted
 server's pipeline publishes the manifests at the same keys of the results address, and `failed`
 ("no result appeared after 3 sends", about three hours after the first send) when none appears. An
 entity only this node holds passes the check. This applies to every kind of row; it matters most
-for a wearable or an emote deployed here and to the listed servers. A node that forwards its local
-deploys (`CONTENT_FORWARD_UPSTREAM_URL`) to a content server the function lists puts nearly every
-local entity there seconds after its commit, before the function checks, so its rows wait out their
-three sends and end `failed` unless that server's pipeline publishes at the same keys: such a node
-does not turn the hand-off on, or its function does not list that server.
+for a wearable or an emote independently deployed here and to the listed servers.
 
 **A read-only route reports the counts.** `GET /abgen-conversion/status` answers
 `{"enabled", "open", "oldestOpenAgeSeconds", "awaitingVerification", "failed"}`, counts only, with no

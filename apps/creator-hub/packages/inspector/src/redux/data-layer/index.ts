@@ -10,6 +10,7 @@ import type {
   ImportAssetRequest,
   SaveFileRequest,
 } from '../../lib/data-layer/remote-data-layer';
+import type { ImportedModel } from '../app';
 import type { AssetsTab } from '../ui/types';
 
 export enum ErrorType {
@@ -116,7 +117,16 @@ export const dataLayer = createSlice({
     undo: () => {},
     redo: () => {},
     refreshUndoRedoState: () => {},
-    importAsset: (state, payload: PayloadAction<ImportAssetRequest & { reload?: boolean }>) => {
+    importAsset: (
+      state,
+      payload: PayloadAction<
+        ImportAssetRequest & {
+          reload?: boolean;
+          /** The model among the files, if any. */
+          model?: ImportedModel;
+        }
+      >,
+    ) => {
       const { reload, ...importAssetRequest } = payload.payload;
       state.reloadAssets = reload ? Array.from(importAssetRequest.content.keys()) : [];
     },

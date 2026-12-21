@@ -78,6 +78,31 @@ fn comms_state(pool: PgPool, settings: Settings) -> CommsState {
     )
 }
 
+#[tokio::test]
+async fn unavailable_media_keeps_the_room_due_without_failing_voice_expiry() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let id = Uuid::new_v4();
+    let initial: Uuid = sqlx::query_scalar(
+        "INSERT INTO social.voice_room_cleanup(community,room_id) VALUES(false,$1) RETURNING revision",
+    ).bind(id).fetch_one(&pool).await.unwrap();
+    for configured in [false, true] {
+        let mut settings = Settings::for_tests();
+        settings.livekit.configured = configured;
+        settings.livekit.api_url = "http://127.0.0.1:1".into();
+        let state = comms_state(pool.clone(), settings);
+        voice::expire_voice_chats(&state).await.unwrap();
+        let revision: Uuid =
+            sqlx::query_scalar("SELECT revision FROM social.voice_room_cleanup WHERE room_id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(revision != initial, configured);
+    }
+}
+
 fn state_with(pool: PgPool, settings: Settings) -> SharedState {
     Arc::new(comms_state(pool, settings))
 }
@@ -3389,7 +3414,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
         post_webhook(&app, Some(&first_jwt), &joined)
     );
     assert_eq!((first, duplicate), (StatusCode::OK, StatusCode::OK));
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     assert_eq!(sink.0.lock().as_slice(), &[row("join", "0xabc")]);
     // Concurrent redelivery of one verified event applies no second access row.
     let jwt = webhook_jwt(&joined, &key, &secret);
@@ -3407,7 +3432,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
             StatusCode::OK
         );
-        assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+        assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     }
     assert_eq!(
         sink.0.lock().as_slice(),
@@ -3423,7 +3448,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
         post_webhook(&app, Some(&webhook_jwt(&left, &key, &secret)), &left).await,
         StatusCode::OK
     );
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     assert_eq!(
         sink.0.lock().as_slice(),
         &[
@@ -3451,7 +3476,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             row("leave", "0xabc")
         ]
     );
-    assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+    assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     let invalid = br#"{"event":"participant_joined"}"#;
     assert_eq!(
         post_webhook(&app, Some(&webhook_jwt(invalid, &key, &secret)), invalid).await,
@@ -3532,7 +3557,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
                 post_webhook(&app, Some(&webhook_jwt(&body, &key, &secret)), &body).await,
                 StatusCode::OK
             );
-            assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+            assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
         }
         let end = serde_json::to_vec(&serde_json::json!({"id": format!("end{case}"), "createdAt": 500,
             "event": "participant_left", "room": {"name": room,"sid":"RM_occupancy"}, "participant": {"identity": format!("wallet{case}"), "sid": format!("PA_B-{case}")}})).unwrap();
@@ -3540,7 +3565,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             post_webhook(&app, Some(&webhook_jwt(&end, &key, &secret)), &end).await,
             StatusCode::OK
         );
-        assert_eq!(state.presence.world_participant_count("alice.dcl.eth"), 0);
+        assert_eq!(state.presence.livekit_lobby_count("alice.dcl.eth"), 0);
     }
     // Exact host exclusion also separates coordinator keys from retained case variants.
     let before = sink.0.lock().len();
@@ -3563,7 +3588,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
             StatusCode::OK
         );
         assert_eq!(
-            state.presence.world_participant_count("alice.dcl.eth"),
+            state.presence.livekit_lobby_count("alice.dcl.eth"),
             expected
         );
     }
@@ -3872,9 +3897,6 @@ async fn the_island_feed_needs_no_switch() {
 
     #[async_trait::async_trait]
     impl NatsBus for Recorded {
-        async fn statistics_control(&self, payload: Vec<u8>) -> Result<Vec<u8>, RequestError> {
-            self.bus.statistics_control(payload).await
-        }
         fn is_enabled(&self) -> bool {
             self.bus.is_enabled()
         }
@@ -4542,84 +4564,6 @@ async fn participant_resolution_preserves_raw_lookup_misses_and_route_statuses()
     );
 }
 
-/// A room no node hosts answers `ListParticipants` 503 only after the psrpc timeout, and LiveKit
-/// lists every occupied room: the live rosters share one `ListRooms` and read only listed rooms,
-/// whatever count the listing reports. A roster LiveKit cannot give is unknown, never empty.
-#[tokio::test(flavor = "current_thread")]
-async fn live_rosters_read_only_listed_rooms_and_are_unknown_without_an_answer() {
-    use crate::shared::livekit::test_support::FakeLivekit;
-    let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
-    let wallet =
-        serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_1"});
-    let livekit = Arc::new(FakeLivekit::default());
-    livekit.host("world-busy.eth", vec![wallet.clone()]);
-    // Joined before the stored count followed.
-    livekit.host("world-joined.eth", vec![wallet]);
-    livekit.list("world-joined.eth", 0);
-    // Listed, but no node answers for it.
-    livekit.list("world-orphaned.eth", 1);
-    let (api_url, server) = livekit.serve().await;
-    let mut state = comms_state(lazy_pool(), Settings::for_tests());
-    state.livekit.configured = true;
-    state.livekit.api_url = api_url;
-    let state = Arc::new(state);
-    let (busy, joined, absent, orphaned) = tokio::join!(
-        state.live_participants(true, "busy.eth"),
-        state.live_participants(true, "joined.eth"),
-        state.live_participants(true, "absent.eth"),
-        state.live_participants(true, "orphaned.eth"),
-    );
-    let expected = Some(vec![
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-    ]);
-    assert_eq!(busy, expected);
-    assert_eq!(joined, expected);
-    assert_eq!(absent, Some(Vec::new()));
-    assert_eq!(orphaned, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 1);
-    let mut read = livekit.rooms_asked("ListParticipants");
-    read.sort();
-    assert_eq!(
-        read,
-        vec!["world-busy.eth", "world-joined.eth", "world-orphaned.eth"]
-    );
-    // A failed listing is unknown, without a participant read, and kept for the TTL.
-    *livekit.list_reply.lock() = Some((500, r#"{"code":"internal"}"#.into()));
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, None);
-    assert_eq!(state.live_participants(true, "joined.eth").await, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 2);
-    // A 200 without the `rooms` array is no listing either.
-    *livekit.list_reply.lock() = Some((200, "{}".into()));
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, None);
-    assert_eq!(livekit.rooms_asked("ListRooms").len(), 3);
-    assert_eq!(livekit.rooms_asked("ListParticipants").len(), 3);
-    *livekit.list_reply.lock() = None;
-    state.listed_rooms.clear();
-    assert_eq!(state.live_participants(true, "busy.eth").await, expected);
-    // A room that closed after it was listed is empty, not unknown.
-    *livekit.participants_reply.lock() = Some((
-        404,
-        r#"{"code":"not_found","msg":"requested room does not exist"}"#.into(),
-    ));
-    assert_eq!(
-        state.live_participants(true, "busy.eth").await,
-        Some(Vec::new())
-    );
-    let logged = logs.text();
-    assert_eq!(
-        logged.matches("ListRooms failed").count(),
-        1,
-        "one warning per failure streak: {logged}"
-    );
-    assert!(
-        logged.contains("no node answered its participant read"),
-        "{logged}"
-    );
-    server.abort();
-}
-
 #[tokio::test]
 async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure() {
     let livekit = Arc::new(crate::shared::livekit::test_support::FakeLivekit::default());
@@ -4628,6 +4572,7 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         "scene:LocalPreview:SignedScene",
         "world-foo.eth",
         "scene:main:SignedScene",
+        "scene:x:SignedScene",
     ] {
         livekit.host(
             room,
@@ -4642,22 +4587,18 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.livekit.configured = true;
     state.livekit.api_url = api_url;
-    state.scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: crate::world_identity::RealmId::Shared("main".to_string()),
-            scene_id: Some(crate::world_identity::SceneId::parse("SignedScene").unwrap()),
-            deployment: None,
-            room: "unused-worlds-room".to_string(),
-        }),
-        scene: Ok(None),
-    });
     let expected = vec!["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()];
-    for (realm, pointer) in [
-        ("Foo.eth", Some("0,0")),
-        ("LocalPreview", Some("0,0")),
-        ("Foo.eth", None),
+    let base = crate::world_identity::Parcel { x: 0, y: 0 };
+    for (node, realm_name, alias, pointer, room_realm) in [
+        ("x", None, Some("Foo.eth"), Some("0,0"), "Foo.eth"),
+        ("x", None, Some("LocalPreview"), Some("0,0"), "LocalPreview"),
+        ("x", None, Some("Foo.eth"), None, "Foo.eth"),
+        ("main", None, None, Some("0,0"), "main"),
+        ("x", None, None, Some("0,0"), "x"),
+        ("x", Some("main"), None, Some("0,0"), "x"),
     ] {
-        let parsed = crate::world_identity::RealmId::parse(realm).unwrap();
+        state.settings.realm_name = node.to_string();
+        let parsed = crate::world_identity::RealmId::parse(room_realm).unwrap();
         let id = crate::world_identity::SceneId::parse("SignedScene").unwrap();
         let room = match &parsed {
             crate::world_identity::RealmId::World(world) => {
@@ -4670,8 +4611,16 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         state.scenes = Arc::new(StubScenes {
             room: Ok(crate::rooms::ResolvedRoom {
                 realm: parsed,
-                scene_id: Some(id),
-                deployment: None,
+                scene_id: Some(id.clone()),
+                // A deployment makes StubScenes check the requested realm and parcel.
+                deployment: Some(crate::rooms::ActiveDeployment {
+                    scene_id: id,
+                    title: None,
+                    parcels: [base].into_iter().collect(),
+                    base,
+                    namespace: None,
+                    local: true,
+                }),
                 room,
             }),
             scene: Ok(None),
@@ -4679,8 +4628,8 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         let addresses = handlers::participants(
             &state,
             handlers::ParticipantsQuery {
-                realm_name: None,
-                room: Some(realm.to_string()),
+                realm_name: realm_name.map(str::to_string),
+                room: alias.map(str::to_string),
                 pointer: pointer.map(str::to_string),
             },
         )
@@ -4688,23 +4637,18 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         .unwrap();
         assert_eq!(addresses, expected);
     }
-    state.scenes = Arc::new(StubScenes {
-        room: Ok(crate::rooms::ResolvedRoom {
-            realm: crate::world_identity::RealmId::Shared("main".into()),
-            scene_id: Some(crate::world_identity::SceneId::parse("SignedScene").unwrap()),
-            deployment: None,
-            room: "scene:main:SignedScene".into(),
-        }),
-        scene: Ok(None),
-    });
-    assert_eq!(
-        state.live_participants(false, "0,0").await,
-        Some(expected.clone())
-    );
-    assert_eq!(
-        state.live_participants(true, "Foo.eth").await,
-        Some(expected)
-    );
+    state.settings.realm_name = "foo.eth".to_string();
+    let error = handlers::participants(
+        &state,
+        handlers::ParticipantsQuery {
+            realm_name: None,
+            room: None,
+            pointer: Some("0,0".to_string()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, 503);
     assert_eq!(
         livekit.rooms_asked("ListParticipants"),
         vec![
@@ -4712,7 +4656,8 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
             "scene:LocalPreview:SignedScene",
             "world-foo.eth",
             "scene:main:SignedScene",
-            "world-foo.eth"
+            "scene:x:SignedScene",
+            "scene:x:SignedScene",
         ]
     );
     server.abort();
@@ -5037,11 +4982,10 @@ async fn community_voice_status_routes_answer_inactive_when_the_store_fails() {
     );
 }
 
-/// The webhook replica applies the room event and publishes it for every other
-/// replica; a refused publish never fails the webhook.
+/// The webhook replica publishes the room event for every other replica; a refused
+/// publish never fails the webhook.
 #[tokio::test]
-async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is_still_acknowledged()
- {
+async fn a_verified_room_event_is_published_and_a_refused_publish_is_still_acknowledged() {
     use super::webhook::test_support::webhook_jwt;
     use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind, RoomType, SUBJECT};
     let event = |id: &str, kind: &str| {
@@ -5070,9 +5014,6 @@ async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is
         )
         .with_bus(bus.clone()),
     );
-    let topology = Arc::new(crate::topology::Topology::default());
-    state.presence.attach_topology(topology.clone());
-    let wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let app = super::router(state);
     let joined = event("published-join", "participant_joined");
     assert_eq!(
@@ -5087,10 +5028,6 @@ async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is
     assert_eq!(decoded.room_type, RoomType::World as i32);
     assert_eq!(decoded.realm_name, "w.dcl.eth");
     assert_eq!(decoded.event_id, "published-join");
-    assert!(
-        topology.snapshot().is_online(wallet),
-        "applied here at once"
-    );
 
     bus.refuse_publishes(true);
     let left = event("refused-leave", "participant_left");
@@ -5098,24 +5035,15 @@ async fn a_verified_room_event_is_applied_and_published_and_a_refused_publish_is
         post_webhook(&app, Some(&webhook_jwt(&left, &key, &secret)), &left).await,
         StatusCode::OK
     );
-    assert!(
-        !topology.snapshot().is_online(wallet),
-        "applied here even when the publish is refused"
-    );
 }
 
-/// One replica whose webhook feeds an attached online view over `bus`.
+/// One replica whose webhook publishes its room events over `bus`.
 type LiveRoster = Arc<parking_lot::Mutex<std::collections::HashMap<String, serde_json::Value>>>;
 
 async fn presence_webhook_state(
     bus: Arc<super::bus::InProcessBus>,
     scenes: Arc<dyn crate::interfaces::SceneIdentity>,
-) -> Option<(
-    axum::Router,
-    Arc<crate::topology::Topology>,
-    Arc<RecordingSink>,
-    LiveRoster,
-)> {
+) -> Option<(axum::Router, Arc<RecordingSink>, LiveRoster)> {
     let sink = Arc::new(RecordingSink::default());
     let pool = crate::db::scratch::isolated_pool(4).await?;
     let mut state = CommsState::new(
@@ -5133,9 +5061,7 @@ async fn presence_webhook_state(
     .with_room_event_sink(sink.clone());
     let roster = super::webhook::test_support::live_participants(&mut state).await;
     let state = Arc::new(state);
-    let topology = Arc::new(crate::topology::Topology::default());
-    state.presence.attach_topology(topology.clone());
-    Some((super::router(state), topology, sink, roster))
+    Some((super::router(state), sink, roster))
 }
 
 async fn signed_participant_event(
@@ -5162,14 +5088,12 @@ async fn signed_participant_event(
 }
 
 /// An old session's leave that the webhook's own ordering supersedes (the
-/// player reconnected) is still applied and published, and leaves the newer
-/// session online.
+/// player reconnected) is still published, in order.
 #[tokio::test]
-async fn a_superseded_late_leave_is_published_and_the_reconnected_wallet_stays_online() {
+async fn a_superseded_late_leave_is_still_published() {
     use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind, SUBJECT};
-    let wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let bus = Arc::new(super::bus::InProcessBus::new());
-    let Some((app, topology, _, roster)) =
+    let Some((app, _, roster)) =
         presence_webhook_state(bus.clone(), Arc::new(known_lobby_scenes("w.dcl.eth"))).await
     else {
         return;
@@ -5214,11 +5138,10 @@ async fn a_superseded_late_leave_is_published_and_the_reconnected_wallet_stays_o
     assert_eq!(published.len(), 3);
     assert_eq!(published[2].event_id, "late-leave-a");
     assert_eq!(published[2].kind, RoomEventKind::Left as i32);
-    assert!(topology.snapshot().is_online(wallet), "PA_b is still live");
 }
 
 /// A room whose LiveKit name is not its canonical name is one occupancy reads
-/// refuse; its events still reach the access log but never online status.
+/// refuse; its events still reach the access log but are never published.
 #[tokio::test]
 async fn an_event_in_a_room_reads_refuse_is_neither_applied_nor_published() {
     /// Resolves every room to the world's canonical scene room under another name.
@@ -5266,8 +5189,7 @@ async fn an_event_in_a_room_reads_refuse_is_neither_applied_nor_published() {
         }
     }
     let bus = Arc::new(super::bus::InProcessBus::new());
-    let Some((app, topology, sink, roster)) =
-        presence_webhook_state(bus.clone(), Arc::new(Renamed)).await
+    let Some((app, sink, roster)) = presence_webhook_state(bus.clone(), Arc::new(Renamed)).await
     else {
         return;
     };
@@ -5283,7 +5205,6 @@ async fn an_event_in_a_room_reads_refuse_is_neither_applied_nor_published() {
     .await;
     assert_eq!(sink.0.lock().len(), 1, "the access log still gets it");
     assert!(bus.published().is_empty());
-    assert!(topology.snapshot().wallets.is_empty());
 }
 
 /// Kicks a seated wallet through the moderator route against a

@@ -58,6 +58,8 @@ use crate::shared::identity::{
     Address, AuthorityNotEstablished, COMMUNITY_MEMBERSHIP_SQL, PermissionDecision,
 };
 
+pub(crate) type ReconciledHolder = Result<Option<Address>, String>;
+
 // The access vocabulary `Policy` returns and reads lives in `comms::access`.
 pub use crate::comms::access::{
     Access, AccessGrant, AccessType, Ban, LandOperators, SceneRef, WorldAdmission, world_blocked,
@@ -1107,7 +1109,7 @@ impl Policy {
     pub(crate) async fn reconcile_owners(
         &self,
         worlds: &[WorldName],
-    ) -> std::collections::HashMap<String, Result<Option<Address>, String>> {
+    ) -> std::collections::HashMap<String, ReconciledHolder> {
         let mut out = std::collections::HashMap::new();
         let mut dcl: Vec<(&WorldName, String)> = Vec::new();
         let mut ens: Vec<String> = Vec::new();
@@ -1897,6 +1899,19 @@ impl Policy {
 /// each answered by the inherent method of the same name.
 #[async_trait::async_trait]
 impl crate::comms::interfaces::AccessPolicy for Policy {
+    async fn block_candidates(
+        &self,
+        wallets: &[String],
+    ) -> Result<Vec<String>, AuthorityNotEstablished> {
+        sqlx::query_scalar(
+            "SELECT wallet FROM worlds.blocked_wallets WHERE wallet = ANY($1::text[])",
+        )
+        .bind(wallets)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| store_unavailable("worlds.blocked_wallets", &e))
+    }
+
     async fn access_type(
         &self,
         world: &WorldName,

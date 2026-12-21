@@ -149,8 +149,6 @@ const MIN_FIT_FRAME: f32 = 0.05;
 const READBACK_FRAMES: u32 = 60;
 const DEFAULT_SIZE: u32 = 512;
 const DEFAULT_TIMEOUT_MS: u64 = 180_000;
-/// The frame rate of a `--serve` process waiting for a job: enough to pick one up promptly.
-const IDLE_FPS: usize = 20;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -242,15 +240,6 @@ fn parse_hex(colour: &str) -> Option<[f32; 3]> {
         f32::from(channel(2)?) / 255.0,
         f32::from(channel(4)?) / 255.0,
     ])
-}
-
-fn valid_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
-        && id != "."
-        && id != ".."
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -362,7 +351,7 @@ fn parse_job(line: &str, out: &Path, default_deadline: Duration) -> Result<Job, 
     let id = value.get("id").cloned().unwrap_or(Value::Null);
     let fail = |message: String| (id.clone(), message);
     let spec: JobSpec = serde_json::from_value(value).map_err(|e| fail(e.to_string()))?;
-    if !valid_id(&spec.id) {
+    if !picture::valid_id(&spec.id) {
         return Err(fail(format!(
             "id `{}`: letters, digits, `.`, `_` and `-`",
             spec.id
@@ -746,31 +735,29 @@ fn main() -> AppExit {
         return usage(&e.to_string());
     }
 
-    let (sender, receiver) = std::sync::mpsc::channel();
-    match &job_path {
-        Some(path) => match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let _ = sender.send(Ok(text));
-                drop(sender);
-            }
-            Err(e) => return usage(&format!("{}: {e}", path.display())),
-        },
-        None => {
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lock().split(b'\n') {
-                    let Ok(line) = line else { break };
-                    let line =
-                        String::from_utf8(line).map_err(|_| "the job is not UTF-8".to_owned());
-                    if line.as_ref().is_ok_and(|line| line.trim().is_empty()) {
-                        continue;
-                    }
-                    if sender.send(line).is_err() {
-                        break;
-                    }
-                }
-            });
+    let inbox = match &job_path {
+        Some(path) => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) => return usage(&format!("{}: {e}", path.display())),
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let _ = sender.send(Ok(text));
+            Mutex::new(receiver)
         }
-    }
+        None => picture::stdin_jobs(|input, sender| {
+            for line in input.split(b'\n') {
+                let Ok(line) = line else { break };
+                let line = String::from_utf8(line).map_err(|_| "the job is not UTF-8".to_owned());
+                if line.as_ref().is_ok_and(|line| line.trim().is_empty()) {
+                    continue;
+                }
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        }),
+    };
 
     if let Err(error) = init_runtime() {
         eprintln!("item_render: failed to start the scene runtime: {error:#}");
@@ -812,7 +799,7 @@ fn main() -> AppExit {
         default_deadline: Duration::from_millis(timeout_ms),
         one_shot: job_path.is_some(),
     });
-    app.insert_resource(Inbox(Mutex::new(receiver)));
+    app.insert_resource(Inbox(inbox));
     app.init_resource::<ExitWith>();
     // spring bones simulate only for avatars in front of a primary camera
     app.world_mut().spawn((
@@ -926,18 +913,8 @@ fn take_job(
     });
 }
 
-/// Runs frames uncapped only while a job is active; the scene loop's limiter sleeps the rest.
-fn pace(active: Option<Res<Active>>, mut config: ResMut<AppConfig>) {
-    let fps = if active.is_some() {
-        common::structs::UNCAPPED_FPS
-    } else {
-        IDLE_FPS
-    };
-    // the scene loop reads the target every frame; systems that react to a changed config
-    // (settings, caches) must not see a pacing change
-    if config.graphics.fps_target != fps {
-        config.bypass_change_detection().graphics.fps_target = fps;
-    }
+fn pace(active: Option<Res<Active>>, config: ResMut<AppConfig>) {
+    picture::pace(active.is_some(), config);
 }
 
 #[derive(SystemParam)]
@@ -1923,7 +1900,7 @@ mod tests {
         let inserted = changed(&app);
 
         app.update();
-        assert_eq!(fps(&app), IDLE_FPS);
+        assert_eq!(fps(&app), picture::IDLE_FPS);
 
         let job = job(&format!(
             r#"{{"id": "j", "entity": {ENTITY}, "bodyShapes": ["male"], "yaws": [0]}}"#
@@ -1943,7 +1920,7 @@ mod tests {
 
         app.world_mut().remove_resource::<Active>();
         app.update();
-        assert_eq!(fps(&app), IDLE_FPS);
+        assert_eq!(fps(&app), picture::IDLE_FPS);
         assert_eq!(changed(&app), inserted);
     }
 

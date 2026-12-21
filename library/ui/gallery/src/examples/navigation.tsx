@@ -27,6 +27,7 @@ import {
   NavCreditsBalance,
   NavMenuItem,
   NavArrow,
+  CalendarDate,
   TextArrow,
   NavMenuTab,
   NavNotificationsButton,
@@ -89,9 +90,33 @@ function AnchoredMenuExample() {
   )
 }
 
+/** The Explorer calendar's day bar: its gradient belongs to the HUD, which draws the bar. */
+function DayBarExample() {
+  return (
+    <div
+      className={layout.row}
+      style={{
+        justifyContent: 'space-between',
+        width: 760,
+        maxWidth: '100%',
+        padding: 5,
+        borderRadius: 100,
+        background: 'linear-gradient(to bottom, rgb(255 161 90), rgb(255 95 87))'
+      }}
+    >
+      <NavArrow direction="left" appearance="gold" aria-label="Previous days" />
+      <CalendarDate label="Today" today />
+      <CalendarDate label="Tomorrow" />
+      <CalendarDate label="Thu, Sep 10" />
+      <NavArrow direction="right" appearance="gold" aria-label="Next days" />
+    </div>
+  )
+}
+
 function OptionMenuExample() {
   const [sort, setSort] = useState('newest')
   const [view, setView] = useState('all')
+  const [compatible, setCompatible] = useState(true)
   return (
     <OptionMenu
       onClose={() => undefined}
@@ -113,6 +138,18 @@ function OptionMenuExample() {
           ],
           value: view,
           onChange: setView
+        },
+        {
+          kind: 'toggle',
+          label: 'Show',
+          options: [
+            {
+              id: 'compatible',
+              label: 'Compatible Only',
+              checked: compatible,
+              onChange: setCompatible
+            }
+          ]
         }
       ]}
     />
@@ -186,7 +223,8 @@ const titleBarVariants: TitleBarControls[] = [
         </Button>
       )
     }
-  }
+  },
+  { variant: 'communities', controls: { filters, search: <Search /> } }
 ]
 
 function TitleBarDemo({ controls }: { controls: TitleBarControls }) {
@@ -210,6 +248,23 @@ function PanelTabsDemo({ variant }: { variant: 'underline' | 'compact' | 'pill' 
           key={id}
           label={id[0]!.toUpperCase() + id.slice(1)}
           variant={variant}
+          selected={selected === id}
+          onClick={() => setSelected(id)}
+        />
+      ))}
+    </TabsBar>
+  )
+}
+
+/** The profile's tab row: one bar slides to the selected tab instead of each tab drawing its own. */
+function SlidingTabsDemo() {
+  const [selected, setSelected] = useState('overview')
+  return (
+    <TabsBar label="Profile sections" variant="compact" indicator="slide" scrollable>
+      {['overview', 'creations', 'assets', 'communities', 'places', 'photos'].map((id) => (
+        <Tabs
+          key={id}
+          label={id[0]!.toUpperCase() + id.slice(1)}
           selected={selected === id}
           onClick={() => setSelected(id)}
         />
@@ -643,6 +698,12 @@ export const navigationEntries: GalleryEntry[] = [
       { id: 'compact', title: 'Panel, compact', render: () => <PanelTabsDemo variant="compact" /> },
       { id: 'pill', title: 'Panel, pill', render: () => <PanelTabsDemo variant="pill" /> },
       {
+        id: 'slide',
+        title: 'Panel, sliding indicator',
+        note: 'indicator="slide": one bar moves to the selected tab, as on the profile. Underline and compact bars only; reduced motion jumps.',
+        render: () => <SlidingTabsDemo />
+      },
+      {
         id: 'pill-icon',
         title: 'Panel, pill with an icon',
         note: "The design system's pill-icon-text (product=web, md), as the Shop's NAMEs pills draw it.",
@@ -956,12 +1017,13 @@ export const navigationEntries: GalleryEntry[] = [
     name: 'OptionMenu',
     group: 'Navigation',
     summary:
-      'A light list of single-choice sections, the chosen option of each marked with a check.',
+      'A light list of sections: single-choice ones, the chosen option of each marked with a check, and toggle ones, each option a box of its own.',
     components: ['OptionMenu'],
     examples: [
       {
         id: 'sections',
-        title: 'Two sections; choose an option of each',
+        title:
+          'Two choice sections and a toggle section; choose an option of each and turn the box on and off',
         render: () => <OptionMenuExample />
       }
     ]
@@ -1045,6 +1107,25 @@ export const navigationEntries: GalleryEntry[] = [
         title: 'Filled and transparent, on desktop, on mobile and responsive',
         note: 'The rail decides when an arrow shows and where it sits; disabled keeps the native button behavior. The responsive row is the mobile arrow below 768px and the desktop one from 768px up: change the canvas width to see it.',
         render: () => <NavArrowExample />
+      },
+      {
+        id: 'gold',
+        title: 'Gold, on the Explorer calendar day bar',
+        render: () => <DayBarExample />
+      }
+    ]
+  },
+  {
+    name: 'CalendarDate',
+    group: 'Navigation',
+    summary:
+      'A day of the Explorer calendar day bar: today in gold, the other days as their label.',
+    components: ['CalendarDate'],
+    examples: [
+      {
+        id: 'day-bar',
+        title: 'Today, then the next days, between the gold arrows',
+        render: () => <DayBarExample />
       }
     ]
   },
@@ -1074,6 +1155,23 @@ export const navigationEntries: GalleryEntry[] = [
           </div>
         )
       })),
+      {
+        id: 'long-labels',
+        title: 'Long labels',
+        note: 'Narrow the canvas and tab through the links to check wrapping and focus spacing.',
+        render: () => (
+          <div className={layout.stack}>
+            <TextArrow href="#" size="sm" viewport="responsive" label={'Events'.repeat(10)} />
+            <TextArrow
+              href="#"
+              size="lg"
+              viewport="responsive"
+              arrow="start"
+              label="Back to the blog and all the latest community announcements"
+            />
+          </div>
+        )
+      },
       {
         id: 'button',
         title: 'As a button',

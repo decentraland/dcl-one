@@ -39,6 +39,20 @@ describe("/ loader session", () => {
     vi.resetAllMocks();
   });
 
+  it.each([
+    ["?minUsers=0", true],
+    ["", false],
+    ["?minUsers=", false],
+    ["?minUsers=5", false],
+    ["?minUsers=-1", false],
+    ["?minUsers=invalid", false],
+  ])("applies the quiet-scene override only for zero (%s)", async (search, includeQuiet) => {
+    const context = new RouterContextProvider();
+    context.set(requestSessionContext, { sid: "s", created: false });
+    await loader({ request: new Request("https://sites.example/" + search), context } as never);
+    expect(loadHomeLive).toHaveBeenCalledWith({ includeQuiet });
+  });
+
   it("tags the Google Play link with the visitor's campaign from the request URL", async () => {
     const context = new RouterContextProvider();
     context.set(requestSessionContext, { sid: "s", created: false });

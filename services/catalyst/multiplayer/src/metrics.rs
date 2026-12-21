@@ -19,6 +19,8 @@
 //!   `realm_mismatch` counts each Genesis room the gatekeeper names with another realm name than
 //!   this controller read from `/about`: while it rises no Genesis room is started;
 //! - `multiplayer_scene_pods`: the managed pods seen by the last pass;
+//! - `multiplayer_restart_claims_unconfirmed_total`: ambiguous restart writes whose ownership
+//!   could not be verified, including races won by another replica;
 //! - `multiplayer_occupied_failures_total`: pods found failed or stuck while their room
 //!   had players (or its roster could not be read), counted by the replica that stamped
 //!   `failed-at`; each is replaced after the cooldown;
@@ -93,6 +95,12 @@ const PODS: GaugeFamily<0> = GaugeFamily::new(
     &[],
 );
 
+const UNCONFIRMED_CLAIMS: CounterFamily<0> = CounterFamily::new(
+    "multiplayer_restart_claims_unconfirmed_total",
+    "Ambiguous restart log claims whose ownership could not be verified.",
+    Some(Unit::Count),
+    &[],
+);
 const OCCUPIED_FAILURES: CounterFamily<0> = CounterFamily::new(
     "multiplayer_occupied_failures_total",
     "Scene pods that failed while their room had players.",
@@ -116,6 +124,7 @@ const FAMILIES: &[Descriptor] = &[
     TOKEN_REVIEWS.descriptor,
     UPSTREAM_FAILURES.descriptor,
     PODS.descriptor,
+    UNCONFIRMED_CLAIMS.descriptor,
     OCCUPIED_FAILURES.descriptor,
     FAILING.descriptor,
 ];
@@ -161,6 +170,10 @@ pub fn read_failure(kind: &'static str) {
 pub fn pods(count: usize) {
     PODS.handle([])
         .set(f64::from(u32::try_from(count).unwrap_or(u32::MAX)));
+}
+
+pub(crate) fn unconfirmed_restart_claim() {
+    UNCONFIRMED_CLAIMS.handle([]).increment(1);
 }
 
 pub fn occupied_failure() {
@@ -271,6 +284,7 @@ mod tests {
             refusal("not-assigned");
             pods(3);
             failing(2);
+            unconfirmed_restart_claim();
             occupied_failure();
         });
         let get = |path: &str| {
@@ -296,6 +310,7 @@ mod tests {
         );
         assert!(text.contains("multiplayer_scene_pods 3"));
         assert!(text.contains("multiplayer_failing_occupied_scenes 2"));
+        assert!(text.contains("multiplayer_restart_claims_unconfirmed_total 1"));
         assert!(text.contains("multiplayer_occupied_failures_total 1"));
         let status = |r: axum::response::Response| r.status();
         assert_eq!(

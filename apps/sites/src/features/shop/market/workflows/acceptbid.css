@@ -52,14 +52,10 @@
   line-height: 28px;
   font-weight: 500;
 }
-.shop-ta .shop-bids__status,
-.shop-ta .shop-bids__done {
+.shop-ta .shop-bids__status {
   padding: 32px 20px;
 }
 
-.shop-ta .shop-bids__from {
-  color: inherit;
-}
 .shop-ta .shop-bids__offer {
   display: flex;
   align-items: center;
@@ -94,5 +90,11 @@
   }
   .shop-ta .shop-bids__offer {
     flex-wrap: wrap;
+  }
+  /* A long name is cut to what the paddings and an offer's two buttons leave it, so they stay on screen. */
+  .shop-ta .shop-bids__from {
+    display: block;
+    max-width: max(96px, calc(100vw - 262px));
+    margin-inline-end: calc(var(--dcl-space-8) * -1);
   }
 }

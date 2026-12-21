@@ -22,6 +22,9 @@ pub mod curations;
 pub mod graph;
 pub mod logs;
 pub mod names;
+mod normalization;
+pub mod observation;
+mod observe;
 pub mod portal;
 mod published;
 pub mod registries;
@@ -42,7 +45,7 @@ pub struct IndexSettings {
     pub eth_collections_subgraph_url: Option<String>,
     pub matic_collections_subgraph_url: Option<String>,
     pub marketplace_subgraph_url: Option<String>,
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`: the third-party registry.
+    /// Legacy registry URL carried for configuration compatibility. Registry reads use the published index.
     pub third_party_registry_subgraph_url: Option<String>,
     /// `ETH_NETWORK` (`mainnet` | `sepolia`): picks the LAND registries.
     pub eth_network: String,

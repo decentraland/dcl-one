@@ -31,6 +31,7 @@ use common::{
     structs::{
         AppConfig, AttachPoints, CameraView, MicState, PrimaryCamera, PrimaryPlayerRes, PrimaryUser,
     },
+    text::{capped, one_line},
     util::AsH160,
 };
 use comms::{
@@ -69,8 +70,8 @@ use crate::{
 use self::{
     animation::{BubbleAnimation, BubblePhase, BubbleTarget, BUBBLE_LIFETIME},
     bubble::{
-        bubble_text, capped, message_spans, BubbleKind, BubbleText, ChatBubbleRequest,
-        ChatBubbleRetext, MAX_COMMUNITY_NAME_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
+        bubble_text, message_spans, BubbleKind, BubbleText, ChatBubbleRequest, ChatBubbleRetext,
+        MAX_COMMUNITY_NAME_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
     },
     layout::{
         layout, message_container, BubbleProgress, Header, PlateLayout, TagLayout, Voice, BORDER,
@@ -284,7 +285,7 @@ impl NametagContent {
         };
         let name = content.name.split('#').next().unwrap_or_default();
         Self {
-            name: capped(name, MAX_NAME_CHARS),
+            name: capped(name, MAX_NAME_CHARS, one_line),
             suffix,
             color: profile.name_color(),
             verified: claimed,
@@ -307,7 +308,7 @@ impl NametagContent {
             "" => DEFAULT_SCENE_AVATAR_NAME,
             name => name,
         };
-        let name = capped(name, MAX_NAME_CHARS);
+        let name = capped(name, MAX_NAME_CHARS, one_line);
         Some(Self {
             color: name_color(&name, &shape.id, false),
             name,
@@ -329,7 +330,7 @@ impl NametagContent {
         if name.is_empty() {
             return None;
         }
-        let name = capped(name, MAX_NAME_CHARS);
+        let name = capped(name, MAX_NAME_CHARS, one_line);
         let id = shape.id.to_lowercase();
         let color = match &tag.color {
             Some(c) => plate::display(Color3 {
@@ -369,7 +370,7 @@ impl NametagContent {
 fn id_suffix(id: &str) -> String {
     match id.char_indices().rev().nth(3) {
         // never cut: `capped` is here to keep a control character off the tag
-        Some((last4, _)) => format!("#{}", capped(&id[last4..], 4)),
+        Some((last4, _)) => format!("#{}", capped(&id[last4..], 4, one_line)),
         None => "#0000".to_owned(),
     }
 }
@@ -1079,7 +1080,7 @@ fn show_chat_bubbles(
         };
         let kind = match &request.kind {
             BubbleKind::Community(Some(name)) => {
-                BubbleKind::Community(Some(capped(name, MAX_COMMUNITY_NAME_CHARS)))
+                BubbleKind::Community(Some(capped(name, MAX_COMMUNITY_NAME_CHARS, one_line)))
             }
             kind => kind.clone(),
         };

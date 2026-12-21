@@ -1,12 +1,17 @@
 //! What avatar_render and item_render share: the app's avatar plugins, the lens, light and target
-//! of a shot, how large to render it, and how to turn the render into the picture.
+//! of a shot, how large to render it, how to turn the render into the picture, and the
+//! stdin channel, request IDs and frame pacing for persistent rendering.
 //!
 //! A shot renders to an `Rgba8UnormSrgb` target that starts transparent black, so the render holds
 //! premultiplied colour: where a surface covers part of a pixel (the MSAA resolve at a silhouette)
 //! or blends over the empty target (`AlphaMode::Blend`), the colour is the surface's times its
 //! alpha. The picture is a straight-alpha PNG.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::StdinLock,
+    path::{Path, PathBuf},
+    sync::{mpsc, Mutex},
+};
 
 use avatar::{AvatarFailedImages, AvatarLoadFailures};
 use bevy::{
@@ -20,9 +25,45 @@ use bevy::{
         view::RenderLayers,
     },
 };
-use common::structs::SceneDrivenAnimationFeedback;
+use common::structs::{AppConfig, SceneDrivenAnimationFeedback};
 use image::{imageops::FilterType, Rgba32FImage};
 use platform::default_camera_components;
+
+/// The frame rate of a `--serve` process waiting for a job: enough to pick one up promptly.
+pub const IDLE_FPS: usize = 20;
+
+/// Keep blocking reads off the Bevy schedule. One job can wait in the channel and
+/// the reader can hold one more. Each renderer handles its own wire format and errors.
+pub fn stdin_jobs<T: Send + 'static>(
+    read: impl FnOnce(StdinLock<'static>, mpsc::SyncSender<T>) + Send + 'static,
+) -> Mutex<mpsc::Receiver<T>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::spawn(move || read(std::io::stdin().lock(), sender));
+    Mutex::new(receiver)
+}
+
+pub fn valid_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id != "."
+        && id != ".."
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Runs frames uncapped only while a job is active; the scene loop's limiter sleeps the rest.
+pub fn pace(active: bool, mut config: ResMut<AppConfig>) {
+    let fps = if active {
+        common::structs::UNCAPPED_FPS
+    } else {
+        IDLE_FPS
+    };
+    // the scene loop reads the target every frame; systems that react to a changed config
+    // (settings, caches) must not see a pacing change
+    if config.graphics.fps_target != fps {
+        config.bypass_change_detection().graphics.fps_target = fps;
+    }
+}
 
 /// The pictures' flat ambient light, as a camera layer's ambient brightness override. Turned
 /// into a brightness as `texture_camera` does for a scene's layer, it is far above one light

@@ -1,6 +1,5 @@
 //! The root probe on an actual serve replica and its configured service checks.
-#[path = "support/nats_broker.rs"]
-mod nats_broker;
+pub(crate) use crate::serve::nats_broker;
 
 use std::{path::Path, time::Duration};
 
@@ -10,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
 pub(crate) fn serve_command(db: &OwnedDatabase, root: &Path) -> Command {
+    crate::serve::provision_store(&root.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
@@ -69,8 +69,46 @@ async fn wait_for(
 }
 
 #[tokio::test]
+async fn brokerless_single_process_reports_diagnostic_storage_and_no_nats() {
+    let Some(db) = OwnedDatabase::new("single_readiness", Schema::Full, 2).await else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("single-readiness-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let log = root.join("serve.log");
+    let mut cmd = serve_command(&db, &root);
+    cmd.env("SERVE_STANDALONE", "true");
+    let (mut child, base) =
+        crate::serve::start(cmd, "standalone", &log, crate::serve::free_port()).await;
+    let report = wait_for(
+        &mut child,
+        &reqwest::Client::new(),
+        &format!("{base}/health"),
+        &log,
+        None,
+    )
+    .await;
+    child.kill().await.unwrap();
+    db.drop().await;
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "status": "pass",
+            "apiProcesses": 1,
+            "details": {
+                "server": {"required": true, "status": "pass"},
+                "postgres": {"required": false, "status": "pass"},
+                "social-rpc": {"required": true, "status": "pass"},
+                "storage": {"required": false, "status": "pass"}
+            }
+        })
+    );
+}
+
+#[tokio::test]
 async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
-    let Some(db) = OwnedDatabase::new("readiness", Schema::Full, 2).await else {
+    let Some(db) = crate::serve::FleetDb::new("readiness", 2).await else {
         return;
     };
     let root = std::env::temp_dir().join(format!("catalyst-readiness-{}", uuid::Uuid::new_v4()));
@@ -80,15 +118,16 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         .build()
         .unwrap();
     let log = root.join("serve.log");
-    for standalone in [true, false] {
+    for unsynced in [true, false] {
         let mut cmd = serve_command(&db, &root);
-        cmd.env("SERVE_STANDALONE", "true")
+        cmd.env("NATS_URL", &db.nats_url)
+            .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
             .env("FLEET_API_PROCESSES", "3")
-            .env("SERVE_UNSYNCED", standalone.to_string());
-        if !standalone {
+            .env("SERVE_UNSYNCED", unsynced.to_string());
+        if !unsynced {
             cmd.env("COMMS_FIXED_ADAPTER", "archipelago:ws://127.0.0.1/ws");
         }
-        let role = if standalone { "standalone" } else { "synced" };
+        let role = if unsynced { "unsynced" } else { "synced" };
         let (mut child, base) =
             crate::serve::start(cmd, role, &log, crate::serve::free_port()).await;
         let url = format!("{base}/health");
@@ -96,13 +135,14 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
             "status": "pass",
             "apiProcesses": 3,
             "details": {
+                "nats": {"required": false, "status": "pass"},
                 "server": {"required": true, "status": "pass"},
                 "postgres": {"required": false, "status": "pass"},
                 "social-rpc": {"required": true, "status": "pass"},
-                "storage": {"required": false, "status": "pass"}
+                "storage": {"required": true, "status": "pass"}
             }
         });
-        if !standalone {
+        if !unsynced {
             expected["details"]["comms"] = json!({"required": false, "status": "fail"});
             expected["details"]["content"] = json!({"required": false, "status": "fail"});
             assert_eq!(
@@ -122,7 +162,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
                 &client,
                 &url,
                 &log,
-                (!standalone).then_some("pass")
+                (!unsynced).then_some("pass")
             )
             .await,
             expected
@@ -133,10 +173,9 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// The Cast presenter keeps its sessions in one process's memory, so only the
-/// primary mounts its routes; an API replica has none.
+/// Cast defaults to the fleet primary and can move to a dedicated API replica.
 #[tokio::test]
-async fn only_the_primary_serves_the_cast_presenter() {
+async fn cast_presenter_defaults_to_the_primary_and_accepts_a_dedicated_host() {
     let Some(db) = OwnedDatabase::new("cast_primary", Schema::Full, 2).await else {
         return;
     };
@@ -145,17 +184,25 @@ async fn only_the_primary_serves_the_cast_presenter() {
         .timeout(Duration::from_secs(4))
         .build()
         .unwrap();
-    for primary in [true, false] {
-        let role = if primary { "primary" } else { "replica" };
-        let path = root.join(role);
+    for (primary, setting, hosts_cast) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some(false), false),
+        (false, Some(true), true),
+    ] {
+        let role = format!("primary-{primary}-cast-{hosts_cast}");
+        let path = root.join(&role);
         std::fs::create_dir_all(&path).unwrap();
         let mut cmd = serve_command(&db, &path);
         cmd.env("SERVE_STANDALONE", "true")
             .env("FLEET_JOBS_ENABLED", primary.to_string())
             .env("JOB_LEASE_NAMESPACE", db.name());
+        if let Some(enabled) = setting {
+            cmd.env("CAST_PRESENTER_ENABLED", enabled.to_string());
+        }
         let (mut child, base) = crate::serve::start(
             cmd,
-            role,
+            &role,
             &path.join("serve.log"),
             crate::serve::free_port(),
         )
@@ -166,15 +213,19 @@ async fn only_the_primary_serves_the_cast_presenter() {
             .await
             .unwrap()
             .status();
-        if primary {
+        if hosts_cast {
             // The handler answers: this node has no Cast presenter configured.
             assert_eq!(
                 status,
                 StatusCode::SERVICE_UNAVAILABLE,
-                "the primary has the route"
+                "the designated host has the route"
             );
         } else {
-            assert_eq!(status, StatusCode::NOT_FOUND, "a replica has no such route");
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "other processes have no such route"
+            );
         }
         child.kill().await.unwrap();
     }
@@ -184,19 +235,7 @@ async fn only_the_primary_serves_the_cast_presenter() {
 
 #[tokio::test]
 async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
-    let broker = std::env::var("PULSE_NATS_SERVER_BIN")
-        .ok()
-        .map(|binary| nats_broker::Broker::start(&binary, None));
-    let nats_url = broker
-        .as_ref()
-        .map(nats_broker::Broker::url)
-        .or_else(|| std::env::var("PULSE_NATS_TEST_URL").ok());
-    let Some(nats_url) = nats_url else {
-        assert_ne!(
-            std::env::var("GITHUB_ACTIONS").as_deref(),
-            Ok("true"),
-            "provide an isolated NATS broker"
-        );
+    let Some((_broker, nats_url)) = nats_broker::isolated() else {
         return;
     };
     let Some(db) = OwnedDatabase::new("cleanup_standby", Schema::Full, 4).await else {
@@ -382,19 +421,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
 /// primary's process ends, and the standby stays out of the connector role.
 #[tokio::test]
 async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
-    let broker = std::env::var("PULSE_NATS_SERVER_BIN")
-        .ok()
-        .map(|binary| nats_broker::Broker::start(&binary, None));
-    let nats_url = broker
-        .as_ref()
-        .map(nats_broker::Broker::url)
-        .or_else(|| std::env::var("PULSE_NATS_TEST_URL").ok());
-    let Some(nats_url) = nats_url else {
-        assert_ne!(
-            std::env::var("GITHUB_ACTIONS").as_deref(),
-            Ok("true"),
-            "provide an isolated NATS broker"
-        );
+    let Some((_broker, nats_url)) = nats_broker::isolated() else {
         return;
     };
     let Some(db) = OwnedDatabase::new("jobs_standby", Schema::Full, 4).await else {
@@ -420,6 +447,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .env("JOBS_FIRST_PASS_NOW", "true")
             .env("NATS_URL", &nats_url)
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", "jobs-standby-fixture")
+            .env("TRANSLATE_CACHE_TTL_DAYS", "1")
             .env("LIVEKIT_HOST", "http://127.0.0.1:1")
             .env("LIVEKIT_LIVE_PARTICIPANTS_API_URL", "http://127.0.0.1:1")
             .env("LIVEKIT_API_KEY", "jobs-standby-fixture")
@@ -433,8 +461,17 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     };
     // SQL-only jobs that no cleanup standby list names and whose pass cannot
     // fail in this fixture, so their lease stays where it was first taken.
-    let jobs = ["fleet-rate-limit-sweep", "storage-staging-sweep"];
-    // The backend holding both leases, and their generations in job name order.
+    // Each expiry handler must still move under its own lease alongside
+    // the independent storage sweep.
+    let jobs = [
+        "fleet-rate-limit-sweep",
+        "friendship-mutation-limit-expiry",
+        "community-compliance-cache",
+        "comms-secret-attempts-sweep",
+        "translation-cache-prune",
+        "storage-staging-sweep",
+    ];
+    // The backend holding all leases, and their generations in job name order.
     let holder = || async {
         sqlx::query_as::<_, (i32, Vec<i64>)>(
             "SELECT l.pid, array_agg(f.generation ORDER BY f.name) FROM pg_locks l
@@ -465,10 +502,19 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .unwrap()
         }
     };
+    // The connector can still be waiting on broker readiness when the
+    // general leases are held. Start the standby only after both are held.
+    let connector_key: i64 = sqlx::query_scalar("SELECT hashtext($1)::oid::bigint")
+        .bind(catalyst_comms::gatekeeper::CONNECTOR_ROLE_JOB)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     let (mut primary, primary_url, primary_log) = start("primary").await;
     let (original, generations) = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            if let Some(held) = holder().await {
+            if let Some(held) = holder().await
+                && leases(held.0).await.contains(&connector_key)
+            {
                 break held;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -477,7 +523,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "the primary holds the general leases: {}",
+            "the primary holds the general and connector leases: {}",
             crate::serve::tail(&primary_log)
         )
     });
@@ -503,9 +549,12 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     // The standby polls for the leases the primary holds and takes none of these.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(holder().await, Some((original, generations.clone())));
-    // By lock key: every lease the primary holds once it has run for a while.
-    let on_primary = leases(original).await;
-    assert!(on_primary.len() > jobs.len());
+    // The default primary also owns the connector. A fleet-only standby
+    // must take every other lease without becoming a connector candidate.
+    let mut fleet_leases = leases(original).await;
+    assert!(fleet_leases.contains(&connector_key));
+    fleet_leases.retain(|key| *key != connector_key);
+    assert!(fleet_leases.len() > jobs.len());
 
     let started = tokio::time::Instant::now();
     primary.kill().await.unwrap();
@@ -572,15 +621,19 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "standby PID {successor} failed to advance both fences past {generations:?}, \
+            "standby PID {successor} failed to advance all fences past {generations:?}, \
              last (PID, generations) was {last:?}"
         )
     });
-    // Every lease the primary held, not only the cleanup leases, is taken here.
+    // Include all fleet jobs, even those outside the cleanup standby list.
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let held = leases(successor).await;
-            if on_primary.iter().all(|lease| held.contains(lease)) {
+            assert!(
+                !held.contains(&connector_key),
+                "fleet standby took the connector lease"
+            );
+            if fleet_leases.iter().all(|lease| held.contains(lease)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -589,7 +642,7 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     .await
     .unwrap_or_else(|_| {
         panic!(
-            "the standby holds every lease the primary held: {}",
+            "the standby did not take every fleet lease: {}",
             crate::serve::tail(&standby_log)
         )
     });
@@ -610,19 +663,7 @@ async fn a_leased_connector_role_closes_its_sockets_when_the_lease_is_lost() {
     use futures::StreamExt;
     use tokio_tungstenite::tungstenite::{Error, Message, protocol::frame::coding::CloseCode};
 
-    let broker = std::env::var("PULSE_NATS_SERVER_BIN")
-        .ok()
-        .map(|binary| nats_broker::Broker::start(&binary, None));
-    let nats_url = broker
-        .as_ref()
-        .map(nats_broker::Broker::url)
-        .or_else(|| std::env::var("PULSE_NATS_TEST_URL").ok());
-    let Some(nats_url) = nats_url else {
-        assert_ne!(
-            std::env::var("GITHUB_ACTIONS").as_deref(),
-            Ok("true"),
-            "provide an isolated NATS broker"
-        );
+    let Some((_broker, nats_url)) = nats_broker::isolated() else {
         return;
     };
     let Some(db) = OwnedDatabase::new("connector_role", Schema::Full, 4).await else {
