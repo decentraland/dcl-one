@@ -2120,6 +2120,30 @@ fn island_and_journey_refuse_a_worlds_federation_peer_file() {
     assert_eq!(refusal(&[db, peers]), None);
 }
 
+#[test]
+fn isolated_postures_check_registry_flags_after_cli_overrides() {
+    for posture in ["island", "journey"] {
+        let pairs = [
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture),
+            ("PUBLIC_URL", "https://node.example.org"),
+        ];
+        let vars = env(&pairs);
+        for flag in [
+            "--explorer-registry-source-url",
+            "--explorer-registry-metadata-source-url",
+            "--explorer-registry-denylist-source-url",
+        ] {
+            let outside =
+                parsed_with_flags(&pairs, &[&format!("{flag}=https://third.example.org")]);
+            let error = check(&outside, &lookup(&vars)).unwrap_err();
+            assert!(error.to_string().contains("third.example.org"), "{error}");
+            let native = parsed_with_flags(&pairs, &[&format!("{flag}=http://localhost:5147")]);
+            check(&native, &lookup(&vars)).unwrap();
+        }
+    }
+}
+
 /// Every variable the configuration reads is held to loopback and the
 /// node's own address off mirror, unless [`ANY_HOST`] names it: a new
 /// URL-valued field is covered the day it is added.

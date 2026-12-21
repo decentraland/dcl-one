@@ -1490,7 +1490,31 @@ fn refuse_remote_hosts(posture: Posture, config: &Config, env: &Lookup) -> anyho
     let values = Config::env_names()
         .iter()
         .filter_map(|key| env(key).map(|value| (key.as_str(), value)));
-    match remote_host(&own, values) {
+    // The operator can also select a Registry with CLI flags after the
+    // posture expands. Check the parsed bases as well as raw environment values.
+    let registry = [
+        (
+            "EXPLORER_REGISTRY_SOURCE_URL",
+            Some(&config.explore.explorer_registry_source_url),
+        ),
+        (
+            "EXPLORER_REGISTRY_METADATA_SOURCE_URL",
+            config
+                .explore
+                .explorer_registry_metadata_source_url
+                .as_ref(),
+        ),
+        (
+            "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL",
+            config
+                .explore
+                .explorer_registry_denylist_source_url
+                .as_ref(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(key, url)| url.map(|url| (key, url.clone())));
+    match remote_host(&own, values.chain(registry)) {
         Some((key, host)) => Err(outside_host(posture, key, &host)),
         None => Ok(()),
     }
