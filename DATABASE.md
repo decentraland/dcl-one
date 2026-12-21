@@ -5713,9 +5713,13 @@ returns false before setting the flag to false on all contenders.
 Only a clean scan from the beginning with zero fetched rows permits an
 hourly delay. A busy pass, an empty tail alone, errors or a timeout keep
 the ordinary retry schedule. A restore just after an idle check may wait
-an hour for discovery. Re-enable minute checks on all replicas before
-restoring data or rolling back, and verify the owner is running. The
-setting has no effect on event retention.
+an hour for discovery. Before restoring data or rolling back, set
+`CAMERA_REEL_LEGACY_RANKING_WRITERS=true` and restart every contender.
+The setting is read at startup. Adding one replica leaves the previous
+owner holding the lease through its hourly wait. Each restart starts a
+fresh scan. In the authenticated `GET /admin/api/jobs` report, confirm
+a restarted process holds `camera-photo-ranking` and is making progress.
+The setting has no effect on event retention.
 
 The notification dispatcher runs `camera-photo-ranking` with its own
 fleet lease and two UUID cursors. It checks for committed

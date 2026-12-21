@@ -38,7 +38,10 @@ from the beginning then delays the next check by one hour. The owner keeps
 the lease. A later restore can still create pending photos, so permanently
 stopping repair would risk losing their events and Credits receipts.
 A busy or incomplete pass keeps the ordinary cadence. Each process starts
-with a fresh schedule. Restore minute checks before data recovery or rollback.
+with a fresh schedule. Before data recovery or rollback, restart every
+contender with `CAMERA_REEL_LEGACY_RANKING_WRITERS=true`. A running owner
+keeps its lease and startup settings during the hourly wait. Confirm the
+new owner in the authenticated `GET /admin/api/jobs` report.
 
 ## Rollout and rollback
 
