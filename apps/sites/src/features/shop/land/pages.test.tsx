@@ -1056,6 +1056,17 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "list_land_rental", chainId: 1, account: "web3" }));
   });
 
+  it("reports nothing for a listing's approval still confirming, which nothing here watches", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi], autoMine: false });
+    renderManage("web3", parcelResult(), {}, wallet);
+    fireEvent.click(await enabledButton("List for rent"));
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(await screen.findByRole("button", { name: "Proceed" }));
+    expect(await screen.findByText(/still confirming/)).toBeInTheDocument();
+    expect(wallet.sent).toHaveLength(1);
+    expect(reportShopFailure).not.toHaveBeenCalled();
+  });
+
   it("asks for the Rentals operator approval before the listing form", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi] });
     renderManage("web3", parcelResult(), {}, wallet);
@@ -1090,6 +1101,18 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
     expect(await within(dialog).findByText(/The transaction confirmed; the listing will update shortly\./)).toBeInTheDocument();
     expect(wallet.sent[0]).toMatchObject({ fn: "claim" });
+    expect(reportShopFailure).not.toHaveBeenCalled();
+  });
+
+  it("reports nothing for a claim still confirming, which nothing here watches", async () => {
+    const rental = rentalListing({ status: "cancelled" });
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, writes: [rentalsAbi], autoMine: false });
+    renderManage("web3", parcelResult({ owner: NET.rentals, rental }), {}, wallet);
+    fireEvent.click(await enabledButton("Claim Parcel"));
+    const dialog = await screen.findByRole("dialog", { name: "Claim Parcel" });
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Claim Parcel" }));
+    expect(await within(dialog).findByText(/still confirming/)).toBeInTheDocument();
     expect(reportShopFailure).not.toHaveBeenCalled();
   });
 
@@ -1341,11 +1364,28 @@ describe("/shop/token/:contract/:tokenId/rent", () => {
 
     it("a rental that confirms is a LAND rented", async () => {
       looks("confirmed");
+      vi.mocked(reportShopFailure).mockClear();
       const wallet = await confirm(100n * MANA, 0);
       expect(await screen.findByText(/Your rental was sent, and the network hasn't confirmed it yet/)).toBeInTheDocument();
       expect(screen.getByRole("progressbar", { name: "Checking with the network" })).toBeInTheDocument();
       expect(await screen.findByRole("heading", { name: "LAND rented" })).toBeInTheDocument();
       expect(wallet.sent.map((t) => t.fn)).toEqual(["acceptListing"]);
+      // Slow is not failed.
+      expect(reportShopFailure).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["reverted", "TxRevertedError"],
+      ["dropped", "TxPendingError"],
+    ] as const)("a rental the watch sees %s is reported then, once, and not while it confirms", async (end, name) => {
+      let reported = false;
+      let looked = 0;
+      vi.mocked(lookAt).mockImplementation(async () => (looked++ === 0 ? (reported = vi.mocked(reportShopFailure).mock.calls.length > 0, "waiting") : end));
+      vi.mocked(reportShopFailure).mockClear();
+      await confirm(100n * MANA, 0);
+      await waitFor(() => expect(reportShopFailure).toHaveBeenCalledTimes(1));
+      expect(reported).toBe(false);
+      expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "rent_land", chainId: 1, account: "web3", error: expect.objectContaining({ name, txHash: `0x${"1".padStart(64, "0")}` }) }));
     });
 
     it.each([

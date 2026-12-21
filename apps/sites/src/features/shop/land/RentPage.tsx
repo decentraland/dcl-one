@@ -23,7 +23,7 @@ import ManaGuidance, { type GuidanceRevalidation } from "../wallet/ManaGuidance"
 import { BackLink, LandTokenDetails, LandTokenHighlights, LandTokenMap } from "../detail/components/LandBranch";
 import { fetchNftResult, indexOutage, landData } from "@shop/land/api";
 import { landCategoryOf, landNetwork } from "@shop/land/contracts";
-import { erc20Abi, readContract, rpcReader, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
+import { erc20Abi, readContract, rpcReader, TxRevertedError, txHref, type ChainReader } from "@dcl/one-ui/apps/shop/land/evm";
 import { useTxWatch, type TxLook } from "../market/components/useTxWatch";
 import { lookAtApproval, lookAtClearing } from "../market/purchase/lookAtPurchase";
 import { RELOAD_IF_CANCELLED } from "../market/lib/tx";
@@ -86,7 +86,7 @@ type Phase =
   | { kind: "renting"; stage: RentalTxStage; txHash: string | null }
   | { kind: "done"; rental: RentalListing; txHash: string }
   /** Sent and still confirming, with how to look at it: the rental, when that is what it is, or the MANA approval or clearing before it. */
-  | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook> }
+  | { kind: "pending"; txHash: string; rented: RentalListing | null; clears: boolean; look: () => Promise<TxLook>; error: unknown }
   | { kind: "outcome"; outcome: Exclude<TxOutcome, { kind: "pending" }>; txHash: string | null };
 
 /** What was sent and is still confirming, while the page keeps looking at it. */
@@ -173,6 +173,8 @@ export default function RentPage(props: RentPageProps) {
     (end) => {
       if (!pending) return;
       const { rented, txHash, clears } = pending;
+      // Reported only now that it ended without confirming: a reverted one as such, a dropped one as it was sent, pending.
+      if (end !== "confirmed") void reportShopFailure({ flow: "rent_land", error: end === "reverted" ? new TxRevertedError(txHash) : pending.error, chainId, account: accountKind });
       if (end === "dropped") setPhase({ kind: "outcome", outcome: { kind: "failed", text: rented ? RENTAL_DROPPED : RENT_APPROVAL_DROPPED, retry: true }, txHash: null });
       else if (end === "reverted") setPhase({ kind: "outcome", outcome: REVERTED, txHash: rented ? txHash : null });
       else if (rented) setPhase({ kind: "done", rental: rented, txHash });
@@ -456,8 +458,9 @@ export default function RentPage(props: RentPageProps) {
                             asset.reload();
                           }
                           const outcome = txOutcome(e);
-                          // A rental that confirmed while the index lags is not a failure.
-                          if (outcome.kind !== "indexing") void reportShopFailure({ flow: "rent_land", error: e, chainId, account: accountKind });
+                          // A rental that confirmed while the index lags is not a failure, and one still confirming is
+                          // reported once the watch below sees it end without confirming.
+                          if (outcome.kind !== "indexing" && outcome.kind !== "pending") void reportShopFailure({ flow: "rent_land", error: e, chainId, account: accountKind });
                           if (outcome.kind !== "pending") return setPhase({ kind: "outcome", outcome, txHash: hash });
                           const { txHash, clears, allows } = outcome;
                           const { rentals } = landNetwork(chainId);
@@ -467,7 +470,7 @@ export default function RentPage(props: RentPageProps) {
                               : clears
                                 ? lookAtClearing(chainId as ChainId, txHash, tenant, rentals)
                                 : lookAtApproval(chainId as ChainId, txHash, tenant, rentals, allows ?? pricePerRent(period));
-                          setPhase({ kind: "pending", txHash, rented: hash ? rental : null, clears, look });
+                          setPhase({ kind: "pending", txHash, rented: hash ? rental : null, clears, look, error: e });
                         }
                       }}
                     />

@@ -214,6 +214,8 @@ describe("when a Shop action fails", () => {
     await reportShopFailure({ flow: "store_settings", error: new StoreSaveError(new ReviewEndedError()) }, lookups);
     await reportShopFailure({ flow: "make_offer", error: new Error("x", { cause: new ReviewEndedError() }) }, lookups);
     await reportShopFailure({ flow: "put_on_sale", error: Object.assign(new Error("x"), { name: "ApprovalNotShownHereError" }) }, lookups);
+    // The tenant closed the rental's review after its earlier allowance was cleared.
+    await reportShopFailure({ flow: "rent_land", error: new AllowanceClearedError(new ReviewEndedError()), chainId: 1 }, lookups);
     expect(lookups).not.toHaveBeenCalled();
     expect(track).not.toHaveBeenCalled();
   });
@@ -233,6 +235,11 @@ describe("when a Shop action fails", () => {
     await reportShopFailure({ flow: "import_listings", error: new ReadTimeoutError(), chainId: 137, account: "web3" }, session);
     const [event, props] = vi.mocked(track).mock.calls[0]!;
     expect(validateEventAgainst(generatedContract as TelemetryContract, event, props as Record<string, unknown>)).toEqual([]);
+  });
+
+  it("should report a rental whose listing expired after its earlier allowance was cleared, as a changed listing", async () => {
+    await reportShopFailure({ flow: "rent_land", error: new AllowanceClearedError(new RentalUnavailableError("expired")), chainId: 1, account: "web3" }, session);
+    expect(vi.mocked(track).mock.calls[0]?.[1]).toMatchObject({ flow: "rent_land", reason: "listing_changed", error_name: "AllowanceClearedError" });
   });
 
   it.each(["rent_land", "list_land_rental", "claim_land", "remove_land_rental"] as const)("should send a LAND failure of %s by its class, which the contract accepts", async (flow) => {

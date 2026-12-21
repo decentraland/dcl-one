@@ -144,8 +144,9 @@ export default function RentalListingModal({
       await fn(attempts.begin());
     } catch (e) {
       const out = txOutcome(e);
-      // A listing that went through while the index lags is not a failure.
-      if (out.kind !== "indexing") void reportShopFailure({ flow: "list_land_rental", error: e, chainId: asset.chainId, account: accountKind });
+      // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
+      // which may yet go through.
+      if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow: "list_land_rental", error: e, chainId: asset.chainId, account: accountKind });
       setError(out.text);
     } finally {
       setBusy(false);

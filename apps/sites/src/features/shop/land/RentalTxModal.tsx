@@ -75,8 +75,9 @@ export default function RentalTxModal({ kind, asset, rental, account, provider, 
       onDone(out.rental);
     } catch (e) {
       const out = txOutcome(e);
-      // A transaction that confirmed while the index lags is not a failure.
-      if (out.kind !== "indexing") void reportShopFailure({ flow: kind === "claim" ? "claim_land" : "remove_land_rental", error: e, chainId: asset.chainId, account: accountKind });
+      // A transaction that confirmed while the index lags is not a failure, and nothing here watches one still confirming,
+      // which may yet go through.
+      if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow: kind === "claim" ? "claim_land" : "remove_land_rental", error: e, chainId: asset.chainId, account: accountKind });
       setOutcome(out);
     }
   };
