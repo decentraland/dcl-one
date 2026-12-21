@@ -1175,10 +1175,7 @@ async fn a_conflicting_end_log_cannot_be_published() {
                 .unwrap();
         let expected = time_of(end);
         if mode == "hash" || mode == "timestamp" {
-            let error = outcome
-                .err()
-                .expect("contradictory end evidence")
-                .to_string();
+            let error = outcome.expect_err("contradictory end evidence").to_string();
             assert!(
                 error.contains(&format!("end log {mode} mismatch")),
                 "{error}"
