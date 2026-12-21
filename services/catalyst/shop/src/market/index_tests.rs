@@ -1124,26 +1124,39 @@ async fn status_of(pool: &PgPool, id: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn a_conflicting_end_log_cannot_be_published() {
-    for mode in ["consistent", "hash", "timestamp", "missing_hash"] {
+async fn conflicting_logs_cannot_be_published() {
+    for (mode, interior) in [
+        ("hash", true),
+        ("timestamp", true),
+        ("consistent", true),
+        ("consistent", false),
+        ("hash", false),
+        ("timestamp", false),
+        ("missing_hash", false),
+    ] {
         let Some(db) = ScratchDb::create().await else {
             return;
         };
         let index = TradeEventsIndex::mainnet(ChainNet::Matic);
         let end = index.start_block() + 20;
         let market = trade_events::marketplaces(ChainNet::Matic)[1].0;
-        let chain = FakeChain::new(
-            end + 64,
-            vec![signer_index(end, market, ALICE, 1)],
-            1000,
-            100,
-        );
+        let height = if interior { end - 1 } else { end };
+        let mut logs = vec![signer_index(height, market, ALICE, 1)];
+        if interior {
+            let mut second = signer_index(height, market, BOB, 2);
+            second.log_index = "0x1".into();
+            logs.push(second);
+        }
+        let chain = FakeChain::new(end + 64, logs, 1000, 100);
         chain.strip_block_hash.store(true, Ordering::SeqCst);
+        if interior {
+            chain.logs.lock()[1]["blockHash"] = json!(chain.hash_of(height));
+        }
         if mode != "missing_hash" {
             let h = if mode == "hash" {
                 format!("0x{:064x}", 123)
             } else {
-                chain.hash_of(end)
+                chain.hash_of(height)
             };
             chain.logs.lock()[0]["blockHash"] = json!(h);
         }
@@ -1155,7 +1168,7 @@ async fn a_conflicting_end_log_cannot_be_published() {
         let outcome = try_pass(&state, &url, &index).await;
         let rows: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM shop.trade_event WHERE block_number=$1")
-                .bind(end as i64)
+                .bind(height as i64)
                 .fetch_one(&db.pool)
                 .await
                 .unwrap();
@@ -1169,22 +1182,27 @@ async fn a_conflicting_end_log_cannot_be_published() {
         .unwrap();
         let persisted: Option<i64> =
             sqlx::query_scalar("SELECT block_time FROM shop.trade_event WHERE block_number=$1")
-                .bind(end as i64)
+                .bind(height as i64)
                 .fetch_optional(&db.pool)
                 .await
                 .unwrap();
-        let expected = time_of(end);
+        let expected = time_of(height);
         if mode == "hash" || mode == "timestamp" {
-            let error = outcome.expect_err("contradictory end evidence").to_string();
-            assert!(
-                error.contains(&format!("end log {mode} mismatch")),
-                "{error}"
-            );
+            let error = outcome
+                .expect_err("contradictory block evidence")
+                .to_string();
+            let reason = match (interior, mode) {
+                (true, "hash") => "conflicting log hashes",
+                (true, _) => "conflicting log timestamps",
+                (false, "hash") => "end log hash mismatch",
+                (false, _) => "end log timestamp mismatch",
+            };
+            assert!(error.contains(reason), "{error}");
             assert_eq!(rows, 0);
-            assert!(cursor.is_none_or(|(height, _)| height < end as i64));
+            assert!(cursor.is_none_or(|(last, _)| last < index.start_block() as i64));
         } else {
             assert!(outcome.unwrap().published);
-            assert_eq!(rows, 1);
+            assert_eq!(rows, if interior { 2 } else { 1 });
             assert_eq!(persisted, Some(expected));
             assert_eq!(cursor, Some((end as i64, Some(chain.hash_of(end)))));
         }

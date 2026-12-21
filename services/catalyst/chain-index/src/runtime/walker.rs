@@ -54,7 +54,7 @@ pub async fn window_times(
     Ok(times)
 }
 
-/// Validate the prefix and its ordered log positions before reading times or committing.
+/// Check ordering and block evidence before timestamp resolution combines logs by height.
 pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyhow::Result<()> {
     anyhow::ensure!(
         super::coverage::fits(
@@ -66,6 +66,8 @@ pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyh
     );
     let range = i64::try_from(from)?..=i64::try_from(reached)?;
     let mut previous = None;
+    let mut known_hash: Option<&str> = None;
+    let mut known_time = None;
     for log in logs {
         let position = (
             hex_to_i64(&log.block_number).context("invalid log height")?,
@@ -81,6 +83,29 @@ pub fn check_coverage(from: u64, to: u64, reached: u64, logs: &[RpcLog]) -> anyh
                 )),
             "invalid or unordered log position {position:?}"
         );
+        // Logs at a height are contiguous. A missing field must not erase
+        // evidence supplied by an earlier log in the same block.
+        if previous.is_some_and(|(height, _)| height != position.0) {
+            known_hash = None;
+            known_time = None;
+        }
+        if let Some(hash) = log.block_hash.as_deref() {
+            anyhow::ensure!(
+                known_hash.is_none_or(|value| value.eq_ignore_ascii_case(hash)),
+                "conflicting log hashes at {}",
+                position.0
+            );
+            known_hash = Some(hash);
+        }
+        if let Some(time) = log.block_timestamp.as_deref() {
+            let timestamp = hex_to_i64(time).context("invalid log timestamp")?;
+            anyhow::ensure!(
+                known_time.is_none_or(|value| value == timestamp),
+                "conflicting log timestamps at {}",
+                position.0
+            );
+            known_time = Some(timestamp);
+        }
         previous = Some(position);
     }
     Ok(())
@@ -438,6 +463,39 @@ mod tests {
         assert_eq!(read.requests, 7);
         assert!(read.diverged);
         assert_eq!(finalized, Some(header(10, "later")));
+    }
+
+    #[test]
+    fn block_evidence_survives_gaps_and_resets_at_the_next_height() {
+        let first = RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: "0x5".into(),
+            log_index: "0x0".into(),
+            block_hash: Some("0xab".into()),
+            block_timestamp: Some("0x2a".into()),
+            transaction_hash: None,
+        };
+        let mut logs = [first.clone(), first.clone(), first.clone(), first];
+        logs[1].log_index = "0x1".into();
+        logs[1].block_hash = None;
+        logs[1].block_timestamp = None;
+        logs[2].log_index = "0x2".into();
+        logs[2].block_hash = Some("0xAB".into());
+        logs[2].block_timestamp = Some("0x02A".into());
+        logs[3].block_number = "0x6".into();
+        logs[3].block_hash = Some("0xcd".into());
+        logs[3].block_timestamp = Some("0x2b".into());
+        check_coverage(2, 9, 6, &logs).unwrap();
+
+        logs[2].block_hash = Some("0xcd".into());
+        assert!(check_coverage(2, 9, 6, &logs).is_err());
+        logs[2].block_hash = None;
+        logs[2].block_timestamp = Some("0x2b".into());
+        assert!(check_coverage(2, 9, 6, &logs).is_err());
+        logs[2].block_timestamp = Some("invalid".into());
+        assert!(check_coverage(2, 9, 6, &logs).is_err());
     }
 
     #[test]
