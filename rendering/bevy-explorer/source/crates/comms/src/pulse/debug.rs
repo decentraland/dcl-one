@@ -104,17 +104,9 @@ fn pulse_state(
     time: Res<Time>,
 ) {
     if let Some(Ok(_)) = input.take() {
-        let state = match session.as_deref().map(|s| &s.state) {
-            None => "unconfigured",
-            Some(Connection::Down { .. }) => "waiting",
-            Some(Connection::Paused) => "paused",
-            Some(Connection::Connecting) => "connecting",
-            Some(Connection::Idle) => "connected",
-            Some(Connection::Signing(_)) => "signing",
-            Some(Connection::AwaitingResponse { .. }) => "authenticating",
-            Some(Connection::Established) => "authenticated",
-            Some(Connection::Dead) => "terminal disconnect",
-        };
+        let state = session
+            .as_deref()
+            .map_or("unconfigured", |session| session.state.label());
         let link = session.as_ref().and_then(|s| s.link.as_ref());
         let traffic = link
             .map(|link| link.traffic.last_second())

@@ -203,6 +203,34 @@ impl PulseDisconnect {
             other => Self::Unknown(other),
         }
     }
+
+    /// The ENet disconnect `data` code of this reason: the inverse of [`Self::from_code`].
+    pub fn code(&self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Graceful => 1,
+            Self::AuthTimeout => 2,
+            Self::AuthFailed => 3,
+            Self::DuplicateSession => 4,
+            Self::Banned => 5,
+            Self::ServerFull => 6,
+            Self::PreAuthIpLimit => 7,
+            Self::PreAuthBudget => 8,
+            Self::InputRateExceeded => 9,
+            Self::DiscreteEventRateExceeded => 10,
+            Self::InvalidInputField => 11,
+            Self::InvalidEmoteField => 12,
+            Self::InvalidTeleportField => 13,
+            Self::HandshakeReplayRejected => 14,
+            Self::InvalidHandshakeField => 15,
+            Self::PacketCorrupted => 16,
+            Self::IpConnectionLimitExceeded => 17,
+            Self::SceneListenerIpLimitExceeded => 18,
+            Self::InvalidSceneListenerField => 19,
+            Self::SceneListenerGrantRejected => 20,
+            Self::Unknown(code) => *code,
+        }
+    }
 }
 
 /// Where to connect. Identity / `server_id` / realm live in the protocol layer (`PulseConfig`),

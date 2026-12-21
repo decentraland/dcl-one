@@ -5,6 +5,7 @@ use bevy::tasks::TaskPool;
 use tokio::sync::mpsc::error::TryRecvError;
 
 use super::*;
+use crate::diagnostics::{DiagnosticsSink, EventQuery};
 use crate::profile::UserProfile;
 use crate::pulse::from_movement;
 use crate::pulse::transport::{PulseDisconnect, PulseDriverChannels, PulseInbound};
@@ -56,6 +57,7 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         held_peers: BTreeMap::new(),
         held_until: 0.0,
         state: Connection::Connecting,
+        diagnostics: DiagnosticsSink::default(),
     };
     (session, driver)
 }
@@ -305,6 +307,21 @@ impl Harness {
 
     fn session(&self) -> &PulseSession {
         self.world.resource::<PulseSession>()
+    }
+
+    /// Every event the session has recorded so far, as the console would print it.
+    fn events(&self) -> Vec<serde_json::Value> {
+        self.session()
+            .diagnostics
+            .read(&EventQuery {
+                since: 0,
+                limit: 5000,
+                ..default()
+            })
+            .events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .collect()
     }
 
     fn session_mut(&mut self) -> Mut<'_, PulseSession> {
@@ -2707,4 +2724,130 @@ fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
             assert_eq!(kinds, [FrameKind::Input], "frame {frame}");
         }
     }
+}
+
+/// The event of `kind` in `events`, after position `after`: its index and the event.
+fn find_event<'a>(
+    events: &'a [serde_json::Value],
+    kind: &str,
+    after: usize,
+) -> (usize, &'a serde_json::Value) {
+    events
+        .iter()
+        .enumerate()
+        .skip(after)
+        .find(|(_, event)| event["kind"] == kind)
+        .unwrap_or_else(|| panic!("no {kind} after {after} in {events:#?}"))
+}
+
+/// The recorded kinds must contain `expected` in this order, each with the fields listed.
+fn assert_events(events: &[serde_json::Value], expected: &[serde_json::Value]) {
+    let mut after = 0;
+    for want in expected {
+        let kind = want["kind"].as_str().unwrap();
+        let (at, found) = find_event(events, kind, after);
+        for (field, value) in want.as_object().unwrap() {
+            assert_eq!(&found[field], value, "{kind}.{field} in {events:#?}");
+        }
+        after = at + 1;
+    }
+}
+
+#[test]
+fn an_accepted_handshake_is_recorded_while_diagnostics_is_off() {
+    let harness = Harness::established(1.0);
+
+    assert!(!harness.session().diagnostics.detail_enabled());
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseHandshakeAnswered", "success": true, "features": 0}),
+            serde_json::json!({"kind": "pulseStateChanged", "from": "authenticating", "to": "authenticated"}),
+        ],
+    );
+}
+
+#[test]
+fn a_rejected_handshake_records_its_answer_and_its_wait() {
+    let mut harness = Harness::player(Connection::AwaitingResponse { timeout_at: 15.0 });
+
+    harness.receive(handshake_response(false));
+    harness.pump_at(5.0);
+
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseHandshakeAnswered", "success": false}),
+            serde_json::json!({"kind": "pulseReconnectScheduled", "waitSecs": 1.0}),
+            serde_json::json!({"kind": "pulseStateChanged", "to": "waiting"}),
+        ],
+    );
+}
+
+#[test]
+fn a_refusal_at_connect_records_its_code_and_its_floor() {
+    let mut harness = Harness::player(Connection::Connecting);
+
+    harness.report(PulseStatus::Disconnected(PulseDisconnect::ServerFull));
+    harness.pump_at(10.0);
+
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseDisconnected", "code": 6, "reason": "ServerFull", "accepted": false}),
+            serde_json::json!({"kind": "pulseReconnectScheduled", "waitSecs": 60.0}),
+        ],
+    );
+}
+
+#[test]
+fn a_duplicate_session_records_the_stop_and_the_takeover() {
+    let mut harness = Harness::established(1.0);
+
+    harness.report(PulseStatus::Disconnected(PulseDisconnect::DuplicateSession));
+    harness.pump_at(2.0);
+
+    // `drain_status` tears the connection down first; `pump_pulse` sees the takeover after it
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseDisconnected", "code": 4, "accepted": true}),
+            serde_json::json!({"kind": "pulseStopped"}),
+            serde_json::json!({"kind": "pulseStateChanged", "to": "terminal disconnect"}),
+            serde_json::json!({"kind": "pulseSessionTakenOver"}),
+        ],
+    );
+}
+
+#[test]
+fn an_unanswered_handshake_records_the_timeout() {
+    let mut harness = Harness::player(Connection::AwaitingResponse { timeout_at: 10.0 });
+
+    harness.pump_at(10.5);
+
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseHandshakeTimedOut"}),
+            serde_json::json!({"kind": "pulseReconnectScheduled", "waitSecs": 1.0}),
+        ],
+    );
+}
+
+#[test]
+fn pausing_and_resuming_is_recorded() {
+    let mut harness = Harness::established(1.0);
+
+    harness.set_connection_enabled(false);
+    harness.set_connection_enabled(true);
+
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseConnectionToggled", "enabled": false}),
+            serde_json::json!({"kind": "pulseStateChanged", "to": "paused"}),
+            serde_json::json!({"kind": "pulseConnectionToggled", "enabled": true}),
+            serde_json::json!({"kind": "pulseStateChanged", "to": "waiting"}),
+        ],
+    );
 }

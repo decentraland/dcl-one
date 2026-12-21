@@ -53,3 +53,10 @@ fn non_input_frames_are_never_dropped() {
 fn an_empty_batch_stays_empty() {
     assert!(collapse_inputs(Vec::new()).is_empty());
 }
+
+#[test]
+fn disconnect_codes_round_trip() {
+    for code in 0..=21 {
+        assert_eq!(PulseDisconnect::from_code(code).code(), code);
+    }
+}
