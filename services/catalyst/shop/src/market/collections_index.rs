@@ -1843,7 +1843,8 @@ async fn pending_heights(
 ) -> sqlx::Result<Vec<i64>> {
     // Seek on collection_hint_pending_idx. Above the walk boundary
     // (or -1), a non-null hash and a greater block are exactly the
-    // collection_hint_proof_height predicate. DECIDE_FACTORY_HINTS handles legacy rows under lock.
+    // collection_hint_proof_height predicate.
+    // DECIDE_FACTORY_HINTS handles legacy rows under lock.
     // Both halves use one snapshot. A full suffix leaves a zero limit
     // for the wrap, so we never need to sort the full set of heights.
     let limit = i64::try_from(max_heights.saturating_add(1)).unwrap_or(i64::MAX);
@@ -1872,10 +1873,20 @@ async fn pending_heights(
     .await
 }
 
+/// The cursor and rotation from one snapshot. A missing walk row and an
+/// existing row with a NULL rotation both need the same initial scan.
+#[derive(Debug, PartialEq, Eq)]
+struct WalkState {
+    token: ReadsToken,
+    walked: Option<i64>,
+    checked_through: Option<i64>,
+    walk_row: bool,
+}
+
 async fn revalidation_state<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     net: ChainNet,
-) -> sqlx::Result<(ReadsToken, Option<i64>, Option<i64>, bool)> {
+) -> sqlx::Result<WalkState> {
     // Always return one row. Rotation can exist before the first cursor,
     // while a partial walk carries a token but cannot decide old hints.
     let (generation, epoch, walked, through): (Option<i64>, Option<i64>, Option<i64>, Option<i64>) =
@@ -1891,7 +1902,12 @@ async fn revalidation_state<'e>(
         .fetch_one(executor)
         .await?;
     let token = generation.map(|g| (g, epoch.unwrap_or(0)));
-    Ok((token, walked, through, epoch.is_some()))
+    Ok(WalkState {
+        token,
+        walked,
+        checked_through: through,
+        walk_row: epoch.is_some(),
+    })
 }
 
 async fn revalidate_with_retry(
@@ -1901,8 +1917,8 @@ async fn revalidate_with_retry(
     single_first: &AtomicBool,
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
-    let (token, walked, through, _) = revalidation_state(pool, net).await?;
-    let mut turn = pending_heights(pool, walked, through, max_heights).await?;
+    let state = revalidation_state(pool, net).await?;
+    let mut turn = pending_heights(pool, state.walked, state.checked_through, max_heights).await?;
     let pending = turn.len();
     turn.truncate(max_heights);
     let mut left = Vec::new();
@@ -1934,14 +1950,24 @@ async fn revalidate_with_retry(
     let next_through = (pending > turn.len())
         .then(|| turn.last().copied())
         .flatten();
+    apply_revalidation(pool, net, state.token, next_through, &left).await
+}
+
+async fn apply_revalidation(
+    pool: &PgPool,
+    net: ChainNet,
+    token: ReadsToken,
+    next_through: Option<i64>,
+    left: &[(i64, String)],
+) -> anyhow::Result<usize> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
         .bind(READS_LOCK)
         .bind(net.chain_id_i32())
         .execute(&mut *tx)
         .await?;
-    let (current, _, rotation, exists) = revalidation_state(&mut *tx, net).await?;
-    if current != token {
+    let current = revalidation_state(&mut *tx, net).await?;
+    if current.token != token {
         tracing::info!(
             network = net.db_name(),
             "collections: the walk moved while the lists were checked; the next attempt checks them again"
@@ -1954,7 +1980,7 @@ async fn revalidate_with_retry(
         .fetch_one(&mut *tx)
         .await?;
     let mut undone = usize::try_from(demoted)?;
-    for (block, hash) in &left {
+    for (block, hash) in left {
         undone += sqlx::query(
             "UPDATE shop.collection_hint h SET finalized = false, read_block = NULL, read_hash = NULL, verified = false \
              WHERE h.network = $1 AND h.finalized IS TRUE AND h.verified IS FALSE \
@@ -1969,10 +1995,12 @@ async fn revalidate_with_retry(
     }
     // The rotation can move without changing the token. Compare under
     // the advisory lock, and still create the first empty checkpoint.
-    if exists && undone == 0 && rotation == next_through {
+    if current.walk_row && undone == 0 && current.checked_through == next_through {
         tx.commit().await?;
         return Ok(0);
     }
+    // The SQL guard protects against writers outside READS_LOCK. Only
+    // skipping the statement above avoids the conflict row lock.
     sqlx::query(
         "INSERT INTO shop.collection_walk (network, epoch, checked_through) VALUES ($1, $2, $3) \
          ON CONFLICT (network) DO UPDATE \
@@ -4792,7 +4820,12 @@ mod tests {
             .execute(&pool).await.unwrap();
         assert_eq!(
             revalidation_state(&pool, net).await.unwrap(),
-            (None, None, Some(42), true)
+            WalkState {
+                token: None,
+                walked: None,
+                checked_through: Some(42),
+                walk_row: true
+            }
         );
         for full in [false, true] {
             sqlx::query(
@@ -4808,9 +4841,58 @@ mod tests {
             assert_eq!(token.unwrap().1, 7);
             assert_eq!(
                 revalidation_state(&pool, net).await.unwrap(),
-                (token, full.then_some(100), Some(42), true)
+                WalkState {
+                    token,
+                    walked: full.then_some(100),
+                    checked_through: Some(42),
+                    walk_row: true
+                }
             );
         }
+    }
+
+    #[tokio::test]
+    async fn existing_cursor_inserts_a_checkpoint_then_skips_a_repeated_partial_turn() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,full_history)
+            VALUES ('collections','matic',0,0,true)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = revalidation_state(&pool, net).await.unwrap();
+        assert!(!before.walk_row);
+        assert_eq!(before.token.unwrap().1, 0);
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        let inserted = revalidation_state(&pool, net).await.unwrap();
+        assert!(inserted.walk_row);
+        assert_eq!(inserted.token, before.token);
+        hint_read(&pool, 0, OLDER, 10, &header(10).hash).await;
+        hint_read(&pool, 1, CREATED, 20, &header(20).hash).await;
+        assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
+        // Another checker read the same page before this one committed.
+        let checkpoint = || async {
+            sqlx::query_as::<_, (i64, String, String)>(
+                "SELECT checked_through, xmin::text, xmax::text FROM shop.collection_walk WHERE network='matic'"
+            ).fetch_one(&pool).await.unwrap()
+        };
+        let partial = checkpoint().await;
+        assert_eq!(partial.0, 10);
+        assert_eq!(partial.2, "0");
+        assert_eq!(
+            apply_revalidation(&pool, net, inserted.token, Some(10), &[])
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(checkpoint().await, partial);
     }
 
     #[tokio::test]
@@ -4927,6 +5009,7 @@ mod tests {
             for i in 0..23 {
                 let start = std::time::Instant::now();
                 if rows == 0 {
+                    // The empty case includes the idle checkpoint write path.
                     assert_eq!(
                         revalidate_reads(&pool, &rpc, HEIGHTS_PER_GATE)
                             .await
@@ -4947,7 +5030,7 @@ mod tests {
             }
             samples.sort_unstable();
             eprintln!(
-                "checkpoint rows={rows} density={density} p50={:?} p95={:?}",
+                "pending_pages rows={rows} density={density} p50={:?} p95={:?}",
                 samples[9], samples[18]
             );
         }
