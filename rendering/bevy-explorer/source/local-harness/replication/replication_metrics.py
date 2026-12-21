@@ -25,14 +25,24 @@ A window runs from 1 s after both A and B start to 1 s before either ends, cut t
 less than 5 s gives no row. Positions are horizontal (x, z), linear between frames, on a 1/60 s grid; a
 velocity is the change over 0.1 s (backward difference on the grid). Teleports are not left out.
 
-  lag_ms         the shift k/60 s (0 <= k < 54) of A's path with the smallest mean distance to B's drawing
-                 over the grid points where A, shifted, moves (>= 0.5 m/s); at least 30 such points
-  pos_p50_cm, pos_p95_cm   that distance at that one shift: it carries the drift of B's delay around it
-  dv_p99_steady  B's velocity change over 0.1 s less A's own at the lag, over A's steady motion (A moves and
-                 its own change stays below 1 m/s for 0.3 s each way), leaving out each grid point whose
-                 0.2 s window holds a hitch of B's own rendering: a frame longer than 25 ms, or than 1.5 times
-                 B's median frame time when that is longer (an observer below 40 fps)
-  dv_p50_steady  its median
+  lag_ms         the shift of A's path with the smallest mean distance to B's drawing over the grid points
+                 where A, shifted, moves (>= 0.5 m/s); at least 30 such points. The shift is searched in whole
+                 grid steps k/60 s (0 <= k < 54), then between k - 1 and k + 1 with A's path linear between
+                 grid points, over the same points, to 0.2 ms: a change of the lag under one frame shows
+  pos_p50_cm, pos_p95_cm   that distance at the whole-step shift k: it carries the drift of B's delay around it.
+                 Below, "at the lag" reads A at that shift k too
+  dv_p50_steady, dv_p95_steady, dv_p99_steady   B's velocity change over 0.1 s less A's own at the shift k,
+                 over A's steady motion (A moves and its own change stays below 1 m/s for 0.3 s each way),
+                 leaving out each grid point whose 0.2 s window holds a hitch of B's own rendering: a frame
+                 longer than 25 ms, or than 1.5 times B's median frame time when that is longer (an observer
+                 below 40 fps). One run's P99 rests on a few episodes; its P50 and P95 hold steadier
+  dv_p50_<part>, dv_p95_<part>, dv_p99_<part>, dv_<part>_s   the same over A's steady motion split by what
+                 A did last within 3 s: `after_stop`, A moves again after standing (below 0.5 m/s) for
+                 0.2 s or more; `after_turn`, A's direction differs by more than 20 degrees from its
+                 direction at a moving point up to 0.4 s earlier (since its last stand), the back steps'
+                 turn, so a reversal through zero speed is a turn; `straight`, neither within 3 s. The
+                 later of a stop and a turn decides. A point whose 3 s reach back before the window and
+                 find neither belongs to no part; `dv_<part>_s` gives each part's seconds kept
   jumps04_pm     runs of that change above 0.4 m/s per minute of steady motion kept
   steady_s       seconds of steady motion kept; hitch_share, the share of steady motion left out
   back_pm, back_max_cm   on B's frames while A, at the lag, moves >= 1 m/s: runs of steps backwards
@@ -93,6 +103,12 @@ EDGE = 1.0             # a window starts this long after both start and ends thi
 MIN_WINDOW = 5.0       # s
 JUMP = 0.4             # m/s per 0.1 s
 REACH = 0.2            # the receiver's extrapolation reach, s: a hole drawn without states this long or less moves on
+NEAR = 0.4             # a turn: A's direction compared this far back (and, on back steps, each way), s
+TURN_COS = 0.94        # a turn: the cosine of 20 degrees between those directions
+STAND = 0.2            # a stop: A below MOVING this long, s
+AFTER = 3.0            # Δv's parts: motion this long after A's last stop or turn follows it, s
+PARTS = ('straight', 'after_stop', 'after_turn')
+LAG_TOL = 0.01         # the sub-step lag fit ends within this many grid steps
 
 
 def percentile(values, p):
@@ -265,6 +281,67 @@ def per_min(n, secs):
     return round(n / (secs / 60), 2) if secs > 0 else math.nan
 
 
+def fine_lag(ax, az, bx, bz, moving, k):
+    """The shift, in grid steps, between k - 1 and k + 1 (within the search) with the smallest mean distance of
+    B's drawing to A's path, linear between grid points, over the points where A moves at the shift k: a
+    golden-section search, kept only where it beats k itself."""
+    n = len(ax)
+    lo, hi = max(0, k - 1), min(LAG_STEPS - 1, k + 1)
+    pts = [i for i in range(hi, n) if moving[i - k]]
+
+    def mean_d(s):
+        f = math.floor(s)
+        a = s - f
+        d = 0.0
+        for i in pts:
+            m = i - f
+            x = ax[m] - a * (ax[m] - ax[m - 1]) if a else ax[m]
+            z = az[m] - a * (az[m] - az[m - 1]) if a else az[m]
+            d += math.hypot(bx[i] - x, bz[i] - z)
+        return d / len(pts)
+
+    if len(pts) < 30:
+        return float(k)
+    r = (math.sqrt(5) - 1) / 2
+    c, d = hi - r * (hi - lo), lo + r * (hi - lo)
+    fc, fd = mean_d(c), mean_d(d)
+    while hi - lo > LAG_TOL:
+        if fc <= fd:
+            hi, d, fd = d, c, fc
+            c = hi - r * (hi - lo)
+            fc = mean_d(c)
+        else:
+            lo, c, fc = c, d, fd
+            d = lo + r * (hi - lo)
+            fd = mean_d(d)
+    s = (lo + hi) / 2
+    return s if mean_d(s) < mean_d(k) else float(k)
+
+
+def motion_parts(speed, va, n):
+    """Per grid point of A, the part of its motion Δv splits by (see the docstring): 'straight', 'after_stop',
+    'after_turn', or None where A stands or the window does not reach back far enough to tell."""
+    near, stand, after = round(NEAR / STEP), round(STAND / STEP), round(AFTER / STEP)
+    out = [None] * n
+    last, last_part, still, since = None, None, 0, VEL
+    for j in range(VEL, n):
+        if va[j] is None or speed[j] < MOVING:
+            still += 1
+            continue
+        if still >= stand:
+            last, last_part, since = j, 'after_stop', j
+        still = 0
+        ux, uz = va[j][0] / speed[j], va[j][1] / speed[j]
+        if any(speed[m] >= MOVING and (va[m][0] * ux + va[m][1] * uz) / speed[m] < TURN_COS
+               for m in range(max(since, j - near), j)):
+            last, last_part = j, 'after_turn'
+        if last is not None and j - last <= after:
+            out[j] = last_part
+        elif j - after >= VEL:
+            out[j] = 'straight'
+    return out
+
+
 def window(A, B, t0, t1):
     """The metrics of one window (see the docstring), None when it is too short or A barely moves."""
     raw = window_raw(A, B, t0, t1)
@@ -295,7 +372,7 @@ def window_raw(A, B, t0, t1):
     if best is None:
         return None
     k = best[0]
-    lag = k * STEP
+    lag = k * STEP  # every metric but the lag itself reads A at the whole-step shift
     errs = [math.hypot(bx[i] - ax[i - k], bz[i] - az[i - k]) for i in range(k, n) if moving[i - k]]
 
     # A's steady motion at the lag, B's velocity change less A's, B's hitches
@@ -320,7 +397,9 @@ def window_raw(A, B, t0, t1):
             hi = min(n - 1, int((ti - t0 + 2 * VEL * STEP) / STEP))
             for m in range(lo, hi + 1):
                 hitch[m] = True
+    part = motion_parts(speed, va, n)
     dvs, jumps, inside, steady_s, hitch_s = [], 0, False, 0.0, 0.0
+    dv_parts = {p: [] for p in PARTS}
     for i in range(VEL, n):
         if not steady[i] or vb[i] is None or vb[i - VEL] is None:
             inside = False
@@ -334,12 +413,14 @@ def window_raw(A, B, t0, t1):
             continue
         steady_s += STEP
         dvs.append(dv)
+        if part[j]:
+            dv_parts[part[j]].append(dv)
         if dv > JUMP and not inside:
             jumps += 1
         inside = dv > JUMP
 
     # B's own frames: back steps, extrapolation while A moves, corrections, tier, delay
-    near = int(round(0.4 / STEP))
+    near = int(round(NEAR / STEP))
 
     def kind(j):
         lo, hi = j - near, j + near
@@ -348,7 +429,7 @@ def window_raw(A, B, t0, t1):
         if min(speed[lo:hi + 1]) < MOVING:
             return 'stop'
         ux, uz = va[j][0] / speed[j], va[j][1] / speed[j]
-        if any((va[m][0] * ux + va[m][1] * uz) / speed[m] < 0.94 for m in range(lo, hi + 1, 3)):
+        if any((va[m][0] * ux + va[m][1] * uz) / speed[m] < TURN_COS for m in range(lo, hi + 1, 3)):
             return 'turn'
         return 'straight'
 
@@ -440,7 +521,9 @@ def window_raw(A, B, t0, t1):
     b_s = bt[i1 - 1] - bt[i0] if i1 - i0 > 60 else 0.0
 
     return {
-        'runs': 1, 'secs': t1 - t0, 'lags': [lag], 'errs': errs, 'dvs': dvs, 'jumps': jumps,
+        'runs': 1, 'secs': t1 - t0, 'lags': [fine_lag(ax, az, bx, bz, moving, k) * STEP], 'errs': errs,
+        'dvs': dvs, 'jumps': jumps,
+        **{f'dvs_{p}': dv_parts[p] for p in PARTS},
         'steady_s': steady_s, 'hitch_s': hitch_s, 'back_n': back_n, 'run_s': run_s, 'back_max': back_max,
         'back_straight_n': back_straight_n, 'straight_s': straight_s, 'back_straight_max': back['straight'][1],
         'back_stop_n': back['stop'][0], 'back_turn_n': back['turn'][0], 'overs': overs,
@@ -455,7 +538,7 @@ def window_raw(A, B, t0, t1):
     }
 
 
-LISTS = ('lags', 'errs', 'dvs', 'overs', 'holes', 'delays')
+LISTS = ('lags', 'errs', 'dvs', 'overs', 'holes', 'delays', *(f'dvs_{p}' for p in PARTS))
 MAXES = ('back_max', 'back_straight_max', 'corr_max')
 
 
@@ -485,8 +568,9 @@ def summarize(raw):
         'lag_ms': round(1000 * median(raw['lags'])),
         'pos_p50_cm': round(100 * percentile(raw['errs'], 50), 1),
         'pos_p95_cm': round(100 * percentile(raw['errs'], 95), 1),
-        'dv_p99_steady': round(percentile(raw['dvs'], 99), 2),
         'dv_p50_steady': round(percentile(raw['dvs'], 50), 3),
+        'dv_p95_steady': round(percentile(raw['dvs'], 95), 2),
+        'dv_p99_steady': round(percentile(raw['dvs'], 99), 2),
         'jumps04_pm': per_min(raw['jumps'], steady_s),
         'steady_s': round(steady_s, 1),
         'hitch_share': round(hitch_s / (hitch_s + steady_s), 3) if hitch_s + steady_s else math.nan,
@@ -510,7 +594,17 @@ def summarize(raw):
         'b_fps': round(raw['frames'] / raw['frame_s'], 1) if raw['frames'] else math.nan,
         'b_hitch_frames': round(raw['hitch_frames'] / raw['frames'], 3) if raw['frames'] else math.nan,
         'b_frames20': round(raw['slow20_frames'] / raw['frames'], 3) if raw['frames'] else math.nan,
+        **{k: v for p in PARTS for k, v in (
+            (f'dv_p50_{p}', rounded(percentile(raw[f'dvs_{p}'], 50), 3)),
+            (f'dv_p95_{p}', rounded(percentile(raw[f'dvs_{p}'], 95), 2)),
+            (f'dv_p99_{p}', rounded(percentile(raw[f'dvs_{p}'], 99), 2)),
+            (f'dv_{p}_s', round(STEP * len(raw[f'dvs_{p}']), 1)))},
     }
+
+
+def rounded(x, digits):
+    """`x` rounded, NaN kept as `math.nan` itself, so that two rows without a value compare equal."""
+    return x if x != x else round(x, digits)
 
 
 def median(values):
@@ -521,11 +615,12 @@ def median(values):
     return s[h] if len(s) % 2 else (s[h - 1] + s[h]) / 2
 
 
-FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p99_steady', 'dv_p50_steady', 'jumps04_pm', 'steady_s',
-          'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm', 'back_straight_max_cm', 'back_stop_n',
-          'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm', 'hole300_pm', 'hole_max_ms', 'extrap_moving',
-          'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm', 'delay_p50_ms', 'b_fps', 'b_hitch_frames',
-          'b_frames20']
+FIELDS = ['secs', 'lag_ms', 'pos_p50_cm', 'pos_p95_cm', 'dv_p50_steady', 'dv_p95_steady', 'dv_p99_steady',
+          *(f for p in PARTS for f in (f'dv_p50_{p}', f'dv_p95_{p}', f'dv_p99_{p}', f'dv_{p}_s')),
+          'jumps04_pm', 'steady_s', 'hitch_share', 'back_pm', 'back_max_cm', 'back_straight_pm',
+          'back_straight_max_cm', 'back_stop_n', 'back_turn_n', 'stops', 'stop_over_max_cm', 'hole_pm',
+          'hole300_pm', 'hole_max_ms', 'extrap_moving', 'corr025_pm', 'corr_max_m', 'far_share', 'tier_pm',
+          'delay_p50_ms', 'b_fps', 'b_hitch_frames', 'b_frames20']
 OVERSHOOT = 20.0  # cm: a stop drawn this far past A's rest point is an overshoot episode
 
 

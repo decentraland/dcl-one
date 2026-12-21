@@ -104,12 +104,14 @@ Each cell starts the ghost with every playback setting at its default, after
 The table gives, per condition, the median over the scenarios of the reference metrics, the ones
 `replication_metrics.py` computes for every layer (its docstring defines them):
 
-- **Lag**, ms: the one shift of the player's path, in 1/60 s steps, closest on average to the ghost
-  while the player moves.
-- **Position P95 at the lag**, cm: the distance between the ghost and the player's path at that one
-  shift, which includes the drift of the receiver's delay around it.
-- **Δv P99 steady**, m/s: the change of horizontal velocity over 0.1 s, less the player's own, on the
-  player's steady motion, leaving out the observer's own frame hitches.
+- **Lag**, ms: the one shift of the player's path closest on average to the ghost while the player
+  moves, found in 1/60 s steps and then fitted between the neighbouring steps, so a change of less
+  than a frame shows.
+- **Position P95 at the lag**, cm: the distance between the ghost and the player's path at that
+  shift's 1/60 s step, which includes the drift of the receiver's delay around it.
+- **Δv P50, P95 and P99 steady**, m/s: the change of horizontal velocity over 0.1 s, less the
+  player's own, on the player's steady motion, leaving out the observer's own frame hitches. One or
+  two episodes decide a run's P99; the P50 and P95 hold steadier.
 - **Jumps > 0.4 m/s per min** of that steady motion, and **Holes ≥ 0.3 s per min**: runs of frames
   played past the newest state while the player runs.
 
@@ -136,6 +138,11 @@ uv run local-harness/replication/replication_metrics.py <live trace dir | record
 
 A live trace dir holds the two clients' `a.jsonl` and `b.jsonl` and `meta.json` from a measurement
 build; the script's docstring lists the fields it reads.
+
+Each row also splits Δv by what the player did last within 3 s: `straight`, `after_stop` (moving
+again after standing for 0.2 s or more) and `after_turn` (heading changed by more than 20° within
+0.4 s, a reversal through zero speed included), with each part's P50, P95, P99 and seconds, so a
+tail that follows reversals reads apart from the noise of straight runs.
 
 `--cell` also prints the inputs as one cell, one case on one layer over its runs. A cell pools the
 runs: a percentile is taken over every run's points and a rate over every run's minutes, because on
@@ -283,3 +290,6 @@ jump, and merges back a live pair split from one recording; the dry run checks t
 timelines. `tooling/tests/test_bevy_self_replica_table.py` runs the self-test, measures each event
 and perception metric on recordings with known errors, and holds the table of a fixed self-replica
 matrix to the same bytes, so the other options cannot move the self replica's numbers.
+`tooling/tests/test_bevy_replication_metrics.py` measures a live trace and a recording of one
+trajectory alike, fits a known delay to the millisecond, puts a known disturbance in the right part
+of Δv, and checks each threshold of `AGREE` at its edge.

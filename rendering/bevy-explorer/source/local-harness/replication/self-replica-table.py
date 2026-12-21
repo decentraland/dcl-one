@@ -18,9 +18,10 @@ A matrix dir holds `<profile>__<scenario>.jsonl` recordings (format `dcl-self-re
 crates/avatar/src/self_replica/record.rs), as self-replica.mjs writes them. Each recording gets the reference
 numbers; the table gives, per profile, the median of each over the scenarios. The reference numbers are
 replication_metrics.py's, which reads live traces and these recordings alike, so every layer is measured
-one way: Lag, Position P95 at the lag, Δv P99 steady, Jumps > 0.4 m/s per min and Holes ≥ 0.3 s per min
-(its docstring defines them). `--legacy` gives instead this table's own four numbers, L, E P95, Extrap and
-Δv P99 (below), which measure the position at the playhead and Δv over every frame.
+one way: Lag, Position P95 at the lag, Δv P50, P95 and P99 steady, Jumps > 0.4 m/s per min and Holes
+≥ 0.3 s per min (its docstring defines them; its own rows also split Δv by the sender's motion).
+`--legacy` gives instead this table's own four numbers, L, E P95, Extrap and Δv P99 (below), which
+measure the position at the playhead and Δv over every frame.
 `--before` prints `before → after` for the same rows. `--cells` adds one row per recording.
 
 One recording (a self replica's, or a live pair already merged) gets the same numbers and the
@@ -203,6 +204,7 @@ STAGE_FRAMES = 1         # the sender's stage the fit may choose instead of none
 VJ_WINDOW, VJ_SPAN = 0.1, 0.05   # metrics.rs VELOCITY_WINDOW, VELOCITY_SPAN
 # the table's numbers: replication_metrics.py's, as for every layer; --legacy, this table's own four
 REFERENCE = (("lag_ms", "Lag, ms", 0), ("pos_p95_cm", "Position P95 at the lag, cm", 1),
+             ("dv_p50_steady", "Δv P50 steady, m/s", 3), ("dv_p95_steady", "Δv P95 steady, m/s", 2),
              ("dv_p99_steady", "Δv P99 steady, m/s", 2), ("jumps04_pm", "Jumps > 0.4 m/s per min", 1),
              ("hole300_pm", "Holes ≥ 0.3 s per min", 2))
 LEGACY = (("L", "L, ms", 0), ("e_p95", "E P95, cm", 1), ("extrap_pct", "Extrapolating, % of moving frames", 1),

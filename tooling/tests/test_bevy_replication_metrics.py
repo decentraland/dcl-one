@@ -134,15 +134,20 @@ class ReplicationMetricsTest(unittest.TestCase):
     def test_recordings_where_the_former_analyzers_disagreed(self):
         # The same clean near case in two layers. On the self replica (night recording, trimmed) the
         # self-replica table measured E P95 3.5 cm at the playhead and Δv P99 0.86 m/s over every frame; the
-        # live analysis of a headless pair 15.6 cm at one lag and 0.43 m/s on steady motion. One definition:
+        # live analysis of a headless pair 15.6 cm at one lag and 0.43 m/s on steady motion. One definition (the
+        # lag fitted finer than the 1/60 s grid, where it read 267 and 217 ms):
         want = {
-            'live-clean': {'lag_ms': 267, 'pos_p95_cm': 15.6, 'dv_p99_steady': 0.43, 'jumps04_pm': 50.35,
+            'live-clean': {'lag_ms': 260, 'pos_p95_cm': 15.6, 'dv_p99_steady': 0.43, 'jumps04_pm': 50.35,
                            'back_pm': 10.89, 'stop_over_max_cm': 0.0, 'hole300_pm': 0.0, 'extrap_moving': 0.0,
-                           'delay_p50_ms': 219, 'stops': 2},
-            'clean__reverse.jsonl.gz': {'lag_ms': 217, 'pos_p95_cm': 7.0, 'dv_p99_steady': 0.37,
+                           'delay_p50_ms': 219, 'stops': 2, 'dv_p50_steady': 0.032, 'dv_p95_steady': 0.33,
+                           'dv_after_stop_s': 5.9, 'dv_straight_s': 1.3, 'dv_after_turn_s': 0.0},
+            # the reverse scenario's tail lies after its reversals
+            'clean__reverse.jsonl.gz': {'lag_ms': 213, 'pos_p95_cm': 7.0, 'dv_p99_steady': 0.37,
                                         'jumps04_pm': 0.0, 'back_pm': 25.27, 'stop_over_max_cm': 2.6,
                                         'hole300_pm': 0.0, 'extrap_moving': 0.016, 'delay_p50_ms': 214,
-                                        'stops': 2},
+                                        'stops': 2, 'dv_p50_steady': 0.027, 'dv_p95_steady': 0.27,
+                                        'dv_p99_after_turn': 0.38, 'dv_p99_after_stop': 0.17,
+                                        'dv_after_turn_s': 2.9, 'dv_after_stop_s': 1.1, 'dv_straight_s': 0.0},
         }
         for name, numbers in want.items():
             with self.subTest(name=name):
@@ -188,6 +193,69 @@ class ReplicationMetricsTest(unittest.TestCase):
                 self.assertEqual(m['stops'], 2)
                 self.assertAlmostEqual(m['stop_over_max_cm'], want, delta=0.3)
 
+    def test_the_lag_is_fitted_finer_than_a_frame(self):
+        # B draws A a fixed delay late: on the 1/60 s grid alone each of these measured 200 or 217 ms
+        for delay in (0.2, 0.203, 0.205, 0.2083, 0.211, 0.214):
+            with self.subTest(delay=delay):
+                frames = [(k, t, a, b and {**b, 'pos': player(t - delay)})
+                          for k, t, a, b in trajectory(hitch=(0, 0), extrap=(0, 0), corr=(0, 0), wobble=0.0)]
+                write_recording(self.dir / 'custom__run.jsonl', frames)
+                (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+                self.assertAlmostEqual(m['lag_ms'], 1000 * delay, delta=1.0)
+
+    def test_velocity_change_p50_and_p95_stand_beside_p99(self):
+        write_recording(self.dir / 'custom__run.jsonl', trajectory(hitch=(0, 0)))
+        (_, raw), = rm.measure_raw(rm.from_recording(self.dir / 'custom__run.jsonl'))
+        m = rm.summarize(raw)
+        self.assertEqual((m['dv_p50_steady'], m['dv_p95_steady'], m['dv_p99_steady']),
+                         (round(rm.percentile(raw['dvs'], 50), 3), round(rm.percentile(raw['dvs'], 95), 2),
+                          round(rm.percentile(raw['dvs'], 99), 2)))
+        self.assertLess(m['dv_p50_steady'], m['dv_p95_steady'])
+        self.assertLessEqual(m['dv_p95_steady'], m['dv_p99_steady'])
+        fields = rm.FIELDS
+        self.assertEqual(fields[fields.index('dv_p50_steady'):fields.index('dv_p99_steady') + 1],
+                         ['dv_p50_steady', 'dv_p95_steady', 'dv_p99_steady'])
+        c = rm.cell([raw, raw])
+        self.assertEqual(c['dv_p95_steady'], m['dv_p95_steady'])
+        self.assertEqual(c['dv_p95_steady_med'], m['dv_p95_steady'])
+
+    def test_velocity_changes_split_by_what_the_sender_did_last(self):
+        # A stands 2 s, runs east at 6 m/s for 6 s, reverses (below 0.5 m/s for under a frame), runs west for
+        # 6 s and stands. B draws A 0.2 s late, wobbling 3 cm sideways over 1 s of A's motion: 1-2 s after its
+        # start (after a stop), 4-5 s after it (straight, 3 s past the start) or 1-2 s after the reversal
+        # (after a turn). Each wobble shows in its own part only
+        legs = ((2.0, 0.0, 0.0), (6.0, 6.0, 0.0), (6.0, -6.0, 0.0), (2.0, 0.0, 0.0))
+
+        def shuttle(t):
+            x = z = start = 0.0
+            for secs, vx, vz in legs:
+                d = min(max(t - start, 0.0), secs)
+                x, z, start = x + vx * d, z + vz * d, start + secs
+            return x, z
+
+        for part, lo in (('after_stop', 3.0), ('straight', 6.0), ('after_turn', 9.0)):
+            with self.subTest(part=part):
+                frames = []
+                for k in range(int(16.0 * FPS)):
+                    t = k / FPS
+                    tau = t - 0.2
+                    bx, bz = shuttle(tau)
+                    if lo <= tau < lo + 1.0:
+                        bz += 0.03 * math.sin(2 * math.pi * 3 * (tau - lo))
+                    b = {'pos': (bx, bz), 'extrap': False, 'corr': 0.0} if t >= 0.25 else None
+                    frames.append((k, t, shuttle(t), b))
+                write_recording(self.dir / 'custom__run.jsonl', frames)
+                (_, m), = rm.measure(rm.from_recording(self.dir / 'custom__run.jsonl'))
+                for other in rm.PARTS:
+                    self.assertGreater(m[f'dv_{other}_s'], 1.0, (other, m))
+                    if other == part:
+                        self.assertGreater(m[f'dv_p99_{other}'], 0.5, (other, m))
+                    else:
+                        self.assertLess(m[f'dv_p99_{other}'], 0.05, (other, m))
+                self.assertGreater(m['dv_p99_steady'], 0.5)
+                # every point of steady motion falls in one part here: the window sees A stand first
+                self.assertAlmostEqual(sum(m[f'dv_{p}_s'] for p in rm.PARTS), m['steady_s'], delta=0.15)
+
     def test_a_cell_pools_the_runs_values_and_seconds(self):
         # two quiet runs and one wobbling 10 cm: each run's own percentile and rate is the quiet runs', the
         # median of the runs' too, but over all the runs' points and minutes the wobbling run shows
@@ -210,6 +278,8 @@ class ReplicationMetricsTest(unittest.TestCase):
         self.assertEqual(c['pos_p95_cm'], round(100 * rm.percentile(every, 95), 1))
         self.assertGreater(c['pos_p95_cm'], 2 * c['pos_p95_cm_med'])
         self.assertEqual(c['dv_p99_steady'], round(rm.percentile([d for r in raws for d in r['dvs']], 99), 2))
+        self.assertEqual(c['dv_p99_after_stop'],
+                         round(rm.percentile([d for r in raws for d in r['dvs_after_stop']], 99), 2))
         self.assertGreater(c['dv_p99_steady'], c['dv_p99_steady_med'])
         self.assertEqual(c['lag_ms'], 200)
         self.assertEqual(c['stop_over_share20'], 0.0)
