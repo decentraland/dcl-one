@@ -399,6 +399,9 @@ across workers:
   (`bevy_winit` `create_windows`): winit's first resize arrives before the window is registered
   and is dropped, and an app-side resize would be written back as a fixed CSS size, so the canvas
   would stop following the page.
+- `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
+  makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
+  that hold `ViewVisibility` again each time.
 - **Throwaway**: remove point lights and spotlights that leave the extracted set
   ([#22857](https://github.com/bevyengine/bevy/pull/22857),
   [#26480](https://github.com/bevyengine/bevy/pull/26480)). In 0.16 a light can leave
