@@ -95,6 +95,7 @@ fn transport_state(
     mut input: ConsoleCommand<TransportState>,
     transports: Query<(Entity, &crate::Transport, Has<crate::SceneRoom>)>,
     players: Query<&ForeignPlayer>,
+    contexts: Query<&crate::global_crdt::GlobalCrdtState>,
 ) {
     if let Some(Ok(_)) = input.take() {
         let mut counts = std::collections::HashMap::<Entity, usize>::new();
@@ -106,10 +107,7 @@ fn transport_state(
         let rows: Vec<_> = transports.iter().take(32).map(|(id, transport, scene)| {
             json!({"type": format!("{:?}", transport.transport_type), "scene": scene, "players": counts.get(&id).copied().unwrap_or_default()})
         }).collect();
-        let without_scene_slot = players
-            .iter()
-            .filter(|player| player.scene_id.is_none())
-            .count();
+        let without_scene_slot: usize = contexts.iter().map(|c| c.players_waiting()).sum();
         input.reply_ok(
             json!({
                 "total": transports.iter().count(),

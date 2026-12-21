@@ -2458,9 +2458,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   disconnected, entered and left events), which unity-explorer also answers from who is
   connected rather than from scene slots; `onPlayerClicked`, which unity-explorer does not
   support; and `AvatarAttach` by address. At most 1,000 players per context wait for a slot
-  (`MAX_PLAYERS_WITHOUT_SCENE_SLOT`): the slots used to bound how many players a context draws, a
-  room server can report any number of addresses, and per-frame avatar work walks them all. A
-  player past that is not created until one of them leaves and it is heard from again.
+  (`MAX_PLAYERS_WITHOUT_SCENE_SLOT`): a room server can report any number of addresses, and
+  per-frame avatar work walks every player. A player past that is not created until one of them
+  leaves and it is heard from again.
 - **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
   follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
   any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept
