@@ -59,6 +59,14 @@ describe("Sites paths", () => {
     );
   });
 
+  describe("when a visitor opens the communities directory", () => {
+    it("should prefer the directory over a place or world named communities", () => {
+      expect(served("/places/communities")).toBe("routes/places_.communities.tsx");
+      expect(served("/places/world/communities")).toBe("routes/places_.world.$name.tsx");
+      expect(served("/places/another-world")).toBe("routes/places_.$id.tsx");
+    });
+  });
+
   describe("when a visitor opens a community by id outside /social", () => {
     it("should serve the community page at /social/communities/:id", () => {
       expect(served("/social/communities/c-1")).toBe("routes/social_.communities.$id.tsx");
