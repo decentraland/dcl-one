@@ -19885,7 +19885,7 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
--- The RPC fallback seeks and wraps through pending heights using this index.
+-- Older RPC fallback readers seek by raw height.
 CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
     WHERE finalized AND NOT verified;
 
