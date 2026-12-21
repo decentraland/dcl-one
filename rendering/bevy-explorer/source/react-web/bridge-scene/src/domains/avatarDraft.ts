@@ -103,11 +103,17 @@ export function unequip(urns: string[]): Promise<void> {
 async function takeOff(urns: string[]): Promise<void> {
   const gone = new Set(urns.map(itemUrn))
   const kept = (urn: string): boolean => !gone.has(itemUrn(urn))
+  const before = currentLook()
+  if (before == null || (before.wearables.every(kept) && before.emotes.every(kept))) return
+  const account = getPlayer()?.userId
+  const worn = await forceRenderStillWorn(before.forceRender, before.wearables.filter(kept)).catch(() => before.forceRender)
+  // the look as it is now: an equip or an account change may have come during the lookup
   const look = currentLook()
-  if (look == null || (look.wearables.every(kept) && look.emotes.every(kept))) return
+  if (look == null || getPlayer()?.userId !== account) return
   const wearables = look.wearables.filter(kept)
   const emotes = look.emotes.map((urn) => (kept(urn) ? urn : ''))
-  const forceRender = await forceRenderStillWorn(look.forceRender, wearables)
+  const unforced = before.forceRender.filter((c) => !worn.includes(c))
+  const forceRender = look.forceRender.filter((c) => !unforced.includes(c))
   if (hasDraft()) {
     editLook({ wearables, emotes, forceRender })
     return

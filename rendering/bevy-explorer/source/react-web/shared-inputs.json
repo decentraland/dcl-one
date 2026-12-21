@@ -13974,7 +13974,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarDraft.ts",
-      "sha256": "7f728c11081c4320ccf33010e4bdc444afa82b2a580f0f5f37ffeaa028e7eb4e"
+      "sha256": "bdedaf33e37a04a7b68f9152565e0f98b6880323a19938963048ed80c0c798f0"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarModifiers.ts",
@@ -13994,7 +13994,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/builderPreview.ts",
-      "sha256": "745041a3c88cd37a6a0f676309614364a56acd15b13d97d9ec0783d2f2d74d0e"
+      "sha256": "b2258d7f5ab83451300cd88d1ffd9086ae8f645d4cc866067606feacaa41b3bf"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/catalog.ts",
@@ -14346,7 +14346,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "e714a38502b944a96c019a5f5516d37d318a09253c927f63d4347c6d6ed077bb"
+      "sha256": "78ecea4bdb7e092c390f708494ea5530fad43749ba479c1bd8f7b21c5f892434"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",

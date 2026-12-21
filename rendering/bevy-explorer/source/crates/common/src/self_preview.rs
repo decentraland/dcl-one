@@ -30,11 +30,14 @@ pub fn builder_granted_base(builder_api: &str, grant: &str) -> String {
 }
 
 const DRAFT_HASH_PREFIX: &str = "builder-preview-";
+/// A hyphenated UUID's length: a draft's item id.
+const ITEM_ID_LEN: usize = 36;
+const PRINT_DIGITS: usize = 16;
 
 /// A draft's hash: derived from the item's content, so an edited item's files get new asset paths;
 /// a file re-uploaded under the same name would otherwise load as the old one.
 pub fn draft_hash(item_id: &str, print: u64) -> String {
-    format!("{DRAFT_HASH_PREFIX}{item_id}-{print:016x}")
+    format!("{DRAFT_HASH_PREFIX}{item_id}-{print:0PRINT_DIGITS$x}")
 }
 
 /// The scene a permission answer is kept for. A draft's smart wearable scene keeps its answers
@@ -42,12 +45,13 @@ pub fn draft_hash(item_id: &str, print: u64) -> String {
 pub fn permission_scene(scene: &str) -> std::borrow::Cow<'_, str> {
     let stable = || {
         let rest = scene.strip_prefix(DRAFT_HASH_PREFIX)?;
-        let id = rest.get(..36)?;
-        let print = rest.get(36..53)?.strip_prefix('-')?;
+        let id = rest.get(..ITEM_ID_LEN)?;
+        let end = ITEM_ID_LEN + 1 + PRINT_DIGITS;
+        let print = rest.get(ITEM_ID_LEN..end)?.strip_prefix('-')?;
         print
             .bytes()
             .all(|b| b.is_ascii_hexdigit())
-            .then(|| format!("{DRAFT_HASH_PREFIX}{id}{}", &rest[53..]))
+            .then(|| format!("{DRAFT_HASH_PREFIX}{id}{}", &rest[end..]))
     };
     stable().map_or(std::borrow::Cow::Borrowed(scene), std::borrow::Cow::Owned)
 }

@@ -454,13 +454,13 @@ impl Drafts<'_> {
 
 /// Makes the registered drafts `entry`'s kept items, read under its base: one the list no longer
 /// holds, or that no longer registers, is dropped, and one that changed is registered under a new
-/// hash. Whoever shows a changed one is told; with `reread`, whoever shows any kept one, since an
-/// earlier read of its files may have been refused. An item `elsewhere` holds stays registered.
+/// hash. Whoever shows a changed one is told; so is whoever shows a kept one `reread` names, since
+/// an earlier read of its files may have failed. An item `elsewhere` holds stays registered.
 fn apply_items(
     entry: &mut Registered,
     builder_api: &str,
     drafts: &mut Drafts,
-    reread: bool,
+    reread: impl Fn(&PreviewItem) -> bool,
     elsewhere: &[Held],
 ) {
     drafts.ipfs.add_private_prefix(
@@ -484,7 +484,7 @@ fn apply_items(
             .iter()
             .find(|h| h.kind == item.kind && h.id == item.id);
         // re-parsing a list's unchanged items would cost a frame on the web for nothing
-        if let Some(held) = previous.filter(|h| h.print == print && !reread) {
+        if let Some(held) = previous.filter(|h| h.print == print && !reread(item)) {
             entry.registered.push(held.clone());
             continue;
         }
@@ -708,6 +708,7 @@ impl EventSenders {
                 kind: SelfPreviewEventKind::Failed,
                 collection_id: collection_id.to_owned(),
                 reason: Some(reason),
+                dropped: lost(reason),
             });
         }
     }
@@ -809,6 +810,7 @@ pub(super) fn set_preview_collection(
     wallet: Res<Wallet>,
     mut drafts: Drafts,
     mut state: ResMut<PreviewCollections>,
+    mut senders: ResMut<EventSenders>,
 ) {
     for event in events.read() {
         let SystemApi::SetPreviewCollection(collection, sender) = event else {
@@ -826,6 +828,19 @@ pub(super) fn set_preview_collection(
             }
         };
         state.follow_account(wallet.address(), &mut drafts);
+        if let Some(reason) = collection.failed {
+            if let Some(at) = state
+                .collections
+                .iter()
+                .position(|c| c.id == collection.collection_id)
+            {
+                state.collections[at].generation += 1;
+                state.collections[at].busy = false;
+                state.fail(at, reason, &mut drafts, &mut senders);
+            }
+            sender.send(Ok(PreviewCollectionResult::Failed { reason }));
+            continue;
+        }
         let at = match state
             .collections
             .iter()
@@ -854,11 +869,12 @@ pub(super) fn set_preview_collection(
         entry.items = items;
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature
+            let reread = collection.reread.as_deref().unwrap_or_default();
             apply_items(
                 entry,
                 &builder_api(),
                 &mut drafts,
-                collection.reread == Some(true),
+                |item| reread.contains(&item.id),
                 &elsewhere,
             );
             sender.send(Ok(entry.registered_answer()));
@@ -970,7 +986,7 @@ pub(super) fn drive_grants(
                 });
                 // a read refused meanwhile failed for good where it was shown
                 if std::mem::take(&mut entry.denied) || !matches!(purpose, Purpose::Renew) {
-                    apply_items(entry, &builder_api, &mut drafts, true, &elsewhere);
+                    apply_items(entry, &builder_api, &mut drafts, |_| true, &elsewhere);
                 }
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
@@ -984,6 +1000,7 @@ pub(super) fn drive_grants(
                     if lost(reason) {
                         drop_drafts(&mut state.collections, at, &mut drafts);
                     }
+                    senders.failed(&id, reason);
                     for sender in waiting {
                         sender.send(Ok(PreviewCollectionResult::Failed { reason }));
                     }
@@ -1029,10 +1046,8 @@ pub(super) fn drive_grants(
     let now = state.calibrated_now();
     for at in 0..state.collections.len() {
         let entry = &state.collections[at];
-        // one listed with no item, as after its access was lost, signs again when it lists one
         if !entry.busy
             && entry.state == CollectionState::Registered
-            && !entry.items.is_empty()
             && entry.grant.is_some_and(|g| renewal_due(g, now))
         {
             state.spawn(at, Purpose::Renew, &wallet, &drafts.ipfs);
@@ -1048,7 +1063,7 @@ pub(super) fn drive_grants(
                 entry.denied = true;
             } else if entry.old_base.as_ref() == Some(&base) && entry.live() {
                 // asked before the files moved, refused after
-                apply_items(entry, &builder_api, &mut drafts, true, &elsewhere);
+                apply_items(entry, &builder_api, &mut drafts, |_| true, &elsewhere);
             }
         }
     }

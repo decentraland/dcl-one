@@ -228,10 +228,16 @@ pub struct PreviewCollection {
     /// One of the session's launch collection ids.
     pub collection_id: String,
     pub items: Vec<PreviewItem>,
-    /// Reads the kept items' files again: an earlier read may have come before their upload.
+    /// Items whose files are read again, though unchanged: an earlier read may have come before
+    /// their upload ended.
     #[serde(default)]
     #[ts(optional)]
-    pub reread: Option<bool>,
+    pub reread: Option<Vec<String>>,
+    /// The listing failed for this reason: the engine fails the collection, as it does a refused
+    /// renewal, instead of registering `items`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub failed: Option<PreviewFailureReason>,
 }
 
 /// Why the engine reads none of a collection's files.
@@ -302,6 +308,9 @@ pub struct SelfPreviewEvent {
     pub kind: SelfPreviewEventKind,
     pub collection_id: String,
     pub reason: Option<PreviewFailureReason>,
+    /// The engine took the collection's drafts out: whoever wears one takes it off.
+    #[serde(default)]
+    pub dropped: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, ts_rs::TS)]

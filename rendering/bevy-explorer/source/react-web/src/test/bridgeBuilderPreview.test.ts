@@ -135,12 +135,22 @@ async function load(options: SelfPreviewOptions) {
   // as the engine answers: any launch list makes the session active
   const active = options.builderCollections.length > 0 || options.wearables != null || options.emotes != null
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
+  streams.onItem = null
+  api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
   api.BevyApi.setPreviewCollection = async (collection) => {
     registered.push(collection)
     look.order.push('register')
     // as the engine answers: every item kept, by the urn it registered
     const urns = Object.fromEntries(collection.items.map((i) => [i.id, `urn:decentraland:off-chain:builder-preview:${i.id}`]))
-    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered', urns }
+    const result: PreviewCollectionResult = collection.failed
+      ? { status: 'failed', reason: collection.failed }
+      : (answers.byCollection.get(collection.collectionId) ?? { status: 'registered', urns })
+    // and as it reports a failure on its event stream
+    if (result.status === 'failed') {
+      const dropped = result.reason === 'no-access' || result.reason === 'not-found'
+      void streams.onItem?.({ kind: 'failed', collectionId: collection.collectionId, reason: result.reason, dropped } satisfies SelfPreviewEvent)
+    }
+    return result
   }
   api.BevyApi.getPreviewThumbnail = async () => PICTURE
   return {
@@ -351,7 +361,7 @@ describe('after registration', () => {
     api.BevyApi.getSelfPreviewEventStream = async () => ({ async *[Symbol.asyncIterator]() {} })
     const { ask, sent } = ctxFor(selfPreview.registerSelfPreview)
     await ask('hello')
-    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'clock' } satisfies SelfPreviewEvent)
+    await streams.onItem?.({ kind: 'failed', collectionId: C1, reason: 'clock', dropped: false } satisfies SelfPreviewEvent)
     await vi.waitFor(() => {
       expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [{ collectionId: C1, reason: 'clock' }] })
     })
@@ -614,8 +624,8 @@ describe('refreshing a collection', () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(err(403))
     await s.poll()
-    expect(look.unequipped).toEqual([[URN_A]])
-    expect(registered.at(-1)).toEqual({ collectionId: C1, items: [] })
+    await vi.waitFor(() => expect(look.unequipped).toEqual([[URN_A]]))
+    expect(registered.at(-1)).toEqual({ collectionId: C1, items: [], failed: 'no-access' })
     expect(s.page.sent.filter((m) => m.kind === 'selfPreview').at(-1)).toEqual({
       kind: 'selfPreview',
       active: true,
@@ -635,6 +645,18 @@ describe('refreshing a collection', () => {
     await s.poll()
     expect(s.updates().at(-1)).toEqual({ kind: 'selfPreviewUpdate', updated: [], removed: [] })
     expect(registered).toHaveLength(1)
+  })
+
+  it('takes the notice down when the builder answers again with a change', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(503))
+    for (let n = 0; n < 3; n++) await s.poll()
+    s.answer(listing(wearable(ITEM_A, 'Cap')))
+    await s.poll()
+    expect(s.updates().slice(-2)).toEqual([
+      { kind: 'selfPreviewUpdate', updated: ['Cap'], removed: [] },
+      { kind: 'selfPreviewUpdate', updated: [], removed: [] }
+    ])
   })
 
   it('waits longer after the builder asks it to slow down', async () => {
@@ -667,7 +689,7 @@ describe('refreshing a collection', () => {
     expect(s.updates()).toEqual([])
   })
 
-  it('has the engine read a poll-applied file again on the nudge that follows its upload', async () => {
+  it('has the engine read a newly applied file again on the next two refreshes', async () => {
     const s = await session([wearable(ITEM_A, 'Hat')])
     s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew' })))
     await s.poll()
@@ -676,11 +698,12 @@ describe('refreshing a collection', () => {
     expect(registered[1].reread).toBeUndefined()
     await s.page.ask('builderCollectionChanged', { collectionId: C1 })
     await vi.waitFor(() => expect(registered).toHaveLength(3))
-    expect(registered[2].reread).toBe(true)
-    // read again once only
-    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(registered).toHaveLength(3)
+    expect(registered[2].reread).toEqual([ITEM_A])
+    // and once more on the next poll, then no more
+    await s.poll()
+    expect(registered[3].reread).toEqual([ITEM_A])
+    await s.poll()
+    expect(registered).toHaveLength(4)
   })
 
   it('runs one more refresh for a nudge that comes while one runs', async () => {
@@ -709,7 +732,7 @@ describe('refreshing a collection', () => {
     s.answer(listing(wearable(ITEM_A, 'Cap')))
     await s.poll()
     answers.byCollection.clear()
-    expect(look.unequipped).toEqual([[URN_A]])
+    await vi.waitFor(() => expect(look.unequipped).toEqual([[URN_A]]))
     expect(await s.builder.builderDrafts([C1], 'wearable')).toEqual([])
   })
 
@@ -742,15 +765,18 @@ describe('refreshing a collection', () => {
     const modules = await load({ ...NONE, builderCollections: [C1, C2] })
     const lists = new Map([
       [`/v1/collections/${C1}/items`, listing(wearable(ITEM_A, 'Hat'))],
-      [`/v1/collections/${C2}/items`, listing(wearable(ITEM_A, 'Hat'))]
+      [`/v1/collections/${C2}/items`, listing()]
     ])
     http.signedBody.mockImplementation(async (url: string) => lists.get(url.replace(host.builder, '')))
     vi.spyOn(Date, 'now').mockImplementation(() => now)
     const page = ctxFor((ctx) => modules.selfPreview.registerSelfPreview(ctx))
     await page.ask('hello')
+    // the source is listed first, before the destination heard of the move
     lists.set(`/v1/collections/${C1}/items`, listing())
+    lists.set(`/v1/collections/${C2}/items`, listing(wearable(ITEM_A, 'Hat')))
     await page.ask('builderCollectionChanged', { collectionId: C1 })
     await vi.waitFor(() => expect(registered.at(-1)).toEqual({ collectionId: C1, items: [] }))
+    expect(registered.at(-2)?.collectionId).toBe(C2)
     expect(look.unequipped.flat()).toEqual([])
     expect((await modules.builder.builderDrafts([C1, C2], 'wearable')).map((d) => d.urn)).toEqual([URN_A])
   })

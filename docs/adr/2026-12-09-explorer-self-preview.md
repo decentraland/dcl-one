@@ -84,24 +84,26 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 - **Draft changes are applied while the session runs.** The bridge lists each loaded collection
   again every 10 seconds (30 above 100 items; a 429 doubles that, up to 60, and holds back nudges
   until it runs out), on the wall clock, so the first frame of a tab shown again lists at once.
-  When /create refetches a collection's items after a write it posts the
-  collection id on the `dcl-builder-preview` `BroadcastChannel`; the `/play` shell, a top-level page
-  of the same origin, relays it to the app, which asks the bridge to list that collection now. The
-  note is only a hint: it carries no item data, and an id the session did not launch with is
-  ignored. Each item is compared with the version last handed over; nothing changed sends nothing.
-  A poll holds back an item naming a file hash not handed over before until a second poll lists it
-  the same way, since a save stores the item before its files; a nudge, sent once the files are
-  stored, applies at once, and has the engine read again the files a poll applied before an upload
-  slower than two polls ended. An item moved between two previewed collections stays registered
-  and worn. A change is handed to the engine as the complete list again. The engine
-  registers an edited item under an entity hash derived from its content, so every file gets a new
-  asset path and is read again, and keeps the previous version's files until the next edit, for a
-  build still reading them; a smart wearable whose hash changed restarts, unless the player stopped
-  it. A deleted item is taken off the look, then unregistered. A listing answered 401, 403 or 404,
-  or a collection the engine fails as no access or not found, takes the collection's drafts off the
-  look and out of the engine, and the engine renews no grant for a collection listed with no item;
-  an outage keeps them. A smart wearable draft keeps its stored permission answers across edits,
-  which are kept under its scene id without the content part. Each applied change shows a 5-second HUD toast
+  Refreshes run one at a time across collections. When /create refetches a collection's items
+  after a write it posts the collection id on the `dcl-builder-preview` `BroadcastChannel`; the
+  `/play` shell, a top-level page of the same origin, relays it to the app, which asks the bridge
+  to list that collection now. The note is only a hint: it carries no item data, and an id the
+  session did not launch with is ignored. Each item is compared with the version last handed over;
+  nothing changed sends nothing. A poll holds back an item naming a file hash no collection was
+  handed before until a second poll lists it the same way, since a save stores the item before its
+  files; a nudge, sent once the files are stored, applies at once. The engine reads an item applied
+  with new files again on the next two refreshes, for an upload slower than the sightings that
+  applied it. A change is handed to the engine as the complete list again. The engine registers an
+  edited item under an entity hash derived from its content, so every file gets a new asset path
+  and is read again, and keeps the previous version's files until the next edit, for a build still
+  reading them; a smart wearable whose hash changed restarts, unless the player stopped it, and
+  keeps its stored permission answers, which are kept under its scene id without the content part.
+  A deleted item, or one the engine no longer keeps, is taken off the look, then unregistered. A
+  refresh that drops an item first lists the other collections, so an item moved between two
+  previewed collections stays registered and worn. A listing answered 401, 403 or 404 is handed to
+  the engine as the collection's failure; the engine decides alone that no access and not found
+  take the drafts out, and its failed event takes them off the look. An outage keeps them, and the
+  collection is no longer refreshed in that session. Each applied change shows a 5-second HUD toast
   naming the items ("Preview updated: …", "Removed from the preview: …"); three failed listings in
   a row show a sticky error toast until a listing succeeds. Outside one browser (another profile or
   device, or the native client) the poll alone applies changes, within 10 to 20 seconds, or 30 to 60
