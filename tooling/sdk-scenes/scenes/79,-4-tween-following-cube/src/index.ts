@@ -165,7 +165,8 @@ export function main() {
     if (!Transform.has(engine.PlayerEntity)) return
 
     const rawPlayerPos = Transform.get(engine.PlayerEntity).position
-    const playerPos = Vector3.create(rawPlayerPos.x, rawPlayerPos.y, rawPlayerPos.z)
+    // Both tweens move horizontally. Jumping must not change the target or stop distance.
+    const playerPos = Vector3.create(rawPlayerPos.x, cubeHeight, rawPlayerPos.z)
 
     const rawCubePos = Transform.get(cube).position
     const cubePos = Vector3.create(rawCubePos.x, rawCubePos.y, rawCubePos.z)

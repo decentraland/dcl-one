@@ -106,10 +106,19 @@ jobs:
           node-version: 24.16.0
       - id: pin
         run: node tooling/sdk-scenes/publish.mjs pin
+      - name: Resolve a changed SDK pin
+        if: steps.pin.outputs.resolve == 'true'
+        working-directory: tooling/sdk-scenes
+        run: corepack pnpm@12.21.0 install --ignore-scripts --lockfile-only --no-frozen-lockfile
+      - name: Compare SDK checksums with the release artifact
+        if: matrix.integrity
+        env:
+          INTEGRITY: ${{ toJSON(matrix.integrity) }}
+        run: node tooling/sdk-scenes/publish.mjs verify
       - name: Build the scene
         working-directory: tooling/sdk-scenes
         run: |
-          corepack pnpm@12.21.0 install --ignore-scripts ${{ steps.pin.outputs.lock }}
+          corepack pnpm@12.21.0 install --ignore-scripts --frozen-lockfile
           node publish.mjs build "$SCENE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -145,13 +154,13 @@ jobs:
     steps:
       - *checkout
       - *node
-      - name: Install the pinned signing CLI
-        working-directory: tooling/sdk-scenes
-        run: corepack pnpm@12.21.0 install --ignore-scripts --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-build-${{ needs.plan.outputs.attempt }}-${{ matrix.scene }}
           path: ${{ runner.temp }}/bundle
+      - name: Install the pinned signing CLI
+        working-directory: tooling/sdk-scenes
+        run: corepack pnpm@12.21.0 install --ignore-scripts --frozen-lockfile
       - run: node tooling/sdk-scenes/publish.mjs prepare
       - name: Refuse a stale retry
         env:

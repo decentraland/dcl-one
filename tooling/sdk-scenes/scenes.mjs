@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -123,6 +124,25 @@ export function releaseVersion(filename, revision) {
   const match = /^dcl-sdk-(\d+\.\d+\.\d+-\d+\.commit-([a-f0-9]{7,40}))\.tgz$/.exec(filename)
   assert(match && revision.startsWith(match[2]), 'Expected the SDK snapshot for ' + revision)
   return match[1]
+}
+
+const packages = ['sdk', 'sdk-commands', 'ecs', 'js-runtime', 'react-ecs']
+
+export function releaseIntegrity(dir, version) {
+  return packages.map(name => {
+    const bytes = readFileSync(join(dir, 'dcl-' + name + '-' + version + '.tgz'))
+    return 'sha512-' + createHash('sha512').update(bytes).digest('base64')
+  })
+}
+
+// Check pnpm 12's generated package records before installing or running the CLI.
+export function verifyRelease(lock, version, integrity) {
+  assert.equal(integrity.length, packages.length)
+  for (const [index, name] of packages.entries()) {
+    const id = '@dcl/' + name + '@' + version
+    const record = "  '" + id + "':\n    resolution: {integrity: " + integrity[index] + '}'
+    assert(lock.includes(record), 'Lockfile differs from release for ' + id)
+  }
 }
 
 export function worldUrl(world) {

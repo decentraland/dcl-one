@@ -1,6 +1,6 @@
 import ReactEcs, { Button, ReactEcsRenderer, UiEntity } from '@dcl/sdk/react-ecs'
 import { Color4 } from '@dcl/sdk/math'
-import {removeComponent, toggleModeValues} from '.'
+import { engine, InputModifier } from '@dcl/sdk/ecs'
 
 export function setupUi() {
   ReactEcsRenderer.setUiRenderer(uiComponent)
@@ -13,9 +13,22 @@ let disableRun = false
 let disableJump = false
 let disableEmote = false
 
-let buttonsWidth = 150
-let buttonsHeight = 75
-let buttonFontSize = 18
+function updateInputModifier() {
+  InputModifier.createOrReplace(engine.PlayerEntity, {
+    mode: {
+      $case: 'standard',
+      standard: { disableAll, disableWalk, disableJog, disableRun, disableJump, disableEmote }
+    }
+  })
+}
+
+function reset() {
+  disableAll = disableWalk = disableJog = disableRun = disableJump = disableEmote = false
+}
+
+const buttonsWidth = 150
+const buttonsHeight = 75
+const buttonFontSize = 18
 
 const uiComponent = () => (
   <UiEntity
@@ -36,7 +49,7 @@ const uiComponent = () => (
       onMouseDown={() => {
         console.log('Clicked on Disable All')
         disableAll = !disableAll;
-        toggleModeValues({ disableAllVal: disableAll })
+        updateInputModifier()
       }}
       uiBackground={{
       color : disableAll ? Color4.Green() : Color4.Red()
@@ -50,7 +63,7 @@ const uiComponent = () => (
       onMouseDown={() => {
         console.log('Clicked on Disable Run')
         disableRun = !disableRun
-        toggleModeValues({ disableRunVal: disableRun })
+        updateInputModifier()
       }}
       uiBackground={{
         color : disableRun ? Color4.Green() : Color4.Red()
@@ -64,7 +77,7 @@ const uiComponent = () => (
       onMouseDown={() => {
         console.log('Clicked on Disable Jog')
         disableJog = !disableJog
-        toggleModeValues({ disableJogVal: disableJog })
+        updateInputModifier()
       }}
       uiBackground={{
         color : disableJog ? Color4.Green() : Color4.Red()
@@ -78,7 +91,7 @@ const uiComponent = () => (
       onMouseDown={() => {
         console.log('Clicked on Disable Walk')
         disableWalk = !disableWalk
-        toggleModeValues({ disableWalkVal: disableWalk })
+        updateInputModifier()
       }}
       uiBackground={{
         color : disableWalk ? Color4.Green() : Color4.Red()
@@ -92,7 +105,7 @@ const uiComponent = () => (
       onMouseDown={() => {
         console.log('Clicked on Disable Jump')
         disableJump = !disableJump
-        toggleModeValues({ disableJumpVal: disableJump })
+        updateInputModifier()
       }}
       uiBackground={{
         color : disableJump ? Color4.Green() : Color4.Red()
@@ -106,7 +119,7 @@ const uiComponent = () => (
       onMouseDown={() => {
         console.log('Clicked on Disable Emote')
         disableEmote = !disableEmote
-        toggleModeValues({ disableEmoteVal: disableEmote })
+        updateInputModifier()
       }}
       uiBackground={{
         color : disableEmote ? Color4.Green() : Color4.Red()
@@ -120,40 +133,19 @@ const uiComponent = () => (
       onMouseDown={() => {
         console.log('Clicked on Reset')
 
-        disableAll = false
-        disableWalk = false
-        disableJog = false
-        disableRun = false
-        disableJump = false
-        disableEmote = false
-
-        toggleModeValues({
-          disableAllVal: disableAll,
-          disableWalkVal: disableWalk,
-          disableJogVal: disableJog,
-          disableRunVal: disableRun,
-          disableJumpVal: disableJump,
-          disableEmoteVal: disableEmote
-        })
+        reset()
+        updateInputModifier()
       }}
     />
-      <Button
-          value="REMOVE COMPONENT"
-          fontSize={buttonFontSize}
-          variant="primary"
-          uiTransform={{ width: buttonsWidth, height: buttonsHeight }}
-          onMouseDown={() => {
-              console.log('Clicked on REMOVE COMPONENT')
-
-              removeComponent()
-
-              disableAll = false
-              disableWalk = false
-              disableJog = false
-              disableRun = false
-              disableJump = false
-              disableEmote = false
-          }}
-      />
+    <Button
+      value="REMOVE COMPONENT"
+      fontSize={buttonFontSize}
+      variant="primary"
+      uiTransform={{ width: buttonsWidth, height: buttonsHeight }}
+      onMouseDown={() => {
+        reset()
+        InputModifier.deleteFrom(engine.PlayerEntity)
+      }}
+    />
   </UiEntity>
 )

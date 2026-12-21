@@ -28,8 +28,11 @@ export function createCube(transformProps: Partial<TransformType>, feedback: boo
   })
   return cubeEntity
 }
-createCube({ position: { x: 2, y: 1.5, z: 8 } }, false, true, true, 'SHOULD NOT HIGHLIGHT')
-createCube({ position: { x: 4, y: 1.5, z: 8 } }, true, true, true, 'SHOULD HIGHLIGHT')
-createCube({ position: { x: 6, y: 1.5, z: 8 } }, true, false, true, 'SHOULD NOT HIGHLIGHT')
-createCube({ position: { x: 8, y: 1.5, z: 8 } }, true, true, true, '')
-createCube({ position: { x: 10, y: 1.5, z: 8 } }, true, true, false, '')
+
+export function main() {
+  createCube({ position: { x: 2, y: 1.5, z: 8 } }, false, true, true, 'SHOULD NOT HIGHLIGHT')
+  createCube({ position: { x: 4, y: 1.5, z: 8 } }, true, true, true, 'SHOULD HIGHLIGHT')
+  createCube({ position: { x: 6, y: 1.5, z: 8 } }, true, false, true, 'SHOULD NOT HIGHLIGHT')
+  createCube({ position: { x: 8, y: 1.5, z: 8 } }, true, true, true, '')
+  createCube({ position: { x: 10, y: 1.5, z: 8 } }, true, true, false, '')
+}

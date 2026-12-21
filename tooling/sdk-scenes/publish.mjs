@@ -1,9 +1,9 @@
 // The signing step uploads an already built project.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { build, catalogue, chooseVersion, current, home, publishIfNeeded, readJson, receipt, stage } from './scenes.mjs'
+import { build, catalogue, chooseVersion, current, home, publishIfNeeded, readJson, receipt, stage, verifyRelease } from './scenes.mjs'
 
 const { GITHUB_OUTPUT, RUNNER_TEMP, REVISION, WORLD, SCENE, VERSION, SDK_REVISION } = process.env
 const output = (key, value) => appendFileSync(GITHUB_OUTPUT, key + '=' + value + '\n')
@@ -27,7 +27,9 @@ if (command === 'check') {
   const frozen = pkg.devDependencies['@dcl/sdk'] === version
   for (const name of ['@dcl/sdk', '@dcl/sdk-commands']) pkg.devDependencies[name] = version
   writeFileSync(join(home, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
-  output('lock', frozen ? '--frozen-lockfile' : '--no-frozen-lockfile')
+  output('resolve', String(!frozen))
+} else if (command === 'verify') {
+  verifyRelease(readFileSync(join(home, 'pnpm-lock.yaml'), 'utf8'), VERSION, JSON.parse(process.env.INTEGRITY))
 } else if (command === 'prepare') {
   assert(scene && REVISION && WORLD && VERSION)
   const version = chooseVersion({ fallback: VERSION })
@@ -62,5 +64,5 @@ if (command === 'check') {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, link + '\n')
   output('link', link)
 } else {
-  throw new Error('Expected check, pin, build, prepare or publish')
+  throw new Error('Expected check, pin, verify, build, prepare or publish')
 }

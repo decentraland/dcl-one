@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { candidates, catalogue, chooseVersion, covered, current, home, publishIfNeeded, receipt, releaseVersion, schedule, worldUrl } from './scenes.mjs'
+import { candidates, catalogue, chooseVersion, covered, current, home, publishIfNeeded, receipt, releaseIntegrity, releaseVersion, schedule, verifyRelease, worldUrl } from './scenes.mjs'
 
 const scene = { id: '3,-2-example', metadata: { scene: { base: '3,-2', parcels: ['3,-2', '4,-2'] } } }
 const world = 'test.dcl.eth'
@@ -208,4 +208,17 @@ test('pin and prepare keep the frozen signing CLI and reject a mismatched build'
   assert.equal(read(join(staged, 'scene.json')).sdkVersion, version)
   assert.deepEqual(read(join(staged, 'package.json')), frozen)
   assert.equal(readFileSync(join(staged, 'bin/index.js'), 'utf8'), 'throw new Error("must not run")')
+})
+
+test('the frozen install must match all five release tarballs', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sdk-pin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const packages = ['sdk', 'sdk-commands', 'ecs', 'js-runtime', 'react-ecs']
+  const tar = name => join(dir, 'dcl-' + name + '-' + version + '.tgz')
+  for (const name of packages) writeFileSync(tar(name), name)
+  const hashes = releaseIntegrity(dir, version)
+  const lock = packages.map((name, i) => "  '@dcl/" + name + '@' + version + "':\n    resolution: {integrity: " + hashes[i] + '}').join('\n')
+  verifyRelease(lock, version, hashes)
+  writeFileSync(tar('ecs'), 'different')
+  assert.throws(() => verifyRelease(lock, version, releaseIntegrity(dir, version)), /@dcl\/ecs/)
 })

@@ -5,7 +5,6 @@ import {
   engine,
   Entity,
   InputAction,
-  InputModifier,
   inputSystem,
   MeshCollider,
   MeshRenderer,
@@ -19,13 +18,6 @@ import {
 } from '@dcl/sdk/ecs'
 import { setupUi } from './ui'
 import { triggerEmote } from '~system/RestrictedActions'
-
-let disableAll = false
-let disableWalk = false
-let disableJog = false
-let disableRun = false
-let disableJump = false
-let disableEmote = false
 
 function modeName() {
   let billBoardText = ''
@@ -51,60 +43,6 @@ function modeName() {
   }
 
   return billBoardText + ' pressed!'
-}
-
-interface Modes {
-  disableAllVal?: boolean
-  disableWalkVal?: boolean
-  disableJogVal?: boolean
-  disableRunVal?: boolean
-  disableJumpVal?: boolean
-  disableEmoteVal?: boolean
-}
-
-export function toggleModeValues({
-  disableAllVal = undefined,
-  disableWalkVal = undefined,
-  disableJogVal = undefined,
-  disableRunVal = undefined,
-  disableJumpVal = undefined,
-  disableEmoteVal = undefined
-}: Modes = {}) {
-  disableAll = disableAllVal ?? disableAll
-  disableWalk = disableWalkVal ?? disableWalk
-  disableJog = disableJogVal ?? disableJog
-  disableRun = disableRunVal ?? disableRun
-  disableJump = disableJumpVal ?? disableJump
-  disableEmote = disableEmoteVal ?? disableEmote
-
-  updateInputModifier()
-}
-
-export function removeComponent() {
-  InputModifier.deleteFrom(engine.PlayerEntity)
-
-  disableAll = false
-  disableWalk = false
-  disableJog = false
-  disableRun = false
-  disableJump = false
-  disableEmote = false
-}
-
-function updateInputModifier() {
-  InputModifier.createOrReplace(engine.PlayerEntity, {
-    mode: {
-      $case: 'standard',
-      standard: {
-        disableAll: disableAll,
-        disableWalk: disableWalk,
-        disableRun: disableRun,
-        disableJog: disableJog,
-        disableJump: disableJump,
-        disableEmote: disableEmote
-      }
-    }
-  })
 }
 
 function createTextBillboard(): Entity {

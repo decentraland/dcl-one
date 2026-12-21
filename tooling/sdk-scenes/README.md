@@ -42,8 +42,9 @@ The resulting folder contains the project and a link to this directory's
 installed packages. Run the preview from that folder with
 `node_modules/.bin/sdk-commands start`. For a new API, use the exact
 [SDK PR preview packages](../../library/js-sdk-toolchain/README.md#release-process)
-in a disposable copy of this directory. Install all five aliases at the same
-exact version before running the build command.
+in a disposable copy of this directory. Install the aliases for `@dcl/sdk`,
+`@dcl/sdk-commands`, `@dcl/ecs`, `@dcl/react-ecs` and `@dcl/js-runtime` at
+the same exact version before running the build command.
 Exercise the new behavior in Web Explorer and include the scene path, SDK
 version, steps and observations in the PR.
 
@@ -73,6 +74,13 @@ deploys from a PR. Main pushes select only scene folders with changes.
   linking it on the merged PR. The link follows the live parcel. The run
   keeps a receipt with the entity ID, package manifest and resolved lockfile.
 
+A changed pin resolves a lockfile before the frozen install. When selecting
+a release artifact, the build checks the lockfile against the five SDK
+tarballs in that artifact. Other dependencies can change during resolution.
+To reproduce the install, check out the plan revision in a disposable copy,
+use the matching run’s `package.json` from the scene build artifact and
+`pnpm-lock.yaml` from the lock artifact, then run the frozen install above.
+
 ### Enable deployment
 
 Use a dedicated mainnet NAME on a write-enabled node. Grant a separate
@@ -91,6 +99,11 @@ key out of GitHub.
 
 ### Recovery and retirement
 
+The deploy matrix attempts to download a bundle for each planned scene.
+A failed build can leave a deploy job waiting for environment approval.
+Check that scene's build first. Without its artifact the job stops before
+installing the CLI. Retry the failed build and its dependent job together.
+
 A planning failure identifies the affected scene or push in the log.
 Other selected scenes can still deploy. Rerun failed jobs while the SDK
 release artifact is available (seven days). A full rerun creates a new plan
@@ -102,10 +115,11 @@ Explorer separately.
 Keep the scene and release Actions runs until publication. The planner reads
 the push range from the scene run title and fetches both commits. If a run,
 commit or SDK artifact is unavailable, check the active entity and its SDK
-pin before retrying. When the live pin is correct, a fresh scene-only edit
-can reuse it. If the scene needs an unpublished API, include the scene with
-the next SDK change that supplies it. Verify the receipt before sharing
-the parcel link.
+pin before retrying. A scene-only edit still requires the original release
+artifact if the corresponding feature never reached the World or its entity
+was removed. Once that artifact expires, include an update to the scene
+in the next SDK or protocol feature PR. Its successful main release supplies
+a fresh pin. Verify the receipt before sharing the parcel link.
 
 A folder name is the deployed scene ID. Before renaming or moving a scene,
 pause publication for that example. Have the World administrator remove only
