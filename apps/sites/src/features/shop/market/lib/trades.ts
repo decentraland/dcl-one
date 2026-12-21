@@ -452,6 +452,9 @@ export function resetPendingPermissionsForTests(): void {
 /**
  * Whether an earlier permission has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with.
  * One with neither has ended once the owner's transactions all mined at the Shop's node: its pending count is its mined one.
+ * That last read is a best effort: a transaction the wallet sent through another node, not yet at the Shop's, reads as
+ * ended (the permission may be asked for again, a second fee at worst), and any other transaction of the owner's still
+ * pending there keeps the permission unknown until it mines.
  */
 async function permissionEnded(chainId: ChainId, owner: string, contract: ContractData, record: PendingPermission, ms: number): Promise<boolean> {
   const { hash } = record;
@@ -512,6 +515,8 @@ export async function ensureApproval(opts: {
   if (opts.account !== undefined && owner !== opts.account.toLowerCase()) throw new WalletAccountChangedError();
   const operator = (opts.operator ?? latestOffChainMarketplace(opts.chainId)).address;
   const key = permissionKey(opts.chainId, owner, opts.contractAddress, operator);
+  // No time limit: a later decision on the same permission waits for the earlier one, wallet prompt and relay included,
+  // so the permission is never asked for twice at once.
   return serialized(key, (release) => decidePermission(opts, owner, operator, key, readTimeoutMs, release));
 }
 

@@ -295,6 +295,22 @@ describe("AcceptOfferDialog", () => {
       expect(locked()).toBe(false);
     });
 
+    it("should say it is the permission, and hold nothing back, when an earlier attempt's permission was lost", async () => {
+      relay = LOST[0]![1];
+      await review();
+      await accept();
+      await screen.findByTestId("shop-accept-unknown");
+      cleanup();
+      // The dialog is opened again on the same page, and the first permission's outcome is still unknown.
+      relay = took;
+      const { wallet, locked } = await review();
+      await accept();
+      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted.");
+      expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([1, 0, 0]);
+      // No acceptance went out: the page may still accept an offer on the token.
+      expect(locked()).toBe(false);
+    });
+
     it("should send no acceptance of an offer that ran out while the permission was confirming", async () => {
       const real = Date.now.bind(Date);
       const { wallet, locked } = await review((trade) => ({ ...trade, checks: { ...trade.checks, expiration: real() + 60_000 } }));

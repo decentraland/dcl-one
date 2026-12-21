@@ -645,6 +645,26 @@ describe("bids are MANA only", () => {
       expect([second.sends, second.signs, second.acceptedOn, again]).toEqual([0, 0, [], ["approve"]]);
     });
 
+    it("says it is the permission when an earlier one's answer was lost, and signs or sends nothing", async () => {
+      // The relay is handed the first permission, and its answer never comes back.
+      const relay = globalThis.fetch;
+      globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        await relay(url, init);
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch;
+      const first: AcceptStep[] = [];
+      const ran = await accept((t) => t, { approved: [], steps: first });
+      globalThis.fetch = relay;
+      expect((ran as { error?: unknown }).error).toBeInstanceOf(OutcomeUnknownError);
+      expect([ran.signs, ran.acceptedOn, first]).toEqual([1, [], ["approve"]]);
+
+      const again: AcceptStep[] = [];
+      const second = await accept((t) => t, { approved: [], steps: again });
+      expect((second as { error?: unknown }).error).toBeInstanceOf(OutcomeUnknownError);
+      // Nothing signed or relayed this time, and the dialog is told the permission's step, not the acceptance's.
+      expect([second.sends, second.signs, second.acceptedOn, again]).toEqual([0, 0, [], ["approve"]]);
+    });
+
     it("sends no acceptance of an offer that ran out while its approval was confirming", async () => {
       const real = Date.now.bind(Date);
       // An hour passes once the relay has the approval.

@@ -719,7 +719,9 @@ describe("a permission still confirming", () => {
     });
 
     it("keeps nothing when the wallet declined", async () => {
-      const { wallet, ask } = confirming(CHAIN.ETHEREUM);
+      const { state, wallet, ask } = confirming(CHAIN.ETHEREUM);
+      // Another transaction of the owner's waits at the node: a record kept by mistake wouldn't end at once.
+      Object.assign(state.counts, { latest: 7, pending: 8 });
       const request = wallet.request.bind(wallet);
       let sends = 0;
       wallet.request = async (args) => {

@@ -18,7 +18,7 @@ import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
-import { bounded, isTxPending, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { bounded, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { guardStep } from "./outcome";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
@@ -297,9 +297,10 @@ export async function acceptBid(opts: {
       askedForPermission = true;
       opts.onStep?.("approve");
     };
-    // A permission still confirming is the permission's step, whether this attempt asked for it or an earlier one did.
+    // A permission still confirming, or one whose outcome is unknown, is the permission's step, whether this attempt asked
+    // for it or an earlier one did: no acceptance went out.
     const pendingIsThePermission = (e: unknown): never => {
-      if (isTxPending(e) && !askedForPermission) opts.onStep?.("approve");
+      if ((isTxPending(e) || e instanceof OutcomeUnknownError) && !askedForPermission) opts.onStep?.("approve");
       throw e;
     };
     await guardStep(
