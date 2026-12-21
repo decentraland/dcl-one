@@ -1,5 +1,5 @@
 //! The router in the room, as upstream's `adapters/livekit.ts`: connect with a fresh token
-//! (`connection::Retry`, upstream's five attempts one second apart), route every data packet
+//! (`connection::Retry`, then backoff during a dependency outage), route every data packet
 //! (`routing`, at most `max_in_flight` at once, `in_flight`), and after a final disconnect
 //! connect again when `connection::reconnects` says so, or else exit non-zero for the supervisor
 //! to start the process again. The SDK resumes a dropped signal connection by itself (`Reconnecting`, `Reconnected`);
@@ -79,18 +79,13 @@ impl Router {
                     identity = %answer.identity,
                     room = %answer.room,
                     attempt,
-                    attempts = self.retry.attempts,
+                    fast_attempts = self.retry.attempts,
                     "connecting to the LiveKit room"
                 );
                 let mut options = RoomOptions::default();
                 // the router reads data packets only
                 options.auto_subscribe = false;
-                let (room, events) = Room::connect(&url, &answer.token, options).await.map_err(
-                    |e| {
-                        tracing::warn!(attempt, error = %e, "LiveKit connection attempt failed");
-                        anyhow::anyhow!("connecting to {url}: {e}")
-                    },
-                )?;
+                let (room, events) = Room::connect(&url, &answer.token, options).await?;
                 Ok::<_, anyhow::Error>((Arc::new(LiveRoom(room)), events, answer.identity))
             })
             .await
@@ -190,7 +185,7 @@ impl Router {
     }
 
     /// Runs until `shutdown`. Fails, so the process exits non-zero and its supervisor starts it
-    /// again, when a connection exhausts its attempts and when the room ends this participant
+    /// again, on a persistent non-transient error or when the room ends this participant
     /// for a reason that does not reconnect (another participant took its identity, the room
     /// was deleted).
     pub async fn run(
@@ -202,7 +197,7 @@ impl Router {
         loop {
             let (room, events, identity) = tokio::select! {
                 connected = self.connect() => connected.map_err(|e| {
-                    anyhow::anyhow!("failed to connect to the LiveKit room after all attempts: {e}")
+                    anyhow::anyhow!("failed to connect to the LiveKit room: {e}")
                 })?,
                 _ = &mut shutdown => return Ok(()),
             };

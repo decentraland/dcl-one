@@ -87,44 +87,59 @@ fn start_livekit(binary: &str, port: u16) -> Server {
 async fn start_token_route(key: [u8; 32], livekit_url: String) -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
-    let app = axum::Router::new().route(
-        TOKEN_PATH,
-        axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
-            let livekit_url = livekit_url.clone();
-            async move {
-                let header = |name: &str| {
-                    headers
-                        .get(name)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or_default()
-                        .to_owned()
-                };
-                if !contract::verify(
-                    &key,
-                    &header(contract::HEADER_TIMESTAMP),
-                    &header(contract::HEADER_NONCE),
-                    &body,
-                    &header(contract::HEADER_SIGNATURE),
-                ) {
-                    return StatusCode::UNAUTHORIZED.into_response();
-                }
-                let request: TokenRequest = serde_json::from_slice(&body).unwrap();
-                let identity = contract::identity(PREFIX, request.replica);
-                let token = AccessToken::new(API_KEY, API_SECRET, &identity, grants(false))
-                    .to_jwt()
-                    .unwrap();
-                axum::Json(TokenResponse {
-                    url: livekit_url,
-                    token,
-                    room: ROOM.into(),
-                    identity,
-                })
-                .into_response()
-            }
-        }),
-    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let nonces = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let app = axum::Router::new()
+        .route(
+            TOKEN_PATH,
+            axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                let livekit_url = livekit_url.clone();
+                let nonces = nonces.clone();
+                async move {
+                    let header = |name: &str| {
+                        headers
+                            .get(name)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    if !contract::verify(
+                        &key,
+                        &header(contract::HEADER_TIMESTAMP),
+                        &header(contract::HEADER_NONCE),
+                        &body,
+                        &header(contract::HEADER_SIGNATURE),
+                    ) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    // Outlast the fast budget with a token outage, then a signaling outage.
+                    // Each outer attempt must obtain a fresh signed grant.
+                    let mut seen = nonces.lock().unwrap();
+                    if !seen.insert(header(contract::HEADER_NONCE)) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    let url = match seen.len() {
+                        1 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        2 => format!("ws://{address}"),
+                        _ => livekit_url,
+                    };
+                    let request: TokenRequest = serde_json::from_slice(&body).unwrap();
+                    let identity = contract::identity(PREFIX, request.replica);
+                    let token = AccessToken::new(API_KEY, API_SECRET, &identity, grants(false))
+                        .to_jwt()
+                        .unwrap();
+                    axum::Json(TokenResponse {
+                        url,
+                        token,
+                        room: ROOM.into(),
+                        identity,
+                    })
+                    .into_response()
+                }
+            }),
+        )
+        .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{address}{TOKEN_PATH}")
 }
@@ -247,7 +262,7 @@ async fn a_member_s_message_reaches_members_and_a_stranger_s_does_not() {
         tokens: TokenClient::new(check_url(&token_url).unwrap(), key, 0).unwrap(),
         livekit_url: None,
         retry: Retry {
-            attempts: 20,
+            attempts: 1,
             delay: Duration::from_millis(500),
         },
         max_packet_size_bytes: 8192,
@@ -263,7 +278,7 @@ async fn a_member_s_message_reaches_members_and_a_stranger_s_does_not() {
     let running = tokio::spawn(router.clone().run(async {
         let _ = stopped.await;
     }));
-    for _ in 0..100 {
+    for _ in 0..300 {
         if connection.get() {
             break;
         }

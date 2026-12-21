@@ -51,5 +51,8 @@ mod tests {
         assert_eq!(livekit["rev"], source["rev"]);
         assert_eq!(livekit["git"], pinned["git"]);
         assert_eq!(livekit["rev"], pinned["rev"]);
+        let signaling = &workspace["workspace"]["dependencies"]["livekit-signaling"];
+        assert_eq!(signaling["rev"], livekit["rev"]);
+        assert_eq!(signaling["git"], livekit["git"]);
     }
 }

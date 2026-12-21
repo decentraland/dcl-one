@@ -58,17 +58,18 @@ impl TokenClient {
             .body(body)
             .send()
             .await?;
+        // Keep HTTP status typed for the retry policy. Never echo a response body into logs.
+        let response = response.error_for_status()?;
         let status = response.status();
+        anyhow::ensure!(
+            status == reqwest::StatusCode::OK,
+            "the token route answered {status}"
+        );
         let bytes = response.bytes().await?;
         anyhow::ensure!(
             bytes.len() <= MAX_RESPONSE,
             "the token route answered {} bytes",
             bytes.len()
-        );
-        anyhow::ensure!(
-            status == reqwest::StatusCode::OK,
-            "the token route answered {status}: {}",
-            String::from_utf8_lossy(&bytes)
         );
         let answer: TokenResponse = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(
@@ -131,6 +132,55 @@ mod tests {
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn retries_interrupted_responses_but_rejects_complete_invalid_json() {
+        use crate::connection::Retry;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let valid = serde_json::to_string(&TokenResponse {
+                url: "ws://127.0.0.1:7880".into(),
+                token: "jwt".into(),
+                room: "private-messages".into(),
+                identity: "router".into(),
+            })
+            .unwrap();
+            for body in [None, Some("{"), Some(valid.as_str()), Some("bad")] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"}") {
+                    assert!(socket.read_buf(&mut request).await.unwrap() > 0);
+                }
+                if let Some(body) = body {
+                    let len = if body == "{" { 100 } else { body.len() };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let url = check_url(&format!("http://{address}{TOKEN_PATH}")).unwrap();
+        let client = TokenClient::new(url, [5; 32], 0).unwrap();
+        let retry = Retry {
+            attempts: 1,
+            delay: Duration::ZERO,
+        };
+        let result = tokio::time::timeout(Duration::from_secs(12), retry.run(|_| client.fetch()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.identity, "router");
+        let invalid = tokio::time::timeout(Duration::from_secs(5), retry.run(|_| client.fetch()))
+            .await
+            .expect("a complete invalid response must terminate the retry")
+            .err()
+            .unwrap();
+        assert!(invalid.to_string().contains("token validation failed"));
+        server.await.unwrap();
     }
 
     /// The client signs what the gatekeeper's contract verifies.
