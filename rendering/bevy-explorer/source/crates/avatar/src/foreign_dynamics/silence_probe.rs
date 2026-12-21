@@ -19,7 +19,6 @@ use common::structs::PlayerAddress;
 use comms::pulse::{plugin::SilenceProbe, REST_SPEED};
 
 use super::{RemoteTimeline, SENDER_CLOCK_EPOCH};
-use crate::remote_timeline::buffer::NOMINAL_INTERVAL_SECS;
 
 /// The silence that starts a probe, in delta intervals of the avatar's cadence: a single lost
 /// delta leaves a gap of two.
@@ -54,7 +53,7 @@ impl RemoteTimeline {
         if !moving {
             return None;
         }
-        let interval = self.cadence.interval().unwrap_or(NOMINAL_INTERVAL_SECS);
+        let interval = self.cadence.interval_or_nominal();
         let silence = (PROBE_SILENCE_INTERVALS * interval).max(PROBE_MIN_SILENCE_SECS);
         (now_real - sample.received_secs >= silence).then_some(newest.seq)
     }

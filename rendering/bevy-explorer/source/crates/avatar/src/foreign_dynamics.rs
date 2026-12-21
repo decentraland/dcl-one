@@ -555,8 +555,7 @@ impl RemoteTimeline {
         let theta = clock.theta_for(&sample);
 
         // The pair this state ends is judged by the interval measured before it.
-        self.buffer
-            .set_interval(self.cadence.interval().unwrap_or(NOMINAL_INTERVAL_SECS));
+        self.buffer.set_interval(self.cadence.interval_or_nominal());
         self.cadence.observe(&sample);
 
         self.delay.observe(&sample, theta, frame_dt_real);
@@ -756,6 +755,11 @@ impl Cadence {
             gaps.sort_by(f64::total_cmp);
             (gaps[CADENCE_GAPS / 2 - 1] + gaps[CADENCE_GAPS / 2]) / 2.0
         })
+    }
+
+    /// [`Self::interval`], or [`NOMINAL_INTERVAL_SECS`] until it is measured.
+    fn interval_or_nominal(&self) -> f64 {
+        self.interval().unwrap_or(NOMINAL_INTERVAL_SECS)
     }
 
     /// A new clock: the next gap is measured from its first delta. The gaps seen stay; the
@@ -2476,16 +2480,17 @@ mod tests {
         }
     }
 
-    /// A player who joined standing runs on at the far tier: steadily, then speeding up and slowing down between a jog
-    /// and a run, then steadily again. Each far delta brings the velocity and gait blend when
-    /// they changed since the one before, and is stamped at its input, not at its tick (the
-    /// input's arrival, or the time the sender sampled it): up to 90 ms before the 200 ms tick
-    /// that sends it, so a pair every 0.8 s is as little as 110 ms apart. Once six gaps are in,
-    /// the interval reads the far tier's 200 ms through the changes of pace; every state is drawn with a velocity
-    /// and a blend, the sender's; the delay
-    /// is measured from them, the far tier's wait for its tick included, so the avatar is seldom
-    /// drawn past the newest state; and it is never drawn stepping back while the player runs
-    /// forward, nor plays the idle gait.
+    /// A player who joined standing runs on at the far tier: steadily, then speeding up and
+    /// slowing down between a jog and a run, then steadily again. Each far delta brings the
+    /// velocity and gait blend when they changed since the one before, and is stamped at its
+    /// input, not at its tick (the input's arrival, or the time the sender sampled it): up to
+    /// 90 ms before the 200 ms tick that sends it, so a pair every 0.8 s is as little as 110 ms
+    /// apart. From the playhead's 1.6 s on, once six gaps are in, the interval reads the far
+    /// tier's 200 ms through the changes of pace; every state is drawn with a velocity and a
+    /// blend, the sender's; the delay is measured from them, the far tier's wait for its tick
+    /// included, so the avatar is seldom drawn past the newest state; and it is never drawn
+    /// stepping back while the player runs forward, nor plays the idle gait. Before then the
+    /// interval is not measured yet and is not checked.
     #[test]
     fn a_far_tier_runner_is_drawn_at_the_velocity_it_sends() {
         use comms::{

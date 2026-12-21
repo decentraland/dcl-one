@@ -20,7 +20,7 @@ message PlayerProfileVersionsAnnounced {
 
 // One subject's state change since `baseline_seq`, at any interest tier. The velocity and
 // movement_blend are sent at every tier whenever they change, so a velocity or movement_blend
-// field left out is unchanged.
+// field left out is unchanged. slide_blend, head_yaw and head_pitch are sent at tier 0 only.
 message PlayerStateDeltaTier0 {
   uint32 subject_id = 1;
 

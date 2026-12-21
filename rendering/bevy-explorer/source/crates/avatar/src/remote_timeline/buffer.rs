@@ -8,9 +8,9 @@ use super::{
 
 /// Samples kept: three seconds at 10 Hz, enough for the far tier through a stall.
 pub(crate) const CAPACITY: usize = 32;
-/// The interval between an avatar's regular deltas until it is measured, server seconds: the
-/// sender's.
-pub(crate) const NOMINAL_INTERVAL_SECS: f64 = 0.1;
+// The interval between an avatar's regular deltas until it is measured, server seconds: the
+// sender's regular spacing.
+pub(crate) use comms::pulse::REGULAR_SPACING_SECONDS as NOMINAL_INTERVAL_SECS;
 /// A pair longer than this many of the avatar's delta intervals is a pause or a loss, not the
 /// regular stream: a single lost delta leaves a pair of two.
 const PAUSE_INTERVALS: f64 = 2.5;
