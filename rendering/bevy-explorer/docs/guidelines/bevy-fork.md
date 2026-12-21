@@ -409,6 +409,15 @@ across workers:
 - `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
   makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
   that hold `ViewVisibility` again each time.
+- **Throwaway**: remove point lights and spotlights that leave the extracted set
+  ([#22857](https://github.com/bevyengine/bevy/pull/22857),
+  [#26480](https://github.com/bevyengine/bevy/pull/26480)). In 0.16 a light can leave
+  `GlobalVisibleClusterableObjects` while its `ViewVisibility` stays true. `extract_lights`
+  compares the previous render entities with the two batches it builds. Removing
+  `ExtractedPointLight` releases the shadow views through `extracted_light_removed` and
+  stops `prepare_lights` reserving shadow layers for that light.
+  Drop this patch on a Bevy release that includes #26480. On 0.19 or 0.20, cherry-pick
+  #26480 to release the shadow views when the extracted light is removed.
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).
