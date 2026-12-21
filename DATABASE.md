@@ -5375,7 +5375,7 @@ disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
 horizon adds `notification-broadcast-retention` hourly. Camera registers
 `camera-photo-ranking` to recover incomplete photo events from older writers
-every minute, including on a clean start. These handlers use independent
+every minute by default, including on a clean start. These handlers use independent
 leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
@@ -5716,8 +5716,24 @@ statement after any wait. A moderator restoring one photo cannot release a
 hash still named by a rejected photo. Drain older upload, delete and moderation
 writers before routing uploads to replicas using these locks.
 
+Keep `CAMERA_REEL_LEGACY_RANKING_WRITERS=true` (the default) throughout a
+mixed rollout. Modern uploads publish ranking in their final transaction.
+Once all writers and supported rollback versions do so, check that
+`SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)`
+returns false before setting the flag to false on all contenders.
+Only a clean scan from the beginning with zero fetched rows permits an
+hourly delay. A busy pass, an empty tail alone, errors or a timeout keep
+the ordinary retry schedule. A restore just after an idle check may wait
+an hour for discovery. Before restoring data or rolling back, set
+`CAMERA_REEL_LEGACY_RANKING_WRITERS=true` and restart every contender.
+The setting is read at startup. Adding one replica leaves the previous
+owner holding the lease through its hourly wait. Each restart starts a
+fresh scan. In the authenticated `GET /admin/api/jobs` report, confirm
+a restarted process holds `camera-photo-ranking` and is making progress.
+The setting has no effect on event retention.
+
 The notification dispatcher runs `camera-photo-ranking` with its own
-fleet lease and two UUID cursors. Every minute it checks for committed
+fleet lease and two UUID cursors. It checks for committed
 rows with `NOT ranking_published` using `images_ranking_pending_idx`.
 This includes rows an older writer committed after startup. During a rollout
 the original repair loop and this handler compete for the same lease.
