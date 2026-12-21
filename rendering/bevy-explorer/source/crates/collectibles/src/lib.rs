@@ -4,27 +4,27 @@ pub mod base_wearables;
 pub mod emotes;
 pub mod ext;
 mod pointer_requests;
+use pointer_requests::PointerRound;
 pub mod smart_wearables;
 pub mod spring_bones;
 pub mod urn;
 pub mod wearables;
 
-use std::{marker::PhantomData, path::PathBuf, time::Duration};
+use std::{marker::PhantomData, path::PathBuf};
 
 use bevy::{
     diagnostic::FrameCount,
     ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet},
-    platform::time::Instant,
     prelude::*,
 };
 
-use common::{runtime_analytics::RuntimeAnalytics, util::TaskExt};
+use common::runtime_analytics::RuntimeAnalytics;
 pub use emotes::*;
 use ipfs::{
     bevy_variants::VariantEntityKind,
     ipfs_path::{IpfsPath, IpfsType},
-    ActiveEntityTask, ContentMap, EntityDefinition, IpfsAssetServer, IpfsModifier,
+    ContentMap, IpfsAssetServer, IpfsModifier,
 };
 use serde::Deserialize;
 use urn::CollectibleUrn;
@@ -342,37 +342,6 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
     }
 }
 
-/// A round of active-entities requests in flight, one per batch of its [`pointer_requests::plan`],
-/// all sent at once and settled together once every one has answered.
-pub struct PointerRound<T: CollectibleType> {
-    requested: HashSet<CollectibleUrn<T>>,
-    started: Instant,
-    batches: Vec<(Vec<CollectibleUrn<T>>, BatchRequest)>,
-}
-
-enum BatchRequest {
-    Waiting(ActiveEntityTask),
-    Done(Result<Vec<EntityDefinition>, anyhow::Error>, Duration),
-}
-
-impl<T: CollectibleType> PointerRound<T> {
-    /// Collects the answers that have come in; true once every request has answered.
-    fn poll(&mut self) -> bool {
-        let mut done = true;
-        for (_, request) in &mut self.batches {
-            if let BatchRequest::Waiting(task) = request {
-                match task.complete() {
-                    Some(result) => {
-                        *request = BatchRequest::Done(result, self.started.elapsed());
-                    }
-                    None => done = false,
-                }
-            }
-        }
-        done
-    }
-}
-
 pub fn request_collectibles<T: CollectibleType>(
     mut collectibles: ResMut<Collectibles<T>>,
     mut active_round: Local<Option<PointerRound<T>>>,
@@ -392,23 +361,14 @@ pub fn request_collectibles<T: CollectibleType>(
         // realm's content server: a realm on another environment resolves the same pointer
         // to a hash that catalyst doesn't have
         let base_url = base_wearables::base_url();
-        let batches = plan
-            .batches
-            .into_iter()
-            .map(|batch| {
-                let pointers = batch.iter().map(ToString::to_string).collect();
-                let task = ipfas.ipfs().active_entities(
-                    ipfs::ActiveEntitiesRequest::Pointers(pointers),
-                    Some(base_url.as_str()),
-                );
-                (batch, BatchRequest::Waiting(task))
-            })
-            .collect();
-        *active_round = Some(PointerRound {
-            requested: plan.requested,
-            started: Instant::now(),
-            batches,
-        });
+        *active_round = Some(PointerRound::send(plan, |batch| {
+            ipfas.ipfs().active_entities(
+                ipfs::ActiveEntitiesRequest::Pointers(
+                    batch.iter().map(ToString::to_string).collect(),
+                ),
+                Some(base_url.as_str()),
+            )
+        }));
         return;
     };
 
@@ -418,56 +378,42 @@ pub fn request_collectibles<T: CollectibleType>(
         return;
     }
 
-    let mut elapsed = Vec::with_capacity(round.batches.len());
-    let results = round
-        .batches
-        .into_iter()
-        .map(|(batch, request)| match request {
-            BatchRequest::Done(result, time) => {
-                if let Ok(entities) = &result {
-                    ipfas.ipfs().record_attachment_batch(entities.len());
-                    debug!("got results: {:?}", entities.len());
-                }
-                elapsed.push(time);
-                (batch, result)
-            }
-            // `poll` answered true, so every request is done
-            BatchRequest::Waiting(_) => {
-                elapsed.push(round.started.elapsed());
-                (batch, Err(anyhow::anyhow!("request still in flight")))
-            }
-        })
-        .collect();
+    let (requested, answers) = round.into_answers();
+    for (_, result, _) in &answers {
+        if let Ok(entities) = result {
+            ipfas.ipfs().record_attachment_batch(entities.len());
+            debug!("got results: {:?}", entities.len());
+        }
+    }
 
-    let outcomes =
-        pointer_requests::settle(&mut collectibles, round.requested, results, |entity| {
-            let collection = T::with_content_aliases(std::mem::take(&mut entity.content))
-                .with(format!("collectible.{}", T::extension()), entity.id.clone())
-                .with(
-                    format!("collectible.{}", T::data_extension()),
-                    entity.id.clone(),
-                );
-
-            ipfas.ipfs().add_collection(
+    let outcomes = pointer_requests::settle(&mut collectibles, requested, answers, |entity| {
+        let collection = T::with_content_aliases(std::mem::take(&mut entity.content))
+            .with(format!("collectible.{}", T::extension()), entity.id.clone())
+            .with(
+                format!("collectible.{}", T::data_extension()),
                 entity.id.clone(),
-                collection,
-                Some(IpfsModifier {
-                    base_url: Some(base_wearables::content_url()),
-                }),
-                entity.metadata.as_ref().map(ToString::to_string),
             );
-            // abgen's variants of the wearable's or emote's files, as for a scene: its
-            // models, textures and sounds read as their variants once the manifest is in
-            ipfas
-                .ipfs()
-                .request_bevy_variants(&entity.id, T::variant_entity_kind());
-        });
 
-    for (outcome, elapsed) in outcomes.into_iter().zip(elapsed) {
+        ipfas.ipfs().add_collection(
+            entity.id.clone(),
+            collection,
+            Some(IpfsModifier {
+                base_url: Some(base_wearables::content_url()),
+            }),
+            entity.metadata.as_ref().map(ToString::to_string),
+        );
+        // abgen's variants of the wearable's or emote's files, as for a scene: its
+        // models, textures and sounds read as their variants once the manifest is in
+        ipfas
+            .ipfs()
+            .request_bevy_variants(&entity.id, T::variant_entity_kind());
+    });
+
+    for outcome in outcomes {
         analytics.write(RuntimeAnalytics::AvatarAttachmentRetrieved {
             count: outcome.count,
             failed_count: outcome.failed_count,
-            elapsed,
+            elapsed: outcome.elapsed,
             success: outcome.success,
         });
     }
