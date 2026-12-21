@@ -376,6 +376,8 @@ fn sources_at(addr: SocketAddr) -> Sources {
         denylist: format!("{base}/denylist.json"),
         feature_flags: format!("{base}/explorer.json"),
         registry: base.clone(),
+        registry_metadata: None,
+        registry_denylist: None,
         ab_cdn: base.clone(),
         satellite_maps: base,
     }
@@ -1118,7 +1120,7 @@ fn the_loopback_allowance_is_opt_in_and_literal_only() {
 #[test]
 fn sources_from_env_strip_trailing_slashes() {
     let d = Sources::defaults();
-    assert_eq!(d.all().len(), 6);
+    assert_eq!(d.all().len(), 7);
     assert!(d.all().iter().all(|(_, u)| !u.ends_with('/')));
 }
 
@@ -6695,6 +6697,151 @@ async fn registry_native_routes_preserve_wire_contract_and_replace_untrusted_ori
     .await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     server.abort();
+}
+
+#[test]
+fn registry_selects_and_validates_each_effective_base_independently() {
+    let parse = |args: &[&str]| {
+        let mut argv = vec![
+            "catalyst",
+            "--database-url",
+            "postgres:///catalyst",
+            "--explorer-registry-source-url",
+            "https://old.example.org/",
+        ];
+        argv.extend_from_slice(args);
+        Sources::from_config(&crate::config::Config::parse_for_tests(&argv).unwrap())
+    };
+    let metadata = "--explorer-registry-metadata-source-url";
+    let policy = "--explorer-registry-denylist-source-url";
+    for (args, expected_metadata, expected_policy) in [
+        (vec![], "https://old.example.org", "https://old.example.org"),
+        (vec![metadata, ""], "", "https://old.example.org"),
+        (vec![policy, ""], "https://old.example.org", ""),
+        (
+            vec![
+                metadata,
+                "http://localhost:8701/",
+                policy,
+                "https://other.example.org/",
+            ],
+            "http://localhost:8701",
+            "https://other.example.org",
+        ),
+    ] {
+        let sources = parse(&args);
+        assert_eq!(sources.metadata_source().1, expected_metadata);
+        assert_eq!(sources.moderation_source().1, expected_policy);
+        let mut settings = Settings::for_tests(sources);
+        settings.allow_private_sources = false;
+        settings.validate().unwrap();
+    }
+    for (key, label) in [
+        (metadata, "EXPLORER_REGISTRY_METADATA_SOURCE_URL"),
+        (policy, "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"),
+    ] {
+        for bad in [
+            "/",
+            "https://other.example.org/?q=1",
+            "https://local.example.org",
+            "http://10.0.0.1/",
+        ] {
+            let mut settings = Settings::for_tests(parse(&[key, bad]));
+            settings.public_url = "https://local.example.org".into();
+            settings.allow_private_sources = false;
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains(label), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn registry_keeps_moderation_independent_of_metadata_on_every_route() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    crate::content::denylist::add(&db.pool, "local", "0xoperator")
+        .await
+        .unwrap();
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let metadata = origin.local_addr().unwrap();
+    let backend = Router::new().fallback(|| async { Json(json!([{"id":"metadata"}])) });
+    tokio::spawn(axum::serve(origin, backend).into_future());
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let moderation = origin.local_addr().unwrap();
+    let backend = Router::new().route(
+        "/denylist",
+        get(|uri: axum::http::Uri| async move {
+            if uri.query().is_some() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            Json(json!([{"entity_id":"remote","reason":"policy","created_at":"1"}])).into_response()
+        }),
+    );
+    tokio::spawn(axum::serve(origin, backend).into_future());
+    for mode in ["split", "metadata-disabled", "local-moderation"] {
+        let mut sources = sources_at(moderation);
+        sources.registry_metadata = Some(if mode == "metadata-disabled" {
+            String::new()
+        } else {
+            format!("http://{metadata}")
+        });
+        if mode == "split" {
+            sources.registry = String::new();
+            sources.registry_denylist = Some(format!("http://{moderation}"));
+        } else if mode == "local-moderation" {
+            sources.registry_denylist = Some(String::new());
+        }
+        let node = node_with_db(Settings::for_tests(sources), db.pool.clone()).await;
+        let app = router(node.state.clone());
+        for path in [
+            "entities/active",
+            "entities/versions",
+            "entities/status",
+            "entities/status/test",
+            "queues/status",
+            "worlds/missing.eth/manifest",
+        ] {
+            let boot = matches!(path, "entities/active" | "entities/versions");
+            let (status, payload) = call_json(
+                &app,
+                if boot { "POST" } else { "GET" },
+                &format!("/asset-bundle-registry/{path}"),
+                boot.then(|| json!({"pointers":["0,0"]})),
+            )
+            .await;
+            if mode == "metadata-disabled" {
+                if boot {
+                    assert_eq!((status, payload), (StatusCode::OK, json!([])));
+                } else {
+                    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                }
+            } else {
+                assert_eq!(
+                    (status, payload),
+                    (StatusCode::OK, json!([{"id":"metadata"}])),
+                    "{mode} {path}"
+                );
+            }
+        }
+        let path = "/asset-bundle-registry/denylist";
+        let (status, payload) = call_json(&app, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(payload[0]["entity_id"], "local");
+        if mode == "local-moderation" {
+            assert_eq!(payload.as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(payload[1]["entity_id"], "remote");
+            assert_eq!(payload[1]["reason"], "policy");
+            for method in ["HEAD", "GET"] {
+                assert_eq!(
+                    call(&app, method, &format!("{path}?failed"), None).await.0,
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+            }
+        }
+    }
+    db.teardown().await;
 }
 
 /// The Registry gateway is opt-in: `ABGEN_ADMIN_URL` (the ops console's

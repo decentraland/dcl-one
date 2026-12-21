@@ -74,10 +74,11 @@ pub struct Sources {
     pub denylist: String,
     /// The feature-flags document itself (`.../explorer.json`).
     pub feature_flags: String,
-    /// Uncached Registry source reads (see [`registry`]): a loopback URL is the
-    /// local abgen runtime, any other a public Registry; empty serves `200 []`
-    /// to the boot reads.
+    /// Registry fallback for deployments with a single backend.
     pub registry: String,
+    /// An explicit blank selects local-only behavior for this operation.
+    pub registry_metadata: Option<String>,
+    pub registry_denylist: Option<String>,
     /// asset-bundle CDN: `GET {ab_cdn}/v{n}/{cid}_{platform}`, `/LOD/...`, `/manifest/...`;
     /// empty reads none.
     pub ab_cdn: String,
@@ -100,15 +101,23 @@ impl Sources {
             denylist: Self::DEFAULT_DENYLIST.into(),
             feature_flags: Self::DEFAULT_FEATURE_FLAGS.into(),
             registry: Self::DEFAULT_REGISTRY.into(),
+            registry_metadata: None,
+            registry_denylist: None,
             ab_cdn: Self::DEFAULT_AB_CDN.into(),
             satellite_maps: Self::DEFAULT_SATELLITE_MAPS.into(),
         }
     }
 
-    /// The six sources from [`Config`]; a blank one is none (the mirror
+    /// The sources from [`Config`]; a blank one is none (the mirror
     /// posture sets Decentraland's): its mirror does not run and its
     /// on-demand reader reads nothing.
     pub fn from_config(config: &Config) -> Self {
+        // A malformed nonblank override such as "/" must fail validation.
+        // Treating it as blank would silently drop external moderation.
+        let registry_override = |raw: &str| {
+            let raw = raw.trim();
+            value_or(raw, raw.to_owned())
+        };
         Self {
             lists: value_or(&config.explore.explorer_lists_source_url, String::new()),
             denylist: value_or(&config.explore.explorer_denylist_source_url, String::new()),
@@ -117,6 +126,16 @@ impl Sources {
                 String::new(),
             ),
             registry: value_or(&config.explore.explorer_registry_source_url, String::new()),
+            registry_metadata: config
+                .explore
+                .explorer_registry_metadata_source_url
+                .as_deref()
+                .map(registry_override),
+            registry_denylist: config
+                .explore
+                .explorer_registry_denylist_source_url
+                .as_deref()
+                .map(registry_override),
             ab_cdn: value_or(
                 config.ab_cdn.abgen_upstream_ab_cdn.as_deref().unwrap_or(""),
                 String::new(),
@@ -125,12 +144,27 @@ impl Sources {
         }
     }
 
-    pub fn all(&self) -> [(&'static str, &str); 6] {
+    fn metadata_source(&self) -> (&'static str, &str) {
+        match self.registry_metadata.as_deref() {
+            Some(url) => ("EXPLORER_REGISTRY_METADATA_SOURCE_URL", url),
+            None => ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+        }
+    }
+
+    fn moderation_source(&self) -> (&'static str, &str) {
+        match self.registry_denylist.as_deref() {
+            Some(url) => ("EXPLORER_REGISTRY_DENYLIST_SOURCE_URL", url),
+            None => ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+        }
+    }
+
+    pub fn all(&self) -> [(&'static str, &str); 7] {
         [
             ("EXPLORER_LISTS_SOURCE_URL", &self.lists),
             ("EXPLORER_DENYLIST_SOURCE_URL", &self.denylist),
             ("EXPLORER_FEATURE_FLAGS_SOURCE_URL", &self.feature_flags),
-            ("EXPLORER_REGISTRY_SOURCE_URL", &self.registry),
+            self.metadata_source(),
+            self.moderation_source(),
             ("ABGEN_UPSTREAM_AB_CDN", &self.ab_cdn),
             ("SATELLITE_MAPS_UPSTREAM_URL", &self.satellite_maps),
         ]
@@ -506,12 +540,15 @@ impl Settings {
             if source.is_empty() {
                 continue;
             }
-            if name == "EXPLORER_REGISTRY_SOURCE_URL"
-                && matches!(
-                    registry::Backend::parse(source).with_context(|| named(name, source))?,
-                    registry::Backend::Native(_)
-                )
-            {
+            if matches!(
+                name,
+                "EXPLORER_REGISTRY_SOURCE_URL"
+                    | "EXPLORER_REGISTRY_METADATA_SOURCE_URL"
+                    | "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"
+            ) && matches!(
+                registry::Backend::parse(source).with_context(|| named(name, source))?,
+                registry::Backend::Native(_)
+            ) {
                 // The local abgen runtime: loopback by construction, never an
                 // SSRF target; a public Registry takes the checks below.
                 continue;
