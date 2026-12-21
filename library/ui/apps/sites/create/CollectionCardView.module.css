@@ -72,14 +72,14 @@
     padding-left: 0;
 
     /* A phone stacks name, items, status and update. */
-    & [data-testid="collection-card-items"] {
+    & .items {
       order: 1;
     }
-    & [data-testid="collection-status"] {
+    & .status {
       order: 2;
       align-self: flex-start;
     }
-    & [data-testid="collection-card-updated"] {
+    & .updated {
       order: 3;
     }
   }
@@ -111,4 +111,9 @@
   color: var(--dcl-text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.status {
+  display: flex;
+  flex: none;
 }

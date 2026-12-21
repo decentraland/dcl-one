@@ -295,4 +295,19 @@ describe('when it is a generic label', () => {
     const tag = screen.getByText('Processing').closest('[data-variant="label"]')!
     expect(tag.querySelector('[aria-hidden="true"]')).toBeNull()
   })
+
+  describe('when the tag is outlined', () => {
+    it('draws its mark before the text and what trails it after', () => {
+      render(
+        <Tag variant="outlined" icon={<svg data-testid="mark" />} trailing={<button type="button">Why</button>}>
+          Published
+        </Tag>
+      )
+      const tag = screen.getByText('Published').closest('[data-variant="outlined"]')
+      expect(tag).not.toBeNull()
+      const parts = Array.from(tag!.querySelectorAll('[data-testid="mark"], button'))
+      expect(parts.map((part) => part.tagName.toLowerCase())).toEqual(['svg', 'button'])
+      expect(tag!.textContent).toBe('PublishedWhy')
+    })
+  })
 })

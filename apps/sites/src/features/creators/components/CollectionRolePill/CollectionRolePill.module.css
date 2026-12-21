@@ -1,15 +1,5 @@
-@layer foundations {
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    box-sizing: border-box;
-    min-height: 22px;
-    padding: 2px var(--dcl-space-8);
-    border: 1px solid var(--dcl-transparencies-white-20);
-    border-radius: var(--dcl-radius-full);
-    background: var(--dcl-transparencies-black-60);
-    color: var(--dcl-text-primary);
-    white-space: nowrap;
-  }
+.pill {
+  --outlined-tag-color: var(--dcl-text-primary);
+  --outlined-tag-border: var(--dcl-transparencies-white-20);
+  --outlined-tag-background: var(--dcl-transparencies-black-60);
 }

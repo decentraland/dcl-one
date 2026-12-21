@@ -8527,6 +8527,10 @@
           "kind": "directory"
         },
         {
+          "name": "create",
+          "kind": "directory"
+        },
+        {
           "name": "creator-hub",
           "kind": "directory"
         },
@@ -9272,6 +9276,23 @@
         },
         {
           "name": "sites-navigation.ts",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/apps/sites/create",
+      "entries": [
+        {
+          "name": "CollectionCardView.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CollectionCardView.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CollectionCardView.tsx",
           "kind": "regular"
         }
       ]
@@ -21373,6 +21394,14 @@
       "sha256": "f9d078c522177685b03cca4bd7ff2172cf3c978850bc730865d5df163669e374"
     },
     {
+      "path": "library/ui/apps/sites/create/CollectionCardView.module.css",
+      "sha256": "4e122b7fe6e68d24f743549e5cd5fcf8abe85cde49acf85c5bfba07f7fa77dcf"
+    },
+    {
+      "path": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "sha256": "96160b2137c0cbd0e4483036e0c4f571f06d318e172f1def6343c3204f0bb5e5"
+    },
+    {
       "path": "library/ui/apps/sites/creator-hub/CreatorFund.module.css",
       "sha256": "bc799dfed22a89b79f6fbc4853efb1749a6a005cf5a2a72beb3590e1ee79845c"
     },
@@ -21718,7 +21747,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "49e3534ac5cfc3fd1f3ac4c07dcd2b4ee4507a5f5df022f5ed967a92a4ea5813"
+      "sha256": "1fd1982410d344fa5cc43a088bbe85fd49e354f73c1af2bb08e735f36087c455"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -22366,15 +22395,15 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "ba19dd2ef562844f7f5e3af4b9515fdc5b3b37b5b8191a8ca378c6e5f0de43ec"
+      "sha256": "694f230a51d968bdf85b89dd160839dce8351ef3fa8c7a42ff2e7441414afa7c"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "3d119c669bf9cf1cbd210910d2387c1eeec8326d089b3721c5f0e785ee4eff36"
+      "sha256": "909b1849259830fc459338b0b47fd551c038d28c3b2b68647f15c9a5785998db"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "acae20965b8d0a82a1a26065a5e6851051c30a3d3101963a8a8a75d50cf9aff7"
+      "sha256": "724db7ef75d7e91fa942c86474cfdddeac821120b2fe53ee719788dde6e7355e"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
@@ -23150,11 +23179,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "e56f90d007ed2895231d6324ecfeeb15e0cdd6538861bc1ee26b2edab90aaaaf"
+      "sha256": "cb71ef42d5c5a1e986c739405ec94e35f107b50c3522d1ef0d3ec5894ccafc07"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "3c44d5b9a10903a755efce477665057dc954b59e4a55101ecf9a12cd3d6afc35"
+      "sha256": "933744e5d2f2ad24798100159748471e524426d3ed3619739d076f1dc39e2690"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
@@ -78327,6 +78356,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "to": "library/ui/apps/sites/create/CollectionCardView.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "to": "library/ui/apps/sites/create/CollectionCardView.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "to": "library/ui/apps/sites/create/CollectionCardView.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/creator-hub/CreatorFund.tsx",
       "to": "library/ui/apps/sites/creator-hub/CreatorFund.module.css",
       "kind": "native:runtime"
@@ -82194,6 +82253,21 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/chrome/sites-navigation.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/create/CollectionCardView.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/create/CollectionCardView.tsx",
       "kind": "test:runtime"
     },
     {
@@ -100594,6 +100668,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/chrome/sites-navigation.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/create/CollectionCardView.tsx",
       "kind": "type"
     },
     {

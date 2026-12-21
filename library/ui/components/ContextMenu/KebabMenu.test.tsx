@@ -328,4 +328,53 @@ describe('KebabMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Options' }))
     expect(submit).not.toHaveBeenCalled()
   })
+
+  describe('when a web page gives it a portal', () => {
+    function renderCreators(run = vi.fn()) {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      render(
+        <KebabMenu
+          label="Options"
+          appearance="creators"
+          portalTarget={() => host}
+          menuTestId="options-menu"
+          items={(close) => [
+            { label: 'Copy', testId: 'copy', onClick: () => { close(); run() } },
+            { label: 'Soon', testId: 'soon', disabled: true, title: 'Coming soon', onClick: run },
+            { label: 'Delete', testId: 'delete', danger: true }
+          ]}
+        />
+      )
+      return { host, run }
+    }
+
+    it("draws the menu in the portal, with its own and its rows' test ids", () => {
+      const { host } = renderCreators()
+      fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+      expect(host).toContainElement(screen.getByTestId('options-menu'))
+      expect(screen.getByTestId('copy')).toHaveAttribute('role', 'menuitem')
+      expect(screen.getByTestId('delete')).toHaveAttribute('data-tone', 'danger')
+    })
+
+    it('keeps a disabled row focusable, with its tip, and runs nothing from it', () => {
+      const { run } = renderCreators()
+      fireEvent.click(screen.getByRole('button', { name: 'Options' }))
+      const soon = screen.getByTestId('soon')
+      expect(soon).not.toBeDisabled()
+      expect(soon).toHaveAttribute('aria-disabled', 'true')
+      expect(soon).toHaveAttribute('title', 'Coming soon')
+      fireEvent.click(soon)
+      expect(run).not.toHaveBeenCalled()
+    })
+
+    it('closes on Escape in the menu and gives the focus back to the button', () => {
+      renderCreators()
+      const button = screen.getByRole('button', { name: 'Options' })
+      fireEvent.click(button)
+      fireEvent.keyDown(screen.getByTestId('copy'), { key: 'Escape' })
+      expect(screen.queryByTestId('options-menu')).toBeNull()
+      expect(button).toHaveFocus()
+    })
+  })
 })

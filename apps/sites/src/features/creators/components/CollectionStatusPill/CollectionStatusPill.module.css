@@ -1,55 +1,38 @@
 .pill {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  box-sizing: border-box;
-  gap: var(--dcl-space-4);
-  min-height: 22px;
-  padding: 2px var(--dcl-space-8);
-  border: 1px solid var(--tag-line);
-  border-radius: var(--dcl-radius-full);
-  background: var(--tag-fill);
-  color: var(--tag-ink);
-  white-space: nowrap;
-
   &[data-status="published"] {
-    --tag-ink: var(--dcl-feedback-success-subtle);
-    --tag-line: var(--dcl-feedback-success);
-    --tag-fill: color-mix(in srgb, var(--dcl-feedback-success) 10%, transparent);
+    --outlined-tag-color: var(--dcl-feedback-success-subtle);
+    --outlined-tag-border: var(--dcl-feedback-success);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-success) 10%, transparent);
   }
   &[data-status="draft"],
   &[data-status="publishing"],
   &[data-status="not_published"],
   &[data-status="ready_to_publish"] {
-    --tag-ink: var(--dcl-feedback-info-subtle);
-    --tag-line: var(--dcl-feedback-info);
-    --tag-fill: color-mix(in srgb, var(--dcl-feedback-info) 10%, transparent);
+    --outlined-tag-color: var(--dcl-feedback-info-subtle);
+    --outlined-tag-border: var(--dcl-feedback-info);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-info) 10%, transparent);
   }
   &[data-status="under_review"],
   &[data-status="ready_to_push"] {
-    --tag-ink: var(--dcl-brand-yellow);
-    --tag-line: var(--dcl-brand-yellow);
-    --tag-fill: color-mix(in srgb, var(--dcl-brand-yellow) 10%, transparent);
+    --outlined-tag-color: var(--dcl-brand-yellow);
+    --outlined-tag-border: var(--dcl-brand-yellow);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-yellow) 10%, transparent);
   }
   &[data-status="rejected"],
   &[data-status="pending_mapping"],
   &[data-status="pending_migration"] {
-    --tag-ink: var(--dcl-feedback-warning);
-    --tag-line: var(--dcl-feedback-warning);
-    --tag-fill: color-mix(in srgb, var(--dcl-feedback-warning) 10%, transparent);
+    --outlined-tag-color: var(--dcl-feedback-warning);
+    --outlined-tag-border: var(--dcl-feedback-warning);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-feedback-warning) 10%, transparent);
   }
   &[data-status="disabled"] {
-    --tag-ink: var(--dcl-neutrals-silver);
-    --tag-line: var(--dcl-neutrals-silver);
-    --tag-fill: var(--dcl-transparencies-white-10);
+    --outlined-tag-color: var(--dcl-neutrals-silver);
+    --outlined-tag-border: var(--dcl-neutrals-silver);
+    --outlined-tag-background: var(--dcl-transparencies-white-10);
   }
   &[data-status="linked"] {
-    --tag-ink: var(--dcl-brand-lavender);
-    --tag-line: var(--dcl-brand-violet);
-    --tag-fill: color-mix(in srgb, var(--dcl-brand-lavender) 10%, transparent);
-  }
-
-  &[data-status="linked"] svg {
-    font-size: 16px;
+    --outlined-tag-color: var(--dcl-brand-lavender);
+    --outlined-tag-border: var(--dcl-brand-violet);
+    --outlined-tag-background: color-mix(in srgb, var(--dcl-brand-lavender) 10%, transparent);
   }
 }

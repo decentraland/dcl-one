@@ -1,4 +1,4 @@
-import { textClasses } from '@dcl/one-ui'
+import { Tag } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { getCollectionRole, type Collection } from '@/data/lib/creators/collections'
 import { cx } from '@/data/lib/creators/cx'
@@ -16,8 +16,8 @@ export function CollectionRolePill({ collection, address, className }: Props) {
   const role = getCollectionRole(collection, address)
   if (!role) return null
   return (
-    <span className={cx(textClasses.labelXsCaps, styles.pill, className)} data-testid="collection-role" data-role={role}>
+    <Tag variant="outlined" className={cx(styles.pill, className)} data-testid="collection-role" data-role={role}>
       {t(`collection_role.${role}`)}
-    </span>
+    </Tag>
   )
 }

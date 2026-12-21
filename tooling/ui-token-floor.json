@@ -45,7 +45,7 @@
   },
   "apps/sites/src/features/creators/components/ActionsMenu/ActionsMenu.module.css": {
     "primitives": 0,
-    "tokens": 10
+    "tokens": 1
   },
   "apps/sites/src/features/creators/components/AssignCuratorModal/AssignCuratorModal.module.css": {
     "primitives": 0,
@@ -178,10 +178,6 @@
   "apps/sites/src/features/creators/components/CollectionStatusPill/CollectionStatusPill.module.css": {
     "primitives": 0,
     "tokens": 6
-  },
-  "apps/sites/src/features/creators/components/CollectionsPage/CollectionCard/CollectionCard.module.css": {
-    "primitives": 0,
-    "tokens": 11
   },
   "apps/sites/src/features/creators/components/CollectionsPage/CollectionListRow/CollectionListRow.module.css": {
     "primitives": 0,

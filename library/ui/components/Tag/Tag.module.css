@@ -421,6 +421,24 @@
     color: var(--dcl-neutrals-black);
   }
 
+  .root[data-variant='outlined'] {
+    box-sizing: border-box;
+    flex: none;
+    gap: var(--dcl-space-4);
+    min-height: 22px;
+    padding: 2px var(--dcl-space-8);
+    border: 1px solid var(--outlined-tag-border, var(--outlined-tag-color, currentColor));
+    border-radius: var(--dcl-radius-full);
+    background: var(--outlined-tag-background, transparent);
+    color: var(--outlined-tag-color, var(--dcl-neutrals-snow));
+    font-size: var(--dcl-font-size-label-xs-caps);
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    line-height: 1.25;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
   @media (forced-colors: active) {
     .root {
       border: 1px solid CanvasText;
