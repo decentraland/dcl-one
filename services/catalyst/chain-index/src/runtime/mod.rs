@@ -11,5 +11,5 @@ pub mod schedule;
 pub mod supervisor;
 pub mod walker;
 
-pub use range::ScanRange;
+pub use range::{ScanRange, ScanWidth};
 pub use scan::Budget;

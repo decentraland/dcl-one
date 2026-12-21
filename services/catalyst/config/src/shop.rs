@@ -283,6 +283,10 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_index_idle_backoff: bool,
 
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    #[arg(long, env = "MARKETPLACE_INDEX_ADAPTIVE_WINDOWS", default_value_t = false, action = clap::ArgAction::Set)]
+    pub marketplace_index_adaptive_windows: bool,
+
     /// Share concurrent hash-pinned timestamp batches within a network supervisor.
     #[arg(long, env = "MARKETPLACE_INDEX_SHARE_TIMESTAMPS", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_index_share_timestamps: bool,
@@ -1102,6 +1106,7 @@ mod tests {
             "the chain indexes are opt-in"
         );
         assert!(!c.marketplace.marketplace_index_idle_backoff);
+        assert!(!c.marketplace.marketplace_index_adaptive_windows);
         assert!(!c.marketplace.marketplace_index_share_timestamps);
         assert!(
             c.marketplace.marketplace_committee_index_enabled,

@@ -443,6 +443,16 @@ cached. Each walk reads its own opening, checkpoint and closing evidence.
 This is off by default. Compare sends per accepted window and tail latency
 before enabling it for workloads with concurrent timestamp fallbacks.
 
+With `MARKETPLACE_INDEX_ADAPTIVE_WINDOWS=true` a solo or grouped Shop
+walk asks for a smaller next window after committing a shortened RPC
+prefix. Four complete windows at that width let the next request try
+twice as many blocks, capped by `MARKETPLACE_INDEX_WINDOW_BLOCKS`.
+Every pass starts at the configured maximum and resumes from durable
+progress. Budget accounting, address splitting and verification stay
+in place. A temporary limit can mean more commits and header reads while
+the width recovers. Leave this off by default and compare total requests
+and blocks committed per pass on endpoints that repeatedly refuse ranges.
+
 Grouping saves repeated header reads and overlapping log queries when
 writers align. Independent polling preserves progress when they diverge.
 A single shared cursor would make a slow writer delay its peers or lose

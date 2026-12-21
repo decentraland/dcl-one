@@ -1137,6 +1137,50 @@ async fn the_trade_events_walk_refuses_an_endpoint_of_another_chain() {
 }
 
 #[tokio::test]
+async fn adaptive_windows_preserve_trade_rows_and_avoid_repeated_range_refusals() {
+    let mut baseline = None;
+    for adaptive_windows in [false, true] {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let index = TradeEventsIndex::mainnet(ChainNet::Matic);
+        let start = index.start_block();
+        let market = trade_events::marketplaces(ChainNet::Matic)[1].0;
+        let logs = [1, 999, 1_000, 1_999, 2_000, 5_999, 6_000]
+            .into_iter()
+            .map(|offset| signer_index(start + offset, market, ALICE, offset))
+            .collect();
+        let chain = FakeChain::new(start + 6_000 + 64, logs, 1_000, 10);
+        let url = serve(chain.clone()).await;
+        let settings = IndexSettings {
+            adaptive_windows,
+            ..index_settings(100, 10_000)
+        };
+        let state = state_over(db.pool.clone(), &url, settings, false);
+        let outcome = pass(&state, &url, &index).await;
+        assert!(outcome.published && !outcome.paused);
+        assert_eq!(outcome.indexed_to, (start + 6_000) as i64);
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT to_jsonb(e)::text FROM shop.trade_event e ORDER BY block_number,log_index",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 7);
+        let reads = chain.get_logs.load(Ordering::SeqCst);
+        let sends = chain.requests.load(Ordering::SeqCst);
+        eprintln!("adaptive={adaptive_windows} getLogs={reads} http={sends}");
+        if let Some((expected, fixed_reads, fixed_sends)) = baseline {
+            assert_eq!(rows, expected);
+            assert!(reads < fixed_reads && sends < fixed_sends);
+        } else {
+            baseline = Some((rows, reads, sends));
+        }
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
 async fn trade_events_walk_under_a_budget_resume_after_a_kill_fold_the_verdicts_and_answer_accept()
 {
     let Some(db) = ScratchDb::create().await else {
@@ -14981,6 +15025,79 @@ mod supervisor {
         }
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
         db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn adaptive_windows_keep_both_shared_cursors_and_count_each_send() {
+        let mut baseline = None;
+        for adaptive_windows in [false, true] {
+            let Some(db) = ScratchDb::create().await else {
+                return;
+            };
+            let chain = FakeChain::new(52, vec![], 10, 1_000);
+            chain.finalized_lag.store(2, Ordering::SeqCst);
+            let url = serve(chain.clone()).await;
+            let settings = IndexSettings {
+                adaptive_windows,
+                ..walk_settings()
+            };
+            let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+            let indexes: [Arc<dyn ChainIndex>; 2] = [
+                Arc::new(super::super::mana_transfers::ManaTransfersIndex {
+                    net: ChainNet::Matic,
+                }),
+                Arc::new(TradeEventsIndex::mainnet(ChainNet::Matic)),
+            ];
+            for index in &indexes {
+                assert!(publish(&st, &url, index.as_ref()).await.published);
+            }
+            let at = chain_group::Checkpoint::of(
+                &chain_walk::cursor(&db.pool, chain_walk::INDEXER_MANA, ChainNet::Matic)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let members = indexes
+                .into_iter()
+                .enumerate()
+                .map(|(slot, index)| chain_group::Member {
+                    slot,
+                    index,
+                    holdings: Arc::default(),
+                    lease: None,
+                    gate: None,
+                })
+                .collect();
+            *chain.head.lock() = 100;
+            let before = chain.requests.load(Ordering::SeqCst);
+            let counted = AtomicUsize::new(0);
+            let ends = chain_group::walk_together(
+                &db.pool,
+                Rpc::at(&st.http, &url),
+                &settings,
+                members,
+                &at,
+                Duration::from_secs(60),
+                &counted,
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(ends.len(), 2);
+            let sends = chain.requests.load(Ordering::SeqCst) - before;
+            assert_eq!(counted.load(Ordering::SeqCst), sends);
+            for indexer in [chain_walk::INDEXER_MANA, INDEXER_TRADE_EVENTS] {
+                assert_eq!(last_block(&db.pool, indexer).await, 98);
+            }
+            eprintln!("shared adaptive={adaptive_windows} http={sends}");
+            if let Some(fixed) = baseline {
+                assert!(sends < fixed);
+            } else {
+                baseline = Some(sends);
+            }
+            db.drop().await;
+        }
     }
 
     /// Two windows committed, then the third window's second request

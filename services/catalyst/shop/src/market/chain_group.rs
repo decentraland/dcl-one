@@ -473,11 +473,14 @@ pub async fn walk_together(
     }
 
     // The windows.
+    let mut width = crate::chain_index::runtime::ScanWidth::new(
+        settings.window_blocks,
+        settings.adaptive_windows,
+    );
     let mut chunk = settings.address_chunk.max(1);
     let mut first = true;
     while let Some(leader) = walking.first() {
-        let Some(ScanRange { from: next, to }) =
-            ScanRange::after(leader.expected.0, target, settings.window_blocks)
+        let Some(range @ ScanRange { from: next, to }) = width.after(leader.expected.0, target)
         else {
             break;
         };
@@ -652,6 +655,9 @@ pub async fn walk_together(
                     committed.push(w);
                 }
             }
+        }
+        if !committed.is_empty() && window.portal_sends == 0 {
+            width.committed(range, window.reached);
         }
         walking = committed;
     }

@@ -233,6 +233,8 @@ pub struct IndexSettings {
     pub committee_enabled: bool,
     /// Enable bounded backoff for projections with an idle delay cap.
     pub idle_backoff: bool,
+    /// Learn a narrower scan width from committed RPC prefixes within one pass.
+    pub adaptive_windows: bool,
     /// Share concurrent hash-pinned timestamp batches within a network supervisor.
     pub share_timestamps: bool,
     /// `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED`: Polygon providers and slots.
@@ -285,6 +287,7 @@ impl Default for IndexSettings {
             sales_enabled: false,
             committee_enabled: false,
             idle_backoff: false,
+            adaptive_windows: false,
             share_timestamps: false,
             third_party_registry_enabled: false,
             collections_enabled: false,
@@ -2954,6 +2957,10 @@ async fn walk(
             (h.value.number, h.value.timestamp)
         }
     };
+    let mut width = crate::chain_index::runtime::ScanWidth::new(
+        settings.window_blocks,
+        settings.adaptive_windows,
+    );
     let mut chunk = settings.address_chunk.max(1);
     // The lanes read below the cursor, each window bracketed against the
     // cursor block's stored hash; one on another branch is a divergence.
@@ -2988,9 +2995,7 @@ async fn walk(
             out.paused = true;
             break;
         }
-        let Some(ScanRange { from: next, to }) =
-            ScanRange::after(expected.0, target, settings.window_blocks)
-        else {
+        let Some(range @ ScanRange { from: next, to }) = width.after(expected.0, target) else {
             break;
         };
         let groups = ix.groups(pool, next, to, anchor).await?;
@@ -3046,6 +3051,9 @@ async fn walk(
         #[cfg(test)]
         ix.window_committed().await;
         receipt.record(&mut out);
+        if window.portal_sends == 0 {
+            width.committed(range, window.reached);
+        }
         expected = (out.indexed_to, Some(header.hash));
         progress(format!(
             "{} {}: indexed to {} of {} ({} requests this pass)",
