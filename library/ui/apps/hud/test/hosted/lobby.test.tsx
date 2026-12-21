@@ -27,7 +27,11 @@ import { openPassport } from '../../features/profile/Passport'
 import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
 
 // Where the Shop pill goes is whereShopOpens' to decide (its own test covers the host and `?mock=1`): here it answers as told.
-vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
+vi.mock('../../features/shop/whereShopOpens', () => ({
+  shopInWorld: vi.fn(() => false),
+  openWebShop: vi.fn(),
+  useShopLinks: vi.fn(() => ({ inWorld: false, home: vi.fn(), names: vi.fn(), item: vi.fn() }))
+}))
 
 // The passport is its own page: here only where the profile menu opens it is looked at.
 vi.mock('../../features/profile/Passport', async (importOriginal) => {

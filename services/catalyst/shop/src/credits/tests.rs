@@ -569,12 +569,12 @@ async fn the_settlement_pass_skips_while_the_switch_is_off() {
     };
     let credits = Credits::new(own.pool.clone());
     let gate = PassGate::new("credits-settlement");
-    let ran = super::settlement::settlement_pass(&credits, None, &gate, false, None)
+    let ran = super::settlement::settlement_pass(&credits, &gate, false, None)
         .await
         .unwrap();
     assert!(!ran);
     assert_eq!(status().await, "pending", "off: order remains pending");
-    let ran = super::settlement::settlement_pass(&credits, None, &gate, true, None)
+    let ran = super::settlement::settlement_pass(&credits, &gate, true, None)
         .await
         .unwrap();
     assert!(ran);
@@ -4710,7 +4710,7 @@ async fn an_old_checkout_stays_pending_and_a_late_settlement_still_credits() {
     .await
     .unwrap();
     let gate = crate::shared::writes::PassGate::new("credits-settlement");
-    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+    super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
     for session in [&processing, &unseen, &late] {
@@ -6999,6 +6999,8 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
+    let (recorder, handle) = super::metrics_tests::recorder();
+    let _local = dcl_metrics::set_default_local_recorder(&recorder);
     // Sequence increments survive rollback, so only the first flag write aborts.
     sqlx::raw_sql(
         "CREATE SEQUENCE credits.flag_test_attempt;
@@ -7036,6 +7038,7 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
                 .unwrap();
         }
     };
+    notify(json!({"action": "malformed"})).await;
     notify(json!({
         "action": "flag",
         "addresses": [addr, other.to_uppercase().replace("0X", "0x")],
@@ -7047,6 +7050,11 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
         flag_count(&pool, &addr).await == 1 && flag_count(&pool, &other).await == 1
     })
     .await;
+    // Malformed input counts once and retrying the valid message adds no extra count.
+    assert_eq!(
+        super::metrics_tests::value(&handle, "credits_wallet_flags_received_total"),
+        2.0
+    );
     let (source, ip, linked): (String, Option<String>, Vec<String>) = sqlx::query_as(
         "SELECT source, ip, linked_addresses FROM credits.wallet_flags WHERE address = $1",
     )
@@ -8838,7 +8846,7 @@ async fn a_processing_order_nothing_moves_is_reported_daily_and_left_as_it_is() 
 
     // Reporting and settlement leave every uncertain checkout reserved.
     let gate = crate::shared::writes::PassGate::new("credits-settlement");
-    super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+    super::settlement::settlement_pass(&state.credits, &gate, true, None)
         .await
         .unwrap();
     for session in [&mismatched, &lost, &recent, &unseen] {
@@ -8873,7 +8881,7 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
 
     // The switch off: no pass, and no report yet.
     let report = StaleProcessingReport::default();
-    let ran = settlement_job_pass(&credits, None, &gate, false, None, &report)
+    let ran = settlement_job_pass(&credits, &gate, false, None, &report)
         .await
         .unwrap();
     assert!(!ran);
@@ -8884,7 +8892,7 @@ async fn the_stale_processing_report_runs_once_and_waits_for_the_switch() {
 
     let report = StaleProcessingReport::default();
     assert!(
-        settlement_job_pass(&credits, None, &gate, true, None, &report)
+        settlement_job_pass(&credits, &gate, true, None, &report)
             .await
             .unwrap()
     );
@@ -13258,7 +13266,10 @@ async fn credits_attach_the_maintenance_tick_and_no_fulfilment_or_escrow_job() {
     state.spawn_jobs(&jobs).await;
     let names: Vec<String> = jobs.report().into_iter().map(|j| j.name).collect();
     assert!(
-        names.iter().any(|n| n == super::maintenance::JOB_NAME),
+        jobs.expiry_names()
+            .iter()
+            .any(|n| n == super::maintenance::JOB_NAME)
+            && !names.iter().any(|n| n == super::maintenance::JOB_NAME),
         "{names:?}"
     );
     for retired in ["credits-fulfillment", "credits-escrow-release"] {
@@ -13663,7 +13674,7 @@ mod card_admission_tests {
             sqlx::query("UPDATE credits.purchases SET created_at=timezone('UTC',now())-interval '27 hours' WHERE id=$1")
                 .bind(r.id).execute(&db.pool).await.unwrap();
             let gate = crate::shared::writes::PassGate::new("credits-settlement");
-            super::super::settlement::settlement_pass(&state.credits, None, &gate, true, None)
+            super::super::settlement::settlement_pass(&state.credits, &gate, true, None)
                 .await
                 .unwrap();
             // Completion can be delayed too: age alone never releases the hold.

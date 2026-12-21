@@ -72,7 +72,7 @@ export function registerWorld(ctx: Ctx): void {
     )
   }
 
-  // A teleport inside the realm answers too when the page gave it an id (chat's /goto does).
+  // Menu and /goto teleports use ids to match replies even within the same realm.
   ctx.on('teleport', (msg) => {
     const request = teleport({ worldCoordinates: { x: msg.x, y: msg.y }, realm: msg.realm, spawnPoint: msg.spawnPoint })
     travel(msg.realm ?? '', msg.travelId, request)

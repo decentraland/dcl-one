@@ -276,6 +276,12 @@ def scene_proxy_hosts(config):
 def cast_settings(config):
     keys = {'cast_bot_bin': 'CAST_BOT_BIN', 'personal_worlds': 'WORLDS_PERSONAL_WORLDS_MAX'}
     env = {env: str(config[key]) for key, env in keys.items() if config.get(key)}
+    relay = config.get('cast_relay_bin')
+    if relay:
+        if os.path.isfile(relay) and os.access(relay, os.X_OK):
+            env['CAST_RELAY_BIN'] = str(Path(relay).resolve())
+        else:
+            print(f'settings.json: cast_relay_bin {relay} is not executable; Cast playback unavailable', file=sys.stderr)
     if 'cast_presentations' in config and config['cast_presentations'] is not None:
         limit = config['cast_presentations']
         # Tokio Semaphore::MAX_PERMITS is usize::MAX >> 3; larger values panic on startup.

@@ -5,8 +5,11 @@ import { classicSatelliteMap, serviceUrl } from '@hud-host'
 import {
   baseChunkPrefix,
   DETAIL_BASE_LEVEL,
+  growRect,
+  levelFor,
   parseSatelliteManifest,
   planDetail,
+  rectContains,
   satelliteTilePath,
   tileKey,
   tileParent,
@@ -20,6 +23,19 @@ export interface DetailView {
   rect: ParcelRect
   /** Device px per parcel on screen. */
   pxPerParcel: number
+}
+
+/** Share of a view's own size its reported rect reaches past it on each side. */
+const DETAIL_MARGIN = 0.25
+
+/**
+ * The view a map reports for `exact`, the parcels it shows now: null while the last report still
+ * covers them at the same detail level, else `exact` grown by `DETAIL_MARGIN`, so a short pan or
+ * walk asks for no new tiles.
+ */
+export function nextDetailView(reported: DetailView | null, exact: ParcelRect, pxPerParcel: number): DetailView | null {
+  if (reported != null && rectContains(reported.rect, exact) && levelFor(pxPerParcel) === levelFor(reported.pxPerParcel)) return null
+  return { rect: growRect(exact, DETAIL_MARGIN), pxPerParcel }
 }
 
 export interface DetailTile {
