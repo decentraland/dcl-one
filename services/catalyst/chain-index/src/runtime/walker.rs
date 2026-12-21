@@ -12,7 +12,8 @@ use crate::rpc::{BlockHeader, RpcLog, hex_to_i64};
 /// The end hash is accepted only after the closing witness. A stable window
 /// with a changed predecessor sets `diverged`. The caller must recover
 /// before committing any returned logs. When adding verification fields,
-/// audit both chain_walk and chain_group, which destructure with `..`.
+/// audit `shop::market::chain_walk` and `shop::market::chain_group`. Both
+/// destructure the result with `..`.
 #[non_exhaustive]
 pub struct VerifiedWindow {
     pub window: Window,
