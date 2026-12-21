@@ -1,5 +1,5 @@
 //! Hold distant bone poses between samples. Players, transitions and root events run every frame.
-use crate::remote_ik::RemoteDistance;
+use crate::remote_ik::{RemoteDistance, RemoteIk};
 use bevy::{
     animation::{animate_targets, AnimationTarget, AnimationTargetId},
     prelude::*,
@@ -213,7 +213,9 @@ fn choose_poses(
     mut avatars: Query<(
         Entity,
         &mut PoseCadence,
-        Option<&RemoteDistance>,
+        Option<(&RemoteDistance, &RemoteIk)>,
+        Has<crate::head_ik::HeadIkRig>,
+        Has<crate::foot_ik::FootIkRig>,
         Has<PausedAnimation>,
         Has<ForeignAvatar>,
         Has<PrimaryUser>,
@@ -235,7 +237,7 @@ fn choose_poses(
                 .iter()
                 .any(|(camera, parent)| camera.is_active && textures.contains(parent.parent())));
     settings.held = 0;
-    for (entity, mut pose, distance, paused, remote, local, layers) in &mut avatars {
+    for (entity, mut pose, rank, head, feet, paused, remote, local, layers) in &mut avatars {
         // Hidden builds have no targets. Let head IK clear its remembered gaze.
         if paused {
             pose.band = Band::Full;
@@ -243,12 +245,18 @@ fn choose_poses(
             pose.elapsed = 0.;
             continue;
         }
-        // Animation precedes camera tweens and IK. Use the last completed camera sample.
-        let band = distance
-            .and_then(|d| d.0)
-            .filter(|_| {
-                settings.active && remote && !local && !crate::foot_ik::is_display_only(layers)
+        // Read distance and IK admission from the same completed frame. A loading
+        // avatar has no rig and is unselected even when the crowd fits the limit.
+        let band = rank
+            .filter(|(_, ik)| {
+                settings.active
+                    && remote
+                    && !local
+                    && (head || feet)
+                    && !ik.selected
+                    && !crate::foot_ik::is_display_only(layers)
             })
+            .and_then(|(distance, _)| distance.0)
             .map_or(Band::Full, |d| Band::at(d, pose.band));
         pose.tick(band, time.delta_secs(), entity.index());
         settings.held += usize::from(pose.delta.is_none());
@@ -292,11 +300,12 @@ fn redirect(bones: &[Entity], targets: &mut Query<&mut AnimationTarget>, from: E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{head_ik::test_rig, remote_ik::IkLimit};
     use bevy::{
         animation::{animated_field, AnimationTargetId},
         time::TimeUpdateStrategy,
     };
-    use common::structs::{CameraOverride, CinematicSettings};
+    use common::structs::{AppConfig, CameraOverride, CinematicSettings};
     use std::time::Duration;
 
     #[test]
@@ -342,8 +351,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_thousand_remote_players_stagger_updates_and_respect_overrides() {
+    fn crowd() -> (App, Entity) {
         let mut app = App::new();
         app.init_resource::<Time>()
             .insert_resource(PoseLod {
@@ -354,7 +362,10 @@ mod tests {
                 is_preview: true,
                 ..default()
             })
-            .init_resource::<common::structs::AppConfig>()
+            .insert_resource(AppConfig {
+                max_avatars_unlimited: true,
+                ..default()
+            })
             .add_plugins(crate::remote_ik::RemoteIkPlugin)
             .add_systems(Update, choose_poses);
         app.world_mut()
@@ -364,11 +375,78 @@ mod tests {
             .world_mut()
             .spawn((PrimaryCamera::default(), Transform::default()))
             .id();
+        (app, camera)
+    }
+
+    #[test]
+    fn poses_follow_ik_admission_and_retention_even_beyond_fifty_metres() {
+        let (mut app, _) = crowd();
+        let spawn = |app: &mut App, z| {
+            app.world_mut()
+                .spawn((
+                    ForeignAvatar,
+                    test_rig(),
+                    GlobalTransform::from_xyz(0., 0., z),
+                    PoseCadence::default(),
+                ))
+                .id()
+        };
+        let players: Vec<_> = (1..=100).map(|i| spawn(&mut app, 60. + i as f32)).collect();
+        let loading = app
+            .world_mut()
+            .spawn((
+                ForeignAvatar,
+                GlobalTransform::from_xyz(0., 0., 300.),
+                PoseCadence::default(),
+            ))
+            .id();
+        for _ in 0..12 {
+            app.update();
+            assert_eq!(app.world().resource::<PoseLod>().held, 0);
+        }
+        let last = players[99];
+        let extra: Vec<_> = (101..=111)
+            .map(|i| spawn(&mut app, 60. + i as f32))
+            .collect();
+        for (z, protected) in [
+            (160., true),
+            (170.5, true),
+            (172., false),
+            (170.5, false),
+            (160., true),
+        ] {
+            app.world_mut()
+                .entity_mut(last)
+                .insert(GlobalTransform::from_xyz(0., 0., z));
+            app.update();
+            let mut held = 0;
+            for _ in 0..12 {
+                app.update();
+                let tick = |id| app.world().get::<PoseCadence>(id).unwrap().delta;
+                assert!(tick(loading).is_some());
+                held += usize::from(tick(last).is_none());
+            }
+            assert_eq!(held == 0, protected);
+        }
+        for id in extra {
+            app.world_mut().despawn(id);
+        }
+        app.update();
+        for _ in 0..12 {
+            app.update();
+            assert_eq!(app.world().resource::<PoseLod>().held, 0);
+        }
+    }
+
+    #[test]
+    fn a_thousand_remote_players_stagger_updates_and_respect_overrides() {
+        let (mut app, camera) = crowd();
         let players: Vec<_> = (0..1000)
             .map(|_| {
                 app.world_mut()
                     .spawn((
                         ForeignAvatar,
+                        test_rig(),
                         GlobalTransform::from_xyz(60., 0., 0.),
                         PoseCadence::default(),
                     ))
@@ -394,7 +472,8 @@ mod tests {
         for _ in 0..60 {
             app.update();
             let count = sampled(&app);
-            assert!((125..=142).contains(&count));
+            // 100 protected plus roughly 8/60 of the other 900.
+            assert!((210..=230).contains(&count));
             assert_eq!(
                 serde_json::json!(app.world().resource::<PoseLod>()),
                 serde_json::json!({"enabled":true,"active":true,"held":1000-count})
@@ -429,7 +508,11 @@ mod tests {
             is_preview: true,
             ..default()
         })
-        .init_resource::<common::structs::AppConfig>()
+        .insert_resource(AppConfig {
+            max_avatars_unlimited: true,
+            ..default()
+        })
+        .insert_resource(IkLimit(1))
         .init_resource::<bevy_console::ConsoleConfiguration>()
         .init_resource::<scene_runner::initialize_scene::ScenePointers>()
         .init_resource::<scene_runner::initialize_scene::LiveScenes>()
@@ -460,6 +543,12 @@ mod tests {
         let camera = world
             .spawn((PrimaryCamera::default(), Transform::from_xyz(60., 0., 0.)))
             .id();
+        // Keep the animated root outside the protected slot.
+        world.spawn((
+            ForeignAvatar,
+            test_rig(),
+            GlobalTransform::from_xyz(59., 0., 0.),
+        ));
         let id = AnimationTargetId::from_name(&Name::new("hips"));
         let mut clip = AnimationClip::default();
         clip.add_curve_to_target(
@@ -496,6 +585,7 @@ mod tests {
         let root = world
             .spawn((
                 ForeignAvatar,
+                test_rig(),
                 GlobalTransform::default(),
                 player,
                 transitions,
@@ -606,6 +696,15 @@ mod tests {
         assert!((pose.delta.unwrap() - (elapsed + 0.01)).abs() < 1e-5);
         assert_eq!(pose.elapsed, 0.);
         assert_eq!(app.world().resource::<PoseLod>().held, 0);
+    }
+
+    #[test]
+    fn returning_to_the_ik_selection_flushes_held_time() {
+        let mut scene = held_scene();
+        scene.app.world_mut().resource_mut::<IkLimit>().0 = 0;
+        // IK admission completes in PostUpdate, after animation.
+        scene.app.update();
+        assert_refreshed(scene);
     }
 
     #[test]
@@ -774,7 +873,12 @@ mod tests {
             );
         let root = app
             .world_mut()
-            .spawn((ForeignAvatar, RemoteDistance(Some(3600.))))
+            .spawn((
+                ForeignAvatar,
+                test_rig(),
+                RemoteIk::default(),
+                RemoteDistance(Some(3600.)),
+            ))
             .id();
         let build = |app: &mut App| {
             let parent = app

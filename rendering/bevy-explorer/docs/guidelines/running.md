@@ -401,9 +401,13 @@ State, in every build:
   are as written. The HUD uses `/avatar_state --panel` for a single local-player report.
   It shows the completed model while a replacement loads and explains missing readings.
 - `/avatar_pose_lod [true|false]` reads or sets remote pose sampling in preview only. Sessions start
-  at full rate and return to full rate on leaving preview. With sampling enabled the last
-  completed primary-camera measurement limits poses to 30 Hz from 10 m, 15 Hz from 25 m
-  and 8 Hz from 50 m. Moving back within 9, 22.5 or 45 m restores the next faster rate.
+  at full rate and return to full rate on leaving preview. With sampling enabled, the
+  remote avatars selected by `/ik crowd` keep full-rate poses at any distance. By default
+  the nearest 100 eligible avatars qualify and selected avatars stay through rank 110.
+  A crowd of 100 or fewer eligible avatars stays at full rate. Only rigs outside the
+  selection use distance bands. The last completed camera and IK pass sets the next
+  frame's limits of 30 Hz from 10 m, 15 Hz from 25 m and 8 Hz from 50 m. Moving back
+  within 9, 22.5 or 45 m restores the next faster rate.
   Photo mode, cinematic views and active scene texture cameras restore full rate for
   all avatars without changing the switch. The reply gives the requested switch in
   `enabled`. For the last completed frame, `active` says whether the camera permits
