@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { profileCopy } from "@dcl/one-ui";
+
 import { isLegacyTabSegment, isOwnProfile, profileHref, profileTabs, readProfileTab } from "./tabs";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -203,6 +205,19 @@ describe("the owner's tab and menu names", () => {
       "Photos",
       "Referral Rewards",
     ]);
+  });
+
+  it("names the tabs and menu rows in the language it is given", () => {
+    const tabs = profileTabs(true, { referral: true }, profileCopy.es.tabs);
+    expect(tabs.map((tab) => tab.label)).toEqual([
+      "Resumen",
+      "Mis activos",
+      "Comunidades",
+      "Lugares",
+      "Fotos",
+      "Recompensas por referidos",
+    ]);
+    expect(tabs.map((tab) => tab.menuLabel ?? tab.label)).toContain("Mis lugares");
   });
 
   it("gives another member's tabs no separate menu names", () => {

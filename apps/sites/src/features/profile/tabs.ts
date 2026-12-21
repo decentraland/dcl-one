@@ -1,3 +1,5 @@
+import { profileCopy, type ProfileTabCopy } from "@dcl/one-ui";
+
 import { normalizeAddress } from "@/data/lib/catalyst/social/profile";
 
 export type ProfileTab =
@@ -11,32 +13,43 @@ export type ProfileTab =
 
 /** `menuLabel` names the row of the phone menu when Figma's phone frames name the section differently. */
 type TabEntry = { id: ProfileTab; label: string; menuLabel?: string };
+type TabName = keyof ProfileTabCopy;
+type TabSpec = { id: ProfileTab; label: TabName; menuLabel?: TabName };
 
 /** Another member's profile, in the order the tab bar shows it. */
-const MEMBER_TABS: readonly TabEntry[] = [
-  { id: "overview", label: "Overview" },
-  { id: "creations", label: "Creations" },
-  { id: "communities", label: "Communities" },
-  { id: "places", label: "Places" },
-  { id: "photos", label: "Photos" },
+const MEMBER_TABS: readonly TabSpec[] = [
+  { id: "overview", label: "overview" },
+  { id: "creations", label: "creations" },
+  { id: "communities", label: "communities" },
+  { id: "places", label: "places" },
+  { id: "photos", label: "photos" },
 ];
 
 /** The signed-in member's own profile: the full screen frames' tab names, the phone frames' menu rows. */
-const OWN_TABS: readonly TabEntry[] = [
-  { id: "overview", label: "Overview" },
-  { id: "assets", label: "My Assets" },
-  { id: "communities", label: "Communities", menuLabel: "My Communities" },
-  { id: "places", label: "Places", menuLabel: "My Places" },
-  { id: "photos", label: "Photos" },
-  { id: "referral-rewards", label: "Referral Rewards" },
+const OWN_TABS: readonly TabSpec[] = [
+  { id: "overview", label: "overview" },
+  { id: "assets", label: "assets" },
+  { id: "communities", label: "communities", menuLabel: "myCommunities" },
+  { id: "places", label: "places", menuLabel: "myPlaces" },
+  { id: "photos", label: "photos" },
+  { id: "referral-rewards", label: "referralRewards" },
 ];
 
 /** What decides a tab beyond whose profile it is: Referral Rewards is shown only while its rollout flag is on. */
 export type ProfileTabOptions = { referral?: boolean };
 
-export function profileTabs(own: boolean, { referral = false }: ProfileTabOptions = {}): readonly TabEntry[] {
-  if (!own) return MEMBER_TABS;
-  return referral ? OWN_TABS : OWN_TABS.filter((tab) => tab.id !== "referral-rewards");
+/** The tabs this viewer gets, named in `names` (the site language's tab names; English by default). */
+export function profileTabs(
+  own: boolean,
+  { referral = false }: ProfileTabOptions = {},
+  names: ProfileTabCopy = profileCopy.en.tabs,
+): readonly TabEntry[] {
+  const specs = !own ? MEMBER_TABS : referral ? OWN_TABS : OWN_TABS.filter((tab) => tab.id !== "referral-rewards");
+  return specs.map(({ id, label, menuLabel }) => ({
+    id,
+    label: names[label],
+    ...(menuLabel ? { menuLabel: names[menuLabel] } : {}),
+  }));
 }
 
 /** Tab ids of the profile site's old links, and the tab each one is now. */

@@ -10057,6 +10057,10 @@
           "kind": "regular"
         },
         {
+          "name": "profile-copy.ts",
+          "kind": "regular"
+        },
+        {
           "name": "profileEmpty.test.tsx",
           "kind": "regular"
         },
@@ -21734,7 +21738,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "a4b393c9ea78f34852dac0f092497900db7b587e3cd6f397a28725e42bcda268"
+      "sha256": "223d1b6571f15cb16de9265ad25b56faaa9306fccc874d10f1344b2e83bc1570"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21914,7 +21918,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileFrame.tsx",
-      "sha256": "f5a4fd598485f0c29755a9001a64d13eb0938fcb93dbe280d430ea8c66453de4"
+      "sha256": "2b0ce9f6222fd54f854892df9a0ece3958c602bc7afcc96d3ca504115a55db68"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileHeader.module.css",
@@ -21975,6 +21979,10 @@
     {
       "path": "library/ui/apps/sites/profile/collectibles.tsx",
       "sha256": "114ed086d51a75e4cba63b7749b2601276e0a434837648f4062a243df9818708"
+    },
+    {
+      "path": "library/ui/apps/sites/profile/profile-copy.ts",
+      "sha256": "3d04395f82e3471170e9a4d46b2d1ed22b9ca5feb95c914825a397c4e902ead0"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -83283,6 +83291,21 @@
     },
     {
       "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/reels/ReelsPage.tsx",
       "kind": "native:runtime"
     },
@@ -85038,6 +85061,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileFrame.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileFrame.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileFrame.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileFrame.tsx",
       "to": "library/ui/apps/sites/profile/reveal-tab.ts",
       "kind": "native:runtime"
     },
@@ -85889,6 +85927,21 @@
     {
       "from": "library/ui/apps/sites/profile/collectibles.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/profile-copy.ts",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/profile-copy.ts",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/profile-copy.ts",
+      "to": "library/ui/apps/sites/chrome/sites-locale.ts",
       "kind": "test:runtime"
     },
     {
@@ -101194,6 +101247,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/profile/collectibles.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "type"
     },
     {
