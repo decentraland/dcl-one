@@ -1940,11 +1940,9 @@ fn build_legacy_orders_cte(
             live.push_str(&format!(" AND o.price <= {max}::numeric"));
         }
         if rows == LegacyRows::SaleEligibility && net == ChainNet::Matic {
-            // A v2 item already on sale needs no legacy evidence. For the
-            // others, seek the item's token interval and stop at the first
-            // order whose seller still owns that token at the published fold.
-            // Keep expiry above OFFSET 0. Otherwise a bitmap intersection
-            // can scan the entire expiry index again for each candidate.
+            // Match legacy_order_polygon_item_expiry_idx before testing ownership.
+            // Keep the token bounds above OFFSET 0 so the planner does not also
+            // scan the token index for each item with a live order.
             b.push(&format!(
                 "SELECT ranked.network, ranked.contract_address, ranked.item_id,
                         1::bigint AS listings_count, chosen.price AS min_price,
@@ -1956,9 +1954,10 @@ fn build_legacy_orders_cte(
                          SELECT o.network, o.contract_address, o.token_id, o.seller, o.price, o.created_at, o.status, o.expires_at
                          FROM shop.legacy_order o
                          WHERE o.contract_address = ranked.contract_address
-                           AND o.token_id >= ranked.item_id * {ITEM_ID_SHIFT}::numeric
-                           AND o.token_id < (ranked.item_id + 1) * {ITEM_ID_SHIFT}::numeric
-                         ORDER BY o.token_id OFFSET 0
+                           AND o.network = 'matic' AND o.status = 'open'
+                           AND div(o.token_id, {ITEM_ID_SHIFT}::numeric) = ranked.item_id
+                           AND o.expires_at > {now}
+                         OFFSET 0
                      ) o
                      JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address
                      JOIN LATERAL (
@@ -1969,7 +1968,9 @@ fn build_legacy_orders_cte(
                          OFFSET 0
                      ) n ON true
                      JOIN shop.chain_cursor nft_fold ON nft_fold.indexer = 'nft' AND nft_fold.network = 'matic'
-                     WHERE {live} AND n.item_id = ranked.item_id AND {owner_at_fold}
+                     WHERE {live} AND o.token_id >= ranked.item_id * {ITEM_ID_SHIFT}::numeric
+                       AND o.token_id < (ranked.item_id + 1) * {ITEM_ID_SHIFT}::numeric
+                       AND n.item_id = ranked.item_id AND {owner_at_fold}
                      LIMIT 1
                  ) chosen ON true
                  WHERE ranked.network = 'matic' AND NOT ranked.sale_without_legacy"
@@ -4391,7 +4392,16 @@ mod tests {
                 .0;
                 assert!(sql.contains("listing_rank_items AS MATERIALIZED"));
                 assert!(sql.contains("o.token_id >= candidate.item_id"));
-                assert!(sql.contains("o.token_id >= ranked.item_id"));
+                let lookup = sql
+                    .split_once("o.contract_address = ranked.contract_address")
+                    .unwrap()
+                    .1;
+                let (probe, checks) = lookup.split_once("OFFSET 0").unwrap();
+                assert!(probe.contains(&format!(
+                    "div(o.token_id, {ITEM_ID_SHIFT}::numeric) = ranked.item_id"
+                )));
+                assert!(probe.contains("o.expires_at >"));
+                assert!(checks.contains("o.token_id >= ranked.item_id"));
                 assert!(sql.contains("o.token_id < (ranked.item_id + 1)"));
                 assert!(!sql.contains("array_agg(ROW(o.token_id"));
                 let full = CatalogFilters {

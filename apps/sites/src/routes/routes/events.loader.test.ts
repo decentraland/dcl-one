@@ -81,7 +81,7 @@ describe("the /events loader", () => {
     });
   });
 
-  describe("when the URL names a date range", () => {
+  describe("when the URL uses a legacy start date", () => {
     beforeEach(async () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date("2099-06-01T12:00:00Z"));
@@ -89,20 +89,20 @@ describe("the /events loader", () => {
       vi.useRealTimers();
     });
 
-    it("should read the calendar up to two days past the range, without a lower bound", () => {
+    it("should read the calendar through the full date block, without a lower bound", () => {
       expect(vi.mocked(fetchEvents)).toHaveBeenCalledWith(
-        { list: "active", to: "2099-06-06T00:00:00.000Z", recurrent: false, limit: 500, offset: 0 },
+        { list: "active", to: "2099-06-12T00:00:00.000Z", recurrent: false, limit: 500, offset: 0 },
         expect.anything(),
       );
     });
 
     it("should hand the page the dated calendar read the page asks for", () => {
-      expect(keys(result.data)).toContain(JSON.stringify(eventsPageKeys.calendar("2099-06-06T00:00:00.000Z")));
+      expect(keys(result.data)).toContain(JSON.stringify(eventsPageKeys.calendar("2099-06-12T00:00:00.000Z")));
       expect(keys(result.data)).not.toContain(JSON.stringify(eventsPageKeys.calendar()));
     });
   });
 
-  describe("when the URL's date range is invalid", () => {
+  describe("when the URL's starting date is invalid", () => {
     it("should read the undated calendar", async () => {
       result = await load("/events?from=2099-02-30&to=nope");
       expect(keys(result.data)).toContain(JSON.stringify(eventsPageKeys.calendar()));
@@ -125,7 +125,7 @@ describe("the /events loader", () => {
 
     it("should answer 503 rather than a partial calendar", () => {
       expect(result.status).toBe(503);
-      expect(keys(result.data)).not.toContain(JSON.stringify(eventsPageKeys.calendar("2099-06-06T00:00:00.000Z")));
+      expect(keys(result.data)).not.toContain(JSON.stringify(eventsPageKeys.calendar("2099-06-12T00:00:00.000Z")));
     });
   });
 

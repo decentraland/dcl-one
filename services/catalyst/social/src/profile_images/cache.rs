@@ -148,10 +148,7 @@ impl ImageCache {
             .map(|ttl| now() - ttl)
     }
 
-    /// Stores the bytes as a blob, then the row that names them, in one
-    /// transaction under the store lock's shared side (`gc::store_for_row`), so
-    /// an unlink batch either ran before the store or sees the row: a blob
-    /// whose row never lands is an orphan `storage::gc` collects.
+    /// Store a picture and commit its row under the shared GC lock.
     pub async fn put(
         &self,
         entity: &str,
@@ -159,27 +156,34 @@ impl ImageCache {
         source: ImageSource,
         data: &Bytes,
     ) -> anyhow::Result<()> {
-        let mut tx = self.pool.begin().await?;
-        self.put_on(&mut tx, entity, kind, source, data).await?;
+        let tx = self.begin_put(entity, source, &[(kind, data)]).await?;
         tx.commit().await?;
         self.note_written(data.len() as u64);
         Ok(())
     }
 
-    /// [`put`](Self::put) on the caller's transaction, for an image that
-    /// commits with something else (the worker's job row). The caller commits
+    /// Verify copies before opening the transaction that commits the
+    /// images with the worker's job row. The caller commits
     /// and then reports the bytes with [`note_written`](Self::note_written).
-    pub async fn put_on(
+    pub(super) async fn begin_put(
         &self,
-        tx: &mut sqlx::PgConnection,
         entity: &str,
-        kind: ImageKind,
         source: ImageSource,
-        data: &Bytes,
-    ) -> anyhow::Result<()> {
-        let cid = crate::auth::hash::hash_bytes_v1(data);
-        crate::storage::gc::store_for_row(tx, &self.storage, &cid, data.clone()).await?;
-        sqlx::query(
+        images: &[(ImageKind, &Bytes)],
+    ) -> anyhow::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+        let keys: Vec<_> = images
+            .iter()
+            .map(|(_, data)| crate::auth::hash::hash_bytes_v1(data))
+            .collect();
+        let entries: Vec<_> = keys
+            .iter()
+            .zip(images)
+            .map(|(cid, (_, data))| (cid.as_str(), (*data).clone()))
+            .collect();
+        let (mut tx, _) =
+            crate::storage::gc::begin_for_rows(&self.pool, &self.storage, &entries).await?;
+        for (cid, (kind, data)) in keys.iter().zip(images) {
+            sqlx::query(
             "INSERT INTO social.profile_images (entity_id, kind, blob_cid, byte_size, source, stored_at) \
              VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (entity_id, kind) DO UPDATE SET blob_cid = EXCLUDED.blob_cid, \
@@ -187,13 +191,14 @@ impl ImageCache {
         )
         .bind(entity)
         .bind(kind.label())
-        .bind(&cid)
+        .bind(cid)
         .bind(i32::try_from(data.len())?)
         .bind(source.label())
         .bind(now())
-        .execute(tx)
+        .execute(&mut *tx)
         .await?;
-        Ok(())
+        }
+        Ok(tx)
     }
 
     /// The sweep is detached on purpose: a render already costs seconds, and

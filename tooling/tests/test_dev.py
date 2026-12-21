@@ -434,6 +434,16 @@ class DevTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             dev.runtime_env({**self.config, 'scene_proxy_hosts': 'rooms.example.test'})
 
+    def test_the_cast_relay_path_requires_an_executable(self):
+        relay = self.state / 'cast-relay'
+        config = {**self.config, 'cast_relay_bin': str(relay)}
+        with patch('sys.stderr', new_callable=io.StringIO) as warning:
+            self.assertNotIn('CAST_RELAY_BIN', dev.runtime_env(config))
+        self.assertIn('cast_relay_bin', warning.getvalue())
+        relay.write_text('#!/bin/sh\n')
+        relay.chmod(0o755)
+        self.assertEqual(dev.runtime_env(config)['CAST_RELAY_BIN'], str(relay.resolve()))
+
     def test_a_stale_cast_bot_path_warns_and_stops_no_command(self):
         bot = self.state / 'cast-bot'
         with patch('sys.stderr', new_callable=io.StringIO) as warning:

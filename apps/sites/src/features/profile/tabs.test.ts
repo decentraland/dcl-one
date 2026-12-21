@@ -190,3 +190,22 @@ describe("isOwnProfile", () => {
     });
   });
 });
+
+describe("the owner's tab and menu names", () => {
+  it("follows the full screen frames on the tabs and the phone frames on the menu rows", () => {
+    const tabs = profileTabs(true, { referral: true });
+    expect(tabs.map((tab) => tab.label)).toEqual(["Overview", "My Assets", "Communities", "Places", "Photos", "Referral Rewards"]);
+    expect(tabs.map((tab) => tab.menuLabel ?? tab.label)).toEqual([
+      "Overview",
+      "My Assets",
+      "My Communities",
+      "My Places",
+      "Photos",
+      "Referral Rewards",
+    ]);
+  });
+
+  it("gives another member's tabs no separate menu names", () => {
+    expect(profileTabs(false).every((tab) => tab.menuLabel === undefined)).toBe(true);
+  });
+});

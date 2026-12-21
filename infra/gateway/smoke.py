@@ -99,7 +99,7 @@ class Upstream(BaseHTTPRequestHandler):
             self.send_header("ETag", '"gateway-fixture"')
             self.send_header("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges, Content-Length")
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "public,max-age=31536000,s-maxage=31536000,immutable")
+            self.send_header("X-Storage-Cache-Control", "public,max-age=31536000,s-maxage=31536000,immutable")
             self.send_header("Content-Security-Policy", "sandbox")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", "0")

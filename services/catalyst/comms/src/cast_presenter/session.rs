@@ -365,7 +365,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         if self.held {
             self.presenter.in_flight.fetch_sub(1, Ordering::SeqCst);
-            self.presenter.seats.lock().remove(&self.seat.identity);
+            release_seat(&self.presenter.seats, &self.seat.identity);
         }
     }
 }
@@ -378,8 +378,14 @@ struct SeatRelease<'a> {
 
 impl Drop for SeatRelease<'_> {
     fn drop(&mut self) {
-        self.seats.lock().remove(self.identity);
+        release_seat(self.seats, self.identity);
     }
+}
+
+fn release_seat(seats: &Mutex<HashSet<String>>, identity: &str) {
+    let mut seats = seats.lock();
+    seats.remove(identity);
+    tracing::info!(occupied_seats = seats.len(), "Cast presenter occupancy");
 }
 
 /// Why a render did not give a slide.
@@ -491,6 +497,7 @@ impl Presenter {
         public_url: Option<String>,
     ) -> Arc<Self> {
         let max_concurrent = (max_concurrent > 0).then_some(max_concurrent);
+        tracing::info!(occupied_seats = 0, "Cast presenter occupancy");
         Arc::new(Self {
             durations: duration::Durations::default(),
             launcher,
@@ -676,8 +683,13 @@ impl Presenter {
             if self.full(sessions.len() - in_room) {
                 return Err(self.capacity_error());
             }
-            if !self.seats.lock().insert(seat.identity.clone()) {
-                return Err(CreateError::TokenInUse);
+            {
+                // Emit counts under the seat lock so concurrent changes stay ordered.
+                let mut seats = self.seats.lock();
+                if !seats.insert(seat.identity.clone()) {
+                    return Err(CreateError::TokenInUse);
+                }
+                tracing::info!(occupied_seats = seats.len(), "Cast presenter occupancy");
             }
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             if replaces {

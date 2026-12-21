@@ -462,13 +462,13 @@ tests:
         exp_alerts:
           - exp_labels: {cluster: a, job: catalyst-index, network: matic, severity: warning, team: operators}
             exp_annotations:
-              summary: 'Sales receipt retries on matic keep exceeding the transaction budget'
+              summary: 'Sales receipt retries on matic keep exceeding the evidence preparation budget'
       - alertname: CatalystIndexSalesReceiptsDeferred
         eval_time: 26m
         exp_alerts:
           - exp_labels: {cluster: a, job: catalyst-index, network: matic, severity: warning, team: operators}
             exp_annotations:
-              summary: 'Sales receipt retries on matic keep exceeding the transaction budget'
+              summary: 'Sales receipt retries on matic keep exceeding the evidence preparation budget'
       - alertname: CatalystIndexSalesReceiptsDeferred
         eval_time: 32m
         exp_alerts: []
@@ -487,7 +487,7 @@ tests:
         exp_alerts:
           - exp_labels: {cluster: a, job: catalyst-index, network: matic, severity: warning, team: operators}
             exp_annotations:
-              summary: 'Sales receipt retries on matic keep exceeding the transaction budget'
+              summary: 'Sales receipt retries on matic keep exceeding the evidence preparation budget'
 
   - name: scrapes succeed after all head writers stop
     interval: 1m
