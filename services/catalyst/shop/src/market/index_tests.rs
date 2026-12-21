@@ -972,7 +972,7 @@ fn topic_word(v: U256) -> String {
     format!("0x{v:064x}")
 }
 
-fn log_at(
+pub(super) fn log_at(
     address: &str,
     topics: Vec<String>,
     data: Vec<u8>,
