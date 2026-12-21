@@ -730,11 +730,7 @@ fn main() -> anyhow::Result<()> {
     if let Command::Serve(config) | Command::Index(config) | Command::ProfileImages(config) =
         &mut cli.command
     {
-        let (_, arguments) = matches
-            .subcommand()
-            .context("missing configuration arguments")?;
-        config.refuse_argv_secrets(arguments)?;
-        posture::check_argv_hosts(config, arguments, &env)?;
+        config.check_subcommand_args(&matches, &env)?;
     }
     match &mut cli.command {
         Command::Serve(config) => {
