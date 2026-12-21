@@ -64,11 +64,6 @@
   background: var(--palette-whiteTransparent-subtle);
 }
 
-/* Not in Figma: the row the arrow keys made current also takes the menus' inset ring. */
-.menu[data-active-source="keyboard"] .option.active {
-  box-shadow: inset 0 0 0 1px var(--focus-ring);
-}
-
 .option:active {
   background: var(--palette-whiteTransparent-faint);
 }
