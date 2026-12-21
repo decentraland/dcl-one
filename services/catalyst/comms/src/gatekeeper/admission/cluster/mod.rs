@@ -285,7 +285,7 @@ impl ClusterRuntime {
         jobs: &crate::jobs::Jobs,
         name: &'static str,
         term: Arc<dyn ConnectorTerm>,
-    ) {
+    ) -> tokio_util::sync::CancellationToken {
         let candidate = self.subscriber.clone();
         let (requires_broker, timing) = candidate.connect_candidate();
         let wait = move |yielded: bool| {
@@ -335,7 +335,7 @@ impl ClusterRuntime {
                 tracing::info!("connector role released: sockets closed");
                 Ok(())
             }
-        });
+        })
     }
 }
 
