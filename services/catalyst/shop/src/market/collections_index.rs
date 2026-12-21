@@ -1833,6 +1833,36 @@ async fn revalidate_reads(
     revalidate_with_retry(pool, rpc, max_heights, &AtomicBool::new(false)).await
 }
 
+/// One round-robin page plus one height to distinguish the last page from
+/// a partial turn. The caller only advances past the hashes actually checked.
+async fn pending_heights(
+    pool: &PgPool,
+    walked: Option<i64>,
+    through: Option<i64>,
+    max_heights: usize,
+) -> sqlx::Result<Vec<i64>> {
+    let net = ChainNet::Matic;
+    // The heights the walk's log does not decide.
+    let heights: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT read_block FROM shop.collection_hint \
+         WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
+           AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric \
+         ORDER BY read_block",
+    )
+    .bind(net.db_name())
+    .bind(walked.unwrap_or(-1).max(-1))
+    .fetch_all(pool)
+    .await?;
+    let from = through.unwrap_or(-1);
+    Ok(heights
+        .iter()
+        .filter(|h| **h > from)
+        .chain(heights.iter().filter(|h| **h <= from))
+        .take(max_heights.saturating_add(1))
+        .copied()
+        .collect())
+}
+
 async fn revalidate_with_retry(
     pool: &PgPool,
     rpc: &Rpc<'_>,
@@ -1848,31 +1878,15 @@ async fn revalidate_with_retry(
     .bind(net.db_name())
     .fetch_optional(pool)
     .await?;
-    // The heights the walk's log does not decide.
-    let heights: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT read_block FROM shop.collection_hint \
-         WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
-           AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric \
-         ORDER BY read_block",
-    )
-    .bind(net.db_name())
-    .bind(walked.unwrap_or(-1).max(-1))
-    .fetch_all(pool)
-    .await?;
     let through: Option<i64> =
         sqlx::query_scalar("SELECT checked_through FROM shop.collection_walk WHERE network = $1")
             .bind(net.db_name())
             .fetch_optional(pool)
             .await?
             .flatten();
-    let from = through.unwrap_or(-1);
-    let mut turn: Vec<i64> = heights
-        .iter()
-        .filter(|h| **h > from)
-        .chain(heights.iter().filter(|h| **h <= from))
-        .take(max_heights)
-        .copied()
-        .collect();
+    let mut turn = pending_heights(pool, walked, through, max_heights).await?;
+    let pending = turn.len();
+    turn.truncate(max_heights);
     let mut left = Vec::new();
     if !turn.is_empty() {
         let ask = turn
@@ -1899,7 +1913,7 @@ async fn revalidate_with_retry(
             })
             .collect();
     }
-    let next_through = (heights.len() > turn.len())
+    let next_through = (pending > turn.len())
         .then(|| turn.last().copied())
         .flatten();
     let mut tx = pool.begin().await?;
@@ -4739,6 +4753,110 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pending_pages_match_the_full_rotation_with_one_lookahead() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        assert!(
+            pending_heights(&pool, None, None, 100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query(
+            "INSERT INTO shop.collection_hint
+             (network, factory, idx, address, finalized, verified, read_block, read_hash)
+             SELECT 'matic','f',n,n::text,n <> 208,n = 209,
+                    CASE WHEN n <> 207 THEN n / 2 END,
+                    CASE WHEN n NOT IN (206,207) THEN 'h' END
+             FROM generate_series(0,209) n
+             UNION ALL SELECT 'ethereum','f',0,'other',true,false,103,'h'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (walked, through, limit) in [
+            (None, None, 100),
+            (Some(2), Some(100), 100),
+            (Some(1), Some(102), 100),
+            (Some(101), Some(999), 1),
+            (Some(102), None, 100),
+            (None, Some(99), 0),
+            (Some(-10), Some(3), 200),
+        ] {
+            let mut expected: Vec<i64> = (0..103).filter(|h| *h > walked.unwrap_or(-1)).collect();
+            let pivot = expected.partition_point(|h| *h <= through.unwrap_or(-1));
+            expected.rotate_left(pivot);
+            expected.truncate(limit + 1);
+            assert_eq!(
+                pending_heights(&pool, walked, through, limit)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "manual timings with an isolated PostgreSQL database"]
+    async fn benchmark_collection_pending_pages() {
+        let pool = crate::db::scratch::isolated_pool(2)
+            .await
+            .expect("set CATALYST_TEST_DATABASE_URL");
+        let http = crate::http::Outbound::for_tests();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let rpc = Rpc::at(&http, &url);
+        for (rows, density) in [(0, 1), (100, 1), (10_000, 100), (10_000, 1), (50_000, 1)] {
+            sqlx::query("TRUNCATE shop.collection_hint")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO shop.collection_hint
+                 (network, factory, idx, address, finalized, read_block, read_hash)
+                 SELECT 'matic','f',n,n::text,true,n/$2,'h' FROM generate_series(0,$1::int - 1) n",
+            )
+            .bind(rows)
+            .bind(density)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("ANALYZE shop.collection_hint")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut samples = Vec::new();
+            for i in 0..23 {
+                let start = std::time::Instant::now();
+                if rows == 0 {
+                    // The empty case includes the idle checkpoint write path.
+                    assert_eq!(
+                        revalidate_reads(&pool, &rpc, HEIGHTS_PER_GATE)
+                            .await
+                            .unwrap(),
+                        0
+                    );
+                } else {
+                    let through = i64::from(rows / density - 10);
+                    let page = pending_heights(&pool, None, Some(through), HEIGHTS_PER_GATE)
+                        .await
+                        .unwrap();
+                    assert_eq!(page.len(), (rows / density).min(101) as usize);
+                    assert_eq!(page[9], 0);
+                }
+                if i >= 3 {
+                    samples.push(start.elapsed());
+                }
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "pending_pages rows={rows} density={density} p50={:?} p95={:?}",
+                samples[9], samples[18]
+            );
+        }
     }
 
     /// The hash of a block on a branch the chain left: never the fake

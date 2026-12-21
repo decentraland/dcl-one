@@ -326,7 +326,10 @@ impl Broadcast for rfc4::Movement {
         Some(PulseFrame {
             bytes: pulse_proto::ClientMessage {
                 message: Some(pulse_proto::client_message::Message::Input(
-                    pulse_proto::PlayerStateInput { state: Some(state) },
+                    pulse_proto::PlayerStateInput {
+                        state: Some(state),
+                        sample_ms: Some(ctx.sample_ms),
+                    },
                 )),
             }
             .encode_to_vec(),

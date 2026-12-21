@@ -969,6 +969,26 @@ impl FetchFailure {
     }
 }
 
+pub(super) enum CollectionIdError {
+    InvalidUrn,
+    WrongType,
+}
+
+/// The two Lambdas filters resolve only the first five parts. The suffix
+/// can name a collection or item and never changes the selected provider.
+pub(super) fn resolve_provider(id: &str) -> Result<String, CollectionIdError> {
+    let prefix = id
+        .match_indices(':')
+        .nth(4)
+        .map_or(id, |(end, _)| &id[..end]);
+    crate::content::validator::parse_urn(prefix)
+        .ok()
+        .flatten()
+        .ok_or(CollectionIdError::InvalidUrn)?
+        .into_third_party_name()
+        .ok_or(CollectionIdError::WrongType)
+}
+
 /// The provider name from a collection or asset URN on a supported registry network.
 pub(super) fn collection_provider(id: &str) -> Option<&str> {
     let mut parts = id.split(':');
@@ -1317,10 +1337,18 @@ pub async fn user_third_party_collection_wearables(
     Path((address, collection_id)): Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let Some(provider) = collection_provider(&collection_id) else {
-        return bad_request(&format!(
-            "Invalid collection id: {collection_id} not a valid URN"
-        ));
+    let provider = match resolve_provider(&collection_id) {
+        Ok(provider) => provider,
+        Err(CollectionIdError::InvalidUrn) => {
+            return bad_request(&format!(
+                "Invalid collection id: {collection_id} not a valid URN"
+            ));
+        }
+        Err(CollectionIdError::WrongType) => {
+            return bad_request(
+                "Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN",
+            );
+        }
     };
     let (params, pagination) = match pagination_object(request.uri().query().unwrap_or("")) {
         Ok(p) => p,
@@ -1329,7 +1357,7 @@ pub async fn user_third_party_collection_wearables(
     // The fetcher's order, unsorted, as lamb2 pages it
     // (decentraland/lamb2:src/controllers/handlers/third-party-wearables-handler.ts:102-105).
     let elements =
-        match fetch_all_third_party_wearables(&state, &address, Some(provider), OnFailure::Fail)
+        match fetch_all_third_party_wearables(&state, &address, Some(&provider), OnFailure::Fail)
             .await
         {
             Ok(elements) => elements,
