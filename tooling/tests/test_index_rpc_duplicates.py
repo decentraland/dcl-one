@@ -19,6 +19,14 @@ def analyze(*items, ttl=100):
 
 
 class TestDuplicateReads(unittest.TestCase):
+    def test_identical_ranges_distinguish_legacy_process_from_boot_zero(self):
+        rows = [event(seq, first=7, last=7, **({"boot": 0} if seq % 2 else {}))
+                for seq in range(100)]
+        report = analyze(*rows, ttl=10)[0]
+        self.assertEqual(report["cross_replica_exact"], 99)
+        self.assertEqual(report["same_replica_exact"], 0)
+        self.assertEqual(report["replicas"], 2)
+
     def test_sweep_matches_pairwise_classification(self):
         rng = random.Random(42)
         for ttl in (0, 1, 10, 1000):
@@ -37,7 +45,9 @@ class TestDuplicateReads(unittest.TestCase):
                                chain_id=rng.choice([1, 137]), logs=1)
             previous = []
             expected = [0, 0, 0, 0]
-            process = tool["process"]
+            def process(row):
+                return row["replica"], row.get("boot", -1)
+
             for row in sorted(rows, key=lambda r: (r["at_ms"], process(r), r["seq"])):
                 if row["logs"] is None:
                     continue
