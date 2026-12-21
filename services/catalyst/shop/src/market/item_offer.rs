@@ -17,9 +17,9 @@
 //!   the listing-legs drain of each network copies every identity it
 //!   consumes into the same journal, in its own transaction
 //!   ([`copy_consumed`]).
-//! - **The refresh** is its own fleet-wide job ([`spawn`]). It consumes the
+//! - **The refresh** is a fleet-wide operation ([`register`]). It consumes the
 //!   journal under its lock, maps each entry to the item keys it can change
-//!   ([`mapped_keys_sql`]), re-decides only those keys and publishes the
+//!   ([`mapping_sql`]), re-decides only those keys and publishes the
 //!   rows that differ, comparing whole rows; a `rebuild`, a state of another
 //!   version or decision, or more than [`FULL_BUILD_PAST_KEYS`] keys
 //!   re-decides every key. The published `cutoff` never moves back.
@@ -142,9 +142,7 @@ pub(crate) fn decision_sha256() -> std::borrow::Cow<'static, str> {
     }
 }
 
-/// The item keys the journal entries bound as arrays (`$1` kind, `$2`
-/// network, `$3` trade, `$4` asset, `$5` contract, `$6` token, `$7` item, of
-/// one length) can change the decision of, at the cutoff `$8`:
+/// The item keys a set of journal entries can change at the cutoff.
 /// - `item`: its key;
 /// - `collection`: the keys of its stored item orders, and of its legs open
 ///   at the cutoff that the decision accepts (`trade_listing_legs_offer_item`);
@@ -157,16 +155,13 @@ pub(crate) fn decision_sha256() -> std::borrow::Cow<'static, str> {
 ///   item while an accepted NFT order open at the cutoff sells it.
 ///
 /// A trade not drained into the legs yet is covered by the legs journal,
-/// whose drain copies it here. Uncapped: the refresh maps every entry it
-/// consumes (a reader's mapping caps its own reads).
-pub(crate) fn mapped_keys_sql() -> String {
+/// whose drain copies it here. The limit applies only after deduplication.
+fn mapping_sql(source: &str, cutoff: &str) -> String {
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
     let shift = ITEM_ID_SHIFT;
     format!(
-        "WITH d AS MATERIALIZED ( \
-           SELECT * FROM unnest($1::text[], $2::text[], $3::uuid[], $4::uuid[], $5::text[], $6::text[], $7::text[]) \
-             AS d(kind, network, trade_id, asset_id, contract_address, token_id, item_id)), \
+        "WITH d AS MATERIALIZED ({source}), \
          named AS MATERIALIZED ( \
            SELECT d.trade_id AS id FROM d WHERE d.kind = 'trade' \
            UNION SELECT a.trade_id FROM d JOIN shop.trade_assets a ON a.id = d.asset_id WHERE d.kind = 'asset' \
@@ -184,7 +179,7 @@ pub(crate) fn mapped_keys_sql() -> String {
            UNION ALL \
            SELECT lower(l.network), l.contract_address_sent, l.item_id FROM d \
            JOIN shop.trade_listing_legs l ON lower(l.network) = d.network AND l.contract_address_sent = d.contract_address \
-                AND l.expires_at > $8 AND (l.type = 'public_item_order' OR l.received_asset_type <> 1) \
+                AND l.expires_at > {cutoff} AND (l.type = 'public_item_order' OR l.received_asset_type <> 1) \
            WHERE d.kind = 'collection' \
            UNION ALL \
            SELECT o.network_key, o.contract_address, o.item_id FROM named n \
@@ -195,7 +190,7 @@ pub(crate) fn mapped_keys_sql() -> String {
            JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' \
            LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
            LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
-           WHERE t.expires_at > $8 AND (t.type = 'public_item_order' OR (t.type = 'public_nft_order' AND EXISTS ( \
+           WHERE t.expires_at > {cutoff} AND (t.type = 'public_item_order' OR (t.type = 'public_nft_order' AND EXISTS ( \
                    SELECT 1 FROM shop.trade_assets recv WHERE recv.trade_id = t.id AND recv.direction = 'received' \
                      AND recv.asset_type <> 1))) \
            UNION ALL \
@@ -212,13 +207,46 @@ pub(crate) fn mapped_keys_sql() -> String {
            WHERE d.kind = 'nft' AND EXISTS ( \
              SELECT 1 FROM shop.trade_listing_legs l \
              WHERE lower(l.network) = d.network AND l.contract_address_sent = d.contract_address \
-               AND l.item_id = div(d.token_id::numeric, {shift}::numeric) AND l.expires_at > $8 \
+               AND l.item_id = div(d.token_id::numeric, {shift}::numeric) AND l.expires_at > {cutoff} \
                AND (l.type = 'public_item_order' OR l.received_asset_type <> 1) \
                AND l.type = 'public_nft_order' AND l.token_num = d.token_id::numeric) \
          ) k(network_key, contract_address, item_id) \
          WHERE k.item_id IS NOT NULL AND k.contract_address IS NOT NULL AND k.network_key IN ('ethereum', 'matic')"
     )
 }
+
+/// Bind a synthetic journal for the index-plan tests.
+#[cfg(test)]
+pub(crate) fn mapped_keys_sql() -> String {
+    mapping_sql(
+        "SELECT * FROM unnest($1::text[], $2::text[], $3::uuid[], $4::uuid[], $5::text[], $6::text[], $7::text[])
+         AS d(kind, network, trade_id, asset_id, contract_address, token_id, item_id)",
+        "$8",
+    )
+}
+
+// Keep raw journal rows in PostgreSQL. One extra distinct key is enough
+// to request a full build. A rebuild marker does not need any key mapping.
+static CONSUME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let mapping = mapping_sql(
+        "SELECT kind, network, trade_id, asset_id, contract_address::text, token_id::text, item_id::text FROM gone",
+        "$1",
+    );
+    format!(
+        "WITH gone AS (DELETE FROM shop.item_offer_dirty
+             RETURNING kind, network, trade_id, asset_id, contract_address, token_id, item_id),
+         summary AS (SELECT count(*) AS entries, COALESCE(bool_or(kind='rebuild'),false) AS rebuild FROM gone)
+         SELECT entries, rebuild,
+                CASE WHEN entries=0 OR rebuild
+                       OR NOT EXISTS (SELECT FROM shop.item_offer_state
+                                      WHERE singleton AND version=$2 AND decision_sha256=$3
+                                        AND ethereum_chain_id=$4 AND matic_chain_id=$5)
+                     THEN ARRAY[]::record[]
+                     ELSE ARRAY(SELECT m FROM ({mapping} LIMIT {limit}) m) END AS keys
+         FROM summary",
+        limit=FULL_BUILD_PAST_KEYS+1,
+    )
+});
 
 const REFRESHES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
     "catalyst_shop_item_offer_refreshes_total",
@@ -297,20 +325,25 @@ pub enum Refreshed {
 /// Refreshes the offers ([`refresh_at`]) with the cutoff
 /// [`CUTOFF_MARGIN_MS`] before this host's clock.
 pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
+    let mut conn = pool.acquire().await?;
+    if can_skip(&mut *conn).await? {
+        JOURNAL_ENTRIES.handle([]).set(0.0);
+        return Ok(Refreshed::Idle);
+    }
     let now = chrono::Utc::now().timestamp_millis() - CUTOFF_MARGIN_MS;
     let cutoff = chrono::DateTime::from_timestamp_millis(now)
         .unwrap_or_default()
         .naive_utc();
-    refresh_at(pool, cutoff, AfterStaging::Publish).await
+    refresh_at(&mut *conn, cutoff, AfterStaging::Publish).await
 }
 
-/// Spawns the refresh as the fleet-wide job `item-offer-refresh`, every
-/// [`REFRESH_EVERY`], apart from the legs drains (`trade_listing::spawn`):
+/// Registers the independently leased refresh `item-offer-refresh`, every
+/// [`REFRESH_EVERY`], apart from the legs drains (`trade_listing::register`):
 /// a held refresh lock or a slow decision delays only the offers. The
 /// drains' copies stay in their own transactions, so nothing they consumed
 /// is lost while the refresh waits.
-pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::CancellationToken {
-    jobs.spawn_periodic_leased(
+pub(super) fn register(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
+    group.register(
         "item-offer-refresh",
         crate::jobs::PeriodicCfg::every(REFRESH_EVERY).with_error_backoff(REFRESH_BACKOFF),
         move |_| {
@@ -320,8 +353,30 @@ pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::Cancel
     )
 }
 
-/// One pass of the job: [`refresh`], its failure counted and returned, so
-/// the job runner reports it and waits its backoff.
+/// Keep this probe in sync with every rebuild reason in [`refresh_at`].
+/// A clean snapshot may skip a tick. Only the locked refresh consumes work.
+/// A later commit stays journaled for the next pass. Any newer predicate
+/// delegates to the normal stand-down and takeover checks.
+pub(super) async fn can_skip<'e>(conn: impl sqlx::PgExecutor<'e>) -> sqlx::Result<bool> {
+    let (eth, matic) = served_chains();
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM shop.item_offer_dirty)
+            AND EXISTS (SELECT FROM shop.item_offer_state
+                        WHERE singleton AND version=$1 AND decision_sha256=$2
+                        AND ethereum_chain_id=$3 AND matic_chain_id=$4
+                        AND refreshed_at > timezone('UTC',statement_timestamp()) - make_interval(secs => $5))
+            AND NOT EXISTS (SELECT FROM shop.trade_listing_state WHERE predicate_version > $6)",
+    )
+    .bind(VERSION)
+    .bind(decision_sha256().as_ref())
+    .bind(eth)
+    .bind(matic)
+    .bind(super::trade_listing::HEARTBEAT_EVERY.as_secs_f64())
+    .bind(super::trade_listing::PREDICATE_VERSION)
+    .fetch_one(conn)
+    .await
+}
+
 async fn refresh_pass(pool: &PgPool) -> anyhow::Result<()> {
     match refresh(pool).await {
         Ok(_) => Ok(()),
@@ -348,18 +403,11 @@ pub(crate) enum AfterStaging {
     },
 }
 
-/// The consumed journal, as the arrays [`mapped_keys_sql`] binds.
-#[derive(Default)]
+#[derive(sqlx::FromRow)]
 struct Batch {
     entries: i64,
     rebuild: bool,
-    kinds: Vec<String>,
-    networks: Vec<Option<String>>,
-    trades: Vec<Option<Uuid>>,
-    assets: Vec<Option<Uuid>>,
-    contracts: Vec<Option<String>>,
-    tokens: Vec<Option<String>>,
-    items: Vec<Option<String>>,
+    keys: Vec<(String, String, String)>,
 }
 
 /// One refresh at the cutoff `c_pass`, in its own READ COMMITTED
@@ -373,8 +421,7 @@ struct Batch {
 /// 3. re-decides every key on a `rebuild`, a missing state or one of
 ///    another version, decision fingerprint or served chains, or more than
 ///    [`FULL_BUILD_PAST_KEYS`] mapped keys; otherwise only the keys the
-///    entries map to at `c_pass` ([`mapped_keys_sql`]), in later statements
-///    (a snapshot no older than the batch's);
+///    entries map to at `c_pass` ([`mapping_sql`]) on the batch snapshot;
 /// 4. stages the candidates in one statement ([`stage_candidates`]), then
 ///    deletes the stored rows of those keys that no candidate equals in
 ///    every column (and any row of a candidate's trade leg under another
@@ -385,14 +432,14 @@ struct Batch {
 /// Mapping at `c_pass` is sound because the publication's cutoff is at or
 /// after it. An entry committed after step 1 stays for the next refresh. A
 /// failure rolls everything back, the consumed entries included.
-pub(crate) async fn refresh_at(
-    pool: &PgPool,
+pub(crate) async fn refresh_at<'e>(
+    conn: impl sqlx::Acquire<'e, Database = sqlx::Postgres>,
     c_pass: NaiveDateTime,
     after_staging: AfterStaging,
 ) -> anyhow::Result<Refreshed> {
     let (eth, matic) = served_chains();
     let fingerprint = decision_sha256();
-    let mut tx = pool.begin().await?;
+    let mut tx = conn.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
@@ -404,29 +451,17 @@ pub(crate) async fn refresh_at(
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.item_offer', 0))")
         .execute(&mut *tx)
         .await?;
-    let row = sqlx::query(
-        "WITH gone AS (DELETE FROM shop.item_offer_dirty \
-                       RETURNING kind, network, trade_id, asset_id, contract_address, token_id, item_id) \
-         SELECT count(*) AS entries, COALESCE(bool_or(kind = 'rebuild'), false) AS rebuild, \
-                COALESCE(array_agg(kind), '{}') AS kinds, COALESCE(array_agg(network), '{}') AS networks, \
-                COALESCE(array_agg(trade_id), '{}') AS trades, COALESCE(array_agg(asset_id), '{}') AS assets, \
-                COALESCE(array_agg(contract_address::text), '{}') AS contracts, \
-                COALESCE(array_agg(token_id::text), '{}') AS tokens, COALESCE(array_agg(item_id::text), '{}') AS items \
-         FROM gone",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    let batch = Batch {
-        entries: row.try_get("entries")?,
-        rebuild: row.try_get("rebuild")?,
-        kinds: row.try_get("kinds")?,
-        networks: row.try_get("networks")?,
-        trades: row.try_get("trades")?,
-        assets: row.try_get("assets")?,
-        contracts: row.try_get("contracts")?,
-        tokens: row.try_get("tokens")?,
-        items: row.try_get("items")?,
-    };
+    // The refresh lock keeps the offer state stable. A mismatched state
+    // always rebuilds or stands down, so it needs no mapped keys. Keep the
+    // predicate takeover check after DELETE to see concurrent legs drains.
+    let batch: Batch = sqlx::query_as(CONSUME.as_str())
+        .bind(c_pass)
+        .bind(VERSION)
+        .bind(fingerprint.as_ref())
+        .bind(eth)
+        .bind(matic)
+        .fetch_one(&mut *tx)
+        .await?;
     #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
     JOURNAL_ENTRIES.handle([]).set(batch.entries as f64);
     // Under the lock, after consuming: a newer version's worker owns the
@@ -471,28 +506,12 @@ pub(crate) async fn refresh_at(
         ("state", None)
     } else if batch.rebuild {
         ("rebuild", None)
-    } else if batch.entries == 0 {
+    } else if batch.keys.is_empty() {
         (record_idle(&mut tx).await?, None)
+    } else if batch.keys.len() > FULL_BUILD_PAST_KEYS {
+        ("keys", None)
     } else {
-        let keys: Vec<(String, String, String)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(mapped_keys_sql()))
-                .bind(&batch.kinds)
-                .bind(&batch.networks)
-                .bind(&batch.trades)
-                .bind(&batch.assets)
-                .bind(&batch.contracts)
-                .bind(&batch.tokens)
-                .bind(&batch.items)
-                .bind(c_pass)
-                .fetch_all(&mut *tx)
-                .await?;
-        if keys.is_empty() {
-            (record_idle(&mut tx).await?, None)
-        } else if keys.len() > FULL_BUILD_PAST_KEYS {
-            ("keys", None)
-        } else {
-            ("journal", Some(keys))
-        }
+        ("journal", Some(batch.keys))
     };
     if reason == "idle" {
         tx.commit().await?;
@@ -1028,7 +1047,7 @@ pub(crate) enum Gate {
 /// `asset_id`, `contract_address`, `token_id`, `item_id`) can change the
 /// decision of, at the cutoff `c` (an SQL expression), the trades the
 /// entries name being `n` (`id`): the refresh's mapping
-/// ([`mapped_keys_sql`]), less `collection` (a gated read owes on it) and
+/// ([`mapping_sql`]), less `collection` (a gated read owes on it) and
 /// with each read of an `nft` entry capped at [`MAP_ROWS`] + 1 rows, its
 /// token's item mapped whenever the cap is reached.
 fn gate_mapping_sql(e: &str, n: &str, c: &str) -> String {

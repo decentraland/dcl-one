@@ -1,16 +1,9 @@
 import type { ReactNode, RefObject } from 'react'
-import {
-  Button,
-  CopyFeedback,
-  FriendCTA,
-  Toast,
-  useMediaQuery,
-  type FriendCTAStatus
-} from '../../../index'
-import { GeneralCheck, GeneralForbidden, MenusShare } from '../../../foundations/icons'
+import { Button, FriendCTA, Toast, useMediaQuery, type FriendCTAStatus } from '../../../index'
+import { GeneralCheck, MenusBlock } from '../../../foundations/icons'
 
 import styles from './ProfileMemberActionControls.module.css'
-import { ProfileMoreActions, type MoreAction } from './ProfileMoreActions'
+import { ProfileShareMenu, type MoreAction } from './ProfileMoreActions'
 
 type Friendship =
   'none' | 'request_sent' | 'request_received' | 'friends' | 'blocked' | 'blocked_by'
@@ -136,8 +129,9 @@ export function ProfileMemberActionControls({
     ...(signedIn && !blockingFailed
       ? [
           {
-            label: blocked ? 'Unblock' : 'Block',
-            icon: <GeneralForbidden {...ICON} />,
+            label: blocked ? 'Unblock user' : 'Block user',
+            icon: <MenusBlock {...ICON} />,
+            danger: !blocked,
             disabled: busy || !blockListReady,
             onSelect: () => setBlock(!blocked)
           }
@@ -157,29 +151,13 @@ export function ProfileMemberActionControls({
             {tryAgain}
           </>
         ) : null}
-        <CopyFeedback
-          as="div"
-          value={shareUrl}
-          successAnnouncement="Profile link copied"
-          errorAnnouncement="Couldn't copy the link"
-        >
-          {(copy) => (
-            <ProfileMoreActions
-              triggerRef={moreActionsRef}
-              actions={[
-                ...more,
-                {
-                  label: 'Share',
-                  icon: <MenusShare {...ICON} />,
-                  onSelect: () => {
-                    onDismissNotice()
-                    copy()
-                  }
-                }
-              ]}
-            />
-          )}
-        </CopyFeedback>
+        {/* Figma's order: Share profile, then the destructive Block user. */}
+        <ProfileShareMenu
+          href={shareUrl}
+          more={more}
+          onShare={onDismissNotice}
+          triggerRef={moreActionsRef}
+        />
       </div>
       {/* The status region stays mounted, so a screen reader hears each result. An alert is announced when it appears, and stays until it is closed. */}
       <Toast onClose={onDismissNotice}>{notice?.kind === 'status' ? notice.text : null}</Toast>

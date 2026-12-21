@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BASE_PX_PER_PARCEL, type ParcelRect, type SatelliteManifest } from '../features/map/atlas'
-import { SatelliteDetail, type DetailView } from '../features/map/satelliteTiles'
+import { BASE_PX_PER_PARCEL, levelFor, type ParcelRect, type SatelliteManifest } from '../features/map/atlas'
+import { SatelliteDetail, nextDetailView, type DetailView } from '../features/map/satelliteTiles'
 
 const BASE = 'https://gateway.example.test/node/satellite-maps'
 const around = (x: number, y: number, half: number): ParcelRect => ({ xMin: x - half, xMax: x + half, yMin: y - half, yMax: y + half })
@@ -325,5 +325,25 @@ describe('SatelliteDetail', () => {
     store.setView(centre)
     await settle()
     expect(requests.map((r) => r.url).filter((url) => url === centreUrl('v1'))).toHaveLength(2)
+  })
+})
+
+describe('nextDetailView', () => {
+  const exact = around(0, 0, 4)
+
+  it('first reports the view grown by a quarter of its size on each side', () => {
+    expect(nextDetailView(null, exact, 60)).toEqual({ rect: around(0, 0, 6), pxPerParcel: 60 })
+  })
+
+  it('reports nothing while the last report covers the view at its level', () => {
+    const reported = nextDetailView(null, exact, 60)
+    expect(nextDetailView(reported, around(1.5, -1.5, 4), 61)).toBeNull()
+  })
+
+  it('reports again once the view leaves it or needs another level', () => {
+    const reported = nextDetailView(null, exact, 60)
+    expect(nextDetailView(reported, around(2.5, 0, 4), 60)).toEqual({ rect: around(2.5, 0, 6), pxPerParcel: 60 })
+    expect(levelFor(120)).not.toBe(levelFor(60))
+    expect(nextDetailView(reported, exact, 120)).toEqual({ rect: around(0, 0, 6), pxPerParcel: 120 })
   })
 })

@@ -1,6 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { IoClose } from 'react-icons/io5';
-import { Modal } from '../Modal';
+import { Modal, ModalTitleBar } from '../Modal';
 import { Button } from '../Button';
 import { Alert } from '../ui';
 import type { IncompatibleComponent } from '../../lib/sdk/operations/add-asset/compatibility';
@@ -56,89 +55,83 @@ const IncompatibleAssetModal: React.FC<Props> = ({
     <Modal
       isOpen
       onRequestClose={updating ? undefined : onClose}
-      className="IncompatibleAssetModal"
+      className="Modal--glow"
     >
-      <header className="IncompatibleAssetModalHeader">
-        <h2>{sdkUpdate === 'updated' ? 'SDK Updated' : 'Dependency Update Required'}</h2>
-        <button
-          className="CloseButton"
-          aria-label="Close"
-          onClick={onClose}
-          disabled={updating}
-        >
-          <IoClose size={24} />
-        </button>
-      </header>
+      <ModalTitleBar
+        title={sdkUpdate === 'updated' ? 'SDK Updated' : 'Dependency Update Required'}
+        onClose={onClose}
+        closeDisabled={updating}
+      />
+      <div className="ModalBody">
+        {sdkUpdate === 'updated' ? (
+          <div className="IncompatibleAssetModalBody">
+            <p>
+              The scene's SDK is up to date. Add <strong>"{assetName}"</strong> to the scene again.
+            </p>
+          </div>
+        ) : (
+          <div className="IncompatibleAssetModalBody">
+            {needsNewerSdk && (
+              <p>
+                <strong>"{assetName}"</strong> needs a newer SDK than this scene has. Update the
+                scene's SDK to use this asset. Updating also brings the scene's other outdated
+                dependencies to their latest versions.
+              </p>
+            )}
+            {needsDependencyUpdate && (
+              <p>
+                <strong>"{assetName}"</strong> requires components that are not compatible with your
+                current SDK version. Update your dependencies to use this asset.
+              </p>
+            )}
+            {needsEditorUpdate && (
+              <p>
+                <strong>"{assetName}"</strong> has settings this version of Creator Hub can't edit.
+                Update Creator Hub to use this asset.
+              </p>
+            )}
+            <ul className="IncompatibleComponentList">
+              {incompatibleComponents.map(({ name, reason }) => (
+                <li key={name}>
+                  <code>{name}</code>
+                  <span className="IncompatibleReason">{REASON_LABEL[reason]}</span>
+                </li>
+              ))}
+            </ul>
+            {sdkUpdate === 'failed' && (
+              <Alert
+                severity="error"
+                className="IncompatibleAssetModalError"
+              >
+                <span>
+                  Couldn't update the SDK automatically. Update <strong>@dcl/sdk</strong> in your
+                  scene and try again.
+                </span>
+              </Alert>
+            )}
+          </div>
+        )}
 
-      {sdkUpdate === 'updated' ? (
-        <div className="IncompatibleAssetModalBody">
-          <p>
-            The scene's SDK is up to date. Add <strong>"{assetName}"</strong> to the scene again.
-          </p>
-        </div>
-      ) : (
-        <div className="IncompatibleAssetModalBody">
-          {needsNewerSdk && (
-            <p>
-              <strong>"{assetName}"</strong> needs a newer SDK than this scene has. Update the
-              scene's SDK to use this asset. Updating also brings the scene's other outdated
-              dependencies to their latest versions.
-            </p>
-          )}
-          {needsDependencyUpdate && (
-            <p>
-              <strong>"{assetName}"</strong> requires components that are not compatible with your
-              current SDK version. Update your dependencies to use this asset.
-            </p>
-          )}
-          {needsEditorUpdate && (
-            <p>
-              <strong>"{assetName}"</strong> has settings this version of Creator Hub can't edit.
-              Update Creator Hub to use this asset.
-            </p>
-          )}
-          <ul className="IncompatibleComponentList">
-            {incompatibleComponents.map(({ name, reason }) => (
-              <li key={name}>
-                <code>{name}</code>
-                <span className="IncompatibleReason">{REASON_LABEL[reason]}</span>
-              </li>
-            ))}
-          </ul>
-          {sdkUpdate === 'failed' && (
-            <Alert
-              severity="error"
-              className="IncompatibleAssetModalError"
-            >
-              <span>
-                Couldn't update the SDK automatically. Update <strong>@dcl/sdk</strong> in your
-                scene and try again.
-              </span>
-            </Alert>
-          )}
-        </div>
-      )}
-
-      <div className="IncompatibleAssetModalFooter">
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={onClose}
-          disabled={updating}
-        >
-          Close
-        </Button>
-        {canUpdateSdk && sdkUpdate !== 'updated' && (
+        <div className="ModalActions">
           <Button
-            variant="primary"
-            className="info"
-            size="sm"
-            onClick={handleUpdateSdk}
+            variant="secondary"
+            size="lg"
+            onClick={onClose}
             disabled={updating}
           >
-            {updating ? 'Updating…' : 'Update SDK'}
+            Close
           </Button>
-        )}
+          {canUpdateSdk && sdkUpdate !== 'updated' && (
+            <Button
+              variant="primary"
+              size="lg"
+              onClick={handleUpdateSdk}
+              disabled={updating}
+            >
+              {updating ? 'Updating…' : 'Update SDK'}
+            </Button>
+          )}
+        </div>
       </div>
     </Modal>
   );

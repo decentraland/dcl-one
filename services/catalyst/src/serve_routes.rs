@@ -291,13 +291,13 @@ pub(super) fn build_routes(
         )
         // The Cast presenter under upstream's host label (cast-presenter-service);
         // its sessions live in one process's memory and their bots in `cast-bot`
-        // processes. Only the primary mounts it, as it does the connector sockets,
+        // processes. Exactly one host mounts it regardless of connector candidacy,
         // so the presentation cap, the one presentation per room and a slide's
-        // picture hold for the node; an API replica answers 404 there.
+        // picture hold for the node. Other processes answer 404 there.
         .nest(
             "/cast-presenter-service",
             component(
-                if primary {
+                if config.node.hosts_cast() {
                     comms::cast_presenter::router_with_drive(
                         comms::cast_presenter::presenter(
                             gatekeeper.clone(),

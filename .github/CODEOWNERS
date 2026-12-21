@@ -51,6 +51,8 @@
 /services/catalyst/storage/ @decentraland/apis
 /services/catalyst/price/ @decentraland/apis
 /services/catalyst/chain-index/ @decentraland/apis
+/tooling/index-proof/ @decentraland/apis
+/.github/workflows/index-verification.yml @decentraland/apis
 /services/catalyst/land-authz/ @decentraland/apis
 /services/catalyst/testing/ @decentraland/apis
 

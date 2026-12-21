@@ -2121,9 +2121,24 @@ mod tests {
         assert_eq!(cursor().await.unwrap().unwrap(), standing);
         assert_eq!(catalogue(&pool).await, mirrored);
 
+        // A fresh worker has only the stored cursor and event log to resume from.
+        let options = (*pool.connect_options()).clone();
+        pool.close().await;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let ix = CollectionsIndex::on(collections_index::POLYGON, true);
+        let owner = chain_walk::test_owner(&pool, &ix, &IndexSettings::default()).await;
+        let cursor = || chain_walk::cursor(&pool, owner.indexer, NET);
+        let resumed = cursor().await.unwrap().unwrap();
+        assert_eq!(resumed.folded_block, standing.folded_block);
+        assert_eq!(resumed.fold_through, Some(block));
+        assert_eq!(catalogue(&pool).await, mirrored);
         proven(&pool, &[seed()]).await;
         assert!(
-            chain_walk::mark_folded(&pool, &ix, &owner, block)
+            chain_walk::mark_folded(&pool, &ix, &owner, resumed.fold_through.unwrap())
                 .await
                 .unwrap()
         );
