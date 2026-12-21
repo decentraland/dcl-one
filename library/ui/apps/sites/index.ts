@@ -175,7 +175,8 @@ export {
   type FriendsCopy,
   type ProfileCopy,
   type ProfileTabCopy,
-  type ReferralsCopy
+  type ReferralsCopy,
+  type ScreensCopy
 } from './profile/profile-copy'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {

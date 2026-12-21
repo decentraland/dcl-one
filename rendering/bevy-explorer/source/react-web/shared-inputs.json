@@ -21762,7 +21762,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "aace6ae94aeb20c7013d4b1a1e1a59f3a29f7ba064cc7ad41f468b96a3c52356"
+      "sha256": "4a073fac9f317df8132c9c8e37e121ada08e55a2800b6ece261c4aa38312f479"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21934,7 +21934,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileError.tsx",
-      "sha256": "c075ebb693e8486023e06a9d382cc91db82f0c352d23bad7055f2b04d360359e"
+      "sha256": "1dcdcca2db17ab884b937b74f3ff74a256de75805e655c76b07b4ec89c417263"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileFrame.module.css",
@@ -22006,7 +22006,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "a517ea2647927d9a528b01fc56b06efdde56f92852be8757f387a096505e788b"
+      "sha256": "c4f9b10e72e5752dd3cfc00d46a6c19844170f18bc198437f05d94af53db861f"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -85081,6 +85081,21 @@
     {
       "from": "library/ui/apps/sites/profile/ProfileCommunities.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileError.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileError.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileError.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "test:runtime"
     },
     {

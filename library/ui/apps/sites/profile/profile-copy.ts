@@ -83,6 +83,69 @@ export type ProfileCopy = {
   referrals: ReferralsCopy
   friends: FriendsCopy
   collectibles: CollectiblesCopy
+  screens: ScreensCopy
+}
+
+/** The Sites tabs' own text: filters, counts, list states and the route's error screen. */
+export type ScreensCopy = {
+  all: string
+  wearables: string
+  emotes: string
+  names: string
+  lands: string
+  estates: string
+  assetsShown: string
+  assetCount: (count: number) => string
+  assetsNoun: string
+  assetsUnavailable: string
+  assetsUnreadable: string
+  noNamesTitle: string
+  noNamesSubtitle: string
+  noAssetsTitle: string
+  noAssetsSubtitle: string
+  goToShop: string
+  creationsShown: string
+  creationCount: (shown: number, total: number) => string
+  creationsNoun: string
+  creationsUnavailable: string
+  creationsUnreadable: string
+  viewAll: string
+  ownCreationsEmpty: string
+  memberCreationsEmpty: string
+  /** A list's loading, re-reading and failed-retry lines, with the list's own noun. */
+  loadingList: (noun: string) => string
+  readingAgain: (noun: string) => string
+  retryFailed: (unreadable: string) => string
+  photosShown: string
+  photosPublic: string
+  photosPrivate: string
+  privateMark: string
+  photoCount: (shown: number, total: number) => string
+  photosNoun: string
+  photosUnavailable: string
+  loadingPhotos: string
+  noPhotosTitle: string
+  noPhotosSubtitle: string
+  memberNoPhotos: string
+  noPhotoMatch: string
+  noLoadedPhotos: string
+  photoPosition: (label: string, index: number, total: number) => string
+  placeCount: (shown: number, total: number) => string
+  favouritesSignIn: string
+  signIn: string
+  favouritesUnavailable: string
+  placesUnavailable: string
+  nothingSavedTitle: string
+  nothingSavedSubtitle: string
+  explorePlaces: string
+  memberNoPlaces: string
+  backToProfile: string
+  /** The scene picker's name for a World's entry scene; read by Places' scene hook (#5031). */
+  worldEntry: string
+  notFoundTitle: string
+  notFoundBody: (address: string) => string
+  unavailableTitle: string
+  unavailableBody: string
 }
 
 export type CollectiblesCopy = {
@@ -401,6 +464,75 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         top_head: 'Top Head',
         upper_body: 'Upper Body'
       }
+    },
+    screens: {
+      all: 'All',
+      wearables: 'Wearables',
+      emotes: 'Emotes',
+      names: 'Names',
+      lands: 'Lands',
+      estates: 'Estates',
+      assetsShown: 'Assets shown',
+      assetCount: (count) => (count === 1 ? '1 asset' : `${count} assets`),
+      assetsNoun: 'assets',
+      assetsUnavailable: 'Assets are unavailable right now.',
+      assetsUnreadable: 'These assets could not be read right now.',
+      noNamesTitle: 'No NAMEs yet',
+      noNamesSubtitle: 'Claim a unique NAME and make your profile yours',
+      noAssetsTitle: 'No assets yet',
+      noAssetsSubtitle: 'Go to the Shop and start creating your unique look',
+      goToShop: 'Go to the Shop',
+      creationsShown: 'Creations shown',
+      creationCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 creation' : `${n} creations`)
+        return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown)
+      },
+      creationsNoun: 'creations',
+      creationsUnavailable: 'Creations are unavailable right now.',
+      creationsUnreadable: 'These creations could not be read right now.',
+      viewAll: 'View all',
+      ownCreationsEmpty: 'Items you create will appear here.',
+      memberCreationsEmpty: 'This account has not created anything yet.',
+      loadingList: (noun) => `Loading ${noun}`,
+      readingAgain: (noun) => `Reading the ${noun} again.`,
+      retryFailed: (unreadable) => `${unreadable} Trying again failed.`,
+      photosShown: 'Photos shown',
+      photosPublic: 'Public',
+      photosPrivate: 'Private',
+      privateMark: 'private',
+      photoCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 photo' : `${n} photos`)
+        return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown)
+      },
+      photosNoun: 'photos',
+      photosUnavailable: 'Photos are unavailable right now.',
+      loadingPhotos: 'Loading photos',
+      noPhotosTitle: 'No photos yet',
+      noPhotosSubtitle:
+        "Jump in and start collecting memories! Press 'C' to open the Camera and 'Space bar' to snap a photo.",
+      memberNoPhotos: 'This member has not taken any photos yet.',
+      noPhotoMatch: 'No photos match this filter.',
+      noLoadedPhotos: 'None of the photos loaded so far can be shown.',
+      photoPosition: (label, index, total) => `${label}, ${index} of ${total}`,
+      placeCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 place' : `${n} places`)
+        return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown)
+      },
+      favouritesSignIn: 'Sign in to see your favourites.',
+      signIn: 'Sign in',
+      favouritesUnavailable: 'Your favourites are unavailable right now.',
+      placesUnavailable: 'Places are unavailable right now.',
+      nothingSavedTitle: 'Nothing saved yet',
+      nothingSavedSubtitle:
+        "Add favorite Places by tapping the heart on a place card or the map in Decentraland. You'll find them all here.",
+      explorePlaces: 'Explore places',
+      memberNoPlaces: 'This member has not registered any places yet.',
+      backToProfile: 'Back to Profile',
+      worldEntry: 'World entry',
+      notFoundTitle: 'Profile not found',
+      notFoundBody: (address) => `The address "${address}" is not a valid Ethereum address.`,
+      unavailableTitle: 'Profile unavailable',
+      unavailableBody: "We couldn't load this profile right now. Try again in a moment."
     }
   },
   es: {
@@ -621,6 +753,77 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         top_head: 'Cabeza',
         upper_body: 'Parte superior'
       }
+    },
+    screens: {
+      all: 'Todos',
+      wearables: 'Wearables',
+      emotes: 'Emotes',
+      names: 'Nombres',
+      lands: 'Lands',
+      estates: 'Estates',
+      assetsShown: 'Activos mostrados',
+      assetCount: (count) => (count === 1 ? '1 activo' : `${count} activos`),
+      assetsNoun: 'activos',
+      assetsUnavailable: 'Los activos no están disponibles en este momento.',
+      assetsUnreadable: 'No se pudieron leer estos activos en este momento.',
+      noNamesTitle: 'Todavía no hay NAMEs',
+      noNamesSubtitle: 'Obtén un NAME único y haz tuyo tu perfil',
+      noAssetsTitle: 'Todavía no hay activos',
+      noAssetsSubtitle: 'Ve a la tienda y empieza a crear tu look único',
+      goToShop: 'Ir a la tienda',
+      creationsShown: 'Creaciones mostradas',
+      creationCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 creación' : `${n} creaciones`)
+        return total > shown ? `Mostrando ${shown} de ${noun(total)}` : noun(shown)
+      },
+      creationsNoun: 'creaciones',
+      creationsUnavailable: 'Las creaciones no están disponibles en este momento.',
+      creationsUnreadable: 'No se pudieron leer estas creaciones en este momento.',
+      viewAll: 'Ver todo',
+      ownCreationsEmpty: 'Los objetos que crees aparecerán aquí.',
+      memberCreationsEmpty: 'Esta cuenta todavía no creó nada.',
+      loadingList: (noun) => `Cargando ${noun}`,
+      readingAgain: (noun) => `Leyendo los ${noun} de nuevo.`,
+      retryFailed: (unreadable) => `${unreadable} El reintento falló.`,
+      photosShown: 'Fotos mostradas',
+      photosPublic: 'Públicas',
+      photosPrivate: 'Privadas',
+      privateMark: 'privada',
+      photoCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 foto' : `${n} fotos`)
+        return total > shown ? `Mostrando ${shown} de ${noun(total)}` : noun(shown)
+      },
+      photosNoun: 'fotos',
+      photosUnavailable: 'Las fotos no están disponibles en este momento.',
+      loadingPhotos: 'Cargando fotos',
+      noPhotosTitle: 'Todavía no hay fotos',
+      noPhotosSubtitle:
+        "¡Entra y empieza a coleccionar recuerdos! Pulsa 'C' para abrir la cámara y la barra espaciadora para sacar una foto.",
+      memberNoPhotos: 'Este miembro todavía no sacó ninguna foto.',
+      noPhotoMatch: 'Ninguna foto coincide con este filtro.',
+      noLoadedPhotos: 'No se puede mostrar ninguna de las fotos cargadas hasta ahora.',
+      photoPosition: (label, index, total) => `${label}, ${index} de ${total}`,
+      placeCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 lugar' : `${n} lugares`)
+        return total > shown ? `Mostrando ${shown} de ${noun(total)}` : noun(shown)
+      },
+      favouritesSignIn: 'Inicia sesión para ver tus favoritos.',
+      signIn: 'Iniciar sesión',
+      favouritesUnavailable: 'Tus favoritos no están disponibles en este momento.',
+      placesUnavailable: 'Los lugares no están disponibles en este momento.',
+      nothingSavedTitle: 'Todavía no guardaste nada',
+      nothingSavedSubtitle:
+        'Agrega lugares favoritos tocando el corazón en una tarjeta de lugar o en el mapa de Decentraland. Los encontrarás todos aquí.',
+      explorePlaces: 'Explorar lugares',
+      memberNoPlaces: 'Este miembro todavía no registró ningún lugar.',
+      backToProfile: 'Volver al perfil',
+      worldEntry: 'Entrada del World',
+      notFoundTitle: 'Perfil no encontrado',
+      notFoundBody: (address) =>
+        `La dirección "${address}" no es una dirección de Ethereum válida.`,
+      unavailableTitle: 'Perfil no disponible',
+      unavailableBody:
+        'No pudimos cargar este perfil en este momento. Vuelve a intentarlo en un rato.'
     }
   },
   fr: {
@@ -843,6 +1046,76 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         top_head: 'Tête',
         upper_body: 'Haut du corps'
       }
+    },
+    screens: {
+      all: 'Tous',
+      wearables: 'Wearables',
+      emotes: 'Emotes',
+      names: 'Noms',
+      lands: 'Lands',
+      estates: 'Estates',
+      assetsShown: 'Objets affichés',
+      assetCount: (count) => (count === 1 ? '1 objet' : `${count} objets`),
+      assetsNoun: 'objets',
+      assetsUnavailable: 'Les objets sont indisponibles pour le moment.',
+      assetsUnreadable: "Ces objets n'ont pas pu être lus pour le moment.",
+      noNamesTitle: 'Aucun NAME pour le moment',
+      noNamesSubtitle: 'Obtenez un NAME unique et personnalisez votre profil',
+      noAssetsTitle: 'Aucun objet pour le moment',
+      noAssetsSubtitle: 'Allez dans la boutique et créez votre look unique',
+      goToShop: 'Aller à la boutique',
+      creationsShown: 'Créations affichées',
+      creationCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 création' : `${n} créations`)
+        return total > shown ? `${shown} affichées sur ${noun(total)}` : noun(shown)
+      },
+      creationsNoun: 'créations',
+      creationsUnavailable: 'Les créations sont indisponibles pour le moment.',
+      creationsUnreadable: "Ces créations n'ont pas pu être lues pour le moment.",
+      viewAll: 'Tout voir',
+      ownCreationsEmpty: 'Les objets que vous créez apparaîtront ici.',
+      memberCreationsEmpty: "Ce compte n'a encore rien créé.",
+      loadingList: (noun) => `Chargement des ${noun}`,
+      readingAgain: (noun) => `Nouvelle lecture des ${noun}.`,
+      retryFailed: (unreadable) => `${unreadable} La nouvelle tentative a échoué.`,
+      photosShown: 'Photos affichées',
+      photosPublic: 'Publiques',
+      photosPrivate: 'Privées',
+      privateMark: 'privée',
+      photoCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 photo' : `${n} photos`)
+        return total > shown ? `${shown} affichées sur ${noun(total)}` : noun(shown)
+      },
+      photosNoun: 'photos',
+      photosUnavailable: 'Les photos sont indisponibles pour le moment.',
+      loadingPhotos: 'Chargement des photos',
+      noPhotosTitle: 'Aucune photo pour le moment',
+      noPhotosSubtitle:
+        "Entrez et commencez à collectionner des souvenirs ! Appuyez sur 'C' pour ouvrir l'appareil photo et sur la barre d'espace pour prendre une photo.",
+      memberNoPhotos: "Ce membre n'a encore pris aucune photo.",
+      noPhotoMatch: 'Aucune photo ne correspond à ce filtre.',
+      noLoadedPhotos: 'Aucune des photos chargées pour le moment ne peut être affichée.',
+      photoPosition: (label, index, total) => `${label}, ${index} sur ${total}`,
+      placeCount: (shown, total) => {
+        const noun = (n: number) => (n === 1 ? '1 lieu' : `${n} lieux`)
+        return total > shown ? `${shown} affichés sur ${noun(total)}` : noun(shown)
+      },
+      favouritesSignIn: 'Connectez-vous pour voir vos favoris.',
+      signIn: 'Se connecter',
+      favouritesUnavailable: 'Vos favoris sont indisponibles pour le moment.',
+      placesUnavailable: 'Les lieux sont indisponibles pour le moment.',
+      nothingSavedTitle: 'Rien d’enregistré pour le moment',
+      nothingSavedSubtitle:
+        'Ajoutez des lieux favoris en touchant le cœur sur une carte de lieu ou sur la carte de Decentraland. Vous les retrouverez tous ici.',
+      explorePlaces: 'Explorer les lieux',
+      memberNoPlaces: "Ce membre n'a encore enregistré aucun lieu.",
+      backToProfile: 'Retour au profil',
+      worldEntry: 'Entrée du World',
+      notFoundTitle: 'Profil introuvable',
+      notFoundBody: (address) => `L'adresse « ${address} » n'est pas une adresse Ethereum valide.`,
+      unavailableTitle: 'Profil indisponible',
+      unavailableBody:
+        "Nous n'avons pas pu charger ce profil pour le moment. Réessayez dans un instant."
     }
   },
   zh: {
@@ -1049,6 +1322,68 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         top_head: '头部',
         upper_body: '上装'
       }
+    },
+    screens: {
+      all: '全部',
+      wearables: '穿戴物品',
+      emotes: '表情动作',
+      names: '名称',
+      lands: '土地',
+      estates: '地产',
+      assetsShown: '显示的资产',
+      assetCount: (count) => `${count} 项资产`,
+      assetsNoun: '资产',
+      assetsUnavailable: '资产暂时无法显示。',
+      assetsUnreadable: '暂时无法读取这些资产。',
+      noNamesTitle: '暂无 NAME',
+      noNamesSubtitle: '获取一个专属 NAME，打造属于你的个人资料',
+      noAssetsTitle: '暂无资产',
+      noAssetsSubtitle: '前往商店，开始打造你的独特造型',
+      goToShop: '前往商店',
+      creationsShown: '显示的创作',
+      creationCount: (shown, total) =>
+        total > shown ? `显示 ${shown} 件，共 ${total} 件创作` : `${shown} 件创作`,
+      creationsNoun: '创作',
+      creationsUnavailable: '创作暂时无法显示。',
+      creationsUnreadable: '暂时无法读取这些创作。',
+      viewAll: '查看全部',
+      ownCreationsEmpty: '你创建的物品将显示在这里。',
+      memberCreationsEmpty: '该账户还没有创作任何内容。',
+      loadingList: (noun) => `正在加载${noun}`,
+      readingAgain: (noun) => `正在重新读取${noun}。`,
+      retryFailed: (unreadable) => `${unreadable}重试失败。`,
+      photosShown: '显示的照片',
+      photosPublic: '公开',
+      photosPrivate: '私密',
+      privateMark: '私密',
+      photoCount: (shown, total) =>
+        total > shown ? `显示 ${shown} 张，共 ${total} 张照片` : `${shown} 张照片`,
+      photosNoun: '照片',
+      photosUnavailable: '照片暂时无法显示。',
+      loadingPhotos: '正在加载照片',
+      noPhotosTitle: '暂无照片',
+      noPhotosSubtitle: "进入世界，开始收集回忆吧！按 'C' 打开相机，按空格键拍照。",
+      memberNoPhotos: '该成员还没有拍摄任何照片。',
+      noPhotoMatch: '没有与此筛选匹配的照片。',
+      noLoadedPhotos: '目前已加载的照片都无法显示。',
+      photoPosition: (label, index, total) => `${label}，第 ${index} 张，共 ${total} 张`,
+      placeCount: (shown, total) =>
+        total > shown ? `显示 ${shown} 个，共 ${total} 个地点` : `${shown} 个地点`,
+      favouritesSignIn: '登录即可查看你的收藏。',
+      signIn: '登录',
+      favouritesUnavailable: '你的收藏暂时无法显示。',
+      placesUnavailable: '地点暂时无法显示。',
+      nothingSavedTitle: '暂无收藏',
+      nothingSavedSubtitle:
+        '在 Decentraland 的地点卡片或地图上点击爱心即可收藏地点。你会在这里找到它们。',
+      explorePlaces: '探索地点',
+      memberNoPlaces: '该成员还没有登记任何地点。',
+      backToProfile: '返回个人资料',
+      worldEntry: 'World 入口',
+      notFoundTitle: '未找到个人资料',
+      notFoundBody: (address) => `地址“${address}”不是有效的以太坊地址。`,
+      unavailableTitle: '个人资料不可用',
+      unavailableBody: '暂时无法加载此个人资料，请稍后再试。'
     }
   },
   ko: {
@@ -1257,6 +1592,69 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         top_head: '머리',
         upper_body: '상의'
       }
+    },
+    screens: {
+      all: '전체',
+      wearables: '웨어러블',
+      emotes: '이모트',
+      names: '이름',
+      lands: '랜드',
+      estates: '에스테이트',
+      assetsShown: '표시할 자산',
+      assetCount: (count) => `자산 ${count}개`,
+      assetsNoun: '자산',
+      assetsUnavailable: '지금은 자산을 볼 수 없습니다.',
+      assetsUnreadable: '지금은 이 자산을 읽을 수 없습니다.',
+      noNamesTitle: '아직 NAME이 없습니다',
+      noNamesSubtitle: '고유한 NAME을 받아 나만의 프로필을 만드세요',
+      noAssetsTitle: '아직 자산이 없습니다',
+      noAssetsSubtitle: '상점에서 나만의 스타일을 만들어 보세요',
+      goToShop: '상점으로 가기',
+      creationsShown: '표시할 창작물',
+      creationCount: (shown, total) =>
+        total > shown ? `창작물 ${total}개 중 ${shown}개 표시` : `창작물 ${shown}개`,
+      creationsNoun: '창작물',
+      creationsUnavailable: '지금은 창작물을 볼 수 없습니다.',
+      creationsUnreadable: '지금은 이 창작물을 읽을 수 없습니다.',
+      viewAll: '모두 보기',
+      ownCreationsEmpty: '내가 만든 아이템이 여기에 표시됩니다.',
+      memberCreationsEmpty: '이 계정은 아직 아무것도 만들지 않았습니다.',
+      loadingList: (noun) => `${noun} 불러오는 중`,
+      readingAgain: (noun) => `${noun}을(를) 다시 읽는 중입니다.`,
+      retryFailed: (unreadable) => `${unreadable} 다시 시도했지만 실패했습니다.`,
+      photosShown: '표시할 사진',
+      photosPublic: '공개',
+      photosPrivate: '비공개',
+      privateMark: '비공개',
+      photoCount: (shown, total) =>
+        total > shown ? `사진 ${total}장 중 ${shown}장 표시` : `사진 ${shown}장`,
+      photosNoun: '사진',
+      photosUnavailable: '지금은 사진을 볼 수 없습니다.',
+      loadingPhotos: '사진을 불러오는 중',
+      noPhotosTitle: '아직 사진이 없습니다',
+      noPhotosSubtitle:
+        "월드에 접속해 추억을 남겨 보세요! 'C'를 눌러 카메라를 열고 스페이스바를 눌러 촬영하세요.",
+      memberNoPhotos: '이 멤버는 아직 사진을 찍지 않았습니다.',
+      noPhotoMatch: '이 필터와 일치하는 사진이 없습니다.',
+      noLoadedPhotos: '지금까지 불러온 사진 중 표시할 수 있는 사진이 없습니다.',
+      photoPosition: (label, index, total) => `${label}, ${total}장 중 ${index}번째`,
+      placeCount: (shown, total) =>
+        total > shown ? `장소 ${total}개 중 ${shown}개 표시` : `장소 ${shown}개`,
+      favouritesSignIn: '로그인하고 즐겨찾기를 확인하세요.',
+      signIn: '로그인',
+      favouritesUnavailable: '지금은 즐겨찾기를 볼 수 없습니다.',
+      placesUnavailable: '지금은 장소를 볼 수 없습니다.',
+      nothingSavedTitle: '아직 저장한 장소가 없습니다',
+      nothingSavedSubtitle:
+        'Decentraland의 장소 카드나 지도에서 하트를 눌러 즐겨찾는 장소를 추가하세요. 모두 여기에서 볼 수 있습니다.',
+      explorePlaces: '장소 둘러보기',
+      memberNoPlaces: '이 멤버는 아직 장소를 등록하지 않았습니다.',
+      backToProfile: '프로필로 돌아가기',
+      worldEntry: 'World 입구',
+      notFoundTitle: '프로필을 찾을 수 없음',
+      notFoundBody: (address) => `"${address}"은(는) 유효한 이더리움 주소가 아닙니다.`,
+      unavailableTitle: '프로필을 볼 수 없음',
+      unavailableBody: '지금은 이 프로필을 불러올 수 없습니다. 잠시 후 다시 시도하세요.'
     }
   },
   ja: {
@@ -1466,6 +1864,70 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         top_head: '頭',
         upper_body: 'トップス'
       }
+    },
+    screens: {
+      all: 'すべて',
+      wearables: 'ウェアラブル',
+      emotes: 'エモート',
+      names: '名前',
+      lands: 'LAND',
+      estates: 'エステート',
+      assetsShown: '表示するアセット',
+      assetCount: (count) => `アセット ${count} 件`,
+      assetsNoun: 'アセット',
+      assetsUnavailable: 'アセットは現在表示できません。',
+      assetsUnreadable: 'これらのアセットは現在読み込めません。',
+      noNamesTitle: 'まだ NAME がありません',
+      noNamesSubtitle: 'ユニークな NAME を手に入れて、自分だけのプロフィールにしましょう',
+      noAssetsTitle: 'まだアセットがありません',
+      noAssetsSubtitle: 'ショップで自分だけのスタイルを作りましょう',
+      goToShop: 'ショップへ',
+      creationsShown: '表示する作品',
+      creationCount: (shown, total) =>
+        total > shown ? `${total} 件中 ${shown} 件の作品を表示` : `作品 ${shown} 件`,
+      creationsNoun: '作品',
+      creationsUnavailable: '作品は現在表示できません。',
+      creationsUnreadable: 'これらの作品は現在読み込めません。',
+      viewAll: 'すべて表示',
+      ownCreationsEmpty: '作成したアイテムはここに表示されます。',
+      memberCreationsEmpty: 'このアカウントはまだ何も作成していません。',
+      loadingList: (noun) => `${noun}を読み込み中`,
+      readingAgain: (noun) => `${noun}を再読み込みしています。`,
+      retryFailed: (unreadable) => `${unreadable}再試行に失敗しました。`,
+      photosShown: '表示する写真',
+      photosPublic: '公開',
+      photosPrivate: '非公開',
+      privateMark: '非公開',
+      photoCount: (shown, total) =>
+        total > shown ? `${total} 枚中 ${shown} 枚の写真を表示` : `写真 ${shown} 枚`,
+      photosNoun: '写真',
+      photosUnavailable: '写真は現在表示できません。',
+      loadingPhotos: '写真を読み込み中',
+      noPhotosTitle: 'まだ写真がありません',
+      noPhotosSubtitle:
+        "ワールドに入って思い出を集めましょう！'C' でカメラを開き、スペースキーで撮影できます。",
+      memberNoPhotos: 'このメンバーはまだ写真を撮っていません。',
+      noPhotoMatch: 'このフィルターに一致する写真はありません。',
+      noLoadedPhotos: 'これまでに読み込んだ写真はどれも表示できません。',
+      photoPosition: (label, index, total) => `${label}、${total} 枚中 ${index} 枚目`,
+      placeCount: (shown, total) =>
+        total > shown ? `${total} 件中 ${shown} 件のプレイスを表示` : `プレイス ${shown} 件`,
+      favouritesSignIn: 'ログインするとお気に入りを表示できます。',
+      signIn: 'ログイン',
+      favouritesUnavailable: 'お気に入りは現在表示できません。',
+      placesUnavailable: 'プレイスは現在表示できません。',
+      nothingSavedTitle: 'まだ保存したプレイスはありません',
+      nothingSavedSubtitle:
+        'Decentraland のプレイスカードやマップでハートをタップすると、お気に入りに追加できます。ここにすべて表示されます。',
+      explorePlaces: 'プレイスを探す',
+      memberNoPlaces: 'このメンバーはまだプレイスを登録していません。',
+      backToProfile: 'プロフィールに戻る',
+      worldEntry: 'World の入口',
+      notFoundTitle: 'プロフィールが見つかりません',
+      notFoundBody: (address) => `アドレス「${address}」は有効な Ethereum アドレスではありません。`,
+      unavailableTitle: 'プロフィールを表示できません',
+      unavailableBody:
+        '現在このプロフィールを読み込めません。しばらくしてからもう一度お試しください。'
     }
   }
 }
