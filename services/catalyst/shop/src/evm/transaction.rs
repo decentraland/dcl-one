@@ -1761,15 +1761,14 @@ mod tests {
     #[test]
     fn an_acceptance_the_relay_cannot_price_is_refused_whatever_the_floor() {
         use abi::offchain;
-        let asset = |asset_type: u64, value: u64| offchain::Asset {
+        let asset = |asset_type: u64, contract: Address, value: u64| offchain::Asset {
             assetType: U256::from(asset_type),
-            contractAddress: Address::repeat_byte(0x77),
+            contractAddress: contract,
             value: U256::from(value),
             beneficiary: Address::ZERO,
             extra: Default::default(),
         };
-        // A bid paying an ERC-20 that is not Polygon's MANA, for a token whose id clears any floor.
-        let trade = offchain::Trade {
+        let trade = |sent, received| offchain::Trade {
             signer: Address::repeat_byte(0x33),
             signature: Default::default(),
             checks: offchain::Checks {
@@ -1783,36 +1782,80 @@ mod tests {
                 allowedProof: vec![],
                 externalChecks: vec![],
             },
-            sent: vec![asset(1, 5_000_000_000_000_000_000)],
-            received: vec![asset(3, u64::MAX)],
+            sent,
+            received,
         };
-        let inner = alloy_sol_types::SolCall::abi_encode(&offchain::acceptCall {
-            _trades: vec![trade],
-        });
-        let calldata = format!(
-            "0x{}",
-            hex::encode(alloy_sol_types::SolCall::abi_encode(
-                &abi::executeMetaTransactionCall {
-                    userAddress: Address::ZERO,
-                    functionSignature: inner.into(),
-                    sigR: Default::default(),
-                    sigS: Default::default(),
-                    sigV: 27,
-                }
-            ))
+        let other = Address::repeat_byte(0x77);
+        let token = Address::repeat_byte(0xd1);
+        let five_mana = 5_000_000_000_000_000_000;
+        // Each amount clears any floor, read as MANA: a bid paying another ERC-20 for a token whose id
+        // does too, and a token listed for another ERC-20.
+        let bid = trade(
+            vec![asset(1, other, five_mana)],
+            vec![asset(3, token, u64::MAX)],
         );
-        let accept = bid_accept_tx(calldata);
-        for floor in ["1000000000000000000", "0"] {
-            let mut settings = Settings::for_tests();
-            settings.min_sale_value_in_wei = floor.into();
-            assert!(
-                matches!(
-                    check_sale_price(&settings, &accept),
-                    Err(ApiError::InvalidTransaction(_))
-                ),
-                "floor {floor}"
-            );
-            assert!(!is_paid_call(&settings, &accept), "floor {floor}");
+        let listing = trade(vec![asset(3, token, 1)], vec![asset(1, other, five_mana)]);
+        let wrap = |inner: Vec<u8>| {
+            format!(
+                "0x{}",
+                hex::encode(alloy_sol_types::SolCall::abi_encode(
+                    &abi::executeMetaTransactionCall {
+                        userAddress: Address::ZERO,
+                        functionSignature: inner.into(),
+                        sigR: Default::default(),
+                        sigS: Default::default(),
+                        sigV: 27,
+                    }
+                ))
+            )
+        };
+        let accept = |trades| {
+            wrap(alloy_sol_types::SolCall::abi_encode(
+                &offchain::acceptCall { _trades: trades },
+            ))
+        };
+        let coupon_accept = |trades: Vec<offchain::Trade>| {
+            wrap(alloy_sol_types::SolCall::abi_encode(
+                &offchain::acceptWithCouponCall {
+                    _coupons: trades
+                        .iter()
+                        .map(|_| offchain::Coupon {
+                            signature: Default::default(),
+                            checks: trades[0].checks.clone(),
+                            couponAddress: Address::ZERO,
+                            data: Default::default(),
+                            callerData: Default::default(),
+                        })
+                        .collect(),
+                    _trades: trades,
+                },
+            ))
+        };
+        for (what, calldata) in [
+            ("a bid paying another ERC-20", accept(vec![bid.clone()])),
+            (
+                "a token listed for another ERC-20",
+                accept(vec![listing.clone()]),
+            ),
+            ("both in one batch", accept(vec![listing.clone(), bid])),
+            (
+                "a listing for another ERC-20 under a coupon",
+                coupon_accept(vec![listing]),
+            ),
+        ] {
+            let tx = bid_accept_tx(calldata);
+            for floor in ["1000000000000000000", "0"] {
+                let mut settings = Settings::for_tests();
+                settings.min_sale_value_in_wei = floor.into();
+                assert!(
+                    matches!(
+                        check_sale_price(&settings, &tx),
+                        Err(ApiError::InvalidTransaction(_))
+                    ),
+                    "{what}, floor {floor}"
+                );
+                assert!(!is_paid_call(&settings, &tx), "{what}, floor {floor}");
+            }
         }
     }
 

@@ -574,7 +574,6 @@ fn min_entry_amount(entries: impl IntoIterator<Item = Vec<U256>>) -> U256 {
 
 /// The off-chain marketplace's asset types (its `ASSET_TYPE_*` constants).
 const ASSET_ERC20: u64 = 1;
-const ASSET_USD_PEGGED_MANA: u64 = 2;
 const ASSET_ERC721: u64 = 3;
 const ASSET_COLLECTION_ITEM: u64 = 4;
 
@@ -589,6 +588,20 @@ fn chain_mana(chain_id: u64) -> Option<Address> {
         .ok()
 }
 
+/// Whether `asset` is a price a listing may ask on `chain_id`: the rule a listing's publication
+/// follows (`market::listings::is_mana_price`), USD-pegged MANA or the chain's MANA.
+fn is_price_asset(asset: &offchain::Asset, chain_id: u64) -> bool {
+    let (Ok(asset_type), Ok(chain)) = (i32::try_from(asset.assetType), i64::try_from(chain_id))
+    else {
+        return false;
+    };
+    crate::market::listings::is_mana_price(
+        asset_type,
+        &format!("{:#x}", asset.contractAddress),
+        chain,
+    )
+}
+
 /// Which side of an accepted trade carries its price.
 enum TradeShape {
     /// The seller's trade: it receives the payment, priced at what it receives.
@@ -598,26 +611,27 @@ enum TradeShape {
 }
 
 /// The shape of one accepted trade, or why the relay can't price it:
-/// - a listing receives only MANA or USD-pegged MANA, which the buyer pays;
-/// - a bid sends exactly one asset, the chain's MANA, and receives only NFTs (a token or a collection
-///   item), whose `value` is an id, never an amount.
+/// - a listing sends only NFTs (a token or a collection item) and receives only a price asset of
+///   the chain (`is_price_asset`), which the buyer pays;
+/// - a bid sends exactly one asset, the chain's MANA, and receives only NFTs, whose `value` is an
+///   id, never an amount.
 ///
-/// Anything else is refused, whatever the floor: an empty side, payment and NFTs received together, an
-/// unknown asset type, or a bid paying with more than one asset or with anything but the chain's MANA.
+/// Anything else is refused, whatever the floor: an empty side, an unknown asset type, NFTs sold
+/// for another token or another chain's MANA, payment on both sides or NFTs on both, a mixed side,
+/// or a bid paying with more than one asset or with anything but the chain's MANA.
 fn trade_shape(trade: &offchain::Trade, chain_id: u64) -> Result<TradeShape, &'static str> {
     if trade.sent.is_empty() || trade.received.is_empty() {
         return Err("a trade that sends or receives nothing");
     }
-    let payment = [ASSET_ERC20, ASSET_USD_PEGGED_MANA];
-    if trade.received.iter().all(|a| asset_is(a, &payment)) {
-        return Ok(TradeShape::Listing);
+    let nft = [ASSET_ERC721, ASSET_COLLECTION_ITEM];
+    if trade.sent.iter().all(|a| asset_is(a, &nft)) {
+        if trade.received.iter().all(|a| is_price_asset(a, chain_id)) {
+            return Ok(TradeShape::Listing);
+        }
+        return Err("a listing priced in anything but the chain's MANA or USD-pegged MANA");
     }
-    if !trade
-        .received
-        .iter()
-        .all(|a| asset_is(a, &[ASSET_ERC721, ASSET_COLLECTION_ITEM]))
-    {
-        return Err("a trade that receives payment and NFTs together, or an unknown asset");
+    if !trade.received.iter().all(|a| asset_is(a, &nft)) {
+        return Err("a trade that is neither NFTs for a price nor a price for NFTs");
     }
     let [paid] = trade.sent.as_slice() else {
         return Err("a bid that pays with more than one asset");
@@ -879,10 +893,16 @@ mod tests {
         }
     }
 
+    /// A seller's listing on Polygon: a token for `received`, each amount in Polygon's MANA.
     fn trade(received: &[u64]) -> offchain::Trade {
-        let asset = |value: u64| offchain::Asset {
-            assetType: U256::from(1u64),
-            contractAddress: Address::repeat_byte(0xaa),
+        listing_in(POLYGON_MANA, received)
+    }
+
+    /// A seller's listing: a token for `received`, each amount an ERC-20 at `mana`.
+    fn listing_in(mana: Address, received: &[u64]) -> offchain::Trade {
+        let asset = |asset_type: u64, contract: Address, value: u64| offchain::Asset {
+            assetType: U256::from(asset_type),
+            contractAddress: contract,
             value: U256::from(value),
             beneficiary: Address::ZERO,
             extra: Default::default(),
@@ -891,8 +911,8 @@ mod tests {
             signer: Address::repeat_byte(0x33),
             signature: Default::default(),
             checks: checks(),
-            sent: vec![asset(1)],
-            received: received.iter().map(|v| asset(*v)).collect(),
+            sent: vec![asset(3, Address::repeat_byte(0xd1), 1)],
+            received: received.iter().map(|v| asset(1, mana, *v)).collect(),
         }
     }
 
@@ -1281,7 +1301,8 @@ mod tests {
     }
 
     /// A bidder's trade: `sent` pays, `received` is what the bidder gets.
-    fn bid_trade(sent: Vec<offchain::Asset>, received: Vec<offchain::Asset>) -> offchain::Trade {
+    /// A trade that sends `sent` for `received`.
+    fn trade_of(sent: Vec<offchain::Asset>, received: Vec<offchain::Asset>) -> offchain::Trade {
         offchain::Trade {
             signer: Address::repeat_byte(0x33),
             signature: Default::default(),
@@ -1292,7 +1313,7 @@ mod tests {
     }
 
     fn mana_bid(mana: Address, amount: U256, nft_type: u64, id: U256) -> offchain::Trade {
-        bid_trade(
+        trade_of(
             vec![leg(1, mana, amount)],
             vec![leg(nft_type, Address::repeat_byte(0xd1), id)],
         )
@@ -1338,7 +1359,7 @@ mod tests {
     #[test]
     fn both_trade_directions_are_priced_at_their_mana_leg() {
         let huge_id = U256::MAX - U256::from(5u64);
-        let listing = bid_trade(
+        let listing = trade_of(
             vec![leg(3, Address::repeat_byte(0xd1), huge_id)],
             vec![leg(1, POLYGON_MANA, U256::from(7 * ONE_MANA))],
         );
@@ -1369,39 +1390,39 @@ mod tests {
         for (what, trade) in [
             (
                 "a bid paying another ERC-20",
-                bid_trade(vec![leg(1, other_erc20, two)], vec![nft(3)]),
+                trade_of(vec![leg(1, other_erc20, two)], vec![nft(3)]),
             ),
             (
                 "a bid paying another chain's MANA",
-                bid_trade(vec![leg(1, AMOY_MANA, two)], vec![nft(3)]),
+                trade_of(vec![leg(1, AMOY_MANA, two)], vec![nft(3)]),
             ),
             (
                 "a bid paying USD-pegged MANA",
-                bid_trade(vec![leg(2, POLYGON_MANA, two)], vec![nft(3)]),
+                trade_of(vec![leg(2, POLYGON_MANA, two)], vec![nft(3)]),
             ),
-            ("a bid paying an NFT", bid_trade(vec![nft(3)], vec![nft(3)])),
+            ("a bid paying an NFT", trade_of(vec![nft(3)], vec![nft(3)])),
             (
                 "a bid paying with two assets",
-                bid_trade(
+                trade_of(
                     vec![leg(1, POLYGON_MANA, two), leg(1, POLYGON_MANA, two)],
                     vec![nft(3)],
                 ),
             ),
-            ("a trade sending nothing", bid_trade(vec![], vec![nft(3)])),
+            ("a trade sending nothing", trade_of(vec![], vec![nft(3)])),
             (
                 "a trade receiving nothing",
-                bid_trade(vec![leg(1, POLYGON_MANA, two)], vec![]),
+                trade_of(vec![leg(1, POLYGON_MANA, two)], vec![]),
             ),
             (
                 "payment and an NFT received together",
-                bid_trade(
+                trade_of(
                     vec![leg(1, POLYGON_MANA, two)],
                     vec![leg(1, POLYGON_MANA, two), nft(3)],
                 ),
             ),
             (
                 "an unknown asset type",
-                bid_trade(vec![leg(1, POLYGON_MANA, two)], vec![nft(5)]),
+                trade_of(vec![leg(1, POLYGON_MANA, two)], vec![nft(5)]),
             ),
         ] {
             let alone = accept_of(vec![trade.clone()]);
@@ -1428,6 +1449,116 @@ mod tests {
         let garbage =
             wrap_combined([offchain::acceptCall::SELECTOR.to_vec(), vec![0xff; 40]].concat());
         assert!(unpriced_trades(&garbage, 137, SaleKind::OffChainMarketplace).is_some());
+    }
+
+    #[test]
+    fn a_listing_is_priced_only_when_it_sells_nfts_for_the_chains_mana_or_usd_pegged_mana() {
+        let token = |t: u64| leg(t, Address::repeat_byte(0xd1), U256::from(9u64));
+        let thousand = U256::from(1000u64);
+        let listing = trade_of;
+        // Controls: a token or an item for the chain's MANA or for USD-pegged MANA, on both chains.
+        for (chain, mana) in [(137, POLYGON_MANA), (80002, AMOY_MANA)] {
+            for sent in [3, 4] {
+                for paid in [
+                    leg(1, mana, thousand),
+                    leg(2, Address::repeat_byte(0x99), thousand),
+                ] {
+                    let data = accept_of(vec![listing(vec![token(sent)], vec![paid])]);
+                    assert_eq!(
+                        unpriced_trades(&data, chain, SaleKind::OffChainMarketplace),
+                        None
+                    );
+                    assert_eq!(
+                        get_sale_price(&data, chain, SaleKind::OffChainMarketplace),
+                        Some(thousand)
+                    );
+                }
+            }
+        }
+        let valid = trade(&[1000]);
+        let other_erc20 = Address::repeat_byte(0x77);
+        for (what, trade) in [
+            (
+                "a token sold for another ERC-20",
+                listing(vec![token(3)], vec![leg(1, other_erc20, thousand)]),
+            ),
+            (
+                "a token sold for another chain's MANA",
+                listing(vec![token(3)], vec![leg(1, AMOY_MANA, thousand)]),
+            ),
+            (
+                "an unknown asset sold",
+                listing(vec![token(5)], vec![leg(1, POLYGON_MANA, thousand)]),
+            ),
+            (
+                "a mixed sent side",
+                listing(
+                    vec![token(3), leg(1, POLYGON_MANA, thousand)],
+                    vec![leg(1, POLYGON_MANA, thousand)],
+                ),
+            ),
+            (
+                "payment on both sides",
+                listing(
+                    vec![leg(1, POLYGON_MANA, thousand)],
+                    vec![leg(1, POLYGON_MANA, thousand)],
+                ),
+            ),
+            (
+                "USD-pegged MANA on both sides",
+                listing(
+                    vec![leg(2, POLYGON_MANA, thousand)],
+                    vec![leg(2, POLYGON_MANA, thousand)],
+                ),
+            ),
+            (
+                "NFTs on both sides",
+                listing(vec![token(3)], vec![token(4)]),
+            ),
+            (
+                "a price and an unknown asset received",
+                listing(
+                    vec![token(3)],
+                    vec![leg(1, POLYGON_MANA, thousand), token(5)],
+                ),
+            ),
+        ] {
+            let bad = trade;
+            let with_coupon = |trades: Vec<offchain::Trade>| {
+                wrap_combined(
+                    offchain::acceptWithCouponCall {
+                        _coupons: trades
+                            .iter()
+                            .map(|_| coupon(MAINNET_COUPON, 2, 1))
+                            .collect(),
+                        _trades: trades,
+                    }
+                    .abi_encode(),
+                )
+            };
+            for (how, data) in [
+                ("alone", accept_of(vec![bad.clone()])),
+                (
+                    "beside a valid listing",
+                    accept_of(vec![valid.clone(), bad.clone()]),
+                ),
+                ("alone under a coupon", with_coupon(vec![bad.clone()])),
+                (
+                    "under a coupon beside a valid listing",
+                    with_coupon(vec![valid.clone(), bad.clone()]),
+                ),
+            ] {
+                assert!(
+                    unpriced_trades(&data, 137, SaleKind::OffChainMarketplace).is_some(),
+                    "{what}, {how}"
+                );
+                assert_eq!(
+                    get_sale_price(&data, 137, SaleKind::OffChainMarketplace),
+                    Some(U256::ZERO),
+                    "{what}, {how}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1475,7 +1606,7 @@ mod tests {
 
     #[test]
     fn only_an_off_chain_accept_is_judged_for_its_trade_shapes() {
-        let bad = accept_of(vec![bid_trade(vec![], vec![])]);
+        let bad = accept_of(vec![trade_of(vec![], vec![])]);
         for kind in [
             SaleKind::CollectionStore,
             SaleKind::Marketplace,
@@ -1486,7 +1617,7 @@ mod tests {
         }
         let cancel_signature = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
         let trades = offchain::acceptCall {
-            _trades: vec![bid_trade(vec![], vec![])],
+            _trades: vec![trade_of(vec![], vec![])],
         }
         .abi_encode();
         let cancel_call = wrap_combined([cancel_signature.to_vec(), trades[4..].to_vec()].concat());
@@ -1577,13 +1708,22 @@ mod tests {
             Some(U256::ZERO)
         );
         let amoy_second = address!("0x54df9990a3fd9443b9e84f9f5944904704756074");
-        let amoy = with_coupon(vec![trade(&[1000])], vec![coupon(amoy_second, 1, 500_000)]);
+        let amoy = with_coupon(
+            vec![listing_in(AMOY_MANA, &[1000])],
+            vec![coupon(amoy_second, 1, 500_000)],
+        );
         assert_eq!(
             get_sale_price(&amoy, 80002, SaleKind::OffChainMarketplace),
             Some(U256::from(500u64))
         );
+        let amoy_coupon_on_polygon =
+            with_coupon(vec![trade(&[1000])], vec![coupon(amoy_second, 1, 500_000)]);
         assert_eq!(
-            get_sale_price(&amoy, 137, SaleKind::OffChainMarketplace),
+            unpriced_trades(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
+            None
+        );
+        assert_eq!(
+            get_sale_price(&amoy_coupon_on_polygon, 137, SaleKind::OffChainMarketplace),
             Some(U256::ZERO),
             "modelled per chain"
         );
