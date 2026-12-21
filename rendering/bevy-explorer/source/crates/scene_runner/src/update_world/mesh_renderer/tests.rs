@@ -540,3 +540,46 @@ fn a_gltf_mesh_missing_from_its_gltf_warns_its_name() {
         [format!("mesh \"missing\" not found in gltf {MODEL}")]
     );
 }
+
+#[test]
+fn a_gltf_mesh_with_morph_targets_is_drawn_with_morph_weights() {
+    let files = Dir::default();
+    files.insert_asset(&model_path(), Vec::new());
+    let mut app = App::new();
+    serve(&mut app, &files);
+    let (mut app, root) = app_from(app);
+    let mut loader = BoxGltfLoader::default();
+    loader.morph_targets = true;
+    app.register_asset_loader(loader);
+    let scene_entity = scene_entity(&mut app, root);
+    let gltf_box = || MeshDefinition::Gltf {
+        src: MODEL.to_owned(),
+        name: "box".to_owned(),
+    };
+    let renderer = app.world_mut().spawn((scene_entity, gltf_box())).id();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while app.world().get::<Mesh3d>(renderer).is_none() {
+        assert!(Instant::now() < deadline, "the mesh never loaded");
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let weights = |app: &App| {
+        app.world()
+            .get::<MeshMorphWeights>(renderer)
+            .map(|weights| weights.weights().to_vec())
+    };
+    assert_eq!(weights(&app), Some(Vec::new()));
+
+    // weights the entity already has are kept
+    let linked = MeshMorphWeights::new(vec![0.5]).unwrap();
+    app.world_mut()
+        .entity_mut(renderer)
+        .insert((linked, gltf_box()));
+    app.update();
+    assert_eq!(weights(&app), Some(vec![0.5]));
+
+    // a mesh without morph targets draws without them
+    app.world_mut().entity_mut(renderer).insert(a_box());
+    app.update();
+    assert_eq!(weights(&app), None);
+}

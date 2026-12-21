@@ -22,7 +22,7 @@ use bevy::{
     },
     prelude::*,
     render::{
-        mesh::{skinning::SkinnedMesh, Indices, VertexAttributeValues},
+        mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh, Indices, VertexAttributeValues},
         render_asset::RenderAssetUsages,
         view::NoFrustumCulling,
     },
@@ -2319,6 +2319,7 @@ fn expose_gltfs(
         Option<&MeshMaterial3d<SceneMaterial>>,
         Option<&GltfMaterialName>,
         Option<&Mesh3d>,
+        Option<&MeshMorphWeights>,
         Option<&SkinnedMesh>,
         Option<&MeshCollider<CtCollider>>,
         Option<&MeshCollider<CtTrigger>>,
@@ -2485,6 +2486,7 @@ fn expose_gltfs(
                     maybe_material,
                     maybe_mat_name,
                     maybe_mesh,
+                    maybe_morph_weights,
                     maybe_skin,
                     maybe_collider,
                     maybe_trigger,
@@ -2496,6 +2498,10 @@ fn expose_gltfs(
                 if let Some(mesh) = maybe_mesh {
                     debug!("link mesh");
                     commands.entity(ent).try_insert(mesh.clone());
+                    // a mesh with morph targets draws only with the entity's weights
+                    if let Some(weights) = maybe_morph_weights {
+                        commands.entity(ent).try_insert(weights.clone());
+                    }
                     // write to scene
                     scene.update_crdt(
                         SceneComponentId::MESH_RENDERER,

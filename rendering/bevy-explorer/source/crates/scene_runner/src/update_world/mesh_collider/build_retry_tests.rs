@@ -52,6 +52,9 @@ pub(crate) struct BoxGltfLoader {
     failing_dependency: bool,
     /// The dependencies' handles, kept so their loads are not dropped.
     dependencies: Arc<Mutex<Vec<Handle<Gltf>>>>,
+    /// The box has one morph target, its image in main-world memory only as the scene loader
+    /// loads it.
+    pub(crate) morph_targets: bool,
 }
 
 const MISSING_DEPENDENCY: &str = "missing-dependency.glb";
@@ -73,10 +76,27 @@ impl AssetLoader for BoxGltfLoader {
                 .lock_ignore_poison()
                 .push(context.load(MISSING_DEPENDENCY));
         }
-        let mesh = context.add_labeled_asset(
-            "Mesh0/Primitive0".to_owned(),
-            Mesh::from(bevy::math::primitives::Cuboid::default()),
-        );
+        let mut mesh = Mesh::from(bevy::math::primitives::Cuboid::default());
+        if self.morph_targets {
+            use bevy::{
+                asset::{RenderAssetTransferPriority, RenderAssetUsages},
+                render::mesh::morph::{MorphAttributes, MorphTargetImage},
+            };
+            let vertices = mesh.count_vertices();
+            let target = MorphTargetImage::new(
+                [(0..vertices).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))]
+                    .into_iter(),
+                vertices,
+                RenderAssetUsages::MAIN_WORLD,
+                RenderAssetTransferPriority::default(),
+            )
+            .map_err(std::io::Error::other)?;
+            let target =
+                context.add_labeled_asset("Mesh0/Primitive0/MorphTargets".to_owned(), target.0);
+            mesh.set_morph_targets(target);
+            mesh.asset_usage = RenderAssetUsages::MAIN_WORLD;
+        }
+        let mesh = context.add_labeled_asset("Mesh0/Primitive0".to_owned(), mesh);
         let gltf_mesh = context.add_labeled_asset(
             "Mesh0".to_owned(),
             GltfMesh {

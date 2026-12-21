@@ -1657,6 +1657,39 @@ fn a_node_linked_in_the_tick_its_masks_change_is_linked_with_its_new_collider() 
     );
 }
 
+#[test]
+fn a_linked_node_takes_the_nodes_morph_weights_with_its_mesh() {
+    use bevy::render::mesh::morph::MeshMorphWeights;
+
+    let mut app = written_app();
+    let (root, container) = spawn_written(&mut app, "door");
+    process_loaded(&mut app, root, container);
+    let primitive = node(&mut app, PRIMITIVE);
+    let weights = MeshMorphWeights::new(vec![0.5]).unwrap();
+    app.world_mut().entity_mut(primitive).insert(weights);
+
+    let linked = app
+        .world_mut()
+        .spawn((
+            SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId {
+                    id: 513,
+                    generation: 0,
+                },
+            },
+            GltfNodeRequest(format!("door/{PRIMITIVE}")),
+            ChildOf(container),
+        ))
+        .id();
+    app.update();
+
+    assert!(app.world().get::<Mesh3d>(linked).is_some());
+    let linked_weights = app.world().get::<MeshMorphWeights>(linked);
+    assert_eq!(linked_weights.map(|w| w.weights()), Some(&[0.5][..]));
+}
+
 /// The container's masks are written where the model cannot follow them: it is loaded again,
 /// and the model still shown keeps the collider it has.
 fn assert_loaded_again(

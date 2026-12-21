@@ -218,3 +218,72 @@ fn skinned_meshes_draw_with_computed_skin_matrices() {
         assert!(compiled_with(defs) >= 1, "no pipeline with {defs:?}");
     }
 }
+
+/// A mesh with morph targets draws without a device error when its entity's weights are empty:
+/// they are the rest pose, and they give the entity the morph bind group the mesh's pipeline is
+/// built for. Scenes draw glTF meshes on their own entities with such weights
+/// (`scene_runner::update_world::mesh_renderer`). Needs a GPU, so `#[ignore]`d:
+///
+/// ```text
+/// cargo test -p visuals a_morph_mesh_draws_with_empty_weights -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs a GPU; run with --ignored"]
+fn a_morph_mesh_draws_with_empty_weights() {
+    let mut app = headless_app();
+    app.finish();
+    app.cleanup();
+    let errors = gpu_errors(&app);
+
+    let target = render_target(&mut app);
+    let world = app.world_mut();
+
+    let mut cube = Mesh::from(Cuboid::new(0.5, 0.5, 0.5));
+    let vertex_count = cube.count_vertices();
+    let morph_targets = MorphTargetImage::new(
+        [(0..vertex_count).map(|_| MorphAttributes::new(Vec3::Y * 0.1, Vec3::ZERO, Vec3::ZERO))]
+            .into_iter(),
+        vertex_count,
+        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetTransferPriority::default(),
+    )
+    .unwrap();
+    let morph_targets = world.resource_mut::<Assets<Image>>().add(morph_targets.0);
+    cube.set_morph_targets(morph_targets);
+    let cube = world.resource_mut::<Assets<Mesh>>().add(cube);
+    let material = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+
+    world.spawn((
+        Camera3d::default(),
+        Camera {
+            target: RenderTarget::Image(target.into()),
+            ..default()
+        },
+        DepthPrepass,
+        NormalPrepass,
+        MotionVectorPrepass,
+        Transform::from_xyz(0.0, 0.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    world.spawn((
+        DirectionalLight {
+            shadows_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(1.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    world.spawn((
+        Mesh3d(cube),
+        MeshMaterial3d(material),
+        MeshMorphWeights::default(),
+    ));
+
+    compile_pipelines(&mut app);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    let errors = errors.lock().unwrap();
+    assert!(errors.is_empty(), "GPU errors:\n{}", errors.join("\n\n"));
+}
