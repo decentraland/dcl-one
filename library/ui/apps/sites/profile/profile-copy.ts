@@ -76,6 +76,40 @@ export type ProfileCopy = {
   communityMembers: (count: number) => string
   /** The badge of a community the member owns or moderates; a plain member's card has none. */
   communityRole: Record<'owner' | 'moderator', string>
+  referrals: ReferralsCopy
+}
+
+export type ReferralsCopy = {
+  rarities: Record<'epic' | 'legendary' | 'exotic' | 'mythic' | 'swag', string>
+  steps: readonly [string, string, string]
+  friendsJoined: (count: number) => string
+  heroTitle: string
+  heroSubtitle: string
+  programDetails: string
+  /** The terms note, split around its link. */
+  termsBefore: string
+  termsLink: string
+  termsAfter: string
+  linkCopied: string
+  inviteLink: string
+  copyLink: string
+  share: string
+  shareOnX: string
+  howItWorks: string
+  /** Read after a tier's number of invites, e.g. "5 invites". */
+  invitesSuffix: string
+  unlocked: string
+  locked: string
+  isNew: string
+  nextReward: (remaining: number) => string
+  allUnlocked: string
+  journeyTitle: string
+  journeyLabel: string
+  signIn: string
+  unavailable: string
+  loading: string
+  /** The post the Share on X action prefills. */
+  shareText: string
 }
 
 export const profileCopy: Record<SitesLocale, ProfileCopy> = {
@@ -153,7 +187,49 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityLinkCopyFailed: "Couldn't copy the community link.",
     copyCommunityLink: (name) => `Copy link to ${name}`,
     communityMembers: (count) => `${compactCount('en-US', count)} Members`,
-    communityRole: { owner: 'Owner', moderator: 'Moderator' }
+    communityRole: { owner: 'Owner', moderator: 'Moderator' },
+    referrals: {
+      rarities: {
+        epic: 'Epic',
+        legendary: 'Legendary',
+        exotic: 'Exotic',
+        mythic: 'Mythic',
+        swag: 'IRL Swag Pack'
+      },
+      steps: [
+        'Invite friends to hang out in-world by sharing your referral link.',
+        'Your friends download Decentraland and jump in on 3 separate days.',
+        'You earn exclusive rewards for helping grow our community!'
+      ],
+      friendsJoined: (count) => (count === 1 ? '1 Friend Joined' : `${count} Friends Joined`),
+      heroTitle: 'Decentraland is Better With Friends',
+      heroSubtitle: 'Invite yours and get rewards!',
+      programDetails: 'Referral program details',
+      termsBefore:
+        'Invitees must be new to Decentraland and must jump in-world on 3 separate days to count toward reward goals. See ',
+      termsLink: 'Terms & Conditions',
+      termsAfter: '.',
+      linkCopied: 'Link copied successfully',
+      inviteLink: 'Your invite link',
+      copyLink: 'Copy link',
+      share: 'Share',
+      shareOnX: 'Share on X',
+      howItWorks: 'How it works',
+      invitesSuffix: ' invites',
+      unlocked: 'Unlocked',
+      locked: 'Locked',
+      isNew: 'New',
+      nextReward: (remaining) =>
+        `${remaining} more ${remaining === 1 ? 'friend' : 'friends'} for your next reward`,
+      allUnlocked: 'Every reward unlocked',
+      journeyTitle: 'Your Reward Journey',
+      journeyLabel: 'Reward journey',
+      signIn: 'Sign in to invite friends and unlock rewards.',
+      unavailable: 'Referral rewards are unavailable right now.',
+      loading: 'Loading referral rewards',
+      shareText:
+        'Wanna hang out in Decentraland? Use my referral link to make your account and download Decentraland so we can explore together! #DCL #Decentraland'
+    }
   },
   es: {
     dateLocale: 'es-ES',
@@ -230,7 +306,51 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `Copiar el enlace de ${name}`,
     communityMembers: (count) =>
       `${compactCount('es-ES', count)} ${count === 1 ? 'miembro' : 'miembros'}`,
-    communityRole: { owner: 'Propietario', moderator: 'Moderador' }
+    communityRole: { owner: 'Propietario', moderator: 'Moderador' },
+    referrals: {
+      rarities: {
+        epic: 'Épico',
+        legendary: 'Legendario',
+        exotic: 'Exótico',
+        mythic: 'Mítico',
+        swag: 'Pack de merch físico'
+      },
+      steps: [
+        'Invita a tus amigos a pasar el rato en el mundo compartiendo tu enlace de referido.',
+        'Tus amigos descargan Decentraland y entran en 3 días distintos.',
+        '¡Ganas recompensas exclusivas por ayudar a hacer crecer nuestra comunidad!'
+      ],
+      friendsJoined: (count) => (count === 1 ? '1 amigo se unió' : `${count} amigos se unieron`),
+      heroTitle: 'Decentraland es mejor con amigos',
+      heroSubtitle: '¡Invita a los tuyos y gana recompensas!',
+      programDetails: 'Detalles del programa de referidos',
+      termsBefore:
+        'Los invitados deben ser nuevos en Decentraland y entrar al mundo en 3 días distintos para contar para las metas de recompensas. Consulta los ',
+      termsLink: 'Términos y condiciones',
+      termsAfter: '.',
+      linkCopied: 'Enlace copiado',
+      inviteLink: 'Tu enlace de invitación',
+      copyLink: 'Copiar enlace',
+      share: 'Compartir',
+      shareOnX: 'Compartir en X',
+      howItWorks: 'Cómo funciona',
+      invitesSuffix: ' invitaciones',
+      unlocked: 'Desbloqueada',
+      locked: 'Bloqueada',
+      isNew: 'Nueva',
+      nextReward: (remaining) =>
+        remaining === 1
+          ? 'Falta 1 amigo para tu próxima recompensa'
+          : `Faltan ${remaining} amigos para tu próxima recompensa`,
+      allUnlocked: 'Todas las recompensas desbloqueadas',
+      journeyTitle: 'Tu camino de recompensas',
+      journeyLabel: 'Camino de recompensas',
+      signIn: 'Inicia sesión para invitar amigos y desbloquear recompensas.',
+      unavailable: 'Las recompensas por referidos no están disponibles en este momento.',
+      loading: 'Cargando recompensas por referidos',
+      shareText:
+        '¿Quieres pasar el rato en Decentraland? Usa mi enlace de referido para crear tu cuenta y descargar Decentraland, ¡así exploramos juntos! #DCL #Decentraland'
+    }
   },
   fr: {
     dateLocale: 'fr-FR',
@@ -308,7 +428,51 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `Copier le lien de ${name}`,
     communityMembers: (count) =>
       `${compactCount('fr-FR', count)} ${count < 2 ? 'membre' : 'membres'}`,
-    communityRole: { owner: 'Propriétaire', moderator: 'Modérateur' }
+    communityRole: { owner: 'Propriétaire', moderator: 'Modérateur' },
+    referrals: {
+      rarities: {
+        epic: 'Épique',
+        legendary: 'Légendaire',
+        exotic: 'Exotique',
+        mythic: 'Mythique',
+        swag: 'Pack de goodies physique'
+      },
+      steps: [
+        'Invitez vos amis à passer du temps dans le monde en partageant votre lien de parrainage.',
+        'Vos amis téléchargent Decentraland et y entrent 3 jours différents.',
+        'Vous gagnez des récompenses exclusives pour avoir aidé notre communauté à grandir !'
+      ],
+      friendsJoined: (count) => (count === 1 ? '1 ami a rejoint' : `${count} amis ont rejoint`),
+      heroTitle: "Decentraland, c'est mieux entre amis",
+      heroSubtitle: 'Invitez les vôtres et gagnez des récompenses !',
+      programDetails: 'Détails du programme de parrainage',
+      termsBefore:
+        'Les invités doivent être nouveaux sur Decentraland et entrer dans le monde 3 jours différents pour compter dans les objectifs de récompenses. Voir les ',
+      termsLink: 'Conditions générales',
+      termsAfter: '.',
+      linkCopied: 'Lien copié',
+      inviteLink: "Votre lien d'invitation",
+      copyLink: 'Copier le lien',
+      share: 'Partager',
+      shareOnX: 'Partager sur X',
+      howItWorks: 'Comment ça marche',
+      invitesSuffix: ' invitations',
+      unlocked: 'Débloquée',
+      locked: 'Verrouillée',
+      isNew: 'Nouveau',
+      nextReward: (remaining) =>
+        remaining === 1
+          ? 'Encore 1 ami pour votre prochaine récompense'
+          : `Encore ${remaining} amis pour votre prochaine récompense`,
+      allUnlocked: 'Toutes les récompenses sont débloquées',
+      journeyTitle: 'Votre parcours de récompenses',
+      journeyLabel: 'Parcours de récompenses',
+      signIn: 'Connectez-vous pour inviter des amis et débloquer des récompenses.',
+      unavailable: 'Les récompenses de parrainage sont indisponibles pour le moment.',
+      loading: 'Chargement des récompenses de parrainage',
+      shareText:
+        'Envie de passer du temps dans Decentraland ? Utilise mon lien de parrainage pour créer ton compte et télécharger Decentraland, et on explorera ensemble ! #DCL #Decentraland'
+    }
   },
   zh: {
     dateLocale: 'zh-CN',
@@ -381,7 +545,48 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityLinkCopyFailed: '无法复制社区链接。',
     copyCommunityLink: (name) => `复制 ${name} 的链接`,
     communityMembers: (count) => `${compactCount('zh-CN', count)} 位成员`,
-    communityRole: { owner: '所有者', moderator: '版主' }
+    communityRole: { owner: '所有者', moderator: '版主' },
+    referrals: {
+      rarities: {
+        epic: '史诗',
+        legendary: '传说',
+        exotic: '异域',
+        mythic: '神话',
+        swag: '实体周边礼包'
+      },
+      steps: [
+        '分享你的推荐链接，邀请好友一起在世界中玩耍。',
+        '你的好友下载 Decentraland，并在 3 个不同的日子进入世界。',
+        '帮助社区成长，赢取专属奖励！'
+      ],
+      friendsJoined: (count) => `${count} 位好友已加入`,
+      heroTitle: '和好友一起，Decentraland 更精彩',
+      heroSubtitle: '邀请好友，赢取奖励！',
+      programDetails: '推荐计划详情',
+      termsBefore:
+        '受邀者必须是 Decentraland 新用户，并在 3 个不同的日子进入世界，才计入奖励目标。参见',
+      termsLink: '条款与条件',
+      termsAfter: '。',
+      linkCopied: '链接已复制',
+      inviteLink: '你的邀请链接',
+      copyLink: '复制链接',
+      share: '分享',
+      shareOnX: '分享到 X',
+      howItWorks: '运作方式',
+      invitesSuffix: ' 次邀请',
+      unlocked: '已解锁',
+      locked: '未解锁',
+      isNew: '新',
+      nextReward: (remaining) => `再邀请 ${remaining} 位好友即可获得下一个奖励`,
+      allUnlocked: '已解锁全部奖励',
+      journeyTitle: '你的奖励之旅',
+      journeyLabel: '奖励之旅',
+      signIn: '登录即可邀请好友并解锁奖励。',
+      unavailable: '推荐奖励暂时无法显示。',
+      loading: '正在加载推荐奖励',
+      shareText:
+        '想一起在 Decentraland 玩吗？用我的推荐链接创建账号并下载 Decentraland，我们一起去探索吧！#DCL #Decentraland'
+    }
   },
   ko: {
     dateLocale: 'ko-KR',
@@ -455,7 +660,48 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityLinkCopyFailed: '커뮤니티 링크를 복사할 수 없습니다.',
     copyCommunityLink: (name) => `${name} 링크 복사`,
     communityMembers: (count) => `멤버 ${compactCount('ko-KR', count)}명`,
-    communityRole: { owner: '소유자', moderator: '모더레이터' }
+    communityRole: { owner: '소유자', moderator: '모더레이터' },
+    referrals: {
+      rarities: {
+        epic: '에픽',
+        legendary: '레전더리',
+        exotic: '익조틱',
+        mythic: '신화',
+        swag: '실물 굿즈 팩'
+      },
+      steps: [
+        '추천 링크를 공유해 친구들을 월드로 초대하세요.',
+        '친구가 Decentraland를 다운로드하고 서로 다른 3일 동안 접속합니다.',
+        '커뮤니티 성장에 기여한 보답으로 독점 보상을 받으세요!'
+      ],
+      friendsJoined: (count) => `친구 ${count}명 참여`,
+      heroTitle: 'Decentraland는 친구와 함께하면 더 즐거워요',
+      heroSubtitle: '친구를 초대하고 보상을 받으세요!',
+      programDetails: '추천 프로그램 세부 정보',
+      termsBefore:
+        '초대받은 사람은 Decentraland 신규 사용자여야 하며, 서로 다른 3일 동안 월드에 접속해야 보상 목표에 포함됩니다. 자세한 내용은 ',
+      termsLink: '이용 약관',
+      termsAfter: '을 참조하세요.',
+      linkCopied: '링크를 복사했습니다',
+      inviteLink: '내 초대 링크',
+      copyLink: '링크 복사',
+      share: '공유',
+      shareOnX: 'X에 공유',
+      howItWorks: '이용 방법',
+      invitesSuffix: '회 초대',
+      unlocked: '잠금 해제됨',
+      locked: '잠김',
+      isNew: '신규',
+      nextReward: (remaining) => `다음 보상까지 친구 ${remaining}명 남음`,
+      allUnlocked: '모든 보상 잠금 해제',
+      journeyTitle: '나의 보상 여정',
+      journeyLabel: '보상 여정',
+      signIn: '로그인하고 친구를 초대해 보상을 잠금 해제하세요.',
+      unavailable: '지금은 추천 보상을 볼 수 없습니다.',
+      loading: '추천 보상을 불러오는 중',
+      shareText:
+        'Decentraland에서 같이 놀래? 내 추천 링크로 계정을 만들고 Decentraland를 다운로드해서 함께 탐험하자! #DCL #Decentraland'
+    }
   },
   ja: {
     dateLocale: 'ja-JP',
@@ -529,7 +775,48 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityLinkCopyFailed: 'コミュニティのリンクをコピーできませんでした。',
     copyCommunityLink: (name) => `${name}のリンクをコピー`,
     communityMembers: (count) => `メンバー ${compactCount('ja-JP', count)} 人`,
-    communityRole: { owner: 'オーナー', moderator: 'モデレーター' }
+    communityRole: { owner: 'オーナー', moderator: 'モデレーター' },
+    referrals: {
+      rarities: {
+        epic: 'エピック',
+        legendary: 'レジェンダリー',
+        exotic: 'エキゾチック',
+        mythic: 'ミシック',
+        swag: 'リアルグッズパック'
+      },
+      steps: [
+        '紹介リンクをシェアして、友だちをワールドに招待しましょう。',
+        '友だちが Decentraland をダウンロードし、別々の 3 日間にワールドに入ります。',
+        'コミュニティの成長に貢献すると、限定報酬がもらえます！'
+      ],
+      friendsJoined: (count) => `${count} 人の友だちが参加`,
+      heroTitle: 'Decentraland は友だちと一緒がもっと楽しい',
+      heroSubtitle: '友だちを招待して報酬をもらおう！',
+      programDetails: '紹介プログラムの詳細',
+      termsBefore:
+        '招待された人は Decentraland の新規ユーザーで、別々の 3 日間にワールドに入る必要があります。詳しくは',
+      termsLink: '利用規約',
+      termsAfter: 'をご覧ください。',
+      linkCopied: 'リンクをコピーしました',
+      inviteLink: 'あなたの招待リンク',
+      copyLink: 'リンクをコピー',
+      share: 'シェア',
+      shareOnX: 'X でシェア',
+      howItWorks: '仕組み',
+      invitesSuffix: ' 人の招待',
+      unlocked: '獲得済み',
+      locked: 'ロック中',
+      isNew: 'NEW',
+      nextReward: (remaining) => `次の報酬まであと ${remaining} 人`,
+      allUnlocked: 'すべての報酬を獲得済み',
+      journeyTitle: 'あなたの報酬ジャーニー',
+      journeyLabel: '報酬ジャーニー',
+      signIn: 'ログインして友だちを招待し、報酬を獲得しましょう。',
+      unavailable: '紹介報酬は現在表示できません。',
+      loading: '紹介報酬を読み込み中',
+      shareText:
+        'Decentraland で一緒に遊ばない？私の紹介リンクからアカウントを作って Decentraland をダウンロードして、一緒に探検しよう！#DCL #Decentraland'
+    }
   }
 }
 

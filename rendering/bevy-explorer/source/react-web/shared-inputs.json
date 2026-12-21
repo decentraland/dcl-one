@@ -10045,6 +10045,10 @@
           "kind": "regular"
         },
         {
+          "name": "ProfileReferrals.locale.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ProfileReferrals.module.css",
           "kind": "regular"
         },
@@ -21746,7 +21750,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "223d1b6571f15cb16de9265ad25b56faaa9306fccc874d10f1344b2e83bc1570"
+      "sha256": "3107789f08cde27403fe6930c54cebe08737e53507dbf493cbba8e6314806f2f"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21978,7 +21982,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileReferrals.tsx",
-      "sha256": "849af5ef1fd84f67599a850a04302435de926e420dbc0fc9f66b278a6383f445"
+      "sha256": "a0a9a6d3bd8fdcb90e280fec2fae05809c12f11580512641cc502b457a0ff909"
     },
     {
       "path": "library/ui/apps/sites/profile/collectibles.module.css",
@@ -21990,7 +21994,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "d2b08c6e787dd98044cba65776d14cf416220cdaff371cf9656e4a6ca301645a"
+      "sha256": "904c37383e52a9d11deddd11d595cfe531e1de51ae6437503757ce4643939b4e"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -85905,6 +85909,21 @@
     {
       "from": "library/ui/apps/sites/profile/ProfileReferrals.tsx",
       "to": "library/ui/apps/sites/profile/ProfileReferrals.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileReferrals.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileReferrals.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileReferrals.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "test:runtime"
     },
     {

@@ -172,7 +172,8 @@ export {
   profileCopy,
   useProfileCopy,
   type ProfileCopy,
-  type ProfileTabCopy
+  type ProfileTabCopy,
+  type ReferralsCopy
 } from './profile/profile-copy'
 export { ProfileHeader } from './profile/ProfileHeader'
 export {
