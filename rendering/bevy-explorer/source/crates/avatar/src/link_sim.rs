@@ -445,10 +445,8 @@ pub struct Net {
     /// sends on every frame.
     pub sender_fps: Option<(f64, f64)>,
     /// The sender's own Pulse hop, up to the server, when it differs from the observer's:
-    /// `pulse` sets the observer's hop then. `None` sets both from `pulse`. The replication rig's
-    /// cells alone set it, so it exists only in tests: the self replica's conditions, their
-    /// profiles, edits and report set both hops from `pulse`.
-    #[cfg(test)]
+    /// `pulse` sets the observer's hop then. `None` sets both from `pulse`. The case spec sets it
+    /// for the replication rig's cells and for the self replica's conditions alike.
     pub sender_pulse: Option<LinkSpec>,
 }
 
@@ -461,21 +459,13 @@ impl Net {
             observer_stall: None,
             observer_stall_every_ms: None,
             sender_fps: None,
-            #[cfg(test)]
             sender_pulse: None,
         }
     }
 
     /// The sender's Pulse hop, up to the server.
-    #[cfg(test)]
     pub fn sender_hop(&self) -> LinkSpec {
         self.sender_pulse.unwrap_or(self.pulse)
-    }
-
-    /// The sender's Pulse hop, up to the server: `pulse` outside tests.
-    #[cfg(not(test))]
-    pub fn sender_hop(&self) -> LinkSpec {
-        self.pulse
     }
 
     /// Whether the conditions are clean enough for the stricter thresholds.
@@ -551,7 +541,6 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
-        #[cfg(test)]
         sender_pulse: None,
     };
     /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
@@ -568,7 +557,6 @@ impl Net {
         observer_stall: None,
         observer_stall_every_ms: None,
         sender_fps: None,
-        #[cfg(test)]
         sender_pulse: None,
     };
     /// N6: 150 ± 30 ms each hop.
