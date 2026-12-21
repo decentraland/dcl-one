@@ -10013,6 +10013,10 @@
           "kind": "regular"
         },
         {
+          "name": "ProfileOverview.locale.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ProfileOverview.module.css",
           "kind": "regular"
         },
@@ -21898,7 +21902,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileBadges.tsx",
-      "sha256": "84ffeae38a4f7056fabb9a48e268c9715b3e14aaba50495200a1b188742aeda1"
+      "sha256": "286c55416a853d64f2465acec28bfe4a04b0054010bbfc025e0b21d4bd7cf35d"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileCommunities.module.css",
@@ -21926,7 +21930,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileHeader.tsx",
-      "sha256": "35d86f8b9ddf3a80260bad7f803d2e4c424e3f18485e8af61a86a514643dd9d0"
+      "sha256": "e92ce0640a3c2392c21b6e3f7198abf1b06df2e97c19e7ea7dcbad054736350e"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileMemberActionControls.module.css",
@@ -21938,7 +21942,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
-      "sha256": "c3cd1e2017f2cb6a451d6d103a4846bfa81fbeafbd3041c566fe131b033753e5"
+      "sha256": "a34ce0586b1ba65e25038d801e2c45d371407e4a71821d11831fa808c761ff66"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOverview.module.css",
@@ -21946,7 +21950,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOverview.tsx",
-      "sha256": "347c1b43602a1a3360fdfc78fd12abc317f935a37d2a7ac509a0dc58250e2583"
+      "sha256": "6232896696740292587be455169f29f0f1b27e7826ca2bce9095b65a73a5cbd3"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileOwnerActions.module.css",
@@ -21982,7 +21986,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "3d04395f82e3471170e9a4d46b2d1ed22b9ca5feb95c914825a397c4e902ead0"
+      "sha256": "4f422bad47a1f2219e2bc4eb42cc9a6dcecbf117f08346929d75ef391949b34d"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -84926,6 +84930,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileBadges.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileBadges.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileBadges.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileBadges.tsx",
       "to": "library/ui/components/Skeleton/Skeleton.tsx",
       "kind": "native:runtime"
     },
@@ -85151,6 +85170,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileHeader.tsx",
       "to": "library/ui/apps/sites/profile/profileGradient.ts",
       "kind": "native:runtime"
     },
@@ -85271,6 +85305,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileMoreActions.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
@@ -85372,6 +85421,21 @@
     {
       "from": "library/ui/apps/sites/profile/ProfileOverview.tsx",
       "to": "library/ui/apps/sites/profile/ProfileOverview.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOverview.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOverview.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/ProfileOverview.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "test:runtime"
     },
     {
