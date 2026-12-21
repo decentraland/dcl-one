@@ -10,6 +10,7 @@ from pathlib import Path
 
 import guards
 import inputs
+import staged
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -128,7 +129,7 @@ def models():
     for unit in ["ordered", "coverage", "checkpoint", "land"]:
         spec = (UNITS[unit][0] / "Spec.lean").read_text()
         definition += f"namespace {unit}\n" + spec[spec.index("def allowed"):spec.index("def call")] + f"end {unit}\n"
-    (WORK / "Transition.lean").write_text(definition + guards.lean())
+    (WORK / "Transition.lean").write_text(definition + guards.lean() + staged.lean())
     subprocess.run(["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true",
                     "-o", "Transition.olean", "Transition.lean"], cwd=WORK, check=True)
     required = {
@@ -155,14 +156,20 @@ def models():
         "Routing": {"Routing.solo", "Routing.grouped", "Routing.clipped", "Routing.decode",
                     "Routing.padded", "Routing.bounded", "Routing.quantityForm",
                     "Routing.mergeTopics", "Routing.compiled"},
+        "Admission": {"Admission.endEvidence", "Admission.locked", "Admission.serial",
+                      "Admission.settlement", "Admission.interrupted", "Admission.takeover"},
+        "Recovery": {"Recovery.atTip", "Recovery.replay"},
         "Persistence": {"Persistence.refused", "Persistence.atomic", "Persistence.snapshot",
                         "Persistence.takeover", "Persistence.migration", "Persistence.write",
                         "Persistence.rewind", "Persistence.branch", "Persistence.stale", "Persistence.cap",
                         "Persistence.fenceAgreement"},
-        "Recovery": {"Recovery.atTip", "Recovery.replay"},
     }
+    built = {"Transition", "Std"}
     for module, roots in required.items():
         src = HERE / (module + ".lean")
+        for dependency in re.findall(r"^import (\w+)", src.read_text(), re.M):
+            require(dependency in built, f"Compile {dependency} before {module}")
+        built.add(module)
         claims = re.findall(r"^#print axioms (\S+)", src.read_text(), re.M)
         result = subprocess.run(["lean", "+leanprover/lean4:v4.36.0", "-DwarningAsError=true",
                                  "-o", WORK / (module + ".olean"), src.name],

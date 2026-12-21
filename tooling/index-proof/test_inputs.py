@@ -18,6 +18,13 @@ class Review(unittest.TestCase):
             return inputs.review_bytes(path, text.encode())
 
         self.assertEqual(normalized("  // old\ncall();"), normalized("  // new\ncall();"))
+        example = r"""fn main() {
+    let quote = '\"';
+    let body = "
+    // version 1";
+    println!("{quote}{body}{quote}");
+}"""
+        self.assertNotEqual(normalized(example), normalized(example.replace("version 1", "version 2")))
         for before, after in [
             ("/// ", ""), ("//! ", ""), ('r##"\n// ', '\n"##'), ('"\n// ', '\n"'),
             ("fn ", "() {}"), ("/*\n// ", "\n*/"), ("call(); // ", ""),

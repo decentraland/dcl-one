@@ -116,7 +116,7 @@ jobs:
         run: |
           cargo test --locked -p catalyst-chain-index --lib -- --test-threads 3
           cargo test --locked -p catalyst-land-authz --lib -- --test-threads 3
-          cargo test --locked -p catalyst-jobs --features catalyst-db/test-support --lib -- dispatch::tests::leased_group_ | tee "$RUNNER_TEMP/lease-tests.log"
+          cargo test --locked -p catalyst-jobs --features catalyst-db/test-support --lib -- dispatch::tests::leased_group_ cancelling_an_acquisition cancelling_release_before | tee "$RUNNER_TEMP/lease-tests.log"
           grep -Eq '^test result: ok[.] [1-9][0-9]* passed' "$RUNNER_TEMP/lease-tests.log" || { echo "::error::No leased group tests ran"; exit 1; }
           for suite in chain_walk::tests index_tests nft_index::tests committee_index::tests sale_fold::settlements::tests; do
             log="$RUNNER_TEMP/shop-tests.log"
