@@ -1688,6 +1688,27 @@ async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
     assert_eq!(submissions.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
+#[tokio::test]
+async fn a_read_only_relay_keeps_approval_recovery_without_refreshing_accounts() {
+    let state = state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some("http://127.0.0.1:1".into()),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            data_writes_enabled: false,
+            ops_writes_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    assert!(state.transaction.has_oz_relayer());
+    let jobs = crate::jobs::Jobs::new();
+    super::spawn_jobs(&state, &jobs);
+    assert!(jobs.report().is_empty());
+    assert_eq!(jobs.delivery_names(), ["approval-settlement-recovery"]);
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
 /// The `relayer-accounts` job reads the OZ relayer's list on its own, before any relay request.
 #[tokio::test]
 async fn the_relayer_accounts_job_warms_once_even_when_fleet_jobs_are_disabled() {
