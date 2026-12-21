@@ -873,6 +873,22 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
         for (const { body } of sent(fetchMock)) expect(Object.keys(body.properties)).toEqual(["type"]);
       });
 
+      it("never takes an e-mail for an app id, from the link or the provider's return", () => {
+        stubBrowser({ path: "/auth/mobile", search: "?u=jane.doe%40example.com&s=app-session-1", publicEnv: BOTH });
+        page("/auth/mobile", {}, { sid: "s", source: "auth" });
+        trackAny("Login Success", { type: "web2" }, { sid: "s", source: "auth" });
+        identify(WALLET, { ethAddress: WALLET }, { sid: "s", source: "auth" });
+        stubBrowser({ path: "/auth/callback", search: "?state=STATE", publicEnv: BOTH });
+        setAuthAttribution({ mobileUserId: "app-user-1", mobileSessionId: "jane.doe@example.com" });
+        trackAny("Login Success", { type: "web2" }, { sid: "s", source: "auth" });
+        const [pageView, success, who, returned] = sent(fetchMock).map((m) => m.body);
+        expect(JSON.stringify([pageView, success, who, returned])).not.toContain("jane.doe");
+        // The valid id beside it is kept.
+        for (const body of [pageView, success]) expect(body.properties.mobile_session_id).toBe("app-session-1");
+        expect(who.traits).toEqual({ mobile_session_id: "app-session-1", ethAddress: WALLET });
+        expect(returned.properties).toEqual({ mobile_user_id: "app-user-1", type: "web2" });
+      });
+
       it("keeps them after the provider's return, where the page sets them", () => {
         stubBrowser({ path: "/auth/callback", search: "?state=STATE&magic_credential=CRED", publicEnv: BOTH });
         setAuthAttribution({ mobileUserId: "app-user-1", mobileSessionId: "app-session-1" });
@@ -904,6 +920,15 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
         trackAny("Click Login Button", { method: "metamask", type: "web3" }, { sid: "s", source: "auth" });
         expect(sent(fetchMock)[0].body.properties).not.toHaveProperty("referrer_address");
       });
+    });
+
+    it("reports an encoded sign-in path as its route, with the auth page's fields alone", () => {
+      stubBrowser({ path: "/a%75th/login", search: `?redirectTo=${encodeURIComponent("/cast/s/STREAM-KEY?x=1")}`, publicEnv: BOTH });
+      page("/a%75th/login", {}, { sid: "s", source: "auth" });
+      const [{ body }] = sent(fetchMock);
+      expect(body.name).toBe("/auth/login");
+      expect(body.properties).toMatchObject({ url: "https://sites.example/auth/login", path: "/auth/login" });
+      expect(JSON.stringify(body)).not.toContain("STREAM-KEY");
     });
 
     it("reports a Sites page reached from a sign-in page with that page's route alone", () => {

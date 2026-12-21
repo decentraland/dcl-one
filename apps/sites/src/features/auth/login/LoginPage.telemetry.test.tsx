@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { storeReferrer } from "@/core/lib/referrer";
 import { setIdentity } from "@/data/lib/auth/session";
 
 vi.hoisted(() => {
@@ -36,10 +37,16 @@ const tracker = vi.hoisted(() => ({
   handoffSucceeded: vi.fn(),
 }));
 vi.mock("../telemetry", () => ({ useAuthTracker: () => tracker }));
+const attribution = vi.hoisted(() => vi.fn());
+vi.mock("@/core/lib/telemetry/track", async (original) => ({
+  ...(await original<typeof import("@/core/lib/telemetry/track")>()),
+  setAuthAttribution: attribution,
+}));
 
 import LoginPage from "./LoginPage";
 
 const SIGNER = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
+const INVITER = "0x1111111111111111111111111111111111111111";
 
 function installWallet(answer: (req: { method: string }) => unknown) {
   (window as { ethereum?: unknown }).ethereum = { isMetaMask: true, request: vi.fn(async (req: { method: string }) => answer(req)) };
@@ -56,6 +63,7 @@ beforeEach(() => {
     replace: vi.fn(),
   });
   localStorage.clear();
+  sessionStorage.clear();
   setIdentity(null);
 });
 
@@ -234,6 +242,33 @@ describe("the sign-in page's events", () => {
     expect(tracker.loginClick).toHaveBeenCalledExactlyOnceWith("email", "web2");
     await typeCode();
     expect(onSignedIn).toHaveBeenCalledWith(expect.anything(), { type: "web2", method: "email" });
+  });
+
+  it("credits the stored invite on the mobile app's sign-in, with the app's ids", async () => {
+    storeReferrer(INVITER);
+    render(
+      <LoginPage
+        redirectTo="/auth/mobile"
+        layoutVariant="two-options"
+        magicApiKey="pk_example123"
+        handoff={{ mobile: { authRequestId: null, userId: "app-user", sessionId: "app-session" }, sessionMs: 1_000, testAuth: null, onSignedIn: vi.fn() }}
+      />,
+    );
+    await act(async () => {});
+    expect(attribution).toHaveBeenLastCalledWith({ mobileUserId: "app-user", mobileSessionId: "app-session", referrer: INVITER });
+  });
+
+  it("counts a social sign-in the site can't start, for want of a Magic key, as a login error", async () => {
+    render(<LoginPage redirectTo="/" layoutVariant="two-options" magicApiKey={null} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Google/ }));
+    });
+    expect(tracker.loginClick).toHaveBeenCalledWith("google", "web2");
+    expect(tracker.loginError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Social sign-in is not configured on this site." }),
+      "Social sign-in",
+    );
+    expect(magic.start).not.toHaveBeenCalled();
   });
 
   it("the Explorer's pick on the website is still counted as the reader's click", async () => {

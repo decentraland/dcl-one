@@ -125,9 +125,18 @@ export function usePageView(view: PageView | null | undefined, source: Telemetry
   useSendPageView(view, sid, userId, source);
 }
 
-/** The sign-in pages, which report to the auth dapp's Segment source, never the Sites one. */
+/**
+ * The sign-in pages, which report to the auth dapp's Segment source, never the Sites one. Judged on the decoded path, as
+ * the router matches it: `/a%75th/login` is the sign-in page.
+ */
 export function isAuthSurface(path: string): boolean {
-  const pathname = path.toLowerCase();
+  let pathname = path;
+  try {
+    pathname = decodeURIComponent(path);
+  } catch {
+    // A path that doesn't decode is judged as it is.
+  }
+  pathname = pathname.toLowerCase();
   return pathname === "/auth" || pathname.startsWith("/auth/");
 }
 

@@ -344,6 +344,15 @@ const AUTH_ROUTES: Array<[RegExp, string]> = [
   [/^\/auth\/requests\/[^/]+\/?$/i, "/auth/requests/:id"],
 ];
 
+/** A path as the router matches it (decoded); one that doesn't decode stays as it is. */
+export function decodedPath(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
 /** A sign-in page's route: its name, path and URL path on the auth source. */
 export function authPagePath(path: string): string {
   const pathname = path.split(/[?#]/, 1)[0] ?? "";
@@ -396,7 +405,7 @@ export function reportedPageUrl(raw: string): string {
  * id and ephemeral key, a nested `redirectTo`), and counting a sign-in needs none of it.
  */
 function authPage(): SegmentPage {
-  const path = authPagePath(window.location.pathname);
+  const path = authPagePath(decodedPath(window.location.pathname));
   const origin = originOf(window.location.href);
   const destination = authDestination(window.location.search ?? "", origin);
   return {
@@ -652,20 +661,19 @@ export function resetAuthAttribution(): void {
   authAttribution = {};
 }
 
-// The app's ids are opaque, but a link sets them: anything longer than an id is not kept (as mobile-flow's).
+// The app's ids are opaque, but a link sets them: anything longer than an id is not kept (as mobile-flow's), nor
+// anything holding an `@`, which an id never does and an e-mail always does.
 const MAX_APP_ID_LENGTH = 128;
 const appId = (value: unknown): string | null =>
-  typeof value === "string" && value.length > 0 && value.length <= MAX_APP_ID_LENGTH ? value : null;
+  typeof value === "string" && value.length > 0 && value.length <= MAX_APP_ID_LENGTH && !value.includes("@")
+    ? value
+    : null;
 
 /** The attribution fields, from setAuthAttribution or, before a page sets them, the sign-in URL itself. */
 function authAttributionFields(): Record<string, string> {
   if (!isBrowser()) return {};
   const params = new URLSearchParams(window.location.search ?? "");
-  let onMobile = false;
-  try {
-    onMobile = authPagePath(decodeURIComponent(window.location.pathname)) === "/auth/mobile";
-  } catch {
-  }
+  const onMobile = authPagePath(decodedPath(window.location.pathname)) === "/auth/mobile";
   const userId = appId(authAttribution.mobileUserId) ?? (onMobile ? appId(params.get("u")) : null);
   const sessionId = appId(authAttribution.mobileSessionId) ?? (onMobile ? appId(params.get("s")) : null);
   const referrer = parseReferrer(authAttribution.referrer) ?? parseReferrer(params.get("referrer"));
@@ -841,7 +849,7 @@ export function page(name: string, properties: Record<string, unknown>, ctx: Tra
     const sent = sendToSegment(
       {
         type: "page",
-        name: ctx.source === "auth" ? authPagePath(name) : withoutSensitivePath(name),
+        name: ctx.source === "auth" ? authPagePath(decodedPath(name)) : withoutSensitivePath(name),
         ...identity(ctx),
         // The auth source's page fields are its allowlist (authPage) and nothing a caller passes.
         properties: ctx.source === "auth" ? { ...authPage() } : sanitizedPageProperties({ ...currentPage(), ...properties }),

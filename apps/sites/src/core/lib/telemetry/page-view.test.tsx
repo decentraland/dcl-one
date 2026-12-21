@@ -144,6 +144,12 @@ describe("usePageView", () => {
     ]);
   });
 
+  it("takes an encoded sign-in path for the sign-in page, as the router does", async () => {
+    setup(undefined, "/a%75th/login");
+    await waitFor(() => expect(page).toHaveBeenCalledTimes(1));
+    expect(page.mock.calls[0][2]).toMatchObject({ source: "auth" });
+  });
+
   it("does not take a look-alike path for a sign-in page", async () => {
     const router = setup(undefined, "/authors");
     await waitFor(() => expect(page).toHaveBeenCalledTimes(1));

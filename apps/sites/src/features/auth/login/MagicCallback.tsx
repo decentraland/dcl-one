@@ -75,9 +75,15 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
     referrer.current = signInReferrer(params, referrerFromState(params.get("state"))) ?? readStoredReferrer();
     const fromState = mobileHandoff ? mobileSignInFromState(params.get("state")) : null;
     mobile.current = fromState === "malformed" ? null : fromState;
-    // What the sign-in carried through the provider goes on its events here too: the app's ids, or the invite.
-    if (mobile.current) setAuthAttribution({ mobileUserId: mobile.current.userId, mobileSessionId: mobile.current.sessionId });
-    else setAuthAttribution({ referrer: referrer.current });
+    // What the sign-in carried through the provider goes on its events here too: the app's ids with the stored invite
+    // (the one MobileHandoff credits), or the invite.
+    if (mobile.current) {
+      setAuthAttribution({
+        mobileUserId: mobile.current.userId,
+        mobileSessionId: mobile.current.sessionId,
+        referrer: readStoredReferrer(),
+      });
+    } else setAuthAttribution({ referrer: referrer.current });
     const error = params.get("error");
     // Only the return of a sign-in this tab started finishes, once. Anything else (a cancel at the provider, a bookmark,
     // the history, a crafted link) must not sign in whatever Magic session this browser still holds.

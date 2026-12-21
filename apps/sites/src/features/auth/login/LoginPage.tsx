@@ -332,10 +332,15 @@ export default function LoginPage({
   }, []);
   useEffect(() => {
     if (referrer) storeReferrer(referrer);
-    // The invite this sign-in comes from, on its events (the referral funnel's steps); never for the app's sign-in,
-    // which no invite is credited for here.
+    // The invite this sign-in comes from, on its events (the referral funnel's steps). The app's sign-in carries its ids
+    // and the stored invite, the one MobileHandoff credits.
     if (!handoff) setAuthAttribution({ referrer: referrer ?? readStoredReferrer() });
-    else setAuthAttribution({ mobileUserId: handoff.mobile.userId, mobileSessionId: handoff.mobile.sessionId });
+    else
+      setAuthAttribution({
+        mobileUserId: handoff.mobile.userId,
+        mobileSessionId: handoff.mobile.sessionId,
+        referrer: readStoredReferrer(),
+      });
   }, [referrer, handoff]);
   // A returning session follows the same profile check as a newly signed one.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
@@ -444,7 +449,9 @@ export default function LoginPage({
 
       if (option && SOCIAL_OPTIONS.includes(option)) {
         if (!magicApiKey) {
-          setModal({ state: "error-generic", detail: "Social sign-in is not configured on this site.", pairing: null });
+          const detail = "Social sign-in is not configured on this site.";
+          tracker.loginError(new Error(detail), "Social sign-in");
+          setModal({ state: "error-generic", detail, pairing: null });
           return;
         }
         setModal({ state: "redirecting", detail: null, pairing: null });

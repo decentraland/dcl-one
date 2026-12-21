@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { storeReferrer } from "@/core/lib/referrer";
 import { getIdentity, setIdentity } from "@/data/lib/auth/session";
 import { readProfile } from "@/data/lib/catalyst/initial-profile";
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -58,6 +59,7 @@ const IDENTITY: AuthIdentity = {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   setIdentity(null);
   // The sign-in this tab started (startMagicSignIn).
   sessionStorage.setItem(PENDING, NONCE);
@@ -219,12 +221,23 @@ describe("returning from Magic in the mobile app's sign-in", () => {
     );
     expect(screen.getByText("handing over")).toBeTruthy();
     // The app's ids, carried through the provider, go on the sign-in's events here too.
-    expect(attribution).toHaveBeenCalledWith({ mobileUserId: "user-1", mobileSessionId: "session-1" });
+    expect(attribution).toHaveBeenCalledWith({ mobileUserId: "user-1", mobileSessionId: "session-1", referrer: null });
     // The success waits for the app to have the session, and names the social method picked.
     expect(tracker.loginSuccess).not.toHaveBeenCalled();
     const onHandedOff = handoff.mock.lastCall![2];
     onHandedOff();
     expect(tracker.loginSuccess).toHaveBeenCalledWith(IDENTITY.signer, "web2", "apple");
+  });
+
+  it("credits the stored invite on the app's sign-in, beside its ids", async () => {
+    const inviter = "0x1111111111111111111111111111111111111111";
+    storeReferrer(inviter);
+    finish.mockResolvedValueOnce(IDENTITY);
+    at(`?state=${encodeURIComponent(mobileState())}`);
+    await act(async () => {
+      render(<MagicCallback magicApiKey="pk_example123" mobileHandoff={() => null} />);
+    });
+    expect(attribution).toHaveBeenCalledWith({ mobileUserId: "user-1", mobileSessionId: "session-1", referrer: inviter });
   });
 
   it("goes back to the mobile sign-in for the same request when the player cancelled or the return isn't this tab's", async () => {
