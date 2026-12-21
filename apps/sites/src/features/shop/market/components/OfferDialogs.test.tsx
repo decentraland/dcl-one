@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { setShopClient } from "@shop/api/document-client";
+import { MANA_BALANCE_QUERY_KEY } from "@shop/credits/mana-balance-query";
 import { toMyAsset, type Bid } from "@shop/market/lib/api";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_BID, latestOffChainMarketplace, manaToken, MARKETPLACE_ABI } from "@shop/market/lib/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -164,16 +165,21 @@ describe("AcceptOfferDialog", () => {
     expect([wallet.sent.length, locked()]).toEqual([1, true]);
   });
 
-  it("should say that it's done when a list of the page can't be updated after the sale confirmed", async () => {
+  it("should say that it's done when a list of the page can't be updated after the sale confirmed, and still read the rest again", async () => {
     const { wallet, locked } = await review();
     const broken = vi.spyOn(QueryClient.prototype, "setQueriesData").mockImplementation(() => {
       throw new Error("a cached list of another shape");
     });
     onTestFinished(() => broken.mockRestore());
+    const refreshed = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    onTestFinished(() => refreshed.mockRestore());
     await accept();
     expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
     expect([wallet.sent.length, locked(), broken.mock.calls.length > 0]).toEqual([1, true, true]);
+    // The bids, the token, the balances and the permission are read again all the same.
+    const keys = refreshed.mock.calls.map(([filters]) => (filters as { queryKey?: unknown[] } | undefined)?.queryKey?.[0]);
+    expect(keys).toEqual(expect.arrayContaining(["bids-by-asset", "token", MANA_BALANCE_QUERY_KEY, "offer-approval"]));
   });
 
   it("should take the amount back as the review shows it, with its thousands commas", async () => {

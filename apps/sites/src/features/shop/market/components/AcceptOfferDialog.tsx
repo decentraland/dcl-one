@@ -207,15 +207,15 @@ export function AcceptOfferDialog({ token, bid, onClose, wait }: { token: TokenR
       try {
         // The account that sold it, which the wallet may have left during a long wait for the network.
         patchManageCaches(qc, { address: openedAs, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "gone" });
-        void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
-        void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-        // The offer's MANA reaches the seller's wallet: the header's balances read it again.
-        void qc.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] });
-        // The permission may have been given on the way: the next offer on this collection reads it again.
-        void qc.invalidateQueries({ queryKey: approvalKey });
       } catch {
-        // The sale is confirmed: a list of this page that can't be updated says nothing about it.
+        // The sale is confirmed: a list of this page that can't be updated says nothing about it, and the reads below still go.
       }
+      void qc.invalidateQueries({ queryKey: ["bids-by-asset"] });
+      void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
+      // The offer's MANA reaches the seller's wallet: the header's balances read it again.
+      void qc.invalidateQueries({ queryKey: [MANA_BALANCE_QUERY_KEY] });
+      // The permission may have been given on the way: the next offer on this collection reads it again.
+      void qc.invalidateQueries({ queryKey: approvalKey });
     } catch (error) {
       // What the permission covers is said before it is asked for.
       if (error instanceof ApprovalNotShownError) {

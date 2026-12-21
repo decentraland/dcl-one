@@ -1877,6 +1877,80 @@ describe("Accept a bid", () => {
     expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.creator);
   });
 
+  it.each([
+    ["opens the linked bid that a read made while the lock lasted brings", "read during the lock"],
+    ["waits for a read on its way at the release before deciding on the link", "read at the release"],
+  ] as const)("%s", async (_, how) => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const all = [0, 1].map((i) => ({ ...RECEIVED_BIDS[0]!, id: `b${i}`, seller: wallet.address, bidder: i === 1 ? BOOK.creator : BOOK.reseller, price: String(5n * 10n ** 18n) }));
+    // The first read is of a page made before the linked bid; the next ones have it.
+    let reads = 0;
+    let answer: () => void = () => {};
+    let held: Promise<void> | null = null;
+    const bids: FakeRoute = {
+      method: "GET",
+      path: /^\/v1\/bids$/,
+      reply: async () => {
+        const first = reads++ === 0;
+        if (!first && held) await held;
+        const results = first ? all.slice(0, 1) : all;
+        return { body: { ok: true, data: { results, total: results.length } } };
+      },
+    };
+    const hold = reserveOfferAccept(tokenKey({ chainId: CHAIN.POLYGON, contractAddress: BOOK.collection, tokenId: "105312" }))!;
+    const m = mountShop({ path: `/shop/token/${BOOK.collection}/105312/bids?bid=b1`, who: "web3", wallet, routes: [nfts([token]), bids] });
+    expect(await screen.findAllByTestId("shop-token-bid")).toHaveLength(1);
+    if (how === "read during the lock") {
+      await act(() => m.client.invalidateQueries({ queryKey: ["bids-by-asset"] }));
+      await waitFor(() => expect(screen.getAllByTestId("shop-token-bid")).toHaveLength(2));
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      await act(async () => hold.release());
+    } else {
+      held = new Promise<void>((resolve) => (answer = resolve));
+      await act(async () => {
+        void m.client.invalidateQueries({ queryKey: ["bids-by-asset"] });
+      });
+      await waitFor(() => expect(reads).toBe(2));
+      await act(async () => hold.release());
+      expect(screen.queryByTestId("shop-accept-confirm")).toBeNull();
+      await act(async () => answer());
+    }
+    expect(within(await screen.findByTestId("shop-accept-confirm")).getByTestId("shop-accept-bidder").textContent).toBe(BOOK.creator);
+  });
+
+  it("keeps the sale's confirmation when the item can't be read again after it", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const token = nftRow({ tokenId: "105312", itemId: "7", name: "Neon Jacket", owner: wallet.address });
+    const legacy = { ...LEGACY_BID_ROW, seller: wallet.address };
+    let down = false;
+    let failed = 0;
+    const tokens = nfts([token]);
+    mountShop({
+      path: `/shop/token/${BOOK.collection}/105312/bids`,
+      who: "web3",
+      wallet,
+      routes: [
+        { ...tokens, reply: (req) => (down ? (failed++, { status: 500, body: { ok: false, message: "down" } }) : tokens.reply(req)) },
+        { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [legacy], total: 1 } } }) },
+      ],
+    });
+    const row = (await screen.findByTestId("shop-token-bid")).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+    const confirm = await screen.findByTestId("shop-accept-confirm");
+    down = true;
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Enter the offer amount to confirm" }), { target: { value: formatMana(bidPrice(legacy)!, { group: true }).replace(/,/g, "") } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Accept offer" }));
+    expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+    // The sale reads the item again, and that read fails.
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.getByTestId("shop-accept-done")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
+  });
+
   it("keeps who offers and how much on a phone", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width: 767px/.test(query), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
     onTestFinished(() => void vi.unstubAllGlobals());
