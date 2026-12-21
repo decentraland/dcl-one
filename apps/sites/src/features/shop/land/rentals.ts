@@ -332,6 +332,16 @@ export const NOT_TAKEN = "The Rentals contract can't take this LAND from its own
 /** What a listing that expired before a wallet step says. */
 export const LISTING_EXPIRED = "This listing expired, so it can't be rented any more.";
 
+/** What a listing says once its lessor cancelled it, or the Rentals contract no longer takes its signature. */
+export const LISTING_ENDED = "This listing isn't valid any more, so it can't be rented.";
+
+/** Whether the Rentals contract still takes the listing's signature: the nonces it signed are the ones the contract holds now. */
+async function stillSigned(reader: ChainReader, rental: RentalListing): Promise<boolean> {
+  if (rental.nonces.length !== 3) return false;
+  const held = await readRentalNonces(reader, rental, rental.lessor ?? ZERO_ADDRESS);
+  return held.every((n, i) => BigInt(n) === BigInt(rental.nonces[i]!));
+}
+
 /**
  * Whether the Rentals contract can take the listing's LAND: it holds it already, or the lessor still owns it and lets the
  * contract move it. Without that the rental reverts, after the tenant paid for a MANA approval.
@@ -352,10 +362,10 @@ export async function rentalsCanTake(reader: ChainReader, rental: RentalListing,
  * ACCEPT_RENTAL_LISTING_REQUEST: rent a LAND or an estate for one of its periods, paying MANA on
  * Ethereum. Asks for a MANA allowance to the Rentals contract only when the current one is short,
  * binds an estate rental to the registry's fingerprint of the parcels the page shows, and waits for the
- * index to show the rental as executed. A listing for another LAND is refused first of all. One whose LAND the Rentals
- * contract can't take, or an Estate with other parcels, or none, is refused before the allowance is asked for, again right
- * before each approval prompt, as the approval may wait behind another one, and again after it, as it can take minutes.
- * The listing must not have expired at any wallet step either, and then nothing more is asked for.
+ * index to show the rental as executed. A listing for another LAND is refused first of all. One its lessor cancelled, one
+ * whose LAND the Rentals contract can't take, or an Estate with other parcels, or none, is refused before the allowance is
+ * asked for, again right before each approval prompt, as the approval may wait behind another one, and again after it, as
+ * it can take minutes. The listing must not have expired at any wallet step either, and then nothing more is asked for.
  */
 export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
   const { provider, asset, rental } = input;
@@ -374,7 +384,9 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
   await requireChain(provider, asset.chainId);
   const reader = input.reader ?? rpcReader(asset.chainId);
   const rentable = async (unsent: string): Promise<Hex> => {
-    if (!(await rentalsCanTake(reader, rental))) throw new RentalUnavailableError(`${NOT_TAKEN} ${unsent}`);
+    const [signed, takes] = await Promise.all([stillSigned(reader, rental), rentalsCanTake(reader, rental)]);
+    if (!signed) throw new RentalUnavailableError(`${LISTING_ENDED} ${unsent}`);
+    if (!takes) throw new RentalUnavailableError(`${NOT_TAKEN} ${unsent}`);
     if (category.category !== "estate") return ZERO_FINGERPRINT;
     const parcels = input.parcels ?? [];
     if (parcels.length === 0) throw new RentalUnavailableError(`This Estate has no parcels, so there is no land to rent. ${unsent}`);

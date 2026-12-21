@@ -342,6 +342,26 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(stages).toEqual(["checking", "clearing", "awaiting-approval", "approving", "awaiting-confirmation", "confirming", "indexing"]);
     });
 
+    it.each([
+      ["its lessor removed it", ["0", "0", "1"]],
+      ["its lessor cancelled every listing they signed", ["0", "1", "0"]],
+      ["the Rentals contract no longer takes listings signed before", ["1", "0", "0"]],
+    ])("asks the wallet for nothing when %s", async (_why, nonces) => {
+      const { wallet, done } = rent({ nonces: () => nonces }, 0n);
+      const failed = await done.catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(RentalUnavailableError);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. Nothing was sent." });
+      expect(wallet.sent).toEqual([]);
+    });
+
+    it("sends no rental when its lessor removes it while the approval is on its way", async () => {
+      let nonces = ["0", "0", "0"];
+      const { wallet, done } = rent({ nonces: () => nonces }, 0n, (s) => void (s === "approving" && (nonces = ["0", "0", "1"])));
+      const failed = await done.catch((e: unknown) => e);
+      expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. The rental wasn't sent, and your MANA authorization stays." });
+      expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
+    });
+
     it("asks for no new approval when its owner takes the permission back once the allowance was cleared", async () => {
       let every = true;
       const { wallet, done } = rent({ every: () => every }, 3n * 10n ** 18n, (s) => void (s === "awaiting-approval" && (every = false)));
@@ -471,6 +491,37 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
     expect(failed).toBeInstanceOf(RentalUnavailableError);
     expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "The Rentals contract can't take this LAND from its owner, so it can't be rented right now. Nothing was sent." });
     // Only the first rental's approval: neither the clearing of its 7 MANA nor the 14 the second one would need.
+    expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 7n * 10n ** 18n]]);
+  });
+
+  it("asks the wallet for nothing once its lessor cancelled it while it waited behind another approval", async () => {
+    let allowed = 0n;
+    let nonces: readonly string[] = ["0", "0", "0"];
+    let reads = 0;
+    const rental = listing();
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => allowed }, ...rentableReads(rental, { nonces: () => (reads++, nonces) })], writes: [erc20Abi, rentalsAbi] });
+    let release = () => {};
+    const receiptHeld = new Promise<void>((resolve) => (release = resolve));
+    const request = wallet.request.bind(wallet);
+    wallet.request = async (args) => {
+      // The first approval's receipt comes late; by then the lessor removed the listing, which bumps its LAND's index.
+      if (args.method === "eth_getTransactionReceipt" && wallet.sent.length === 1) await receiptHeld;
+      const answer = await request(args);
+      if (args.method === "eth_sendTransaction") allowed = 7n * 10n ** 18n;
+      return answer;
+    };
+    const first = ensureAllowance(wallet, { chainId: CHAIN.ETHEREUM, token: MAINNET.mana, owner: TENANT, spender: MAINNET.rentals, required: 7n * 10n ** 18n, review: reviewAttempt(), wait });
+    const asset = { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" };
+    const second = acceptRentalListing({ review: reviewAttempt(), provider: wallet, account: TENANT, asset, rental, periodIndex: 0, operator: TENANT, agreedWei: 14n * 10n ** 18n, reader: readerOf(wallet), client: stubClient({}), poll, wait });
+    // The second rental read the listing's three nonces as signed and waits for its turn.
+    await vi.waitFor(() => expect([wallet.sent.length, reads]).toEqual([1, 3]));
+    nonces = ["0", "0", "1"];
+    release();
+    await first;
+    const failed = await second.catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(RentalUnavailableError);
+    expect(txOutcome(failed)).toEqual({ kind: "failed", retry: false, text: "This listing isn't valid any more, so it can't be rented. Nothing was sent." });
+    // Only the first rental's approval: no clearing, no new approval and no rental with the cancelled listing.
     expect(wallet.sent.map((t) => [t.fn, t.args[1]])).toEqual([["approve", 7n * 10n ** 18n]]);
   });
 
