@@ -79,6 +79,8 @@ a release artifact, the build checks the lockfile against the five SDK
 tarballs in that artifact. The deployed entity keeps the five checksums
 alongside its SDK version and release revision. Subsequent edits verify the
 lockfile against those checksums and reject a snapshot without them.
+This trusts the World and everyone who can deploy to its example parcels.
+Keep write access limited to the dedicated deployer and trusted operators.
 The release checksums cover only those five snapshot packages. A changed
 pin can also resolve different build tools, including esbuild and TypeScript.
 For a regular npm version, the entire tree uses registry integrity and the
@@ -126,7 +128,8 @@ a failed link comment. If the scene changed on main, use the newer run’s
 verified link. Check behavior in Explorer separately.
 
 Keep the scene and release Actions runs until publication. The planner reads
-the push range from the scene run title and fetches both commits. If a run,
+the push range from the scene run title and fetches both commits. It stops
+with an error if it needs more than 1,000 filtered runs. If a run,
 commit or SDK artifact is unavailable, check the active entity and its SDK
 pin before retrying. A scene-only edit still requires the original release
 artifact if the corresponding feature never reached the World or its entity

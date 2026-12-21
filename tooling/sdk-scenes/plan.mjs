@@ -25,6 +25,7 @@ function history(workflow, sha) {
         }
         yield* pages[page]
         if (pages[page].length < 100) return
+        assert(page < 10, workflow + ' reached the 1,000-run history limit before finding the scene pin')
       }
     }
   }
