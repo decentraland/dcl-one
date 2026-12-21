@@ -947,9 +947,7 @@ impl StreamsHandler {
                 match listener {
                     Some(sender) => {
                         if sender.send(payload).is_err() {
-                            error!(
-                                "> Streams Handler > message_acknowledged_by_peer > Error while sending through the ack listener, seems to be dropped"
-                            )
+                            debug!(message_number, "RPC stream ended before ACK delivery");
                         }
                     }
                     None => {

@@ -347,15 +347,9 @@ impl<Context: Send + Sync + 'static, T: Transport + ?Sized + 'static> RpcServer<
                                     Err(error) => {
                                         if matches!(error, TransportError::Closed) {
                                             debug!(transport_id = id, "RPC transport closed");
-                                            if tx_cloned
-                                                .send(TransportNotification::CloseTransport(id))
-                                                .is_err()
-                                            {
-                                                error!(
-                                                    "> From a Transport > Error while sending new message from transport to server via notifier"
-                                                );
-                                                break;
-                                            }
+                                            // The server loop may have already stopped at shutdown.
+                                            let _ = tx_cloned
+                                                .send(TransportNotification::CloseTransport(id));
                                             break;
                                         }
                                         error!("> From a Transport > Error on receiving {error:?}");
