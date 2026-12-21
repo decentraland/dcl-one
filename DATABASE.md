@@ -295,6 +295,17 @@ See [Remote content deny lists](#remote-content-deny-lists) for the remote
 projection write measurements. Measure each affected write with and without
 its trigger before changing it.
 
+## Jobs skipped at startup
+
+`relayer-accounts` refreshes the local OpenZeppelin list only where the
+transaction route accepts writes and the provider is configured. Read-only
+replicas still register `approval-settlement-recovery`. A temporary outage or
+an operator pause keeps refresh enabled on writers.
+
+`transfer-received-notifications` matches gifts to sales only on Polygon
+mainnet. It stays registered when another process publishes the indexes
+to the shared database. A different configured chain skips this handler.
+
 ## Periodic job wake-ups
 
 A `serve` process with eligible subscribers opens one extra PostgreSQL
@@ -5364,7 +5375,7 @@ disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
 horizon adds `notification-broadcast-retention` hourly. Camera registers
 `camera-photo-ranking` to recover incomplete photo events from older writers
-every minute, including on a clean start. These handlers use independent
+every minute by default, including on a clean start. These handlers use independent
 leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
@@ -5705,8 +5716,24 @@ statement after any wait. A moderator restoring one photo cannot release a
 hash still named by a rejected photo. Drain older upload, delete and moderation
 writers before routing uploads to replicas using these locks.
 
+Keep `CAMERA_REEL_LEGACY_RANKING_WRITERS=true` (the default) throughout a
+mixed rollout. Modern uploads publish ranking in their final transaction.
+Once all writers and supported rollback versions do so, check that
+`SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)`
+returns false before setting the flag to false on all contenders.
+Only a clean scan from the beginning with zero fetched rows permits an
+hourly delay. A busy pass, an empty tail alone, errors or a timeout keep
+the ordinary retry schedule. A restore just after an idle check may wait
+an hour for discovery. Before restoring data or rolling back, set
+`CAMERA_REEL_LEGACY_RANKING_WRITERS=true` and restart every contender.
+The setting is read at startup. Adding one replica leaves the previous
+owner holding the lease through its hourly wait. Each restart starts a
+fresh scan. In the authenticated `GET /admin/api/jobs` report, confirm
+a restarted process holds `camera-photo-ranking` and is making progress.
+The setting has no effect on event retention.
+
 The notification dispatcher runs `camera-photo-ranking` with its own
-fleet lease and two UUID cursors. Every minute it checks for committed
+fleet lease and two UUID cursors. It checks for committed
 rows with `NOT ranking_published` using `images_ranking_pending_idx`.
 This includes rows an older writer committed after startup. During a rollout
 the original repair loop and this handler compete for the same lease.
@@ -6039,10 +6066,17 @@ pass. The index scan uses the statement start time as the due cutoff. Each
 worker locks and claims one due receipt immediately before processing it,
 checking ownership against the current clock. The `expiry-dispatch` handler
 `comms-webhook-compaction` runs on one serving replica per job lease namespace,
-including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
+including in reader-only fleets. With job leases disabled, each replica runs
+compaction as a standalone task, independently of room and webhook recovery.
+The compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
 stopping when a batch is partial. A nonempty batch commits its deletion and budget
-release together. An empty batch leaves the admission budget row untouched. After four full batches, the lease holder waits 50 ms before trying again. Each full pass can therefore reclaim 1,024 receipts per (pass duration + 50 ms). Partial passes, unleased local compaction, budget sampling and recovery wait five seconds. Each leased replica needs a session-affine PostgreSQL connection. Slow effects cannot hold up the cleanup callback;
+release together. An empty batch leaves the admission budget row untouched.
+After four full batches, the lease holder waits 50 ms before trying again.
+Each full pass can therefore reclaim 1,024 receipts per (pass duration + 50 ms).
+Partial passes, unleased local compaction and recovery wait five seconds.
+Metrics scrapes sample the budget at most once every five seconds.
+Each leased replica needs a session-affine PostgreSQL connection. Slow effects cannot hold up the cleanup callback;
 continuous expiry cannot make one callback drain indefinitely. These are work
 bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
 for at most 40 seconds. `attempts` increments durably on an owned claim, including
@@ -17643,13 +17677,14 @@ and a thirty-second cooperative claim. Claim expiry permits recovery but cannot
 cancel an already executing LiveKit request. Conditional acknowledgement cannot
 clear a newer edit; every apparently successful room remains due for readback.
 
-Each LiveKit-configured serve runs one local `comms-room-recovery` dispatcher.
+Each LiveKit-configured `serve` runs one local `comms-room-recovery` dispatcher.
 It drains up to sixteen due rooms five seconds after the previous repair
-pass finishes and checks the rotating inventory sixty seconds after its own
-previous pass. The dispatcher also runs webhook recovery on its own
-five-second schedule. Waiting for inventory I/O leaves both recovery paths
-free to run. Replicas without LiveKit retain standalone webhook recovery. Inventory starts after a jittered
-60–75 second delay. Inventory allows two simultaneous projections.
+pass finishes. The rotating inventory starts with up to fifteen seconds of
+jitter and runs sixty seconds after its own previous pass. The dispatcher
+also runs webhook recovery on its own five-second schedule. Waiting for
+inventory I/O leaves both recovery paths free to run. Replicas without
+LiveKit run webhook recovery as a standalone task.
+Inventory allows two simultaneous projections.
 Due repairs can run four at once, so a slow inventory pass leaves enough room
 for a full repair pass. They share six slots per serve including the listing. Neither takes a fleet lease. Complete inventory
 absence can park the unchanged projection and logical-header schedules at

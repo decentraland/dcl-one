@@ -27,6 +27,7 @@ import leftClickIcon from '../../assets/backpack/icon-left-click.webp'
 import randomizeIcon from '../../assets/backpack/icon-randomize-outfit.png'
 import { COLOR_LABEL, COLOR_PRESETS, COLOR_TARGET } from '@explorer-core/features/backpack/avatarColors'
 import { isCompatible } from '@explorer-core/engine/bodyShape'
+import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hiddenBy } from '@explorer-core/engine/avatarHides'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { isEditableTarget } from '../../lib/bindingLabels'
@@ -638,8 +639,10 @@ export function BackpackPage({
   }
 
   const confirmDeleteOutfit = (slot: number): void => {
-    void showConfirmation({ text: 'Are you sure you want to delete this outfit?', image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
-      if (yes) backpack.deleteOutfit(slot)
+    const clearExtraSlots = slot >= FREE_SLOTS && backpack.warnAboutClearingExtraOutfits
+    const text = clearExtraSlots ? 'Delete all outfits in the second row?' : 'Are you sure you want to delete this outfit?'
+    void showConfirmation({ text, image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
+      if (yes) backpack.deleteOutfit(slot, clearExtraSlots)
     })
   }
   // The slot being worked on, if any: every other slot answers nothing until it ends.
@@ -753,10 +756,10 @@ export function BackpackPage({
                     </p>
                   )}
                   {[0, 1].map((row) => (
-                    row === 1 && backpack.outfitSlots <= 5 ? <NameBanner key="banner" /> : (
+                    row === 1 && backpack.outfitSlots <= FREE_SLOTS ? <NameBanner key="banner" /> : (
                       <div key={row} className={styles.outfitRow}>
-                        {Array.from({ length: 5 }, (_, k) => {
-                          const i = row * 5 + k
+                        {Array.from({ length: FREE_SLOTS }, (_, k) => {
+                          const i = row * FREE_SLOTS + k
                           const slot = backpack.outfits.find((o) => o.slot === i)
                           const saved = slot?.outfit ?? null
                           // Only the first slot invites saving, and only while no slot holds an outfit; any empty one does on hover.

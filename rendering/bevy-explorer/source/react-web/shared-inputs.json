@@ -126,6 +126,10 @@
           "kind": "regular"
         },
         {
+          "name": "outfitDeletion.ts",
+          "kind": "regular"
+        },
+        {
           "name": "outfitRandomizer.ts",
           "kind": "regular"
         },
@@ -1020,7 +1024,15 @@
           "kind": "regular"
         },
         {
+          "name": "mockOutfitDeletion.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "navmap.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "outfitDeletion.test.ts",
           "kind": "regular"
         },
         {
@@ -5231,6 +5243,10 @@
         {
           "name": "panel",
           "kind": "directory"
+        },
+        {
+          "name": "useBaseChunkSource.ts",
+          "kind": "regular"
         },
         {
           "name": "useMapCamera.ts",
@@ -14050,7 +14066,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
-      "sha256": "64878a27d3046b4b179b1d7505f9272cd44706710129eb7c92fd582ff10e58e9"
+      "sha256": "782976b90d20c630fb8bf3e23d96357993beda09367f302e1f6ce49705498fac"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
@@ -14138,7 +14154,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "9be1b9871ad346371c17c9991a8774089b6650b4504fa367b47cd8ad0e9a91a3"
+      "sha256": "aca074fd99963dc3c0ad4dcf20d2fa7ac7e85cc82341dd28a80b68651d6097e9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14390,7 +14406,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
-      "sha256": "4d705eebc2f9fc4ce7caf1c20f72d44ded7096e868428b7a59408aff91955360"
+      "sha256": "21837bc0d29ec0e129bf291077bd1e593d0eca93a160682556ad91246f563935"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
@@ -14442,7 +14458,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeResolveWearables.test.ts",
-      "sha256": "fe1f29659fc88b0f783965913b9c0b0e5349b4a448d8360e9b1c54bd144957b7"
+      "sha256": "70caa60f1c31d47f9d9ae43a9f785dc2426d89757d91c0c27c8d22cdc1e24c2b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSceneBan.test.ts",
@@ -14851,7 +14867,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "7e204008f60eb5da9487b08703230d45e667f06c9ac1fc8516008485767a2a73"
+      "sha256": "0d36607abfa4b90400624f1ff9977dfec6d22dd57aa1e13f9a7447bf2a6b171b"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14874,6 +14890,10 @@
       "sha256": "8996b0ac88bff33488af2ac886dcc86443e16604765d4a81682f7da5a4448525"
     },
     {
+      "path": "library/explorer-core/engine/outfitDeletion.ts",
+      "sha256": "9505f922edde0ee3dfc2b8214dc5a263b80007dad88e2be1b82bf4bd82b48cc8"
+    },
+    {
       "path": "library/explorer-core/engine/outfitRandomizer.ts",
       "sha256": "1096f910d20309afef2a67c637fa95fcc7f5753016d64073f7a5a4c53218ed9a"
     },
@@ -14891,7 +14911,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "012673a452cd429fc80b5133fd9d2e4aa5bcb932d02326301fc3ffca77dcb596"
+      "sha256": "1ac3be4db4a063450089b17a2b63225ef610aafc763bf273750b4c95e205fed3"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -15139,11 +15159,11 @@
     },
     {
       "path": "library/explorer-core/features/map/satellitePyramid.ts",
-      "sha256": "c451579ead3001c7c91f87d6ad54b2b65219ea5a64fc55540d09461ddca2068e"
+      "sha256": "c124cba14d95ad183443fa928fe5156902c03d356dd8dfde78359fdc8a21051e"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "81d7e37a9bfcbd44bb0ba3c062bec48ab727b7f6b394d2db507483f57223cd6b"
+      "sha256": "0b36956d9f48e2e060251c14fd4bf0da5b80b860e75941009bd8c7ce9c897bd8"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -15411,7 +15431,7 @@
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
-      "sha256": "33a27ab4f1584fcfa9db46c064639d9749e37fffb24a15522bff5c79885a3157"
+      "sha256": "296abc63465a14c017ae5c78dd3e41e0752a2bcb46bced1c656c600534f12e09"
     },
     {
       "path": "library/explorer-core/test/avatarEquip.test.ts",
@@ -15554,8 +15574,16 @@
       "sha256": "6fe9f1b3b1080847fb89e336d139d155ea87779ff3609f0d5688235ff7fbb8d0"
     },
     {
+      "path": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "sha256": "323ef8b655374b78d9190f912e7ba4ac643ecbe81ad67320fb32c34b2da54d9c"
+    },
+    {
       "path": "library/explorer-core/test/navmap.test.ts",
       "sha256": "97dbc7a325f7eae063b79cc0a0de4e4581f4746e567b586d9519ede8c8d41c96"
+    },
+    {
+      "path": "library/explorer-core/test/outfitDeletion.test.ts",
+      "sha256": "2a4350fa56b026763664ab893cb2356fed45b9ca20fc26686e0d1c654ada0063"
     },
     {
       "path": "library/explorer-core/test/outfitRandomizer.test.ts",
@@ -15583,7 +15611,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "64d905a1f93fe16de27bddc830a9765f066ccbe5c36ab4fefd33591fbf74eecd"
+      "sha256": "438f3cb2f998d6b08f0bcef5e2541e3dee8c4993938d7520d92f236ec5cc364d"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",
@@ -17487,7 +17515,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "1b360e5d1fd8bd0713d0854fd2b7c21f5faaf155460965d3d2dd5b3c833a094b"
+      "sha256": "c94b75d55c4e3aa8e70359d5e6f0d9d20de49e8bd948956f039b779817d0d6ee"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18259,7 +18287,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapCanvas.tsx",
-      "sha256": "6ce0dd705b3ea636060a3d4605e11e3e9ee11745cd923d33e63cf29289764ba8"
+      "sha256": "c24846825c3bef4d366e575d94618d71c526c5e5fd3341a4d5b7ea87a8bea754"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapChrome.module.css",
@@ -18330,6 +18358,10 @@
       "sha256": "0cb52ca24836fb2f36364db7b37e8c6212ad0d666a12b89ff65da10d54fe2c5d"
     },
     {
+      "path": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "sha256": "8315aea0421cd87a88f0a3a023e74fda2ecb283e35665b34a962ca770012392b"
+    },
+    {
       "path": "library/ui/apps/hud/features/map/useMapCamera.ts",
       "sha256": "5b7700e5a77aeabcad4cff9ec54e08b3794d4d715fb761f95312edd1338ca43d"
     },
@@ -18391,7 +18423,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
-      "sha256": "80eda2c02f7db2cb2c8645a05f7f6bd19f108fbf288dceefd94b920ad586e579"
+      "sha256": "8e0101d8fadc0406e13d07a4ca0dddb5126a4bed6ed37fab0036825d4a92febc"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/SceneRestrictions.module.css",
@@ -18655,7 +18687,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "df6b8405abe02130784e97ebf64b989bda08d4f3ec0befd718870d2e09779c48"
+      "sha256": "44c7b088fd1a04e32176e4339ab0510e40b568d6d998e509b2848cf59b3347c5"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19195,11 +19227,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitBusy.test.tsx",
-      "sha256": "37ddb7a3aadbc254b32b8d76f596071bf7adb13c8952fb75aad7f023ac7190d8"
+      "sha256": "92e57d4117d7dbcdd3e28a00ba13bcb72ff5bef94f3cc8422a78375e3c934a94"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitErrors.test.tsx",
-      "sha256": "ee3f165350f5469513664e30d7a0a60b3e13a6ce92a4189fc0a68fc79dd808b2"
+      "sha256": "495c674e7ea93a2a1ed6c5a1a5bde24aa908d6cea702a2ac61463374a2830c61"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitPicture.test.tsx",
@@ -19563,7 +19595,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
-      "sha256": "a865473eeab02cb8bf8df2d1c12735c9b89b78b810621322dd99e38f34153593"
+      "sha256": "c3fe16f8b611d475fac1d474f07347c7fa609a3e0aaec87df004bd0bb50f61ba"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
@@ -19759,7 +19791,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
-      "sha256": "f2e6e65e913708e75a565a893a4117cc49261f495d83fbf179fb8930990e98c3"
+      "sha256": "3bf5d7d5e7cfcf20381104172720595877104c3e54e88f7ba42600d7a7a15e0b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
@@ -23766,6 +23798,21 @@
     },
     {
       "from": "library/explorer-core/engine/mockBridge.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/mockBridge.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/mockBridge.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/mockBridge.ts",
       "to": "library/explorer-core/engine/profileEdit.ts",
       "kind": "native:runtime"
     },
@@ -26600,6 +26647,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/navmap.test.ts",
       "to": "library/explorer-core/features/map/home.ts",
       "kind": "native:runtime"
@@ -26687,6 +26764,21 @@
     {
       "from": "library/explorer-core/test/navmap.test.ts",
       "to": "library/explorer-core/test/mapFixtures.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/outfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/outfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/outfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
       "kind": "test:runtime"
     },
     {
@@ -26867,6 +26959,21 @@
     {
       "from": "library/explorer-core/test/satelliteTiles.test.ts",
       "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
       "kind": "test:runtime"
     },
     {
@@ -31202,6 +31309,21 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/explorer-core/engine/bodyShape.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
       "kind": "test:runtime"
     },
     {
@@ -43206,6 +43328,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "native:runtime"
     },
@@ -45575,6 +45712,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/map/useMapCamera.ts",
       "to": "library/explorer-core/features/map/mapCoords.ts",
       "kind": "native:runtime"
@@ -46607,6 +46759,21 @@
     {
       "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
       "to": "library/explorer-core/features/minimap/minimapLayers.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
       "kind": "test:runtime"
     },
     {
@@ -50747,6 +50914,21 @@
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
       "kind": "test:runtime"
     },
     {
@@ -64086,6 +64268,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
+      "to": "library/explorer-core/features/map/satellitePyramid.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapSatellite.test.tsx",
       "to": "library/explorer-core/features/minimap/minimapPrefs.ts",
       "kind": "native:runtime"
     },
@@ -67247,6 +67444,51 @@
     {
       "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "kind": "test:runtime"
     },
     {
@@ -95625,6 +95867,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
       "to": "library/explorer-core/engine/avatarTurn.ts",
       "kind": "test:runtime"
@@ -96706,6 +96953,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/engine/outfitRandomizer.ts",
       "kind": "type"
     },
@@ -97556,7 +97808,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/mockOutfitDeletion.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/navmap.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/outfitDeletion.test.ts",
       "kind": "type"
     },
     {
@@ -98687,6 +98949,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/map/panel/TextWithLinks.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/map/useBaseChunkSource.ts",
       "kind": "type"
     },
     {

@@ -5,8 +5,10 @@
 //                 (slots past FREE_SLOTS carry names the player owns now)
 //                 (a guest's saves last until the scene restarts)
 //                 a save only fills an empty slot
-//                 with no name owned, deleting an extra slot clears every extra slot
-//                 a refused one → outfitSaveFailed to the page
+//                 without a NAME, deleting one of several extra outfits keeps them all
+//                 until the player confirms deleting the whole second row
+//                 a refused single delete → outfits with needsRowConfirmation
+//                 a failed read or deploy → outfitSaveFailed to the page
 //   busy → outfitBusy to the page around every save, delete, preview and equip, whatever its outcome;
 //          a preview's and an equip's lasts until the Backpack's avatar has loaded the outfit
 //   pictures → localStorage, per account and slot: kept on this device, never deployed. A missing
@@ -31,7 +33,8 @@ import { identity } from '../identity'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import type { OutfitColor, OutfitData, OutfitsData } from '@explorer-core/engine/generated'
 import type { Ctx } from '../bridge'
-import type { Outfit, OutfitsMetadata, RGBColor } from '@explorer-core/engine/protocol'
+import { FREE_SLOTS, planOutfitDeletion } from '@explorer-core/engine/outfitDeletion'
+import type { Outfit, OutfitsMessage, OutfitsMetadata, RGBColor } from '@explorer-core/engine/protocol'
 
 // The engine gives this scene a persistent localStorage per player, kept across builds. On the web
 // it opens after sign-in, started by the first read, and every read throws until it has.
@@ -43,8 +46,6 @@ declare const localStorage: {
 
 const EMPTY: OutfitsMetadata = { outfits: [], namesForExtraSlots: [] }
 const GREY: OutfitColor = { r: 0.5, g: 0.5, b: 0.5, a: 1 }
-// The catalyst takes slots 5 to 9 only with a name the deployer owns.
-const FREE_SLOTS = 5
 // Each listed name is an ownership check at the catalyst.
 const MAX_NAMES = 5
 
@@ -161,10 +162,16 @@ async function namesFor(address: string, metadata: OutfitsMetadata): Promise<str
 // takes them. A refused deploy leaves the catalyst, and so the session's copy, as it was.
 class DeployRefused extends Error {}
 
-async function store(address: string, isGuest: boolean, next: OutfitsMetadata): Promise<OutfitsMetadata> {
+async function store(
+  address: string,
+  isGuest: boolean,
+  next: OutfitsMetadata,
+  current: () => boolean
+): Promise<OutfitsMetadata | null> {
   let kept = next
   if (!isGuest) {
     kept = { ...next, namesForExtraSlots: await namesFor(address, next) }
+    if (!current()) return null
     await BevyApi.deployOutfits(address, toDeploy(kept)).catch(async (e: unknown) => {
       // only a preview session's refusal is worded for the player
       const { active } = await selfPreview()
@@ -265,11 +272,15 @@ const unpicturable = new Set<string>()
 
 export function registerOutfits(ctx: Ctx): void {
   // Pictures of the account the outfits belong to, even if the player changed meanwhile.
-  const emit = async (address: string | null, metadata: OutfitsMetadata, savedWearables?: string[]): Promise<void> => {
+  const emit = async (
+    address: string | null,
+    metadata: OutfitsMetadata,
+    result: Pick<OutfitsMessage, 'savedWearables' | 'needsRowConfirmation'> = {}
+  ): Promise<void> => {
     ctx.send({
       kind: 'outfits',
       metadata: address != null ? withThumbnails(address, metadata) : metadata,
-      ...(savedWearables != null && { savedWearables })
+      ...result
     })
   }
 
@@ -278,21 +289,19 @@ export function registerOutfits(ctx: Ctx): void {
   const apply = async (
     me: { userId: string; isGuest: boolean },
     change: { slot: number; action: 'save' | 'delete' },
+    current: () => boolean,
     edit: (metadata: OutfitsMetadata) => OutfitsMetadata
   ): Promise<OutfitsMetadata | null> => {
-    let metadata: OutfitsMetadata
+    if (!current()) return null
+    let metadata: OutfitsMetadata | undefined
     try {
       metadata = await loadMetadata(me.userId, me.isGuest)
-    } catch (e) {
-      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
-      return null
-    }
-    try {
+      if (!current()) return null
       const next = edit(metadata)
-      return next === metadata ? metadata : await store(me.userId, me.isGuest, next)
+      return next === metadata ? metadata : await store(me.userId, me.isGuest, next, current)
     } catch (e) {
-      await emit(me.userId, metadata)
-      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e), refusal: e instanceof DeployRefused ? e.message : undefined })
+      if (metadata != null && current()) await emit(me.userId, metadata)
+      if (current()) ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e), refusal: e instanceof DeployRefused ? e.message : undefined })
       return null
     }
   }
@@ -376,7 +385,7 @@ export function registerOutfits(ctx: Ctx): void {
       await serially(async () => {
         const outfit = currentOutfit(look)
         let changed = false
-        const next = await apply(me, { slot: msg.slot, action: 'save' }, (metadata) => {
+        const next = await apply(me, { slot: msg.slot, action: 'save' }, current, (metadata) => {
           const held = metadata.outfits.find((o) => o.slot === msg.slot)
           if (held != null && sameOutfit(held.outfit, outfit)) return metadata
           if (held != null) throw new Error(`slot ${msg.slot} holds an outfit`)
@@ -389,7 +398,8 @@ export function registerOutfits(ctx: Ctx): void {
         if (next == null) return
         const saved = next.outfits.find((o) => o.slot === msg.slot)?.outfit ?? outfit
         writeThumbnail(me.userId, msg.slot, { outfit: saved, thumbnail })
-        await emit(me.userId, next, changed && current() ? saved.wearables.map(itemUrn) : undefined)
+        if (!current()) return
+        await emit(me.userId, next, changed ? { savedWearables: saved.wearables.map(itemUrn) } : {})
       })
     })
   })
@@ -398,20 +408,27 @@ export function registerOutfits(ctx: Ctx): void {
     await busy(msg.slot, 'delete', async () => {
       const me = getPlayer()
       if (me == null) return
+      const current = identity.session(() => getPlayer()?.userId ?? null)
       await serially(async () => {
-        // With no name owned, the catalyst refuses any deploy that still holds a slot past the free
-        // ones, so deleting one of them one at a time is refused while another remains: clear them all.
-        const clearExtras =
-          msg.slot >= FREE_SLOTS && !me.isGuest && (await readOwnedNames(me.userId).catch(() => undefined))?.length === 0
-        const removed = (o: { slot: number }): boolean => (clearExtras ? o.slot >= FREE_SLOTS : o.slot === msg.slot)
+        const names =
+          msg.slot >= FREE_SLOTS && !me.isGuest ? await readOwnedNames(me.userId).catch(() => undefined) : undefined
         let slots: number[] = []
-        const next = await apply(me, { slot: msg.slot, action: 'delete' }, (metadata) => {
-          slots = metadata.outfits.filter(removed).map((o) => o.slot)
-          return { ...metadata, outfits: metadata.outfits.filter((o) => !removed(o)) }
+        let needsRowConfirmation = false
+        const next = await apply(me, { slot: msg.slot, action: 'delete' }, current, (metadata) => {
+          const plan = planOutfitDeletion(metadata.outfits, msg, names)
+          if (plan === 'missing') return metadata
+          if (plan === 'confirmRow') {
+            needsRowConfirmation = true
+            return metadata
+          }
+          slots = plan.removed
+          return { ...metadata, outfits: plan.remaining }
         })
         if (next == null) return
-        for (const slot of slots.length > 0 ? slots : [msg.slot]) writeThumbnail(me.userId, slot, null)
-        await emit(me.userId, next)
+        for (const slot of slots) writeThumbnail(me.userId, slot, null)
+        if (!current()) return
+        if (names != null) ctx.send({ kind: 'ownedNames', names })
+        await emit(me.userId, next, needsRowConfirmation ? { needsRowConfirmation } : {})
       })
     })
   })

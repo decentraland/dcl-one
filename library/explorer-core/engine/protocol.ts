@@ -2844,6 +2844,8 @@ export interface OutfitsMessage {
   metadata: OutfitsMetadata
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
+  /** The selected outfit is intact because deleting it would also clear the second row. */
+  needsRowConfirmation?: boolean
 }
 
 export interface OutfitEquippedMessage {
@@ -2884,6 +2886,8 @@ export interface SaveOutfitRequest {
 export interface DeleteOutfitRequest {
   kind: 'deleteOutfit'
   slot: number
+  /** The player confirmed clearing the second row if they no longer own a NAME. */
+  clearExtraSlots?: boolean
 }
 
 /** Equip a saved outfit: apply its body shape, colors and wearables to the profile. */
