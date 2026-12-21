@@ -5712,6 +5712,124 @@ async fn legacy_join_requires_established_binding_and_leave_keeps_exact_binding(
 }
 
 #[tokio::test]
+async fn room_recovery_on_readers_registers_each_handler_once_with_and_without_leases() {
+    use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, standby_cleanup_jobs};
+    use crate::jobs::{Jobs, LeaseSettings};
+    use std::time::Duration;
+
+    let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+        return;
+    };
+    for livekit in [false, true] {
+        let h = harness_tuned(pool.clone(), None, projection_policy(), None, |state| {
+            state.livekit.configured = livekit;
+        })
+        .await;
+        for leased in [false, true] {
+            let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+            let _local = dcl_metrics::set_default_local_recorder(&recorder);
+            let jobs = if leased {
+                let settings =
+                    LeaseSettings::from_millis(Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+                Jobs::with_leases(pool.clone(), settings)
+            } else {
+                Jobs::new()
+            }
+            .with_fleet_jobs(false)
+            .with_standby_jobs(standby_cleanup_jobs(false))
+            .with_first_pass_now(true);
+            h.state.spawn_presence_recovery(&jobs);
+            jobs.start_expiry_dispatcher();
+
+            let tasks = || {
+                jobs.report()
+                    .into_iter()
+                    .filter(|job| job.name != "job-leases")
+            };
+            let mut expected = [
+                "comms-occupancy-recovery",
+                if livekit {
+                    "comms-room-recovery"
+                } else {
+                    "comms-webhook-recovery"
+                },
+                if leased {
+                    "expiry-dispatch"
+                } else {
+                    WEBHOOK_COMPACTION_JOB
+                },
+            ];
+            let mut names = tasks().map(|job| job.name).collect::<Vec<_>>();
+            names.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(names, expected);
+            assert!(tasks().all(|job| !job.fleet_wide));
+            let mut handlers = jobs.group_reports();
+            if livekit {
+                handlers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                assert_eq!(
+                    handlers
+                        .iter()
+                        .map(|job| job.name.as_str())
+                        .collect::<Vec<_>>(),
+                    [
+                        "comms-room-inventory",
+                        "comms-room-metadata",
+                        "comms-webhook-recovery"
+                    ]
+                );
+                assert!(handlers.iter().all(|job| !job.fleet_wide));
+            } else {
+                assert!(handlers.is_empty());
+            }
+            if leased {
+                assert_eq!(jobs.expiry_names(), [WEBHOOK_COMPACTION_JOB]);
+                assert!(jobs.expiry_reports().iter().all(|op| op.fleet_wide));
+            } else {
+                assert!(jobs.expiry_names().is_empty());
+            }
+
+            let reports = || {
+                tasks()
+                    .chain(jobs.group_reports())
+                    .chain(jobs.expiry_reports())
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while reports().any(|op| op.passes == 0) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let metrics = recorder.handle().render();
+            assert!(!metrics.contains("comms_webhook_receipts"));
+            assert!(!metrics.contains("comms_webhook_budget_sample_ok"));
+            for op in reports() {
+                assert!(op.progress.is_some(), "{op:?}");
+                assert!(op.last_error.is_none(), "{op:?}");
+                // Dispatchers and the occupancy loop have no periodic worker metric.
+                let worker = format!("worker=\"{}\"", op.name);
+                assert_eq!(
+                    metrics.contains(&worker),
+                    !matches!(
+                        op.name.as_str(),
+                        "comms-occupancy-recovery" | "comms-room-recovery" | "expiry-dispatch"
+                    ),
+                    "{op:?}"
+                );
+            }
+            // Occupancy lists rooms before and after the roster scan. Only
+            // configured replicas also run the room metadata inventory.
+            assert_eq!(
+                h.livekit.full_inventory_calls.swap(0, Ordering::SeqCst),
+                2 + usize::from(livekit)
+            );
+            assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_rpc() {
     use crate::gatekeeper::room_metadata as metadata;
     let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
@@ -5809,17 +5927,6 @@ async fn metadata_repair_restores_mixed_edits_after_expired_claim_and_late_old_r
         .with_first_pass_now(true);
     let began = std::time::Instant::now();
     metadata::spawn_recovery(&h.state, &jobs);
-    let tasks = jobs.report();
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].name, "comms-room-recovery");
-    assert!(!tasks[0].fleet_wide);
-    assert_eq!(jobs.local_group_reports().len(), 3);
-    assert!(
-        jobs.local_group_reports()
-            .iter()
-            .any(|job| job.name == "comms-webhook-recovery")
-    );
-    assert!(jobs.local_group_reports().iter().all(|op| !op.fleet_wide));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while h.livekit.metadata(&scene.room) != desired {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -7262,18 +7369,29 @@ async fn complete_inventory_absence_parks_then_rediscovery_repairs_but_errors_ne
     let jobs = crate::jobs::Jobs::new()
         .with_fleet_jobs(false)
         .with_first_pass_now(true);
+    crate::gatekeeper::webhook::register_compaction(pool.clone(), &jobs);
     metadata::spawn_recovery(&h.state, &jobs);
+    let operations = || {
+        jobs.local_group_reports().into_iter().chain(
+            jobs.report()
+                .into_iter()
+                .filter(|job| job.name == crate::gatekeeper::WEBHOOK_COMPACTION_JOB),
+        )
+    };
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !jobs
-            .local_group_reports()
-            .iter()
-            .any(|job| job.name == "comms-room-metadata" && job.passes == 1)
-        {
+        while operations().any(|job| job.passes == 0) {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
+    for job in operations() {
+        assert_eq!(
+            job.last_error.is_some(),
+            job.name == "comms-room-inventory",
+            "{job:?}"
+        );
+    }
     let pending: bool = sqlx::query_scalar("SELECT next_attempt_at<>'infinity'::timestamptz AND next_attempt_at>now() FROM social.room_metadata_projection WHERE room_name=$1").bind(&room).fetch_one(&pool).await.unwrap();
     assert!(pending);
     assert_eq!(

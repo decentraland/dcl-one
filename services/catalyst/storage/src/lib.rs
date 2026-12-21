@@ -46,6 +46,7 @@ const SPOOL_CLEANUP_FAILURES: dcl_metrics::CounterFamily<1> = dcl_metrics::Count
 pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     availability::AVAILABLE.descriptor,
     availability::DURATION.descriptor,
+    availability::TREE_DURATION.descriptor,
     COPY_FALLBACKS.descriptor,
     SPOOL_CLEANUP_FAILURES.descriptor,
     gc::LOCK_WRITER_TIMEOUTS.descriptor,
@@ -77,6 +78,12 @@ use tracing::warn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
+    #[error("blob storage unavailable")]
+    Unavailable,
+
+    #[error("could not sync the published blob's directory: {0}")]
+    PublicationSync(std::io::Error),
+
     #[error("blob authority read failed: {0}")]
     Authority(#[from] sqlx::Error),
 
@@ -105,12 +112,15 @@ pub enum StorageError {
 
 impl StorageError {
     pub fn retryable_write(&self) -> bool {
-        matches!(self, Self::NotRefreshed(_)) || self.publication_incomplete()
+        matches!(self, Self::Unavailable | Self::NotRefreshed(_)) || self.publication_incomplete()
     }
 
     /// A store can leave local bytes behind when verification fails.
     pub fn publication_incomplete(&self) -> bool {
-        matches!(self, Self::NotVisible(_) | Self::VisibilityTimeout)
+        matches!(
+            self,
+            Self::NotVisible(_) | Self::VisibilityTimeout | Self::PublicationSync(_)
+        )
     }
 
     /// An absent or slow view may still catch up. Other faults count as failed attempts.

@@ -23,6 +23,7 @@ use crate::profile_images::render::Run;
 pub(crate) struct Stub {
     pub(crate) runs: Mutex<Vec<Vec<String>>>,
     gate: Option<Semaphore>,
+    idled: AtomicBool,
     /// Avatars the renderer refuses (it exits 3 and writes nothing).
     pub(crate) refused: Mutex<HashSet<String>>,
     /// Avatars the renderer dies on.
@@ -56,6 +57,10 @@ impl Stub {
 }
 
 impl Draw for Stub {
+    fn idle(&self) {
+        self.idled.store(true, Ordering::Relaxed);
+    }
+
     fn draw(&self, entries: Vec<Entry>) -> BoxFuture<'_, Run> {
         Box::pin(async move {
             self.runs
@@ -331,6 +336,32 @@ async fn one_run_at_a_time_takes_a_reader_alone_then_full_batches() {
 }
 
 #[tokio::test]
+async fn the_worker_releases_the_renderer_only_after_the_backlog_drains() {
+    let Some(f) = fixture(Stub::held(), 1).await else {
+        return;
+    };
+    deploy(&f.pool, &entity("p"), Some(&avatar()), 0).await;
+    deploy(&f.pool, &entity("bare"), None, 1).await;
+    deploy(&f.pool, &entity("p"), Some(&avatar()), 2).await;
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(f.worker.clone().run(cancel.clone()));
+    for n in 1..=2 {
+        started(&f.stub, n).await;
+        assert!(!f.stub.idled.load(Ordering::Relaxed));
+        f.stub.release(1);
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !f.stub.idled.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the worker released the renderer before its next poll");
+    cancel.cancel();
+    running.await.unwrap();
+}
+
+#[tokio::test]
 async fn waiting_readers_come_before_the_backlog_each_alone() {
     let Some(f) = fixture(Stub::held(), 8).await else {
         return;
@@ -534,6 +565,7 @@ async fn a_retry_is_claimed_before_new_work() {
     let mut runs = JoinSet::new();
     f.worker.fill(&mut runs).await.unwrap();
     started(&f.stub, 1).await;
+    assert!(f.stub.idled.load(Ordering::Relaxed));
     assert_eq!(
         *f.stub.runs.lock(),
         vec![vec![retry]],

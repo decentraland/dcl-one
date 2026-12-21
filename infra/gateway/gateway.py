@@ -218,6 +218,15 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     active = env.get("GATEWAY_ACTIVE_READINESS", "false").strip().lower()
     if active not in ("true", "false"):
         raise ValueError("GATEWAY_ACTIVE_READINESS must be true or false")
+    headless = env.get("GATEWAY_HEADLESS_APIS", "false").strip().lower()
+    if headless not in ("true", "false"):
+        raise ValueError("GATEWAY_HEADLESS_APIS must be true or false")
+    if headless == "true":
+        if active != "true" or len(apis) != 1 or connector != apis:
+            raise ValueError("GATEWAY_HEADLESS_APIS requires active readiness and the same single "
+                             "headless service for API and connector upstreams")
+        if not primary or primary == apis:
+            raise ValueError("GATEWAY_HEADLESS_APIS requires a separate Cast primary")
     if active == "true":
         if mode == SCENE_STORAGE_MODE:
             raise ValueError("GATEWAY_ACTIVE_READINESS requires the full gateway")
@@ -229,6 +238,7 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
         primary = primary or apis
     return {
         "active": active == "true",
+        "headless": headless == "true",
         "worker_drain": count(env.get("GATEWAY_WORKER_DRAIN_SECONDS", "600"), "GATEWAY_WORKER_DRAIN_SECONDS"),
         "mode": mode,
         "connector": connector, "dns_valid": dns_valid,
@@ -383,6 +393,26 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     upstreams += ("upstream apis_by_client { zone apis_by_client 64k; hash $binary_remote_addr; "
                   + servers("apis") + " }\n")
 
+    # Select only reviewed file-independent paths when every full API
+    # is unavailable. The private hop makes this decision again after
+    # buffering a request, including bodies received by draining workers.
+    api_target = "apis"
+    auth_socket = "apis_by_client"
+    if active and not members["apis"] and members.get("independent"):
+        api_target = "$api_target"
+        auth_socket = "independent_by_client"
+        upstreams += f"""
+    upstream independent {{ zone independent 64k; {servers("independent")} keepalive 32; }}
+    upstream independent_by_client {{ zone independent_by_client 64k; hash $binary_remote_addr;
+        {servers("independent")} }}
+    map "$request_method:$uri" $api_target {{
+        default apis;
+        ~^(GET|HEAD|OPTIONS):/(content/)?(status|deployments)/?$ independent;
+        ~^(GET|HEAD|OPTIONS):/places/api/(places(/[^/]+(/categories)?)?|categories|destinations|map(/places)?)/?$ independent;
+        ~^(POST|OPTIONS):/places/api/places(/status)?/?$ independent;
+        ~^(GET|HEAD|POST|OPTIONS):/auth-api/(v2/)?requests(/[-a-zA-Z0-9]+(/(outcome|resume|acknowledge|validation))?)?/?$ independent;
+    }}
+"""
     primary = "primary" if cfg.get("primary") else "apis"
     connector = primary
     socket_options = ""
@@ -415,7 +445,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     # must opt into ordinary dispatch or name a pinned upstream.
     api = "$api_dispatch" if active else "apis"
     buffered = {"apis": api, "content_root": "$content_root"}
-    pinned = {"primary", "connector", "apis_by_client"}
+    pinned = {"primary", "connector", "apis_by_client", "independent_by_client"}
 
     def proxy(route, extra="", *, stream=False, suffix=""):
         target = route
@@ -449,6 +479,18 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         status = 200 if members["apis"] else 503
         readiness = location("= /_gateway/ready",
                              f'access_log off; add_header Cache-Control no-store always; return {status} "{status}\\n";')
+        if cfg.get("headless"):
+            complete = members.get("rollout")
+            if complete:
+                commit, = complete
+                if not re.fullmatch("[0-9a-f]{40}", commit):
+                    raise ValueError("invalid rollout revision")
+                result = json.dumps({"commitHash": commit, "replicas": len(members["apis"])})
+                response = f"return 200 '{result}';"
+            else:
+                response = "return 503;"
+            readiness += location("= /_gateway/rollout", "access_log off; add_header Cache-Control no-store always; "
+                                  "default_type application/json; " + response)
         locations += readiness
         # A draining worker can spend minutes receiving a body. Open a fresh
         # connection after buffering so a current worker selects the backend.
@@ -458,7 +500,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         # the trusted values instead of deriving them again from a Unix peer.
         upstreams += f"""
     map $request_method $api_dispatch {{
-        default apis;
+        default {api_target};
         POST buffered_apis;
         PUT buffered_apis;
         PATCH buffered_apis;
@@ -480,7 +522,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         # this internal revision and handles file redirects itself.
         add_header X-Gateway-Revision {revision} always;
         location / {{
-            proxy_pass http://apis;
+            proxy_pass http://{api_target};
             proxy_next_upstream off;
             proxy_request_buffering off;
             proxy_buffer_size 8k;
@@ -640,7 +682,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         f"client_max_body_size {BUILDER_VIDEO_CAP}; "
         f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}", stream=True))
     locations += location('~ "^/explorer/0x[0-9a-fA-F]{40}/(wearables|emotes)$"', proxy("apis"))
-    locations += pair("/auth-api/socket.io", "apis_by_client", True)
+    locations += pair("/auth-api/socket.io", auth_socket, True)
     # One client address reaches one API process for the Social sockets (the RPC socket and
     # /social-rpc/v1/stream), so that process's cap of sockets per account, its displacement
     # of the oldest and its subscription budget are that client's, as with one process.
