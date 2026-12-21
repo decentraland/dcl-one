@@ -153,10 +153,14 @@ the GPU.
 - **Walking away.** A shown scene leaving live range inside the near start ring can
   take several frames to rebuild as a stand-in. Keep the visible static scene
   meshes at their last positions, sharing their mesh and material handles.
-  Skip skinned meshes and primitives with morph weights. A scene wholly
-  behind the camera gets no copy, and turning away releases an existing one
-  because the stand-in scheduler will not start visuals there. The
-  original hierarchy, scripts and colliders still unload together. Imposters skip
+  Skip skinned meshes and primitives with morph weights. The copy decomposes
+  each world transform into translation, rotation and scale. It can lose shear
+  from a rotated node under a non-uniformly scaled parent.
+  A scene wholly behind the camera gets no copy. Turning away releases
+  an existing copy when neither level has started drawing or loading visuals.
+  A load already in progress can finish behind the camera, so its copy stays
+  through a quick turn back. The original hierarchy, scripts and colliders
+  still unload together. Imposters skip
   the covered parcels until the near models, a far mesh covering the whole scene
   or returning live content takes over. A partial far mesh cannot replace the
   retained scene, so it gives up its slot and waits for the missing parcels
