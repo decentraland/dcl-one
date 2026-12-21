@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+import "../../test-setup";
+import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
+import { reviewAttempt } from "@shop/model/review";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { CHAIN } from "@shop/model/chain";
+import { ALLOWANCE_UNREAD } from "@shop/market/lib/allowance";
+import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/lib/contracts";
+import { resetSentForTests } from "@shop/market/lib/sent";
+import { fakeWallet } from "../testing";
+import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "./mana";
+import type { WaitOptions } from "./tx";
+import { setRpcTransport } from "./rpc";
+
+const MANA = manaToken(CHAIN.ETHEREUM).address.toLowerCase();
+const SPENDER = latestOffChainMarketplace(CHAIN.ETHEREUM).address;
+const PRICE = 80n * 10n ** 18n;
+const wait = { sleep: async () => {}, pollMs: 0, readTimeoutMs: 200 };
+const hex = (n: bigint) => `0x${n.toString(16)}`;
+
+let restore: (() => void) | null = null;
+
+beforeEach(() => {
+  resetUnconfirmedApprovalsForTests();
+  resetSentForTests();
+});
+
+afterEach(() => {
+  restore?.();
+  restore = null;
+});
+
+/**
+ * Ethereum's MANA as nodes answer it. The chain mines each approval in a block of its own, and MANA reverts one that changes a
+ * non-zero allowance into another. The node asked answers `lag` blocks behind the chain: `latest` is its own newest block,
+ * and a call as of a block it hasn't got fails, as a node behind does. `catchUpAfter`: it is level again once its newest block
+ * was read that many times.
+ */
+function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
+  const wallet = fakeWallet({ chainId: CHAIN.ETHEREUM });
+  const state = {
+    head: 99n,
+    lag: BigInt(opts.lag ?? 0),
+    history: [{ block: 99n, allowance: 0n }],
+    approved: [] as bigint[],
+    reverted: [] as bigint[],
+    minedAt: new Map<string, bigint>(),
+    heads: 0,
+    calls: [] as string[],
+    failCallsAt: 0,
+    /** No receipt is shown yet for what mined. */
+    hold: false,
+  };
+  const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
+  const mine = (allowance: bigint) => {
+    state.head += 1n;
+    state.history.push({ block: state.head, allowance });
+  };
+  const provider = {
+    ...wallet,
+    async request(args: { method: string; params?: unknown[] }) {
+      const hash = (await wallet.request(args)) as string;
+      if (args.method === "eth_sendTransaction") {
+        const amount = (decodeFunctionData({ abi: ERC20_ABI, data: wallet.sent.at(-1)!.data }).args as unknown as [string, bigint])[1];
+        if (amount > 0n && allowanceAt(state.head) > 0n) state.reverted.push(amount);
+        else {
+          state.approved.push(amount);
+          mine(amount);
+          state.minedAt.set(hash, state.head);
+        }
+      }
+      return hash;
+    },
+  };
+  restore = setRpcTransport(async (_chainId, method, params) => {
+    const node = state.head - state.lag;
+    switch (method) {
+      case "eth_getTransactionReceipt": {
+        if (state.hold) return null;
+        const block = state.minedAt.get(params[0] as string);
+        return block === undefined ? { status: "0x0" } : { status: "0x1", blockNumber: hex(block) };
+      }
+      case "eth_blockNumber": {
+        state.heads += 1;
+        if (opts.catchUpAfter !== undefined && state.heads >= opts.catchUpAfter) state.lag = 0n;
+        return hex(node);
+      }
+      case "eth_call": {
+        const [call, tag] = params as [{ to: string }, string];
+        if (call.to.toLowerCase() !== MANA) throw new Error(`no contract at ${call.to}`);
+        state.calls.push(tag);
+        if (tag !== "latest" && state.failCallsAt > 0) {
+          state.failCallsAt -= 1;
+          throw new Error("header not found");
+        }
+        const block = tag === "latest" ? node : BigInt(tag);
+        if (block > node) throw new Error("header not found");
+        return encodeFunctionResult({ abi: ERC20_ABI, functionName: "allowance", result: allowanceAt(block) }) as Hex;
+      }
+      default:
+        throw new Error(`unexpected ${method}`);
+    }
+  });
+  const ask = (amount = PRICE, w: WaitOptions = wait) => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address });
+  return { state, ask, mine, wallet };
+}
+
+describe("an allowance read once an approval this page sent confirmed", () => {
+  it("asks for no second approval when the next purchase finds one whose wait ran out confirmed, with the node a block behind it", async () => {
+    const { state, ask, wallet } = chain({ catchUpAfter: 2 });
+    state.hold = true;
+    await expect(ask(PRICE, { ...wait, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
+    // It mined at block 100, and its receipt shows now; the node that answers is at block 99 until its second head.
+    state.hold = false;
+    state.lag = 1n;
+    state.calls = [];
+
+    expect(await ask()).toBeNull();
+    expect([wallet.sent.length, state.reverted]).toEqual([1, []]);
+    expect(state.calls.at(-1)).toBe(hex(100n));
+  });
+
+  it("asks for no second approval when the node that answers is a block behind the one it saw confirm", async () => {
+    const { state, ask } = chain({ catchUpAfter: 2 });
+    expect(await ask()).toMatch(/^0x/);
+    expect(state.head).toBe(100n);
+    state.lag = 1n;
+    state.calls = [];
+
+    expect(await ask()).toBeNull();
+    expect([state.approved, state.reverted]).toEqual([[PRICE], []]);
+    // Behind it twice, then read as of the block the approval confirmed in, never as of the node's `latest`.
+    expect(state.calls).toEqual([hex(100n)]);
+  });
+
+  it("sends nothing and says it couldn't read the allowance when no node reaches that block", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.lag = 1n;
+    state.heads = 0;
+
+    await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+    expect(state.heads).toBe(5);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("asks again when the node it reached hasn't got the block it named yet", async () => {
+    const { state, ask } = chain();
+    await ask();
+    state.failCallsAt = 1;
+    state.calls = [];
+
+    expect(await ask()).toBeNull();
+    expect(state.calls).toEqual([hex(100n), hex(100n)]);
+    expect(state.approved).toEqual([PRICE]);
+  });
+
+  it("still approves again once what was approved has been spent since", async () => {
+    const { state, ask, mine } = chain();
+    await ask();
+    // The purchase it was for took it all in the next block.
+    mine(0n);
+
+    expect(await ask()).toMatch(/^0x/);
+    expect([state.approved, state.reverted]).toEqual([[PRICE, PRICE], []]);
+  });
+
+  it("reads as of the node's newest block, once, while no approval of this page has confirmed", async () => {
+    const { state, ask } = chain({ lag: 1 });
+    state.history.push({ block: 98n, allowance: PRICE });
+    state.history.sort((a, b) => Number(a.block - b.block));
+
+    expect(await ask()).toBeNull();
+    expect([state.calls, state.heads]).toEqual([["latest"], 0]);
+  });
+});

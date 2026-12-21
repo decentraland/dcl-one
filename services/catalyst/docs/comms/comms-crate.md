@@ -370,10 +370,18 @@ The fleet caps are 262,144 Pulse nonces and 1,024 router nonces, retained for
 failure requires a new signed nonce. See `DATABASE.md` "Internal signed request
 replay workload" for invariants, deadlines and the coordinated rollout.
 
+Every connection attempt requests a fresh token. The first `MESSAGE_ROUTER_CONNECT_ATTEMPTS`
+(5) tries are `MESSAGE_ROUTER_CONNECT_DELAY_MS` (1,000) apart. The router then stays live
+and unready during transport failures, failed LiveKit WebSocket upgrades and HTTP 408, 429
+or 5xx responses from the token route or LiveKit validation. Retries continue with jitter.
+The delay grows from 1–2 to 15–30 seconds, with the configured delay as a floor.
+An upgrade can return 401 or 403 during an outage. A 401 or 403 from the token route or
+the LiveKit SDK's validation request (`/rtc/validate` or `/rtc/v1/validate`) confirms a
+denial. A confirmed denial, malformed grant or other non-transient failure at or beyond
+the fast attempt budget exits the process for its supervisor to restart. Shutdown
+interrupts both connection attempts and retry waits.
 
-Connections take a fresh token, `MESSAGE_ROUTER_CONNECT_ATTEMPTS` (5) tries
-`MESSAGE_ROUTER_CONNECT_DELAY_MS` (1,000) apart; exhausting them exits the process for its
-supervisor to restart. After a final disconnect it connects again, except for a client-initiated
+After a final disconnect it connects again, except for a client-initiated
 disconnect, a duplicate identity, a deleted room and the SIP reasons, after which the process
 exits non-zero for its supervisor to restart. A reconnect aborts the packets still routing for
 the old connection; SIGINT or SIGTERM lets them finish for up to 5 s, then aborts the rest and
@@ -387,7 +395,25 @@ private address), `MESSAGE_ROUTER_KEY` or `MESSAGE_ROUTER_KEY_FILE`, and optiona
 `NODE_POSTURE` island or journey its URLs must name loopback or `PUBLIC_URL`'s host. Series:
 `message_delivery_total{outcome}` (`delivered`, `failed`, `rejected_oversized`,
 `rate_limited`, `overloaded`), `message_batch_failures_total{reason}`,
-`message_delivery_latency` (milliseconds) and `livekit_connection_status`.
+`message_delivery_latency` (milliseconds), `livekit_connection_status` and
+`connect_failures_total{stage,status}`. The counter records one failure per unsuccessful
+router connection attempt, including terminal failures. It excludes internal SDK retries.
+The stage is `token_setup`, `token_request`, `token_validation`, `livekit_handshake`
+(WebSocket upgrade), `livekit_validation` (SDK validation request) or `livekit` (other
+LiveKit failures). The status is `401`, `403`, `408`, `429`, `500`, `503`, `other_4xx`,
+`other_5xx`, `other` or `none` when there is no HTTP error status.
+
+Alert when `livekit_connection_status == 0` persists, for example for five minutes.
+Monitor missing scrapes separately. For confirmed denials, filter on
+`connect_failures_total{stage=~"token_request|livekit_validation",status=~"401|403"}`.
+The same statuses at `livekit_handshake` trigger retries and can indicate an outage.
+Check the cause in the router's retry logs. Prolonged DNS or TLS failures, missing
+LiveKit configuration on the gatekeeper (503) and token signing failures (500) can
+all keep the router retrying indefinitely.
+The router logs its service identity and room when connecting and after joining.
+Its connection diagnostics omit URLs, credentials and response bodies.
+Enabling dependency logs can expose upstream error text.
+
 Build it with `cargo build -p catalyst-message-router --features livekit`; without the
 feature the crate's library and tests build without libwebrtc.
 

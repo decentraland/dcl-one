@@ -549,6 +549,35 @@ describe("ACCEPT_RENTAL_LISTING: rent with MANA", () => {
       expect(wallet.sent.map((t) => t.fn)).toEqual(["approve"]);
     });
 
+    it("keeps the expiry inside the cleared-allowance error when it expires as the clearing confirms", async () => {
+      let clock = 1_000;
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 3n }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
+      const request = wallet.request.bind(wallet);
+      wallet.request = async (args) => {
+        const answer = await request(args);
+        if (args.method === "eth_sendTransaction") clock = 3_000;
+        return answer;
+      };
+      const failed = await rent(wallet, () => clock);
+      expect(failed).toMatchObject({ name: "AllowanceClearedError", cause: { name: "RentalUnavailableError" } });
+      // What the tenant reads is the cleared allowance's own text.
+      expect(txOutcome(failed)).toMatchObject({ kind: "failed", text: expect.stringMatching(/^Your earlier MANA authorization was cleared, and the new one didn't go through\./) });
+      expect(wallet.sent.map((t) => t.args[1])).toEqual([0n]);
+    });
+
+    it("keeps the review's end inside it when the tenant closed the review after the clearing", async () => {
+      let open = true;
+      const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 3n }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
+      const request = wallet.request.bind(wallet);
+      wallet.request = async (args) => {
+        const answer = await request(args);
+        if (args.method === "eth_sendTransaction") open = false;
+        return answer;
+      };
+      const failed = await rent(wallet, () => 1_000, { live: () => open, revoke: () => {} });
+      expect(failed).toMatchObject({ name: "AllowanceClearedError", cause: { name: "ReviewEndedError" } });
+    });
+
     it("sends nothing at the very millisecond it expires", async () => {
       const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 10n ** 30n }, ...rentableReads(rental)], writes: [erc20Abi, rentalsAbi] });
       const failed = await rent(wallet, () => 2_000);

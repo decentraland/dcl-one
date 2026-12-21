@@ -782,7 +782,7 @@ class ConfigurationTest(unittest.TestCase):
         table = {"sites": sites, "internal": [], "aliases": [], "node": [], "deploy": []}
         config = gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
         for document in ("robots.txt", "llms.txt", "sitemap.xml", "sitemap-blog.xml", "sitemap-pages.xml",
-                         "sitemap-events.xml", "sitemap-places.xml"):
+                         "sitemap-events.xml", "sitemap-places.xml", "whitepaper.pdf", "whitepaper2.pdf"):
             with self.subTest(document=document):
                 self.assertIn("location = /" + document + " {\nproxy_pass http://sites;", config)
         self.assertNotIn("location = /robots[ {", config)
