@@ -2376,6 +2376,17 @@ upserts of worlds share an advisory transaction lock. The mirror checks for
 local authority after acquiring the lock, so it cannot reinsert a world
 displaced by the local projection. The lock also orders work during lease changes.
 
+The local world projection chooses the newest local scene per world. It reads
+the scene's content list for a thumbnail only when the world has no thumbnail
+and the scene names a file. Both full and queued refreshes compare all
+projected values except the timestamp before updating a row. PostgreSQL
+still takes the conflict row lock. An unchanged world keeps its `fetched_at`
+and counts toward the pass total. The full pass sends the projected ids back
+as one text array for pruning. The queued refresh restricts pruning to its
+batch. Both use the same set of ids that the upsert saw, including unchanged
+worlds. The advisory lock spans projection, mirror displacement and pruning
+so a newer targeted refresh cannot be pruned using an older pass's ids.
+
 The `poi` category of a derived place (`explore.place.categories`, rows with
 `raw.source = 'content'`) has one source, the served points-of-interest list
 (`explore_api.lists` united with the `explore_api.lists_local` overlay), and one
@@ -14518,11 +14529,11 @@ document and two stamps
 
 ## Place curation overlays
 
-Operators' place and world decisions are a few writes a day; the places mirror and the derive pass rewrite every catalogue row's `raw` on each pass. `explore.place_moderation` holds the column decisions (disabled, highlighted, content rating), and `explore.place_ranking.overlay` holds the decided `raw` keys: `ranking`, `exclude_from_ranking` and `highlighted_image`. The `place_ranking_known_keys` check admits only those keys. Each write merges its keys into the overlay and into `raw` of both catalogue legs in one transaction. Each pass reads both tables by primary key and applies `raw || overlay`, so no pass undoes a decision. A `highlighted_image` of JSON `null` is a decided clear: it also hides the image upstream still lists. The highlight image is written with the highlight decision in the same transaction (`places::moderation`). A world-scene place reads its own overlay and, for `highlighted_image` only, its world's overlay (keyed by the world name) when its own has no such key. The image shares the row's single `set_by` with the ranking keys, so a later ranking write replaces the image's `set_by` and an image write makes the row an operator decision that the places import no longer refreshes (`tooling/migration/sources/places/MAPPING.md`). Step `0106_explore_place_ranking_highlighted_image` widens the check on existing databases.
+Operators make a few place and world decisions a day. The places mirror and the derive pass apply those decisions when building each catalogue row's `raw`. `explore.place_moderation` holds the column decisions (disabled, highlighted, content rating), and `explore.place_ranking.overlay` holds the decided `raw` keys: `ranking`, `exclude_from_ranking` and `highlighted_image`. The `place_ranking_known_keys` check admits only those keys. Each write merges its keys into the overlay and into `raw` of both catalogue legs in one transaction. Each pass reads both tables by primary key and applies `raw || overlay`, so no pass undoes a decision. A `highlighted_image` of JSON `null` is a decided clear: it also hides the image upstream still lists. The highlight image is written with the highlight decision in the same transaction (`places::moderation`). A world-scene place reads its own overlay and, for `highlighted_image` only, its world's overlay (keyed by the world name) when its own has no such key. The image shares the row's single `set_by` with the ranking keys, so a later ranking write replaces the image's `set_by` and an image write makes the row an operator decision that the places import no longer refreshes (`tooling/migration/sources/places/MAPPING.md`). Step `0106_explore_place_ranking_highlighted_image` widens the check on existing databases.
 
 ## Place ingestion notices
 
-The `places-derive` job (`explore::places::derive`) rewrites every derived
+The `places-derive` job (`explore::places::derive`) checks every derived
 catalogue row on each full pass (every `PLACES_DERIVE_INTERVAL_SECS`, 300 s by
 default) and each queued local world within seconds, so an operator notice has
 to come from a state change, not from a write. Inputs: one page of up to 1000
@@ -14533,9 +14544,10 @@ pass in steady state; none on a pass that changes nothing.
 - Source and rule: each derived row records its source entity in
   `raw.entity_id` (`explore.place` from `content.deployments.entity_id`,
   `explore.place_world_local` from the newest local `worlds.world_scenes`
-  entity). The page upsert reads the previous value in the same statement (a
-  `prev` CTE over the page's ids, the statement's snapshot) and returns it with
-  `xmax = 0`; an insert is new, another previous entity is an update, no
+  entity). The page upsert reads the previous value from a `prev` CTE over the
+  page's ids. The local world upsert joins written ids to the pre-write rows
+  in the statement snapshot. Both return the previous value and the result
+  of `xmax = 0`. An insert is new, another previous entity is an update, no
   previous entity is a silent first stamp. The key is written whether or not
   `PLACES_INGESTION_WEBHOOK` is set, so enabling notices later does not report
   the whole catalogue.
