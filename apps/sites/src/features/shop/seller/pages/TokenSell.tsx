@@ -55,7 +55,7 @@ import { dateInputMs, dateInputValue } from "../../market/pages/tokenActionUi";
 import { cancelLegacyOrder } from "../../market/purchase/executeOrder";
 import { guardStep, noFundsForFee, OutcomeUnknownError } from "../../market/purchase/outcome";
 import { fetchOwnOrder, fetchOwnTrade, listingOf, sameListing, sameToken, type ListingRef } from "../../market/purchase/ownListing";
-import { postListingWithRetry } from "../lib/import";
+import { type CancelledOrder, cancelledOrderConflict, legacyConflict, postListingWithRetry } from "../lib/import";
 import { patchManageCaches } from "../lib/manage-cache";
 import styles from "./TokenSell.module.css";
 
@@ -81,7 +81,7 @@ type Phase =
   /** The wallet, the relay, or the Shop the signed listing was sent to had it, and its answer was lost or says neither. */
   | { kind: "unknown"; step: Step }
   | { kind: "changed" }
-  | { kind: "error"; message: ReactNode }
+  | { kind: "error"; message: ReactNode; retry?: boolean }
   | { kind: "done"; wei: ManaWei };
 
 /** The listing on screen is not the one the token has now: another was signed, or this one was taken down or sold. */
@@ -104,16 +104,21 @@ function listingRefused(error: unknown): boolean {
 }
 
 /** How listing it ended when `step` threw. `removed`: its earlier listing is already down. */
-function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord): Phase {
+function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenRecord, cancelledOrder?: CancelledOrder): Phase {
   if (error instanceof ListingChangedError) return { kind: "changed" };
-  const nothingListed = removed ? (
+  const orderRefusal = step === "publish" && isShopApiError(error) && (error.body as { ok?: unknown } | null)?.ok === false &&
+    (legacyConflict(error) || (error.status === 503 && error.code === "order_lookup_unavailable"));
+  const nothingListed = removed && orderRefusal ? (
+    <>The earlier listing was removed. Check My items for any other listings of <TokenNameText token={token} />.</>
+  ) : removed ? (
     <>
       The earlier listing was taken down, so <TokenNameText token={token} /> isn&apos;t for sale now.
     </>
   ) : (
     "Nothing was listed."
   );
-  const failed = (why: string): Phase => ({
+  const failed = (why: string, retry = true): Phase => ({
+    retry,
     kind: "error",
     message: (
       <>
@@ -124,6 +129,13 @@ function sellFailure(error: unknown, step: Step, removed: boolean, token: TokenR
   // The Estate isn't the one the page shows, or couldn't be read: nothing is signed for it.
   if (error instanceof EstateCheckError) return failed(error.why);
   // Signed and sent to the Shop: its words are read as its own, never as the wallet's.
+  if (orderRefusal) {
+    if (cancelledOrderConflict(error, cancelledOrder)) {
+      return { kind: "error", message: "The earlier listing was removed. The Shop is still updating. Try again in a minute." };
+    }
+    if (legacyConflict(error)) return failed("This item still has an on-chain listing.", false);
+    return failed("The Shop couldn't check for on-chain listings. Try again in a minute.");
+  }
   if (step === "publish") return listingRefused(error) ? failed("The Shop didn't accept the listing.") : { kind: "unknown", step };
   if (isTxPending(error) && step !== "sign") return { kind: "pending", step, txHash: error.txHash };
   if (error instanceof OutcomeUnknownError) return { kind: "unknown", step };
@@ -168,7 +180,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
   const [expiresAt, setExpiresAt] = useState(() => dateInputValue(now() + DEFAULT_EXPIRATION_DAYS * DAY));
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
   /** The earlier listing went down in an attempt that failed later: the next one has nothing to take down. */
-  const [removed, setRemoved] = useState(false);
+  const [removal, setRemoval] = useState<"trade" | CancelledOrder>();
+  const removed = removal !== undefined;
   const replaces = current !== null && !removed;
   /** Whether `live` has another listing than the one on screen. A list that still shows the one taken down here isn't another. */
   const isAnother = (live: ListingRef | null, down: boolean) => !sameListing(live, current) && !(down && live === null);
@@ -202,6 +215,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
     const review = attempts.begin();
     let step = "approve" as Step;
     let down = removed;
+    let cancelledOrder = removal === "trade" ? undefined : removal;
     const go = (next: Step) => {
       step = next;
       setPhase({ kind: "working", step: next });
@@ -255,12 +269,15 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         if (old.kind === "trade") {
           const trade = old.trade;
           await guardStep(provider, (to) => cancelTrade({ ...to, review, trade, mode: isPolygon(chainId) && !paid ? "gasless-only" : "direct", wait }));
-          setRemoved((down = true));
+          down = true;
+          setRemoval("trade");
           markListingCancelled(qc, trade.id);
         } else {
           const order = old.order;
           await guardStep(provider, (to) => cancelLegacyOrder({ provider: to.provider, review, order, wait }));
-          setRemoved((down = true));
+          down = true;
+          cancelledOrder = { id: order.id, marketplaceAddress: order.marketplaceAddress };
+          setRemoval(cancelledOrder);
         }
       }
       go("sign");
@@ -289,7 +306,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // A review that ended while the wallet signed sends nothing, and says so as a failure of signing.
       assertReviewLive(review);
       go("publish");
-      const created = await postListingWithRetry(trade, { review });
+      const created = await postListingWithRetry(trade, { review, cancelledOrder });
       patchManageCaches(qc, { address: account, contractAddress: token.contractAddress, tokenId: token.tokenId }, { kind: "listed", price: { kind: "mana", wei: amount }, tradeId: created.id });
       setPhase({ kind: "done", wei: amount });
       void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
@@ -298,7 +315,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // Taken down in this attempt, or rejected by the network (most often a listing already sold or removed): the pages read
       // the token again.
       if (down || isTxReverted(error)) void qc.invalidateQueries({ queryKey: ["token", token.contractAddress, token.tokenId] });
-      setPhase(sellFailure(error, step, current !== null && down, token));
+      setPhase(sellFailure(error, step, current !== null && down, token, cancelledOrder));
     }
   }
 
@@ -518,7 +535,7 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
         </PendingBody>
       ) : null}
 
-      {phase.kind === "error" ? <ErrorBody headline="We couldn't list it." message={phase.message} onClose={onClose} onRetry={() => setPhase({ kind: "form" })} /> : null}
+      {phase.kind === "error" ? <ErrorBody headline="We couldn't list it." message={phase.message} onClose={onClose} onRetry={phase.retry === false ? undefined : () => setPhase({ kind: "form" })} /> : null}
 
       {phase.kind === "done" ? (
         <TokenDoneBody
