@@ -42,8 +42,6 @@ export class Scene {
   private readonly reports: (PlayedClip | undefined)[]
   time = 0
   heard: Heard[] = []
-  // whether the engine reports the avatar hidden on the ticks to come (AvatarMovementInfo.hidden)
-  hidden = false
 
   // the events and the footsteps the effects took on the last tick
   private events: MovementEvents = { jump: false, airJump: false, landing: false }
@@ -53,10 +51,10 @@ export class Scene {
   constructor(vfx: Pick<LocomotionVfx, 'update'> = { update() {} }, lag = 0) {
     this.reports = Array.from({ length: lag }, () => undefined)
     this.effects = {
-      update: (now, events, steps, hidden) => {
+      update: (now, events, steps) => {
         this.events = events
         this.dust = [...steps]
-        vfx.update(now, events, steps, hidden)
+        vfx.update(now, events, steps)
       },
     }
   }
@@ -76,7 +74,7 @@ export class Scene {
       time: this.time - dt, pose, locomotion: tick.locomotion, fall, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
       glideProp: m.glideProp,
-    }, this.hidden)
+    })
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, clip: src,
       start,

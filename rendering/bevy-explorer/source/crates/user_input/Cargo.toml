@@ -31,4 +31,3 @@ clap = { workspace = true }
 tokio = { workspace = true }
 scene_material = { workspace = true }
 web-time = { workspace = true }
-wallet = { workspace = true }

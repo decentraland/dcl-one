@@ -12,9 +12,9 @@ use common::{
     sets::{PostUpdateSets, SceneSets},
     structs::{
         avatar_tilt_quat, names_local_file_paths, AppConfig, AvatarDynamicState,
-        EngineMovementControl, GroundCarry, HidePlayerAvatar, LocalFilePathsClip, LocomotionSpeeds,
-        PermissionState, PermissionType, PlayerModifiers, PlayerTeleported, PrimaryPlayerRes,
-        PrimaryUser, SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest,
+        EngineMovementControl, GroundCarry, LocalFilePathsClip, LocomotionSpeeds, PermissionState,
+        PermissionType, PlayerModifiers, PlayerTeleported, PrimaryPlayerRes, PrimaryUser,
+        SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationRequest,
         EMOTE_TRANSITION_SECONDS,
     },
 };
@@ -44,7 +44,7 @@ use scene_runner::{
         mesh_collider::{slide_avatar, ColliderId, PreviousColliderTransform, SceneColliderData},
         AddCrdtInterfaceExt,
     },
-    ContainerEntity, ContainingScene, OutOfWorld, SceneEntity, SceneUpdates,
+    ContainerEntity, ContainingScene, SceneEntity, SceneUpdates,
 };
 
 pub struct AvatarMovementPlugin;
@@ -1298,25 +1298,11 @@ fn broadcast_movement_info(
     >,
     feedback: Res<SceneDrivenAnimationFeedback>,
     movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
-    avatar: Query<
-        (
-            Has<OutOfWorld>,
-            Option<&PlayerModifiers>,
-            Has<HidePlayerAvatar>,
-        ),
-        With<PrimaryUser>,
-    >,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
-    // as `manage_player_visibility` takes it
-    info.0.hidden = avatar
-        .single()
-        .is_ok_and(|(out_of_world, modifiers, debug_hidden)| {
-            crate::player_avatar_hidden(out_of_world, modifiers, debug_hidden)
-        });
 
     info.0.active_avatar_locomotion_settings = maybe_locomotion.map(|l| l.component.0.clone());
     info.0.active_input_modifier = maybe_modifier.and_then(|l| l.component.0.clone());
@@ -1395,7 +1381,6 @@ fn broadcast_movement_info(
         physics_force: None,
         collider_velocity: None,
         controlled: false,
-        hidden: false,
     }
 }
 
@@ -2121,9 +2106,6 @@ mod tests {
 
 #[cfg(test)]
 mod scene_reach_tests;
-
-#[cfg(test)]
-mod hidden_tests;
 
 #[cfg(test)]
 mod jump_tests {

@@ -73,18 +73,6 @@ fn require_camera_state(app: &mut App) {
         .register_required_components::<PrimaryCamera, camera_collision::CameraCollisionState>();
 }
 
-/// Whether the primary player's avatar is hidden from the player: out of the world
-/// ([`OutOfWorld`]), in a scene's avatar modifier area that hides avatars and does not exclude the
-/// player ([`PlayerModifiers::hide`]), or by a debug view ([`HidePlayerAvatar`]). The player's
-/// visibility and the movement info the scenes read (`hidden`) both take it.
-pub(crate) fn player_avatar_hidden(
-    out_of_world: bool,
-    modifiers: Option<&PlayerModifiers>,
-    debug_hidden: bool,
-) -> bool {
-    out_of_world || modifiers.is_some_and(|modifiers| modifiers.hide) || debug_hidden
-}
-
 fn manage_player_visibility(
     camera: Query<(&GlobalTransform, Has<PhotoMode>), With<PrimaryCamera>>,
     mut player: Query<
@@ -105,7 +93,7 @@ fn manage_player_visibility(
     ) = (camera.single(), player.single_mut())
     {
         #[allow(clippy::collapsible_else_if)]
-        if player_avatar_hidden(is_oow, Some(modifiers), debug_hidden) {
+        if is_oow || modifiers.hide || debug_hidden {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }

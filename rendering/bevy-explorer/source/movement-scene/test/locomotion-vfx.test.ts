@@ -5,14 +5,14 @@ import {
   PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
-import { ModelState, WALK_CLIP_SPEED } from '../src/animation-parameters'
+import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SIDES, DUST_TICK, dustSheet,
   Emitter, FOOT_DUST, FootDust, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING, RING_SIDES, ringSheet, RUN_DUST,
   slotsFor, STEP_LEAD, StepGait, StepsAhead,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { AIR_JUMP_SOUND, Foot, Footstep, LAND_SOUNDS, SoundTick, STEP_MARKS, STEPS } from '../src/sounds'
+import { AIR_JUMP_SOUND, Foot, Footstep, SoundTick, STEP_MARKS, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
@@ -244,10 +244,8 @@ class Recorder implements Emitter {
   gaits: StepGait[] = []
   feet: Foot[] = []
   ticks = 0
-  stops = 0
   accepting = true
   tick() { this.ticks += 1 }
-  stop() { this.stops += 1 }
   tint() {}
   burst(now: number, gait?: StepGait, foot?: Foot) {
     if (this.accepting) {
@@ -287,98 +285,6 @@ test('a puff the pool drops does not hold the next one back', () => {
   dust.accepting = true
   vfx.update(1.1, { ...NONE, jump: true }, [])
   assert.deepEqual(dust.bursts, [1.1])
-})
-
-test('while the avatar is hidden every pool stops on each tick and no event or step plays; once it shows they play again', () => {
-  const dust = new Recorder()
-  const ring = new Recorder()
-  const feet = new Recorder()
-  const vfx = new LocomotionVfx(dust, ring, feet)
-  const all: MovementEvents = { jump: true, airJump: true, landing: true }
-  const steps = [step(LOCOMOTION.walk, 'left')]
-  vfx.update(1, NONE, [], true)
-  vfx.update(1.5, all, steps, true)
-  assert.deepEqual([dust.bursts, ring.bursts, feet.bursts], [[], [], []], 'nothing plays while hidden')
-  assert.deepEqual([dust.stops, ring.stops, feet.stops], [2, 2, 2], 'every pool stops on each hidden tick')
-  assert.deepEqual([dust.ticks, ring.ticks, feet.ticks], [2, 2, 2], 'the pools advance all the same')
-  vfx.update(2, all, steps)
-  assert.deepEqual(dust.bursts, [2, 2], 'a jump and a landing while hidden hold back no puff once it shows')
-  assert.deepEqual(ring.bursts, [2])
-  assert.deepEqual(feet.bursts, [2])
-  assert.deepEqual([dust.stops, ring.stops, feet.stops], [2, 2, 2], 'shown: nothing stops')
-})
-
-test("the avatar hidden mid-puff: its emitters stop at once, which clears the lumps in the air, and play again once it shows", () => {
-  const before = new Set([...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity))
-  const dust = new BurstEmitters(DUST)
-  const ring = new BurstEmitters(RING)
-  const feet = new FootDust()
-  dust.init(engine.PlayerEntity)
-  ring.init(engine.PlayerEntity)
-  feet.init()
-  const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
-  const playing = () => entities.filter((e) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING)
-  const vfx = new LocomotionVfx(dust, ring, feet)
-  const all: MovementEvents = { jump: true, airJump: true, landing: true }
-
-  vfx.update(10, all, [step(LOCOMOTION.walk, 'left'), step(LOCOMOTION.run, 'right')])
-  assert.equal(playing().length, 5, 'a jump, a landing, a ring and two steps')
-  // well within the lumps' life
-  vfx.update(10.02, NONE, [], true)
-  assert.deepEqual(playing(), [], 'every emitter stops: the engine clears the particles of an emitter it sees stop')
-  vfx.update(10.04, all, [step(LOCOMOTION.walk, 'left')], true)
-  assert.deepEqual(playing(), [], 'nothing plays while hidden')
-
-  // shown: the effects play again
-  vfx.update(10.06, { ...NONE, airJump: true }, [])
-  assert.equal(playing().length, 1, 'a ring')
-  vfx.update(10.08, NONE, [step(LOCOMOTION.walk, 'left')])
-  assert.equal(playing().length, 2, 'and a step')
-})
-
-test('a pool stopped at once stops its playing slots, which wait two ticks as after any stop, and keeps the armed ones', () => {
-  const pool = new BurstPool(3, 0.2)
-  pool.tick(0)
-  assert.equal(pool.claim(0), 0)
-  assert.equal(pool.claim(0), 1)
-  assert.deepEqual(pool.stopAll(), [0, 1])
-  assert.deepEqual(pool.stopAll(), [], 'stopped already')
-  assert.deepEqual(pool.tick(0.05), [], 'a slot stopped at once does not stop again once its particles would be gone')
-  assert.equal(pool.claim(0.05), 2, 'the armed slot plays')
-  assert.equal(pool.claim(0.05), undefined, 'the stopped ones wait')
-  pool.tick(0.1)
-  assert.equal(pool.claim(0.1), 0, 'two ticks after the stop')
-})
-
-// What a sound is, apart from which of its files plays.
-const soundKind = (sound: string) =>
-  STEP.test(sound) ? 'step' : LAND_SOUNDS.map(name).includes(sound) ? 'landing' : sound
-
-test('while the avatar is hidden a tick plays no sound and hands the effects nothing to play; once it shows, the sounds go on as if it never hid', () => {
-  // a walk, a fall from 0.8 m onto the ground, and a walk on, hidden from tick 40 into the fall: steps while hidden, and
-  // the landing from the whole drop once shown
-  const run = (hidden: (tick: number) => boolean) => {
-    const told: boolean[] = []
-    const scene = new Scene({ update(_now, _events, _steps, hiddenNow = false) { told.push(hiddenNow) } })
-    const walk = { gait: 'walk' as const, horizontalSpeed: WALK_CLIP_SPEED }
-    for (let i = 0; i < 200; i++) {
-      scene.hidden = hidden(i)
-      if (i >= 100 && i < 120) scene.tick(model({ ...walk, grounded: false, verticalSpeed: -3 }), 0.8 * (1 - (i - 100) / 20))
-      else scene.tick(model(walk), 0)
-    }
-    return { sounds: scene.heard.map((h) => h.sounds.map(soundKind)), told }
-  }
-  const inWindow = (i: number) => i >= 40 && i < 110
-  const shown = run(() => false)
-  const hidden = run(inWindow)
-  const window = shown.sounds.filter((_, i) => inWindow(i)).flat()
-  assert.ok(window.includes('step'), `steps while hidden: ${window}`)
-  const after = shown.sounds.slice(110).flat()
-  assert.ok(after.includes('landing') && after.includes('step'), `a landing and steps after: ${after}`)
-  hidden.sounds.forEach((sounds, i) => {
-    assert.deepEqual(sounds, inWindow(i) ? [] : shown.sounds[i], `tick ${i}`)
-  })
-  assert.deepEqual(hidden.told, hidden.told.map((_, i) => inWindow(i)), 'the effects are told the avatar is hidden on each tick it is')
 })
 
 test('a pool slot plays until its particles are gone, stops for two ticks, and is armed again on the third', () => {

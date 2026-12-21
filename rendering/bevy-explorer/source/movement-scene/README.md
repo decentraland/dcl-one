@@ -20,14 +20,11 @@ corepack pnpm@12.21.0 run build
 `build` bundles `src/index.ts` into `bin/game.js` and type-checks it.
 
 The scene builds with an SDK preview this repository publishes: `sdk.yml` publishes the SDK of a
-pull request from this repository as `@dcl-regenesislabs/*` packages only when the pull request
-changes the SDK, the protocol or another path its `pull_request` trigger lists, and `package.json`
-aliases `@dcl/sdk` and `@dcl/js-runtime` to one such version. The pin is a preview of the draft
-[#5057](https://github.com/decentraland/dcl-one/pull/5057) "chore(sdk): preview of every protocol
-component with the hidden avatar flag (do not merge)", which adds `AvatarMovementInfo.hidden` on
-top of the draft [#3940](https://github.com/decentraland/dcl-one/pull/3940) "feat(sdk): export
-every protocol component (do not merge)". The SDK in `library/js-sdk-toolchain` leaves out the
-movement components the scene uses, `AvatarMovement` and `AvatarMovementInfo`
+pull request from this repository as `@dcl-regenesislabs/*` packages, and `package.json` aliases
+`@dcl/sdk` and `@dcl/js-runtime` to one such version. The pin is a preview of the draft
+[#3940](https://github.com/decentraland/dcl-one/pull/3940) "feat(sdk): export every protocol
+component (do not merge)", as the bridge scene's is. The SDK in `library/js-sdk-toolchain` leaves
+out the movement components the scene uses, `AvatarMovement` and `AvatarMovementInfo`
 ([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)).
 
 ## Tests
@@ -54,7 +51,7 @@ non-idle, a playing emote included (`src/start-blend.ts`), the movement sounds e
 and closing timed with the clips that open and close it (`src/sounds.ts`), the glider's loops, their
 volumes and where they play (`src/glider-sound.ts`), the files the scene preloads, which must hold
 every audio file under `assets/` (`src/index.ts`), the locomotion effects' events, intervals and
-emitter pool, and what they and the sounds do while the avatar is hidden (`src/locomotion-vfx.ts`),
+emitter pool (`src/locomotion-vfx.ts`),
 and the textures the scene bakes itself (`tools/textures.ts`, the dust's from `tools/dust-lump.fbx`
 through `tools/fbx.ts`). A test also checks that the files in `assets/textures` are the tool's and
 no others. CI fetches the textures and the mesh from Git LFS for these checks, so there they fail on
@@ -173,15 +170,11 @@ saw it. An emitter waits stopped, which costs the engine nothing; an event plays
 Once the particles are gone it stops, and it stays stopped for two ticks so the engine sees the
 stop before the next play. An event that finds every emitter of its pool busy is dropped.
 
-Every emitter hangs under the player's entity or under an entity attached to the avatar, which the
-engine does not hide with the avatar. While the engine reports the avatar hidden from the player
-(`AvatarMovementInfo.hidden`: an avatar modifier area hides it, or the player is out of the world),
-the scene stops every emitter that plays and plays no burst; the engine clears a stopped emitter's
-particles, so the lumps in the air go with the avatar. The tick's sounds go out empty, the glider's
-opening and closing among them, so the clients that play the animation hear none of them either,
-and the glider's loops stop; a glider still out when the avatar shows again fades its loops in. The
-sounds and the steps keep following the avatar meanwhile, so it shows again with nothing held over:
-a step or a landing that came while it was hidden does not play late.
+Every emitter hangs under the player's entity or under an entity attached to the avatar. Known
+limitation: where an avatar modifier area hides the avatar, the dust and the ring still play until
+the engine hides the player's children and avatar attachments with the avatar
+([#3484](https://github.com/decentraland/dcl-one/pull/3484) "fix(explorer): scene children of the
+player and avatar attachments hide with the avatar").
 
 Other players get no effects: the scene does not see when they jump, land, step or glide.
 
