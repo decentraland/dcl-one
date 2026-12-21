@@ -520,3 +520,11 @@ its current reader and the shared reader. Compare checkpoints, persisted
 rows and consumer answers. LAND keeps its periodic job and authorization
 evidence. It uses `Budget` and `ScanRange` independently of the network
 supervisor.
+
+## Checking persisted transfers
+
+The [read-only reconciliation tool](../../services/catalyst/docs/index-reconcile.md)
+compares a bounded range of published Polygon MANA transfers with an
+independent finalized RPC view. The operator selects the endpoint and
+schedule. A mismatch is evidence to investigate. The tool never writes
+a cursor or triggers a replay. A matching sample covers only that range.

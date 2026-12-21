@@ -1,0 +1,259 @@
+"""Controls for the Polygon MANA reconciliation command."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / "tooling/index-reconcile.py"
+SPEC = importlib.util.spec_from_file_location("index_reconcile", TOOL)
+check = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(check)
+ENV = dict(PGHOST="db.example", PGDATABASE="shop", INDEX_RECONCILE_RPC_URL="https://rpc.example/private")
+HASH = "0x" + "12" * 32
+PRIOR = "0x" + "34" * 32
+TX = "0x" + "ab" * 32
+SENDER = "0x" + "11" * 20
+RECIPIENT = "0x" + "22" * 20
+AMOUNT = str(2**256 - 1)
+
+
+def log(**changes):
+    event = dict(address=check.MANA, blockHash=PRIOR, blockNumber="0x9", logIndex="0x3",
+                 removed=False, transactionHash=TX, data="0x" + "ff" * 32,
+                 topics=[check.TRANSFER, "0x" + "0" * 24 + SENDER[2:], "0x" + "0" * 24 + RECIPIENT[2:]])
+    return event | changes
+
+
+def row(**changes):
+    return dict(block_number=9, log_index=3, transaction_hash=TX, sender=SENDER,
+                recipient=RECIPIENT, amount=AMOUNT, timestamp=89) | changes
+
+
+def response(request, events):
+    method, params = request["method"], request["params"]
+    if method == "eth_chainId":
+        value = "0x89"
+    elif method == "eth_getBlockByNumber":
+        n = 12 if params[0] == "finalized" else int(params[0], 16)
+        value = dict(number=hex(n), hash={9: PRIOR, 10: HASH}.get(n, "0x" + "56" * 32),
+                     timestamp=hex(n + 80))
+    else:
+        assert method == "eth_getLogs"
+        value = events
+    return dict(jsonrpc="2.0", id=request["id"], result=value)
+
+
+class Reconcile(unittest.TestCase):
+    def sample(self, *, rows=None, logs=None, cursor=None, env=None, modify=None, db_error=None):
+        data = dict(cursor=dict(chain_id=137, last_block=10, hi=10, last_block_hash=HASH,
+                                last_block_time=90, ready=True) | (cursor or {}),
+                    rows=[row()] if rows is None else rows)
+        self.calls = []
+
+        def post(url, request):
+            self.calls.append((request["method"], request["params"]))
+            reply = response(request, [log()] if logs is None else logs)
+            return modify(reply) if modify else reply
+
+        with (patch.dict(os.environ, ENV if env is None else env, clear=True),
+              patch.object(check, "post", side_effect=post),
+              patch.object(subprocess, "run", side_effect=db_error) as db):
+            db.return_value.stdout = json.dumps(data).encode()
+            result = check.run(2, None)
+            self.db = db
+        self.assertNotIn("private", json.dumps(result))
+        if result["outcome"] in ("refused", "incomplete"):
+            self.assertEqual(result["checked_blocks"], 0)
+            self.assertNotIn("missing", result)
+        return result
+
+    def test_filters_follow_the_writer_and_each_header_is_read_once_plus_the_anchor(self):
+        src = ROOT / "services/catalyst/shop/src"
+        venues = (src / "mana/venues.rs").read_text().split("let polygon = Chain {")[1].split("marketplaces:")[0]
+        self.assertIn(f'mana: address!("{check.MANA}")', venues)
+        self.assertIn(f'pub const TRANSFER: &str = "{check.TRANSFER}"',
+                      (src / "market/mana_transfers.rs").read_text())
+        report = self.sample(rows=[row(), row(log_index=4)],
+                             logs=[log(logIndex="0x4"), log(transactionHash="0x" + TX[2:].upper())])
+        self.assertEqual((report["outcome"], report["checked_blocks"], report["rpc_requests"]),
+                         ("equal", 2, 6))
+        header = "eth_getBlockByNumber"
+        self.assertEqual(self.calls, [
+            ("eth_chainId", []), (header, ["finalized", False]), (header, ["0xa", False]),
+            ("eth_getLogs", [dict(fromBlock="0x9", toBlock="0xa",
+                                  address=check.MANA, topics=[check.TRANSFER])]),
+            (header, ["0x9", False]), (header, ["0xa", False])])
+        self.assertEqual(self.sample(rows=[], logs=[])["provider_transfers"], 0)
+
+    def test_missing_extra_and_same_position_changed_are_distinct(self):
+        result = self.sample(rows=[row(log_index=1), row(log_index=2, amount="0")],
+                             logs=[log(logIndex="0x2"), log()])
+        self.assertEqual(result["outcome"], "different")
+        self.assertEqual([result[k] for k in ("missing", "extra", "mismatch")], [1, 1, 1])
+        self.assertEqual([e["kind"] for e in result["examples"]], ["extra", "mismatch", "missing"])
+        for hidden in (SENDER, RECIPIENT, AMOUNT, TX):
+            self.assertNotIn(hidden, json.dumps(result))
+        result = self.sample(rows=[], logs=[log(logIndex=hex(i)) for i in range(30)])
+        self.assertEqual((result["missing"], len(result["examples"])), (30, 10))
+
+    def test_every_persisted_field_matters(self):
+        for change in (dict(transaction_hash=HASH), dict(sender=RECIPIENT),
+                       dict(recipient=SENDER), dict(amount="1"), dict(timestamp=88)):
+            with self.subTest(change=change):
+                self.assertEqual(self.sample(rows=[row(**change)])["mismatch"], 1)
+
+    def test_explicit_configuration_and_no_fallback_or_credential_in_argv(self):
+        for override in (dict(INDEX_RECONCILE_RPC_URL=""),
+                         dict(INDEX_RECONCILE_RPC_URL="http://rpc.example/private"),
+                         dict(INDEX_RECONCILE_RPC_URL="https://user:private@rpc.example/"),
+                         dict(TRADE_RPC_URLS="1=https://eth.example,137=https://RPC.example/other"),
+                         dict(RPC_ENDPOINT_POLYGON="https://rpc.example./other"),
+                         dict(PGDATABASE="postgres://db.example/private")):
+            with self.subTest(override=override):
+                self.assertEqual(self.sample(env=ENV | override)["outcome"], "refused")
+                self.assertEqual(self.calls, [])
+                self.db.assert_not_called()
+        self.sample(env=ENV | dict(PGPASSWORD="private", PGSERVICE="private", PGOPTIONS="-c role=other"))
+        call = self.db.call_args
+        self.assertNotIn("private", str(call.args))
+        env = call.kwargs["env"]
+        self.assertNotIn("INDEX_RECONCILE_RPC_URL", env)
+        self.assertNotIn("PGSERVICE", env)
+        self.assertEqual(env["PGSSLMODE"], "verify-full")
+        self.assertIn("default_transaction_read_only=on", env["PGOPTIONS"])
+        self.assertNotIn("role=", env["PGOPTIONS"])
+        self.assertIn(b"REPEATABLE READ READ ONLY", call.kwargs["input"])
+
+    def test_unavailable_database_and_ineligible_history_never_send_requests(self):
+        self.assertEqual(self.sample(db_error=OSError("private"))["reason"], "database_error")
+        self.assertEqual(self.calls, [])
+        for cursor in (dict(chain_id=80002), dict(chain_id=None), dict(ready=False),
+                       dict(last_block_time=None), dict(last_block_hash=None), dict(hi=11)):
+            with self.subTest(cursor=cursor):
+                self.assertIn(self.sample(cursor=cursor)["outcome"], ("refused", "incomplete"))
+                self.assertEqual(self.calls, [])
+        self.assertEqual(self.sample(rows=[row()] * 1025)["reason"], "database_row_limit")
+        self.assertEqual(self.calls, [])
+
+    def test_rpc_error_wrong_chain_lag_or_branch_change_cannot_yield_a_difference(self):
+        for request_id, replacement, why in [
+            (1, dict(result="0x1"), "reference_chain"),
+            (2, dict(result=dict(number="0x9", hash=PRIOR, timestamp="0x59")), "reference_behind"),
+            (2, dict(result=dict(number="0xa", hash=PRIOR, timestamp="0x5a")), "branch_mismatch"),
+            (3, dict(result=dict(number="0xc", hash=HASH, timestamp="0x5a")), "wrong_header"),
+            (4, dict(error="private"), "rpc_response"),
+            (4, dict(id=3), "rpc_response"),
+            (4, dict(result=None), "rpc_response"),
+            (6, dict(result=dict(number="0xa", hash=PRIOR, timestamp="0x5a")), "branch_mismatch"),
+        ]:
+            with self.subTest(request_id=request_id, why=why):
+                result = self.sample(rows=[], modify=lambda r: r | replacement if r["id"] == request_id else r)
+                self.assertEqual(result["reason"], why)
+                self.assertEqual(len(self.calls), request_id)
+
+    def test_ambiguous_or_malformed_logs_are_incomplete(self):
+        topics = log()["topics"]
+        for changes in (dict(blockNumber="0x8"), dict(blockNumber="0xb"), dict(logIndex="0x80000000"),
+                        dict(removed=True), dict(removed=None), dict(blockHash=HASH),
+                        dict(blockTimestamp="0x39"), dict(address=SENDER), dict(topics=topics[:2]),
+                        dict(topics=[HASH, *topics[1:]]), dict(topics=[topics[0], HASH, topics[2]]),
+                        dict(transactionHash=None), dict(data="0x01")):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.sample(logs=[log(**changes)])["outcome"], "incomplete")
+        self.assertEqual(self.sample(logs=[log(), log()])["reason"], "duplicate_rpc_position")
+        self.assertEqual(self.sample(logs=[log()] * 1025)["reason"], "rpc_row_limit")
+
+    def test_transport_bounds_and_redaction(self):
+        for status, length, body, reason in [
+            (302, 0, b"", "rpc_http"),
+            (200, 2**30, b"{}", "truncated_body"),
+            (200, None, b"a" * (check.MAX_BYTES + 1), "rpc_body_limit"),
+            (200, None, b'{"result":[1], "result":[]}', "duplicate_rpc_field"),
+        ]:
+            with self.subTest(reason=reason), patch("http.client.HTTPSConnection") as conn:
+                response = conn.return_value.getresponse.return_value.__enter__.return_value
+                response.status, response.length, response.read.return_value = status, length, body
+                with self.assertRaises(check.Stop) as raised:
+                    check.post(check.urlsplit(ENV["INDEX_RECONCILE_RPC_URL"]), {})
+                self.assertEqual(raised.exception.reason, reason)
+                conn.return_value.close.assert_called_once()
+                if status == 200:
+                    response.read.assert_called_once_with(check.MAX_BYTES + 1)
+
+    def test_cli_rejects_unbounded_samples(self):
+        for args in (["--blocks", "0"], ["--blocks", "65"], ["--to", "-1"], ["--to", str(2**63)],
+                     ["--url", ENV["INDEX_RECONCILE_RPC_URL"]]):
+            with self.subTest(args=args):
+                p = subprocess.run([sys.executable, TOOL, *args], capture_output=True, env={})
+                self.assertEqual(p.returncode, 2)
+                self.assertNotIn(b"private", p.stdout + p.stderr)
+
+
+@unittest.skipUnless(all(shutil.which(b) for b in ("initdb", "pg_ctl", "psql")),
+                     "requires PostgreSQL server tools")
+class LocalReconcile(unittest.TestCase):
+    def test_published_history_over_psql_and_loopback_rpc(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        from tooling.tests.migration_harness import migrate, private_postgres_cluster
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.dumps(response(request, [log()])).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), Handler))
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        base = self.enterContext(private_postgres_cluster())
+        database = base + "/postgres"
+        schema = (ROOT / "schemas/30_shop.sql").read_text()
+        ddl = ["CREATE SCHEMA shop;"]
+        for name in ("chain_cursor", "mana_transfer"):
+            start = schema.index(f"CREATE TABLE shop.{name} (")
+            ddl.append(schema[start:schema.index("\n);", start) + 3])
+        migrate.psql(database, "\n".join(ddl) + f"""
+            CREATE ROLE reader LOGIN;
+            GRANT USAGE ON SCHEMA shop TO reader;
+            GRANT SELECT ON shop.chain_cursor, shop.mana_transfer TO reader;
+            INSERT INTO shop.chain_cursor
+              (indexer, network, chain_id, start_block, last_block, last_block_hash, last_block_time,
+               full_history, folded_block, folded_at)
+            VALUES ('mana_transfers', 'matic', 137, 0, 10, '{HASH}', 90, true, 10, timezone('UTC', now()));
+        """)
+        env = migrate.connection_env(database, read_only=True)
+        env.update(PGUSER="reader", INDEX_RECONCILE_RPC_URL=f"http://127.0.0.1:{server.server_port}")
+        for name in ("TRADE_RPC_URLS", "RPC_ENDPOINT_POLYGON"):
+            env.pop(name, None)
+
+        def invoke(expected, *args):
+            p = subprocess.run([sys.executable, TOOL, "--blocks", "2", *args], env=env,
+                               capture_output=True, timeout=15)
+            self.assertEqual(p.stderr, b"")
+            self.assertEqual(p.returncode, expected, p.stdout)
+            return json.loads(p.stdout)
+
+        self.assertEqual(invoke(1)["missing"], 1)
+        migrate.psql(database, f"""
+            INSERT INTO shop.mana_transfer VALUES ('matic', 9, 3, '{TX}', '{SENDER}', '{RECIPIENT}', {AMOUNT}, 89);
+        """)
+        self.assertEqual(invoke(0, "--to", "9")["from_block"], 8)
+        migrate.psql(database, "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 min';")
+        self.assertEqual(invoke(3)["reason"], "unpublished_history")
