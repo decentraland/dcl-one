@@ -515,7 +515,7 @@ describe('MyPlacesTab', () => {
       [286.2, '5 minutes'],
       [50, '1 minute'],
       [20, '0 minutes'],
-    ])('should show a Active Playtime of %ss as %j', async (seconds, shown) => {
+    ])('should show an Active Playtime of %ss as %j', async (seconds, shown) => {
       vi.mocked(metricsApi.fetchMetrics).mockResolvedValue(
         metricsBatch(PLACES, { active_playtime_seconds_range: seconds }),
       );
@@ -962,7 +962,7 @@ describe('MyPlacesTab', () => {
   describe('when the cached metrics were summed over another cycle', () => {
     it("should hold the metrics as loading, never the other cycle's numbers", async () => {
       const store = createTestStore();
-      const earlier = { places: PLACES, cycle: LATEST_CLOSED };
+      const earlier = { places: PLACES, range: { from: '2026-10-16', to: '2026-10-31' } };
       store.dispatch(creatorFundActions.fetchPlaceMetrics.pending('earlier', earlier));
       store.dispatch(
         creatorFundActions.fetchPlaceMetrics.fulfilled(

@@ -506,7 +506,7 @@ describe('creatorFund slice', () => {
               base_position: '0,0',
             }),
           ],
-          cycle: { start_at: '2026-11-15T03:00:00.000Z', end_at: '2026-12-01T03:00:00.000Z' },
+          range: { from: '2026-11-15', to: '2026-11-30' },
         }),
       );
 

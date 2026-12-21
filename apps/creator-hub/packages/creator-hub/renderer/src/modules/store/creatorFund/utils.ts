@@ -41,12 +41,17 @@ export function formatCycleDays(cycle: Pick<Cycle, 'start_at' | 'end_at'>, local
  * The UTC days a cycle's metrics are summed over: from the day `start_at` falls on through the day
  * before `end_at`, the same days `formatCycleLabel` names. The analytics API sums whole UTC days, so
  * a cycle bounded at 03:00 UTC is read as the half-month it is labelled with.
+ *
+ * The range is the whole cycle, so for a running cycle `to` is a day still to come. The API sums only
+ * the days its export holds, and days not exported yet contribute nothing, so the totals are the
+ * cycle's so far. Capping `to` at today is not needed.
+ *
+ * A cycle shorter than a day is read as the one day it starts on: the API refuses a `from` after `to`.
  */
 export function cycleDayRange(cycle: Pick<Cycle, 'start_at' | 'end_at'>): DayRange {
-  return {
-    from: utcDay(new Date(cycle.start_at).getTime()),
-    to: utcDay(new Date(cycle.end_at).getTime() - DAY_MS),
-  };
+  const from = utcDay(new Date(cycle.start_at).getTime());
+  const to = utcDay(new Date(cycle.end_at).getTime() - DAY_MS);
+  return { from, to: to < from ? from : to };
 }
 
 /**
