@@ -513,6 +513,14 @@ pub struct SocialConfig {
     #[arg(long, env = "LIVEKIT_ALLOW_DEV_CREDS", default_value_t = false, action = clap::ArgAction::Set)]
     pub livekit_allow_dev_creds: bool,
 
+    /// Executable used to forward public Cast media into separate audience rooms.
+    #[arg(long, env = "CAST_RELAY_BIN")]
+    pub cast_relay_bin: Option<String>,
+
+    /// Maximum number of simultaneous Cast media relays on this node.
+    #[arg(long, env = "CAST_MAX_RELAYS", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
+    pub cast_max_relays: u32,
+
     /// The `cast-bot` binary each Cast presentation runs (services/catalyst/cast-bot);
     /// unset answers 503 on `/cast-presenter-service/presentations`.
     #[arg(long, env = "CAST_BOT_BIN")]
@@ -729,7 +737,7 @@ pub struct SocialConfig {
     #[arg(long, env = "TURNSTILE_SECRET_KEY", hide_env_values = true)]
     pub turnstile_secret_key: Option<String>,
 
-    /// The disposable email domain list set-email and confirm-email refuse, fetched hourly; empty
+    /// The disposable email domain list set-email and confirm-email refuse, refreshed on demand after an hour; empty
     /// (the default outside the mirror posture) fetches none.
     #[arg(long, env = "DISPOSABLE_EMAIL_DOMAINS_URL", default_value = "")]
     pub disposable_email_domains_url: String,
@@ -1220,6 +1228,21 @@ mod tests {
             let set = social(&[("CAST_PRESENTER_PUBLIC_URL", blank)]).unwrap();
             assert_eq!(Config::non_empty(&set.cast_presenter_public_url), None);
         }
+    }
+
+    #[test]
+    fn cast_relay_capacity_is_bounded_per_node() {
+        let defaults = social(&[]).unwrap();
+        assert_eq!(defaults.cast_max_relays, 8);
+        assert!(defaults.cast_relay_bin.is_none());
+        let custom = social(&[
+            ("CAST_MAX_RELAYS", "3"),
+            ("CAST_RELAY_BIN", "/bin/cast-relay"),
+        ])
+        .unwrap();
+        assert_eq!(custom.cast_max_relays, 3);
+        assert_eq!(custom.cast_relay_bin.as_deref(), Some("/bin/cast-relay"));
+        assert!(social(&[("CAST_MAX_RELAYS", "0")]).is_err());
     }
 
     #[test]

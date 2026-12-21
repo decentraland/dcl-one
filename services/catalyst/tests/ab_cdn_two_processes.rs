@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use catalyst::db::scratch::{OwnedDatabase, Schema};
+use crate::serve::FleetDb;
 use catalyst::explore::api::ab_cdn::{Cache, NodeHoldings};
 use catalyst::explore::publication::PgLedger;
 use catalyst::explore::publication::manifests::PgManifests;
@@ -180,7 +180,7 @@ impl Node {
 /// The `catalyst serve` command of one process over `mount`, its own state
 /// under `root/name`.
 fn serve_command(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     mount: &Path,
@@ -189,6 +189,7 @@ fn serve_command(
 ) -> (Command, PathBuf) {
     let home = root.join(name);
     std::fs::create_dir_all(&home).unwrap();
+    crate::serve::provision_store(&home.join("content"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_catalyst"));
     cmd.arg("serve")
         .env_clear()
@@ -201,7 +202,8 @@ fn serve_command(
         .env("ENCRYPTION_KEY", "07".repeat(32))
         .env("SESSION_SECRET", uuid::Uuid::new_v4().simple().to_string())
         .env("SERVE_UNSYNCED", "true")
-        .env("SERVE_STANDALONE", "true")
+        .env("NATS_URL", &db.nats_url)
+        .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
         .env("FLEET_API_PROCESSES", "2")
         .env("JOB_LEASE_NAMESPACE", db.name())
         .env("AB_CDN_ENABLED", "true")
@@ -222,7 +224,7 @@ fn serve_command(
 /// A serve process admitting its loopback stand-ins, once healthy. Another process may bind the
 /// picked port first: startup then tries a fresh one, at most 5 times.
 async fn start(
-    db: &OwnedDatabase,
+    db: &FleetDb,
     root: &Path,
     name: &str,
     mount: &Path,
@@ -241,7 +243,7 @@ async fn start(
 
 /// Two serve processes over one database and one mount.
 struct Fleet {
-    db: OwnedDatabase,
+    db: FleetDb,
     root: PathBuf,
     mount: PathBuf,
     upstream: Arc<Cdn>,
@@ -252,15 +254,7 @@ struct Fleet {
 
 impl Fleet {
     async fn start(tag: &str) -> Option<Self> {
-        let Some(db) = OwnedDatabase::new(tag, Schema::Full, 4).await else {
-            assert_ne!(
-                std::env::var("GITHUB_ACTIONS").as_deref(),
-                Ok("true"),
-                "set CATALYST_TEST_DATABASE_URL"
-            );
-            eprintln!("SKIP: two serve processes need CATALYST_TEST_DATABASE_URL");
-            return None;
-        };
+        let db = FleetDb::new(tag, 4).await?;
         let root = std::env::temp_dir().join(format!("{tag}-{}", uuid::Uuid::new_v4().simple()));
         let mount = root.join("asset-bundles");
         std::fs::create_dir_all(&mount).unwrap();
@@ -377,8 +371,7 @@ async fn deploy(pool: &sqlx::PgPool, entity: &str) {
 /// loopback upstream at startup: the allowance is off unless asked for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_serve_not_asking_for_the_loopback_refuses_a_loopback_upstream() {
-    let Some(db) = OwnedDatabase::new("ab-cdn-loopback-refused", Schema::Full, 2).await else {
-        eprintln!("SKIP: serve processes need CATALYST_TEST_DATABASE_URL");
+    let Some(db) = FleetDb::new("ab-cdn-loopback-refused", 2).await else {
         return;
     };
     let root = std::env::temp_dir().join(format!(

@@ -841,7 +841,7 @@ mod bench;
 #[cfg(test)]
 mod tests {
     use super::super::{
-        GcOptions, Pins, collect, lock_store_exclusive, lock_store_exclusive_within,
+        GcOptions, Pins, UnlinkBatch, collect, lock_store_exclusive, lock_store_exclusive_within,
         published_among, referenced_among, referenced_rows_among_in, referenced_rows_among_on,
         scan_scenes, unlink_orphans_on,
     };
@@ -967,7 +967,7 @@ mod tests {
         assert_eq!((report.candidates, report.removed), (1, 0), "{report:?}");
         let scan = scan_scenes(&pool, &keys).await.unwrap();
         let mut lock = lock_store_exclusive(&pool).await.unwrap();
-        let failed = unlink_orphans_on(&mut lock, tree, &keys, &scan)
+        let failed = unlink_orphans_on(&mut lock, UnlinkBatch(tree), &keys, &scan)
             .await
             .unwrap();
         lock.commit().await.unwrap();
