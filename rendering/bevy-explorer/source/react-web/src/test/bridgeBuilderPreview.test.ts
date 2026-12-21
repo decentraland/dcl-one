@@ -49,7 +49,15 @@ vi.mock('../../bridge-scene/src/system-helpers', () => ({
   waitMs: async () => await new Promise<void>((resolve) => clock.waits.push(resolve))
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
+const look = vi.hoisted(() => ({ unequipped: [] as string[][], order: [] as string[] }))
+vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({
+  currentLook: () => null,
+  editLook: () => {},
+  unequip: async (urns: string[]) => {
+    look.unequipped.push(urns)
+    look.order.push('unequip')
+  }
+}))
 const account = vi.hoisted(() => ({ listeners: [] as Array<() => void>, arrivals: [] as Array<() => void>, player: '0xme' as string | null }))
 vi.mock('../../bridge-scene/src/identity', () => ({
   identity: {
@@ -126,6 +134,7 @@ async function load(options: SelfPreviewOptions) {
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
   api.BevyApi.setPreviewCollection = async (collection) => {
     registered.push(collection)
+    look.order.push('register')
     // as the engine answers: every item kept, by the urn it registered
     const urns = Object.fromEntries(collection.items.map((i) => [i.id, `urn:decentraland:off-chain:builder-preview:${i.id}`]))
     return answers.byCollection.get(collection.collectionId) ?? { status: 'registered', urns }
@@ -168,6 +177,8 @@ beforeEach(() => {
   http.getJson.mockReset()
   http.signedBody.mockReset()
   registered.length = 0
+  look.unequipped.length = 0
+  look.order.length = 0
   answers.byCollection.clear()
   clock.waits.length = 0
   host.builder = BUILDER
@@ -492,5 +503,171 @@ describe('the Backpack in a builder session', () => {
     const list = message?.kind === 'emotes' ? message.emotes : []
     expect(list.at(-1)).toMatchObject({ urn: `urn:decentraland:off-chain:builder-preview:${ITEM_E}`, name: 'Wave Draft', rarity: 'rare' })
     expect(list.slice(0, -1).every((e) => e.rarity === 'base')).toBe(true)
+  })
+})
+
+describe('refreshing a collection', () => {
+  const URN_A = `urn:decentraland:off-chain:builder-preview:${ITEM_A}`
+  const URN_B = `urn:decentraland:off-chain:builder-preview:${ITEM_B}`
+  const path = `/v1/collections/${C1}/items`
+  let now = 1_000_000
+
+  /** A session with C1 loaded from `first`, its page messages and a way to run the poll. */
+  async function session(first: unknown[]) {
+    const modules = await load({ ...NONE, builderCollections: [C1] })
+    const replies: unknown[] = [listing(...first)]
+    http.signedBody.mockImplementation(async (url: string) => {
+      if (url.replace(host.builder, '') !== path) throw new http.HttpError(500, '')
+      const reply = replies.length > 1 ? replies.shift() : replies[0]
+      if (reply instanceof http.HttpError) throw reply
+      return reply
+    })
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const page = ctxFor((ctx) => {
+      modules.selfPreview.registerSelfPreview(ctx)
+      modules.catalog.registerCatalog(ctx)
+    })
+    await page.ask('hello')
+    const updates = () => page.sent.filter((m) => m.kind === 'selfPreviewUpdate')
+    return {
+      ...modules,
+      page,
+      updates,
+      /** What the next listings answer, in turn; the last one stays. */
+      answer: (...next: unknown[]) => replies.splice(0, replies.length, ...next),
+      poll: async () => {
+        now += modules.builder.refreshTiming.intervalMs
+        for (const system of page.systems) system(0)
+        await vi.waitFor(() => expect(http.signedBody.mock.calls.length).toBeGreaterThan(0))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+    }
+  }
+
+  it('sends nothing for an unchanged listing, and a metadata change at once', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    expect(registered).toHaveLength(1)
+    // the builder's file order is not an edit
+    s.answer(listing({ ...wearable(ITEM_A, 'Hat'), contents: { 'thumbnail.png': 'bafythumb', 'model.glb': 'bafymodel' } }))
+    await s.poll()
+    expect(registered).toHaveLength(1)
+    expect(s.updates()).toEqual([])
+
+    s.answer(listing(wearable(ITEM_A, 'Cap')))
+    await s.poll()
+    expect(registered).toHaveLength(2)
+    expect(JSON.parse(registered[1].items[0].metadata).name).toBe('Cap')
+    expect(s.updates()).toEqual([{ kind: 'selfPreviewUpdate', updated: ['Cap'], removed: [] }])
+    expect((await s.builder.builderDrafts([C1], 'wearable')).map((d) => d.name)).toEqual(['Cap'])
+  })
+
+  it('waits for a second identical sighting of a new file on a poll, and restarts on a different one', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew1' })))
+    await s.poll()
+    expect(registered).toHaveLength(1)
+    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew2' })))
+    await s.poll()
+    expect(registered).toHaveLength(1)
+    await s.poll()
+    expect(registered).toHaveLength(2)
+    expect(registered[1].items[0].contents).toContainEqual(['model.glb', 'bafynew2'])
+  })
+
+  it('applies a held change at once on a nudge, and ignores an id outside the session', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(listing(wearable(ITEM_A, 'Hat', 'hat', { 'model.glb': 'bafynew' })))
+    await s.poll()
+    expect(registered).toHaveLength(1)
+    const calls = http.signedBody.mock.calls.length
+    await s.page.ask('builderCollectionChanged', { collectionId: C2 })
+    expect(http.signedBody.mock.calls.length).toBe(calls)
+    await s.page.ask('builderCollectionChanged', { collectionId: C1 })
+    await vi.waitFor(() => expect(registered).toHaveLength(2))
+  })
+
+  it('takes a removed draft off the look before the engine drops it, and forgets it', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat'), wearable(ITEM_B, 'Shirt', 'upper_body')])
+    s.answer(listing(wearable(ITEM_A, 'Hat')))
+    look.order.length = 0
+    await s.poll()
+    expect(look.unequipped).toEqual([[URN_B]])
+    expect(look.order).toEqual(['unequip', 'register'])
+    expect(registered.at(-1)?.items.map((i) => i.id)).toEqual([ITEM_A])
+    expect(s.updates()).toEqual([{ kind: 'selfPreviewUpdate', updated: [], removed: ['Shirt'] }])
+    expect((await s.builder.builderDrafts([C1], 'wearable')).map((d) => d.urn)).toEqual([URN_A])
+  })
+
+  it('takes an answer that is not a listing for a failure, not for every draft deleted', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer({ ok: true })
+    await s.poll()
+    expect(registered).toHaveLength(1)
+    expect(look.unequipped).toEqual([])
+  })
+
+  it('drops the whole collection when the account loses access', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(403))
+    await s.poll()
+    expect(look.unequipped).toEqual([[URN_A]])
+    expect(registered.at(-1)).toEqual({ collectionId: C1, items: [] })
+    expect(s.page.sent.filter((m) => m.kind === 'selfPreview').at(-1)).toEqual({
+      kind: 'selfPreview',
+      active: true,
+      failures: [{ collectionId: C1, reason: 'no-access' }]
+    })
+    const calls = http.signedBody.mock.calls.length
+    await s.poll()
+    expect(http.signedBody.mock.calls.length).toBe(calls)
+  })
+
+  it('says once that the builder is unreachable after three failed polls, and when it answers again', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(503))
+    for (let n = 0; n < 4; n++) await s.poll()
+    expect(s.updates()).toEqual([{ kind: 'selfPreviewUpdate', updated: [], removed: [], error: 'unreachable' }])
+    s.answer(listing(wearable(ITEM_A, 'Hat')))
+    await s.poll()
+    expect(s.updates().at(-1)).toEqual({ kind: 'selfPreviewUpdate', updated: [], removed: [] })
+    expect(registered).toHaveLength(1)
+  })
+
+  it('waits longer after the builder asks it to slow down', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    s.answer(err(429), listing(wearable(ITEM_A, 'Hat')))
+    await s.poll()
+    const calls = http.signedBody.mock.calls.length
+    await s.poll()
+    expect(http.signedBody.mock.calls.length).toBe(calls)
+    await s.poll()
+    expect(http.signedBody.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('drops a refresh the old account started', async () => {
+    const s = await session([wearable(ITEM_A, 'Hat')])
+    let release: (() => void) | null = null
+    http.signedBody.mockImplementation(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return listing(wearable(ITEM_A, 'Cap'))
+    })
+    now += s.builder.refreshTiming.intervalMs
+    for (const system of s.page.systems) system(0)
+    await vi.waitFor(() => expect(release).not.toBeNull())
+    for (const listener of account.listeners) listener()
+    release!()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(registered).toHaveLength(1)
+    expect(s.updates()).toEqual([])
+  })
+
+  it('never refreshes before the first load ends', async () => {
+    const { builder } = await load({ ...NONE, builderCollections: [C1] })
+    builder.pollBuilderCollections()
+    builder.nudgeBuilderCollection(C1)
+    expect(http.signedBody).not.toHaveBeenCalled()
   })
 })

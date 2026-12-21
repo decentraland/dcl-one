@@ -254,6 +254,7 @@ export type PageToScene =
   | PassportPreviewEmoteRequest
   | GetOutfitsRequest
   | GetSelfPreviewRequest
+  | BuilderCollectionChangedRequest
   | SaveOutfitRequest
   | DeleteOutfitRequest
   | EquipOutfitRequest
@@ -1388,6 +1389,24 @@ export interface SelfPreviewMessage {
 
 export interface GetSelfPreviewRequest {
   kind: 'getSelfPreview'
+}
+
+/** A self-preview session's builder collection changed (page → scene): /create saved it, and the
+ *  shell relayed its note. Only a hint: the scene lists the collection again, and ignores an id
+ *  the session did not launch with. */
+export interface BuilderCollectionChangedRequest {
+  kind: 'builderCollectionChanged'
+  collectionId: string
+}
+
+/** A refresh of the session's builder collections (scene → page): the names of the drafts it
+ *  updated and removed, never a urn or URL. `error: 'unreachable'` alone when listings keep
+ *  failing; both lists empty with no error when they succeed again. */
+export interface SelfPreviewUpdateMessage {
+  kind: 'selfPreviewUpdate'
+  updated: string[]
+  removed: string[]
+  error?: 'unreachable'
 }
 
 /** The engine no longer needs the password prompt answered (its realm change is over). */
@@ -3271,6 +3290,7 @@ export type SceneToPage =
   | PlatformBanCheckedMessage
   | SceneBanMessage
   | SelfPreviewMessage
+  | SelfPreviewUpdateMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

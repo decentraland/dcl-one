@@ -11,8 +11,11 @@ use bevy::{
     tasks::{IoTaskPool, Task},
 };
 use collectibles::{
-    emotes::Emote, urn::builder_preview_urn, wearables::Wearable, CollectibleReplaced,
-    CollectibleType, Collectibles,
+    emotes::Emote,
+    smart_wearables::{scene_id, BODY_SHAPES},
+    urn::builder_preview_urn,
+    wearables::Wearable,
+    CollectibleReplaced, CollectibleType, Collectibles,
 };
 use common::{
     base_domain::{self, Service},
@@ -29,7 +32,6 @@ use ipfs::{
     ContentMap, IpfsResource,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use system_bridge::{
     PreviewCollection, PreviewCollectionResult, PreviewFailureReason, PreviewItem, PreviewItemKind,
     SelfPreviewEvent, SelfPreviewEventKind, SystemApi,
@@ -106,14 +108,38 @@ pub(super) struct Registered {
     /// The complete list last handed over, kept to register again after a refused read and to
     /// answer thumbnails.
     pub items: Vec<PreviewItem>,
-    /// The items the collectibles hold now, by kind and id.
-    pub registered: Vec<(PreviewItemKind, String)>,
-    /// A fingerprint of each registered item as it was registered, so an unchanged one is kept.
-    fingerprints: HashMap<String, u64>,
+    /// The items the collectibles hold now.
+    pub registered: Vec<Held>,
+    /// Items registered again under a new hash, or dropped, after their first registration.
+    pub updates: usize,
     pub state: CollectionState,
     /// Bumped by a new registration or an account change; a task of an older one is dropped.
     generation: u64,
     busy: bool,
+}
+
+/// A draft the collectibles hold.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Held {
+    pub kind: PreviewItemKind,
+    pub id: String,
+    /// The fingerprint of the version registered, which its entity hash carries.
+    print: u64,
+    /// The hash of the version before, kept until the next change: a build of it may still be
+    /// reading its files, and dropping them under it would record a failure for the urn.
+    retired: Option<String>,
+}
+
+impl Held {
+    fn hash(&self) -> String {
+        item_hash(&self.id, self.print)
+    }
+
+    fn hashes(&self) -> Vec<String> {
+        std::iter::once(self.hash())
+            .chain(self.retired.clone())
+            .collect()
+    }
 }
 
 impl Registered {
@@ -130,13 +156,13 @@ impl Registered {
             urns: self
                 .registered
                 .iter()
-                .map(|(_, id)| (id.clone(), builder_preview_urn(id)))
+                .map(|held| (held.id.clone(), builder_preview_urn(&held.id)))
                 .collect(),
         }
     }
 
     pub fn count(&self, kind: PreviewItemKind) -> usize {
-        self.registered.iter().filter(|(k, _)| *k == kind).count()
+        self.registered.iter().filter(|h| h.kind == kind).count()
     }
 }
 
@@ -218,8 +244,10 @@ pub(super) fn signs_for(builder_api: &str, page_origin: Option<&str>) -> bool {
         }
 }
 
-fn item_hash(item_id: &str) -> String {
-    format!("builder-preview-{item_id}")
+/// Derived from the item's content, so an edited item's files get new asset paths: a file
+/// re-uploaded under the same name would otherwise load as the old one.
+fn item_hash(item_id: &str, print: u64) -> String {
+    format!("builder-preview-{item_id}-{print:016x}")
 }
 
 /// The items of `collection` the engine can load; an error refuses the whole collection.
@@ -316,10 +344,11 @@ fn register_item<T: CollectibleType>(
     ipfs: &IpfsResource,
     collectibles: &mut Collectibles<T>,
     item: &PreviewItem,
+    hash: &str,
     base_url: &str,
 ) -> Result<(), String> {
     let urn = builder_preview_urn(&item.id);
-    let hash = item_hash(&item.id);
+    let hash = hash.to_owned();
     let document = format!("inline-doc-{hash}");
     let bytes = entity_document(item, &hash, &urn)?;
     let parsed = collectibles::urn::CollectibleUrn::<T>::new_quiet(&urn)
@@ -330,12 +359,23 @@ fn register_item<T: CollectibleType>(
     Ok(())
 }
 
+/// Drops a registered version's files and any smart wearable scene derived from them.
+fn drop_files(ipfs: &IpfsResource, hash: &str) {
+    ipfs.remove_collection(hash);
+    for shape in BODY_SHAPES {
+        ipfs.remove_collection(&scene_id(hash, shape));
+    }
+}
+
 fn unregister_item<T: CollectibleType>(
     ipfs: &IpfsResource,
     collectibles: &mut Collectibles<T>,
     id: &str,
+    hashes: &[String],
 ) {
-    ipfs.remove_collection(&item_hash(id));
+    for hash in hashes {
+        drop_files(ipfs, hash);
+    }
     if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id)) {
         collectibles.remove_inline(urn);
     }
@@ -358,19 +398,23 @@ pub(super) struct Drafts<'w> {
 }
 
 impl Drafts<'_> {
-    fn register(&mut self, item: &PreviewItem, base_url: &str) -> Result<(), String> {
+    fn register(&mut self, item: &PreviewItem, hash: &str, base_url: &str) -> Result<(), String> {
         match item.kind {
             PreviewItemKind::Wearable => {
-                register_item(&self.ipfs, &mut self.wearables, item, base_url)
+                register_item(&self.ipfs, &mut self.wearables, item, hash, base_url)
             }
-            PreviewItemKind::Emote => register_item(&self.ipfs, &mut self.emotes, item, base_url),
+            PreviewItemKind::Emote => {
+                register_item(&self.ipfs, &mut self.emotes, item, hash, base_url)
+            }
         }
     }
 
-    fn unregister(&mut self, kind: PreviewItemKind, id: &str) {
+    fn unregister(&mut self, kind: PreviewItemKind, id: &str, hashes: &[String]) {
         match kind {
-            PreviewItemKind::Wearable => unregister_item(&self.ipfs, &mut self.wearables, id),
-            PreviewItemKind::Emote => unregister_item(&self.ipfs, &mut self.emotes, id),
+            PreviewItemKind::Wearable => {
+                unregister_item(&self.ipfs, &mut self.wearables, id, hashes)
+            }
+            PreviewItemKind::Emote => unregister_item(&self.ipfs, &mut self.emotes, id, hashes),
         }
         self.tell(kind, id);
     }
@@ -384,41 +428,66 @@ impl Drafts<'_> {
 }
 
 /// Makes the registered drafts `entry`'s kept items, read under its base: one the list no longer
-/// holds, or that no longer registers, is dropped. With `reread`, whoever shows a kept one is told
-/// to read its files again: an earlier read of them may have been refused.
+/// holds, or that no longer registers, is dropped, and one that changed is registered under a new
+/// hash. Whoever shows a changed one is told; with `reread`, whoever shows any kept one, since an
+/// earlier read of its files may have been refused.
 fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, reread: bool) {
     drafts.ipfs.add_private_prefix(
         &format!("{builder_api}{BUILDER_STORAGE_PATH}"),
         &builder_unsigned_base(builder_api),
     );
-    // before any is registered: an item listed under its other kind keeps its hash
     let before = std::mem::take(&mut entry.registered);
-    for (kind, id) in &before {
-        if !entry.items.iter().any(|i| i.kind == *kind && i.id == *id) {
-            drafts.unregister(*kind, id);
+    for held in &before {
+        if !entry
+            .items
+            .iter()
+            .any(|i| i.kind == held.kind && i.id == held.id)
+        {
+            drafts.unregister(held.kind, &held.id, &held.hashes());
+            entry.updates += 1;
         }
     }
-    let fingerprints = std::mem::take(&mut entry.fingerprints);
     for item in &entry.items {
-        let key = (item.kind, item.id.clone());
         let print = fingerprint(item);
+        let previous = before
+            .iter()
+            .find(|h| h.kind == item.kind && h.id == item.id);
         // re-parsing a list's unchanged items would cost a frame on the web for nothing
-        if !reread && before.contains(&key) && fingerprints.get(&item.id) == Some(&print) {
-            entry.fingerprints.insert(key.1.clone(), print);
-            entry.registered.push(key);
+        if let Some(held) = previous.filter(|h| h.print == print && !reread) {
+            entry.registered.push(held.clone());
             continue;
         }
-        match drafts.register(item, &entry.base_url) {
+        let hash = item_hash(&item.id, print);
+        match drafts.register(item, &hash, &entry.base_url) {
             Ok(()) => {
-                if reread || !before.contains(&key) {
-                    drafts.tell(key.0, &key.1);
-                }
-                entry.fingerprints.insert(key.1.clone(), print);
-                entry.registered.push(key);
+                let retired = match previous {
+                    Some(held) if held.print != print => {
+                        // an edit back to the version before is registered under that hash again
+                        if let Some(older) = held.retired.as_ref().filter(|older| **older != hash) {
+                            drop_files(&drafts.ipfs, older);
+                        }
+                        entry.updates += 1;
+                        Some(held.hash())
+                    }
+                    Some(held) => held.retired.clone(),
+                    None => None,
+                };
+                drafts.tell(item.kind, &item.id);
+                entry.registered.push(Held {
+                    kind: item.kind,
+                    id: item.id.clone(),
+                    print,
+                    retired,
+                });
             }
             Err(e) => {
                 warn!("self preview: {e}");
-                drafts.unregister(item.kind, &item.id);
+                let mut hashes = previous.map(Held::hashes).unwrap_or_default();
+                hashes.push(hash);
+                drafts.unregister(item.kind, &item.id, &hashes);
+                if previous.is_some() {
+                    entry.updates += 1;
+                }
             }
         }
     }
@@ -653,9 +722,8 @@ impl PreviewCollections {
             let dead = dead_base(&builder_api(), &entry.id);
             move_to(entry, &drafts.ipfs, dead);
             entry.items.clear();
-            entry.fingerprints.clear();
-            for (kind, id) in std::mem::take(&mut entry.registered) {
-                drafts.unregister(kind, &id);
+            for held in std::mem::take(&mut entry.registered) {
+                drafts.unregister(held.kind, &held.id, &held.hashes());
             }
         }
     }
@@ -672,19 +740,30 @@ impl PreviewCollections {
         }
     }
 
-    /// Moves `entry`'s files to a dead base and reports why.
+    /// Moves `entry`'s files to a dead base and reports why. A collection the account can no longer
+    /// read, or that is gone, also takes its drafts off whoever shows them; an outage keeps them, so
+    /// the avatar is not undressed while the builder is down.
     fn fail(
         &mut self,
         at: usize,
         reason: PreviewFailureReason,
-        ipfs: &IpfsResource,
+        drafts: &mut Drafts,
         senders: &mut EventSenders,
     ) {
         let entry = &mut self.collections[at];
         entry.state = CollectionState::Failed(reason);
         entry.grant = None;
         let dead = dead_base(&builder_api(), &entry.id);
-        move_to(entry, ipfs, dead);
+        move_to(entry, &drafts.ipfs, dead);
+        if matches!(
+            reason,
+            PreviewFailureReason::NoAccess | PreviewFailureReason::NotFound
+        ) {
+            for held in std::mem::take(&mut entry.registered) {
+                drafts.unregister(held.kind, &held.id, &held.hashes());
+                entry.updates += 1;
+            }
+        }
         warn!("self preview: collection {} failed: {reason:?}", entry.id);
         senders.failed(&entry.id, reason);
     }
@@ -728,7 +807,7 @@ pub(super) fn set_preview_collection(
                     grant: None,
                     items: Vec::new(),
                     registered: Vec::new(),
-                    fingerprints: HashMap::new(),
+                    updates: 0,
                     state: CollectionState::Stale,
                     generation: 0,
                     busy: false,
@@ -868,7 +947,7 @@ pub(super) fn drive_grants(
                     warn!("self preview: renewing collection {id} failed: {reason:?}");
                 }
                 Purpose::Renew | Purpose::Recover => {
-                    state.fail(at, reason, &drafts.ipfs, &mut senders)
+                    state.fail(at, reason, &mut drafts, &mut senders)
                 }
             },
         }
@@ -897,7 +976,7 @@ pub(super) fn drive_grants(
             .is_some_and(|g| g.after_expiry && now < g.expires as f64);
         match after_probe(outcome, retried) {
             ProbeAction::Recover => state.spawn(at, Purpose::Recover, &wallet, &drafts.ipfs),
-            ProbeAction::Fail(reason) => state.fail(at, reason, &drafts.ipfs, &mut senders),
+            ProbeAction::Fail(reason) => state.fail(at, reason, &mut drafts, &mut senders),
             ProbeAction::Nothing => (),
         }
     }
@@ -1017,6 +1096,18 @@ pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
     ))
 }
 
+/// The registered version of a draft and its thumbnail file, when a live collection holds both.
+fn thumbnail_source(state: &PreviewCollections, item_id: &str) -> Option<(String, String)> {
+    state.collections.iter().filter(|c| c.live()).find_map(|c| {
+        let held = c.registered.iter().find(|h| h.id == item_id)?;
+        let item = c
+            .items
+            .iter()
+            .find(|i| i.id == held.id && i.kind == held.kind)?;
+        Some((held.hash(), thumbnail_file(item)?))
+    })
+}
+
 /// A thumbnail to read, and everyone who asked for it.
 struct ThumbnailTask {
     path: std::path::PathBuf,
@@ -1035,19 +1126,12 @@ pub(super) fn answer_thumbnails(
         let SystemApi::GetPreviewThumbnail(item_id, sender) = event else {
             continue;
         };
-        let file = state
-            .collections
-            .iter()
-            .filter(|c| c.live())
-            .flat_map(|c| &c.items)
-            .find(|item| item.id == *item_id)
-            .and_then(thumbnail_file);
-        let Some(file) = file else {
+        let Some((hash, file)) = thumbnail_source(&state, item_id) else {
             sender.send(None);
             continue;
         };
         let path = std::path::PathBuf::from(
-            &IpfsPath::new(IpfsType::new_content_file(item_hash(item_id), file)).with_keyvalue(
+            &IpfsPath::new(IpfsType::new_content_file(hash, file)).with_keyvalue(
                 // one byte over the bound, so a larger file is told apart
                 IpfsKey::Prefix,
                 (MAX_THUMBNAIL_BYTES + 1).to_string(),
@@ -1091,9 +1175,9 @@ fn reason_name(reason: PreviewFailureReason) -> String {
 }
 
 /// The debug panel's builder readings, added to `out`: each launch collection as
-/// `[id, state, items]`, the seconds each grant has left on the builder's clock, the clock offset,
-/// the file host (scheme and host only), and why a reading is null. No grant or full URL is in
-/// them.
+/// `[id, state, items]`, how many drafts changed or left after their first registration, the
+/// seconds each grant has left on the builder's clock, the clock offset, the file host (scheme and
+/// host only), and why a reading is null. No grant or full URL is in them.
 pub(super) fn diagnostics(
     state: &PreviewCollections,
     session: &SelfPreview,
@@ -1148,6 +1232,10 @@ pub(super) fn diagnostics(
         );
     }
     out.insert("collections".to_owned(), Value::Array(collections));
+    out.insert(
+        "draftUpdates".to_owned(),
+        json!(state.collections.iter().map(|c| c.updates).sum::<usize>()),
+    );
     out.insert("grantSecondsLeft".to_owned(), Value::Object(seconds_left));
     out.insert(
         "clockOffset".to_owned(),

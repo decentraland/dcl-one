@@ -83,6 +83,21 @@ export function editLook(change: Partial<AvatarLook>): void {
   draft = { ...from, ...change }
 }
 
+/** Takes `urns` off the look: off the open Backpack's draft, else off the player. */
+export async function unequip(urns: string[]): Promise<void> {
+  const gone = new Set(urns.map(itemUrn))
+  const kept = (urn: string): boolean => !gone.has(itemUrn(urn))
+  const look = currentLook()
+  if (look == null || (look.wearables.every(kept) && look.emotes.every(kept))) return
+  const wearables = look.wearables.filter(kept)
+  const emotes = look.emotes.map((urn) => (kept(urn) ? urn : ''))
+  if (hasDraft()) {
+    editLook({ wearables, emotes })
+    return
+  }
+  await BevyApi.setAvatar({ equip: { wearableUrns: wearables, emoteUrns: emotes, forceRender: look.forceRender } })
+}
+
 /** Whether the look has unsaved edits. */
 export function hasDraft(): boolean {
   checkDraftAccount()

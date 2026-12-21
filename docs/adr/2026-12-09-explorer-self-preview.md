@@ -81,6 +81,25 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   `/v1/storage/contents/` and never renewed. The bridge lists a collection's items before the
   engine checks access, so a 404 from that builder means it lacks the route, not the collection;
   from any other builder a 404 means the collection is not found.
+- **Draft changes are applied while the session runs.** The bridge lists each loaded collection
+  again every 10 seconds (30 above 100 items, doubling after a 429 up to 60), on the wall clock, so
+  the first frame of a tab shown again lists at once. When /create saves an item it posts the
+  collection id on the `dcl-builder-preview` `BroadcastChannel`; the `/play` shell, a top-level page
+  of the same origin, relays it to the app, which asks the bridge to list that collection now. The
+  note is only a hint: it carries no item data, and an id the session did not launch with is
+  ignored. Each item is compared with the version last handed over; nothing changed sends nothing.
+  A poll holds back an item naming a file hash not handed over before until a second poll lists it
+  the same way, since a save stores the item before its files; a nudge, sent once the files are
+  stored, applies at once. A change is handed to the engine as the complete list again. The engine
+  registers an edited item under an entity hash derived from its content, so every file gets a new
+  asset path and is read again, and keeps the previous version's files until the next edit, for a
+  build still reading them; a smart wearable whose hash changed restarts, unless the player stopped
+  it. A deleted item is taken off the look, then unregistered. A listing answered 401, 403 or 404,
+  or a collection the engine fails as no access or not found, takes the collection's drafts off the
+  look and out of the engine; an outage keeps them. Each applied change shows a 5-second HUD toast
+  naming the items ("Preview updated: …", "Removed from the preview: …"); three failed listings in
+  a row show a sticky error toast until a listing succeeds. Outside one browser (another profile or
+  device, the desktop client) the poll alone applies changes within 10 to 20 seconds.
 - A collection that cannot be listed or read is left out and the Backpack's notice adds a line
   saying so: no access, not found, the Builder could not be reached, the device's clock is off,
   or the wallet type cannot preview. The others still load.
@@ -130,7 +149,8 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `setPreviewCollection` and
   `getSelfPreviewEventStream` and `getPreviewThumbnail` are answered to the system scene only.
   `/self_preview_state` and the debug panel's "Self preview" section report the session, each
-  collection's state and grant time left, the builder clock offset and private read counts, with
+  collection's state and grant time left, the drafts changed or dropped after their first
+  registration (`draftUpdates`), the builder clock offset and private read counts, with
   no grant or full URL; `/self_preview renew` signs every held grant again now.
 
 ## Feasibility and platform coverage
@@ -163,6 +183,15 @@ node hides it the engine uses the device's clock.
 | --- | --- |
 | Web and native | `cargo test -p wallet -p ipfs -p restricted_actions -p collectibles -p common`; the bridge tests (`bridgeBuilderPreview.test.ts`); the HUD tests (`hosted/selfPreview.test.tsx`); e2e `builder-preview` scenarios on native |
 
+Draft changes during a session:
+
+| Environment | Detection | Covered by |
+| --- | --- | --- |
+| Web `/play` under Sites, /create in the same browser | poll; the `BroadcastChannel` note relayed by the shell | the bridge tests; the play host's relay test (`builderPreviewRelay.test.ts`); the HUD tests (`hosted/builderPreviewNudge.test.tsx`, `hosted/selfPreview.test.tsx`); the /create sender's tests |
+| Web with `/play` on another origin, another profile or device | poll | the bridge tests |
+| Native desktop | poll, focused or not | `cargo test -p restricted_actions`; e2e `builder-preview` on native |
+| Headless scene server | not applicable: it registers no draft | |
+
 ## Alternatives
 
 - **Block only the Backpack's commit.** Scenes, the emote wheel and outfits save through other
@@ -174,6 +203,14 @@ node hides it the engine uses the device's clock.
   URL prefix covers every read under it.
 - **Take the draft's URN from the builder.** A draft keyed by its published URN would replace that
   item for every other avatar wearing it in the session.
+- **A push stream from the builder.** It would need a new server route and a connection per tab;
+  a poll of the existing listing plus a same-browser note covers the creator's loop.
+- **A separate unregister call.** The complete list already says what left; one call keeps the
+  engine's reconcile in one place.
+- **Reach the `/play` tab through `window.opener`.** /create opens it with `noopener`, and a note
+  through the shell needs no handle on another page.
+- **Apply a new file on its first sighting.** A poll can list an item between its save and its
+  files' upload; reading a file not stored yet would fail the item until its next edit.
 - **Accept the lists from a runtime link.** The session's guarantees are set at start; other
   lists mid-session would mix owned and preview state in one Backpack.
 

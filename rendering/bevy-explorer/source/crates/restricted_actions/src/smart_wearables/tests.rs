@@ -320,3 +320,30 @@ fn the_listing_has_a_header_and_one_line_per_entry() {
     );
     assert_eq!(diagnostics::format_listing(true, &[]), "no smart wearables");
 }
+
+#[test]
+fn a_wearable_replaced_under_a_new_hash_resolves_again_and_keeps_its_stop() {
+    let mut model = logged_in();
+    equip(&mut model, &[HAT, CAPE]);
+    let (hat, cape) = (normalize_urn(HAT), normalize_urn(CAPE));
+    model.set_phase(&hat, ready("old"));
+    model.set_phase(&cape, ready("cape"));
+    let before = model.entries[&hat].scene_id();
+
+    assert!(
+        !model.replaced(&hat, Some("old")),
+        "a recovery keeps the scene"
+    );
+    assert_eq!(model.entries[&hat].phase, ready("old"));
+
+    assert!(model.replaced(&hat, Some("new")));
+    assert_eq!(model.entries[&hat].phase, Phase::Loading);
+    model.set_phase(&hat, ready("new"));
+    assert_ne!(model.entries[&hat].scene_id(), before);
+
+    assert!(model.stop(&cape));
+    assert!(model.replaced(&cape, None));
+    assert!(model.stopped.contains(&cape));
+    assert!(!model.effective().values().any(|urn| *urn == cape));
+    assert!(!model.replaced("urn:unknown", Some("x")));
+}

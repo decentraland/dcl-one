@@ -404,7 +404,9 @@ State, in every build:
   `builderCollections`, `wearables`, `emotes` and `skipped` (malformed values left out),
   `collections` (each launch collection as `[id, state, items]`, state `waiting`, `signing`,
   `registered`, `unsigned` (read without a grant), `stale` (the account changed
-  and the collection is not handed over again yet) or `failed:<reason>`), `grantSecondsLeft` per collection, `clockOffset` (the
+  and the collection is not handed over again yet) or `failed:<reason>`), `draftUpdates` (drafts
+  registered again under a new hash, or dropped, after their first registration),
+  `grantSecondsLeft` per collection, `clockOffset` (the
   builder's clock minus the device's, in seconds, when its `Date` was read), `fileHost` (scheme
   and host only),
   `registeredItems` as `[wearables, emotes]`, `privateReads` as `[ok, denied]`, `unavailable` (why a

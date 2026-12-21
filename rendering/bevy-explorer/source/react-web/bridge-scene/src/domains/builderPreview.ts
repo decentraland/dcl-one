@@ -1,22 +1,39 @@
 // Builder-collection preview: a self-preview session's unpublished wearables and emotes, listed by
-// the builder and handed to the engine, which reads their files under a grant it holds itself.
+// the builder and handed to the engine, which reads their files under a grant it holds itself. Each
+// loaded collection is listed again on a timer, and at once when /create says it changed; a change
+// is handed to the engine as the complete list again.
 //   from: builder GET /v1/collections/:id/items (signed); SystemApi.getSelfPreviewEventStream (a
-//         collection the engine can no longer read); SystemApi.getPreviewThumbnail (draft pictures)
-//   to:   SystemApi.setPreviewCollection; ./collections (primed definitions); ./wearables and
-//         ./emotes read the drafts; ./selfPreview reports the failures to the page
+//         collection the engine can no longer read); SystemApi.getPreviewThumbnail (draft pictures);
+//         ./selfPreview (the poll's frames and the page's builderCollectionChanged)
+//   to:   SystemApi.setPreviewCollection; ./collections (primed definitions); ./avatarDraft (a
+//         removed draft comes off the look); ./wearables and ./emotes read the drafts;
+//         ./selfPreview reports the failures and updates to the page
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
 import { HttpError, serviceBase, signedBody } from '../http'
 import { identity } from '../identity'
 import { relay, waitMs } from '../system-helpers'
+import { unequip } from './avatarDraft'
 import { dropDefs, primeDefs, type ItemDef } from './collections'
 import type { PreviewItem, PreviewItemKind } from '@explorer-core/engine/generated'
-import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
+import type { SelfPreviewFailure, SelfPreviewUpdateMessage } from '@explorer-core/engine/protocol'
 
 const AUDIO = /\.(mp3|ogg)$/i
 
 const THUMBNAILS_AT_ONCE = 4
 const THUMBNAIL_WAIT_MS = 3000
+
+/** How often a loaded collection is listed again; tests shorten it. */
+export const refreshTiming = {
+  intervalMs: 10_000,
+  /** For a collection listing more items than `largeCollection`. */
+  largeIntervalMs: 30_000,
+  largeCollection: 100,
+  /** The longest wait after the builder asks to slow down. */
+  maxBackoffMs: 60_000,
+  /** Failed listings in a row before the page is told the preview is not updating. */
+  unreachableAfter: 3
+}
 
 /** A builder item as `/v1/collections/:id/items` lists it; unchecked JSON. */
 export type BuilderItem = {
@@ -49,7 +66,24 @@ type Mapped = { item: PreviewItem; draft: Unnamed; thumbnailHash?: string }
 
 type Kept = { item: PreviewItem; draft: Draft; thumbnailHash?: string }
 
-type Loaded = { id: string; mapped: Kept[] }
+/** `sent`: every item last handed to the engine, kept or not, which a listing is compared with. */
+type Loaded = { id: string; mapped: Kept[]; sent: Mapped[] }
+
+type Update = Omit<SelfPreviewUpdateMessage, 'kind'>
+
+/** The refresh state of a loaded collection. */
+type Watch = {
+  next: number
+  running: boolean
+  /** A refresh asked for while one runs: one more runs after it. */
+  again: 'poll' | 'nudge' | null
+  failures: number
+  unreachable: boolean
+  backoffMs: number
+  /** Items whose listing names a file the engine was not handed yet, by the listing seen: a poll
+   *  can list an item between its save and its files' upload, so it waits for a second sighting. */
+  held: Map<string, string>
+}
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
@@ -74,7 +108,8 @@ export function mapItem(raw: BuilderItem): Mapped | null {
   const contents = Object.fromEntries(
     Object.entries(record(raw.contents)).filter((entry): entry is [string, string] => entry[0] !== '' && typeof entry[1] === 'string')
   )
-  const files = Object.entries(contents)
+  // sorted, so the builder's ordering is not taken for an edit
+  const files = Object.entries(contents).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const data = record(raw.data)
   const reps = Array.isArray(data.representations) ? data.representations.map(record) : []
   if (reps.length === 0) return null
@@ -132,16 +167,21 @@ export function mapItem(raw: BuilderItem): Mapped | null {
   }
 }
 
-async function listItems(builder: string, id: string): Promise<BuilderItem[]> {
+/** Null for an answer that is not a listing. */
+async function listItems(builder: string, id: string): Promise<BuilderItem[] | null> {
   const answer = await signedBody<{ data?: unknown }>(`${builder}/v1/collections/${id}/items`)
-  return Array.isArray(answer?.data) ? (answer.data as BuilderItem[]) : []
+  return Array.isArray(answer?.data) ? (answer.data as BuilderItem[]) : null
 }
 
 let loaded: Loaded[] = []
 let failures: SelfPreviewFailure[] = []
 let loading: Promise<void> | null = null
+// the first load ended for this account: no refresh runs before it
+let settled = false
 let generation = 0
 let changed: (() => void) | null = null
+let updated: ((update: Update) => void) | null = null
+const watches = new Map<string, Watch>()
 // data URLs by item id and thumbnail hash, so an edited thumbnail is read again
 const thumbnails = new Map<string, string | null>()
 const fetchingThumbnails = new Map<string, Promise<void>>()
@@ -155,6 +195,8 @@ identity.onChange(() => {
   loaded = []
   failures = []
   loading = null
+  settled = false
+  watches.clear()
   thumbnails.clear()
   fetchingThumbnails.clear()
   changed?.()
@@ -163,12 +205,28 @@ identity.onChange(() => {
 // the page's hello comes before sign-in on the web; the listing needs the player's signature
 identity.onPlayer(() => {
   changed?.()
-  for (const listener of draftsChangedListeners) listener()
+  draftsChanged()
 })
 
 function fail(id: string, reason: SelfPreviewFailure['reason']): void {
+  const gone = loaded.find((c) => c.id === id)
+  // after an outage the engine keeps the drafts, and whoever wears one still resolves it
+  if (gone != null && lostFor(reason)) forget(gone.mapped.map((m) => m.draft.urn))
   loaded = loaded.filter((c) => c.id !== id)
+  watches.delete(id)
   failures = [...failures.filter((f) => f.collectionId !== id), { collectionId: id, reason }]
+}
+
+function forget(urns: string[]): void {
+  dropDefs('wearables', urns)
+  dropDefs('emotes', urns)
+  for (const urn of urns) primed.delete(urn)
+}
+
+const lostFor = (reason: SelfPreviewFailure['reason']): boolean => reason === 'no-access' || reason === 'not-found'
+
+function draftsChanged(): void {
+  for (const listener of draftsChangedListeners) listener()
 }
 
 function prime(collection: Loaded): void {
@@ -181,7 +239,7 @@ function prime(collection: Loaded): void {
 async function loadOne(builder: string, id: string, started: number): Promise<Loaded | SelfPreviewFailure | null> {
   let listed: BuilderItem[]
   try {
-    listed = await listItems(builder, id)
+    listed = (await listItems(builder, id)) ?? []
   } catch (e) {
     return { collectionId: id, reason: listingFailure(statusOf(e)) }
   }
@@ -196,14 +254,18 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
     console.error('[builderPreview] the engine refused a collection', String(e))
     return { collectionId: id, reason: 'unavailable' }
   }
-  // the engine names each item it kept; one it left out has no urn
-  const kept = mapped.flatMap((m): Kept[] => {
+  const kept = named(mapped, urns)
+  const left = listed.length - kept.length
+  if (left > 0) console.log(`[builderPreview] ${left} item(s) of a collection can't be previewed`)
+  return { id, mapped: kept, sent: mapped }
+}
+
+/** The items the engine named, each with its urn; one it left out has none. */
+function named(mapped: Mapped[], urns: Partial<Record<string, string>>): Kept[] {
+  return mapped.flatMap((m): Kept[] => {
     const urn = urns[m.item.id]
     return urn == null ? [] : [{ ...m, draft: { ...m.draft, urn, def: { ...m.draft.def, id: urn } } }]
   })
-  const left = listed.length - kept.length
-  if (left > 0) console.log(`[builderPreview] ${left} item(s) of a collection can't be previewed`)
-  return { id, mapped: kept }
 }
 
 /** Loads the session's builder collections once per account, one after another in launch order;
@@ -232,8 +294,183 @@ export async function loadBuilderCollections(ids: string[]): Promise<void> {
     }
     loaded = next
     failures = failed
+    settled = true
+    const now = Date.now()
+    for (const c of next) watches.set(c.id, newWatch(now, c))
   })()
   await loading
+}
+
+function newWatch(now: number, c: Loaded): Watch {
+  const watch: Watch = { next: 0, running: false, again: null, failures: 0, unreachable: false, backoffMs: 0, held: new Map() }
+  watch.next = now + intervalOf(watch, c)
+  return watch
+}
+
+function intervalOf(watch: Watch, c: Loaded | undefined): number {
+  const base = (c?.sent.length ?? 0) > refreshTiming.largeCollection ? refreshTiming.largeIntervalMs : refreshTiming.intervalMs
+  return Math.max(base, watch.backoffMs)
+}
+
+/** Per frame: lists again the first loaded collection, in launch order, whose interval ran out. On
+ *  the wall clock, so the first frame of a tab shown again polls at once. */
+export function pollBuilderCollections(): void {
+  if (!settled) return
+  const now = Date.now()
+  const due = loaded.find((c) => {
+    const watch = watches.get(c.id)
+    return watch != null && !watch.running && now >= watch.next
+  })
+  if (due != null) void refresh(due.id, 'poll')
+}
+
+/** /create saved a change to `id`: lists it again now. An id this session did not load is ignored. */
+export function nudgeBuilderCollection(id: string): void {
+  if (settled && watches.has(id)) void refresh(id, 'nudge')
+}
+
+async function refresh(id: string, why: 'poll' | 'nudge'): Promise<void> {
+  const watch = watches.get(id)
+  if (watch == null) return
+  if (watch.running) {
+    if (why === 'nudge' || watch.again == null) watch.again = why
+    return
+  }
+  watch.running = true
+  const started = generation
+  try {
+    await refreshOnce(id, why, watch, started)
+  } catch (e) {
+    console.error('[builderPreview] refreshing a collection failed', String(e))
+  } finally {
+    watch.running = false
+    watch.next = Date.now() + intervalOf(watch, loaded.find((c) => c.id === id))
+    const again = watch.again
+    watch.again = null
+    if (again != null && started === generation && watches.get(id) === watch) void refresh(id, again)
+  }
+}
+
+const sighting = (m: Mapped): string => JSON.stringify([m.item, m.thumbnailHash ?? null])
+
+async function refreshOnce(id: string, why: 'poll' | 'nudge', watch: Watch, started: number): Promise<void> {
+  const builder = await serviceBase('builderApi').catch(() => null)
+  if (builder == null) return missed(watch)
+  let listed: BuilderItem[] | null
+  try {
+    listed = await listItems(builder, id)
+  } catch (e) {
+    if (started !== generation) return
+    const status = statusOf(e)
+    const reason = listingFailure(status)
+    if (lostFor(reason)) return await lose(id, reason, started)
+    if (status === 429) watch.backoffMs = Math.min(refreshTiming.maxBackoffMs, Math.max(watch.backoffMs, refreshTiming.intervalMs) * 2)
+    return missed(watch)
+  }
+  // an answer that is not a listing would read as every draft deleted
+  if (listed == null) return missed(watch)
+  const current = loaded.find((c) => c.id === id)
+  if (started !== generation || current == null) return
+  const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
+  const before = new Map(current.sent.map((m) => [m.item.id, m]))
+  const knownFiles = new Set(current.sent.flatMap((m) => m.item.contents.map(([, hash]) => hash)))
+  const send: Mapped[] = []
+  const applied: Mapped[] = []
+  const held = new Map<string, string>()
+  for (const m of mapped) {
+    const previous = before.get(m.item.id)
+    const seen = sighting(m)
+    if (previous != null && sighting(previous) === seen) {
+      send.push(previous)
+      continue
+    }
+    const newFile = m.item.contents.some(([, hash]) => !knownFiles.has(hash))
+    if (why === 'poll' && newFile && watch.held.get(m.item.id) !== seen) {
+      held.set(m.item.id, seen)
+      if (previous != null) send.push(previous)
+      continue
+    }
+    send.push(m)
+    applied.push(m)
+  }
+  watch.held = held
+  const listedIds = new Set(mapped.map((m) => m.item.id))
+  const removed = current.mapped.filter((k) => !listedIds.has(k.item.id))
+  const unsent = current.sent.some((m) => !listedIds.has(m.item.id))
+  if (applied.length === 0 && !unsent) return reached(watch, false)
+
+  if (removed.length > 0) await unequip(removed.map((k) => k.draft.urn))
+  if (started !== generation) return
+  let urns: Partial<Record<string, string>>
+  try {
+    const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: send.map((m) => m.item) })
+    if (started !== generation) return
+    if (result?.status === 'failed') {
+      if (lostFor(result.reason)) await unequip(current.mapped.map((k) => k.draft.urn))
+      fail(id, result.reason)
+      changed?.()
+      draftsChanged()
+      return
+    }
+    urns = result?.urns ?? {}
+  } catch (e) {
+    console.error('[builderPreview] the engine refused a refresh', String(e))
+    return missed(watch)
+  }
+  if (started !== generation || !loaded.includes(current)) return
+  const kept = named(send, urns)
+  const keptUrns = new Set(kept.map((k) => k.draft.urn))
+  forget(current.mapped.map((k) => k.draft.urn).filter((urn) => !keptUrns.has(urn)))
+  const next: Loaded = { id, mapped: kept, sent: send }
+  loaded = loaded.map((c) => (c === current ? next : c))
+  prime(next)
+  const appliedIds = new Set(applied.map((m) => m.item.id))
+  for (const key of thumbnails.keys()) {
+    const itemId = key.slice(0, key.indexOf(':'))
+    if (appliedIds.has(itemId) || removed.some((k) => k.item.id === itemId)) thumbnails.delete(key)
+  }
+  draftsChanged()
+  const update: Update = {
+    updated: applied.filter((m) => urns[m.item.id] != null).map((m) => m.draft.name),
+    removed: removed.map((k) => k.draft.name)
+  }
+  const told = update.updated.length > 0 || update.removed.length > 0
+  if (told) updated?.(update)
+  reached(watch, told)
+}
+
+/** The builder answered. A page told the preview is not updating is told it is again, unless an
+ *  update just said so. */
+function reached(watch: Watch, told: boolean): void {
+  watch.failures = 0
+  watch.backoffMs = 0
+  if (!watch.unreachable) return
+  watch.unreachable = false
+  // the page has one notice for every collection
+  if (!told && ![...watches.values()].some((w) => w.unreachable)) updated?.({ updated: [], removed: [] })
+}
+
+function missed(watch: Watch): void {
+  watch.failures += 1
+  if (watch.failures < refreshTiming.unreachableAfter || watch.unreachable) return
+  watch.unreachable = true
+  updated?.({ updated: [], removed: [], error: 'unreachable' })
+}
+
+/** The account can no longer read `id`, or it is gone: its drafts come off the look and out of the
+ *  engine, and it is no longer listed. */
+async function lose(id: string, reason: SelfPreviewFailure['reason'], started: number): Promise<void> {
+  const current = loaded.find((c) => c.id === id)
+  if (current == null) return
+  await unequip(current.mapped.map((k) => k.draft.urn))
+  if (started !== generation) return
+  await BevyApi.setPreviewCollection?.({ collectionId: id, items: [] }).catch((e: unknown) => {
+    console.error('[builderPreview] the engine refused to drop a collection', String(e))
+  })
+  if (started !== generation) return
+  fail(id, reason)
+  changed?.()
+  draftsChanged()
 }
 
 /** The collections that could not be loaded, for the page. */
@@ -299,19 +536,25 @@ export function onDraftsChanged(listener: () => void): void {
   draftsChangedListeners.push(listener)
 }
 
-/** `onChange` runs when the failures change after the first load, or the account changes. */
-export function registerBuilderPreview(onChange: () => void): void {
+/** `onChange` runs when the failures change after the first load, or the account changes;
+ *  `onUpdate` when a refresh applied a change, or the builder stopped or started answering again. */
+export function registerBuilderPreview(onChange: () => void, onUpdate: (update: Update) => void): void {
   changed = onChange
+  updated = onUpdate
   if (BevyApi.getSelfPreviewEventStream != null) {
     const open = BevyApi.getSelfPreviewEventStream
     relay(
       'selfPreviewEvents',
       async () => await open(),
-      (event) => {
-        if (event.kind !== 'failed' || !loaded.some((c) => c.id === event.collectionId)) return
-        fail(event.collectionId, event.reason ?? 'unavailable')
+      async (event) => {
+        const collection = loaded.find((c) => c.id === event.collectionId)
+        if (event.kind !== 'failed' || collection == null) return
+        const reason = event.reason ?? 'unavailable'
+        // the engine took them out already
+        if (lostFor(reason)) await unequip(collection.mapped.map((m) => m.draft.urn))
+        fail(event.collectionId, reason)
         changed?.()
-        for (const listener of draftsChangedListeners) listener()
+        draftsChanged()
       }
     )
   }

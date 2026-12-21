@@ -24,6 +24,7 @@ import { isCollectionLocked, isLinkedCollection, type Collection } from '@/data/
 import { authorizePublication } from '@/data/lib/creators/credits'
 import { withRehashedContents } from '@/data/lib/creators/itemFactory'
 import type { Item } from '@/data/lib/creators/items'
+import { nudgeCollectionPreview } from '@/data/lib/creators/explorer'
 import { buildManaApproveCall } from '@/data/lib/creators/mana'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import {
@@ -74,6 +75,7 @@ export function invalidateCollectionItems(queryClient: ReturnType<typeof useQuer
   for (const domain of ['collection-items-all', 'collection', 'collection-preview', 'linked-items', 'item-curations']) {
     void queryClient.invalidateQueries(privateDomain(domain, ofCollection))
   }
+  nudgeCollectionPreview(collectionId)
 }
 
 export function useDeleteItem(address: string | undefined) {
