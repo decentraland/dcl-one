@@ -1800,8 +1800,8 @@ fn despawn_players(
 }
 
 /// Gives the slots freed this frame to the players waiting for one, in the order they arrived,
-/// and tells scenes of each as of a new player: its identity and where it stands. unity-explorer
-/// likewise reserves a slot, every frame, for each player that has none while one is free.
+/// and tells scenes of each as of a new player: its identity and where it stands. A player is
+/// hidden from scenes only while no slot is free, so it is checked every frame.
 fn grant_freed_scene_slots(
     mut commands: Commands,
     mut contexts: Query<&mut GlobalCrdtState>,
@@ -2999,8 +2999,8 @@ mod tests {
     }
 
     /// A player arriving when all 224 scene slots are taken still gets an avatar, but no scene
-    /// entity; the first slot to free goes to it, under a new generation, as unity-explorer
-    /// hands a freed slot to a player that has none.
+    /// entity; the first slot to free goes to it, under a new generation, so scenes take it for a
+    /// new entity.
     #[test]
     fn a_player_beyond_the_scene_slots_has_an_avatar_and_takes_the_next_freed_slot() {
         let (mut app, context) = presence_app();
