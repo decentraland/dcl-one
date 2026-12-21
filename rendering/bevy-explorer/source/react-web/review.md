@@ -107,7 +107,9 @@ navigation, the reminder, the detail, share and jump), `eventsStore.test.ts` and
 
 Not yet baselined: the Backpack's failed wearables page (`features/backpack/BackpackPage.tsx`:
 `Couldn't load your wearables` with Retry, while a page that loaded empty says the category has no
-items). `?mock=1&mockWearables=error` fails every page and `mockWearables=once` only the first, so
+items). A failed worn look or a 30-second timeout on either request shows the same Retry action.
+Retry repeats both requests if both failed. `?mock=1&mockWearables=error` fails every catalog page
+and `mockWearables=once` only the first, so
 Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
 `wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
 `src/test/bridgeCatalog.test.ts`.
@@ -1206,12 +1208,17 @@ Expectations:
   with `failed`. The points-of-interest list, the connected players and the parcel grid's age
   (`/v2/tiles/info` on `mapApi`) are plain fetches; `?mock=1` answers all three from fixed data
   (`fixMapPublicReads`) and reads none of them.
-- **Satellite images** use a separate public manifest. The full map and minimap share a one-minute
+- **Satellite images** use a separate public manifest. The 8×8 base chunks under the tiles come from it too: when it names a set (`"base"`, read through the node's `/satellite-maps/base/...`; on a mirror node that is the node's pinned commit) the chunks load from the node, else from the community's repository. A map draws no base chunk until the manifest has answered or the fallback deadline has passed, so none loads from the wrong place. The full map and minimap share a one-minute
   refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts read
   the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
   preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
   `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
-  tile reads separately when checking the imagery offline.
+  tile reads separately when checking the imagery offline. Both maps ask for the detail level of
+  the device px a parcel covers on screen (CSS px × `--ui-scale` × `devicePixelRatio`), and report
+  a new view only when it leaves the last one or needs another level (`nextDetailView`); each draws
+  a tile at its own rect's size. Nothing is asked before a map has measured its view, and the
+  minimap starts from none again whenever its satellite style shows again. The minimap reports once
+  a zoom ease settles (a press during an ease replaces it), and asks for its square's diagonal only while it turns with the camera.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope
@@ -1239,10 +1246,10 @@ Expectations:
   The Quest Mini-Games layer, on by default, draws them on the map and on the Genesis City minimap; a
   pin outside the city is dropped. Every pin draws the default quest pin: the scene's own icon is
   not read. Clicking one selects its parcel, it never teleports. `?mock=1&mockpins=1` shows two pins.
-- Tests: `library/explorer-core/test/{navmap,mapCore,gridAge}.test.ts`, `library/ui/apps/hud/test/mapGridAge.test.tsx`,
+- Tests: `library/explorer-core/test/{navmap,mapCore,gridAge,satelliteTiles}.test.ts`, `library/ui/apps/hud/test/mapGridAge.test.tsx`,
   `library/ui/apps/hud/test/hosted/loadingProgress.test.tsx` (teleport loading screen),
   `library/ui/apps/hud/test/hosted/chatGoto.test.tsx`,
-  `library/ui/apps/hud/test/hosted/map.page.test.tsx`,
+  `library/ui/apps/hud/test/hosted/map.page.test.tsx`, `hosted/minimapSatellite.test.tsx`,
   `hosted/home.session.test.tsx`, `hosted/placeDetail.test.tsx`, `mapEventInfo.test.tsx`, `mapPins.test.tsx`; here,
   `src/test/bridgePlaces.test.ts` and `bridgeEvents.test.ts`. Visual baseline: `panel-map`.
 - **Share menu** (`features/map/panel/ShareMenu.tsx`, the place panel, its event rows and the event

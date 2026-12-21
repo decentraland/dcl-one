@@ -1634,7 +1634,8 @@ pub enum Tick {
     Idle,
 }
 
-/// The build job's decisions, one [`Self::tick`] every [`WATCH_INTERVAL`]:
+/// The build job checks on input wakes or the next freshness deadline,
+/// with [`WATCH_INTERVAL`] as the minimum gap. Each [`Self::tick`] decides on
 /// a pass ([`run_pass`]) when it is due (a held-back publication, a retry,
 /// a pass that another publisher overtook, or [`SAFETY_INTERVAL`] without
 /// one), or when the marks moved since the ones the last pass read in its
