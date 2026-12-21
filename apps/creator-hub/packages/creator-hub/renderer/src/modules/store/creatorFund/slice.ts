@@ -39,7 +39,7 @@ import { FeatureFlag, getCreatorFundStart } from '/@/modules/store/featureFlags'
 import { createAsyncThunk as createAppAsyncThunk } from '/@/modules/store/thunk';
 
 import { cyclePayout, type PayoutRow } from './payouts';
-import { cycleDayRange, formatCycleLabel } from './utils';
+import { formatCycleLabel } from './utils';
 
 /** A failed response, kept whole so the UI can render its status and body. */
 export type CreatorFundFailure = Extract<CreatorFundResponse<unknown>, { ok: false }>;
@@ -57,7 +57,7 @@ export type PayoutSetupStep = 'verify_email' | 'add_wallet';
 /** The analytics export for my places, summed over `range`, keyed by place id. */
 export type PlaceMetrics = {
   exported_at: string;
-  /** The days asked for, kept even when the service does not echo them back. */
+  /** The days asked for. */
   range: DayRange;
   byPlaceId: Record<string, LocationMetrics>;
 };
@@ -152,19 +152,19 @@ const locationOf = (place: CreatorFundPlace): MetricLocation => {
 };
 
 /**
- * The analytics API's (`METRICS_API_URL`) metrics for my places, summed over the cycle's UTC days
- * (`cycleDayRange`) and read positionally into place ids.
+ * The analytics API's (`METRICS_API_URL`) metrics for my places, summed over `range` (a cycle's UTC
+ * days, from `cycleDayRange`) and read positionally into place ids. The range is stored with the
+ * answer, so a reader can tell which cycle the totals belong to.
  */
 export const fetchPlaceMetrics = createAsyncThunk(
   'creatorFund/fetchPlaceMetrics',
   async ({
     places,
-    cycle,
+    range,
   }: {
     places: CreatorFundPlace[];
-    cycle: Pick<Cycle, 'start_at' | 'end_at'>;
+    range: DayRange;
   }): Promise<PlaceMetrics> => {
-    const range = cycleDayRange(cycle);
     const batch = await fetchMetrics(places.map(locationOf), range);
     return {
       exported_at: batch.exported_at,

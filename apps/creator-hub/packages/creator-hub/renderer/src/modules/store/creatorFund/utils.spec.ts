@@ -89,4 +89,40 @@ describe('cycleDayRange', () => {
       });
     });
   });
+
+  describe('when the cycle ends just after midnight UTC', () => {
+    it('should still end on the day before, leaving out the day end_at barely reaches', () => {
+      expect(cycleDayRange(cycle('2026-10-01T00:00:00Z', '2026-10-16T00:00:00.001Z'))).toEqual({
+        from: '2026-10-01',
+        to: '2026-10-15',
+      });
+    });
+  });
+
+  describe('when the cycle ends just before midnight UTC', () => {
+    it('should end on the day before the one end_at falls on', () => {
+      expect(cycleDayRange(cycle('2026-10-01T00:00:00Z', '2026-10-15T23:59:59.999Z'))).toEqual({
+        from: '2026-10-01',
+        to: '2026-10-14',
+      });
+    });
+  });
+
+  describe('when the cycle is shorter than a day', () => {
+    it('should span the one day it starts on, never a from after its to', () => {
+      expect(cycleDayRange(cycle('2026-10-01T03:00:00Z', '2026-10-01T20:00:00Z'))).toEqual({
+        from: '2026-10-01',
+        to: '2026-10-01',
+      });
+    });
+  });
+
+  describe('when the cycle is exactly one day', () => {
+    it('should span that day', () => {
+      expect(cycleDayRange(cycle('2026-10-01T03:00:00Z', '2026-10-02T03:00:00Z'))).toEqual({
+        from: '2026-10-01',
+        to: '2026-10-01',
+      });
+    });
+  });
 });

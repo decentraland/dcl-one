@@ -55,8 +55,6 @@ export type MetricsBatch = {
   /** The warehouse's export stamp, not our load time. Present even when every location is empty. */
   exported_at: string;
   source: string;
-  /** The span the metrics were summed over, echoed back; absent when none was asked for. */
-  range?: DayRange;
   locations: LocationMetrics[];
 };
 
@@ -145,7 +143,6 @@ export async function fetchMetrics(
   return {
     exported_at: first.exported_at,
     source: first.source,
-    ...(first.range && { range: first.range }),
     locations: batches.flatMap(batch => batch.locations),
   };
 }

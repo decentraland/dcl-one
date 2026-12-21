@@ -134,7 +134,6 @@ export const metricsBatch = (
 ): MetricsBatch => ({
   exported_at: '2026-11-03T15:24:00Z',
   source: 'test',
-  range: { from: '2026-11-01', to: '2026-11-15' },
   locations: places.map(entry => ({
     location_key: entry.base_position,
     builder_project_id: null,

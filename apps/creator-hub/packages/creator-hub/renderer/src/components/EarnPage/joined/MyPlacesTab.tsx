@@ -216,11 +216,11 @@ export function MyPlacesTab() {
   const cycleDays = useMemo(() => runningCycle && cycleDayRange(runningCycle), [runningCycle]);
 
   useEffect(() => {
-    if (!runningCycle || !shown?.places.length) return;
-    void dispatch(actions.fetchPlaceMetrics({ places: shown.places, cycle: runningCycle })).then(
+    if (!cycleDays || !shown?.places.length) return;
+    void dispatch(actions.fetchPlaceMetrics({ places: shown.places, range: cycleDays })).then(
       () => mounted.current && setMetricsLoaded(true),
     );
-  }, [runningCycle, shown, dispatch]);
+  }, [cycleDays, shown, dispatch]);
 
   const cachedMetrics = placeMetrics.data;
   const metricsCoverShown =
