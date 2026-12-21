@@ -5480,8 +5480,9 @@ The favorite-discount announcement reads a user's
 recent `item_discounted` notices and inserts the new ones in one transaction
 that first takes `pg_advisory_xact_lock(hashtext('favorite-discount-caps'))`,
 so the daily cap and the item cooldown are read after any announcement it
-waited for. One lock for every announcement: the job runs one at a time, and
-the lock is held for one coupon's read and insert.
+waited for. The lock covers one coupon's read and insert. Both terminal
+closure and delivery preserve the first committed announcement time, even
+if another pass selected the same coupon before waiting for a lock.
 
 ## Notification writer
 

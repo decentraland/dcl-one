@@ -332,7 +332,8 @@ async fn announce(
     let (inserted, _) = queue_shop_notifications(&mut *txn, &batch).await?;
     sqlx::query(
         "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) VALUES ($1, $2) \
-         ON CONFLICT (coupon_id) DO UPDATE SET notified_at = EXCLUDED.notified_at",
+         ON CONFLICT (coupon_id) DO UPDATE SET notified_at = EXCLUDED.notified_at \
+         WHERE coupon_favorites_announcement.notified_at IS NULL",
     )
     .bind(coupon.id)
     .bind(now)
@@ -892,9 +893,26 @@ mod tests {
                 .0,
             3
         );
+        // The waiting pass already selected the coupon. Its final upsert
+        // must preserve the time committed by the first announcer.
+        let first = t1 - D::milliseconds(1);
+        sqlx::query(
+            "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at)
+             SELECT id, $1 FROM shop.coupons",
+        )
+        .bind(first)
+        .execute(&mut *other)
+        .await
+        .unwrap();
         other.commit().await.unwrap();
 
         assert_eq!(waiting.await.unwrap().unwrap(), (1, 0), "the day is spent");
+        let stamp: NaiveDateTime =
+            sqlx::query_scalar("SELECT notified_at FROM shop.coupon_favorites_announcement")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(stamp, first);
         let sent: i64 =
             sqlx::query_scalar("SELECT count(*) FROM social.notifications WHERE type = $1")
                 .bind(KIND)
