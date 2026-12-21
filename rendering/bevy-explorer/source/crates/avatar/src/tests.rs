@@ -149,7 +149,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = collectibles::BASE_MALE_BODY_SHAPE;
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.

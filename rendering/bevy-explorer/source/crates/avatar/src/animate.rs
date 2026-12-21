@@ -888,9 +888,8 @@ pub struct ActiveEmote {
     /// Source path from `MovementAnimation.src`; used to populate feedback and detect
     /// cross-fade boundaries between scene-driven animations.
     scene_anim_src: Option<String>,
-    /// Alternate state to play if the primary URN fails to resolve. Populated by
-    /// `animate` for scene-driven selections with the velocity-based choice;
-    /// `play_current_emote` swaps to it on resolution failure.
+    /// The velocity choice while a scene clip or a triggered emote's body loads.
+    /// A failed scene clip switches to it permanently.
     fallback: Option<Box<ActiveEmote>>,
 }
 
@@ -1000,6 +999,7 @@ pub fn animate(
         Without<FrozenPose>,
     >,
     #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
+    #[cfg(feature = "explorer")] ghosts: Query<&crate::ghost::AvatarGhost>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -1328,6 +1328,13 @@ pub fn animate(
                     ..Default::default()
                 },
                 source: ActiveEmoteSource::TriggeredEmote,
+                // A ghost keeps following velocity while a triggered emote waits for
+                // the outfit's body shape. Keep the command and its lifecycle intact.
+                #[cfg(feature = "explorer")]
+                fallback: ghosts
+                    .get(avatar_ent)
+                    .is_ok_and(crate::ghost::AvatarGhost::showing)
+                    .then(|| Box::new(velocity_emote)),
                 ..Default::default()
             }
         } else if let Some(scene_anim_req) =
@@ -2367,7 +2374,11 @@ fn play_current_emote(
         Option<&mut EmoteControl>,
     )>,
     definitions: Query<&AvatarDefinition>,
-    #[cfg(feature = "explorer")] ghosts: Query<&crate::ghost::AvatarGhost>,
+    #[cfg(feature = "explorer")] ghosts: Query<(
+        &crate::ghost::AvatarGhost,
+        &crate::AvatarSelection,
+        Option<&crate::AvatarSceneContext>,
+    )>,
     mut emote_loader: CollectibleManager<Emote>,
     mut gltfs: ResMut<Assets<Gltf>>,
     mut players: PlayerQuery,
@@ -2402,29 +2413,40 @@ fn play_current_emote(
         debug!("emote {}", active_emote.urn);
         let definition = children.iter().find_map(|c| definitions.get(c).ok());
         #[cfg(feature = "explorer")]
-        let ghost_bounds;
+        let default_bounds;
         let (bodyshape, prop_bounds) = match definition {
             Some(definition) => {
+                // Triggered emotes use the velocity stand-in only until the body is known.
+                if active_emote.source == ActiveEmoteSource::TriggeredEmote {
+                    active_emote.fallback = None;
+                }
                 let render = &definition.render;
                 (
                     render.body_shape.as_str(),
                     (&render.bounds, render.disable_dither),
                 )
             }
-            // A loading ghost can walk before the outfit has resolved. Leave user emotes
-            // pending until we know which body representation they need.
             #[cfg(feature = "explorer")]
-            None if ghosts
-                .get(entity)
-                .is_ok_and(crate::ghost::AvatarGhost::showing)
-                && active_emote.source != ActiveEmoteSource::TriggeredEmote =>
-            {
-                ghost_bounds = SceneBounds::unbounded();
+            None => {
+                let Ok((ghost, selection, context)) = ghosts.get(entity) else {
+                    continue;
+                };
+                if !ghost.showing() {
+                    continue;
+                }
+                let bounds = match context {
+                    Some(context) => &context.bounds,
+                    None => {
+                        default_bounds = SceneBounds::default();
+                        &default_bounds
+                    }
+                };
                 (
-                    crate::ghost::GHOST_BODY_SHAPE,
-                    (&ghost_bounds, maybe_primary.is_some()),
+                    collectibles::BASE_MALE_BODY_SHAPE,
+                    (bounds, selection.disable_dither),
                 )
             }
+            #[cfg(not(feature = "explorer"))]
             None => continue,
         };
 
@@ -2463,6 +2485,9 @@ fn play_current_emote(
         // persists so downstream `SceneDrivenAnimationFeedback` publishing reports the
         // fallback source, not the failed scene-driven one.
         let played = loop {
+            if definition.is_none() && active_emote.source == ActiveEmoteSource::TriggeredEmote {
+                break Err(Hold::Loading);
+            }
             match play_slot(
                 &mut commands,
                 &mut params,
@@ -2505,8 +2530,8 @@ fn play_current_emote(
                 Ok(played) => break Ok(Some(played)),
             }
         };
-        // While a scene's clip loads, play the velocity choice rather than gliding in the last
-        // pose. The scene's request stays active and starts once loaded; no feedback meanwhile.
+        // While a scene clip or a triggered emote's body loads, play the velocity choice.
+        // The request stays active and starts once loaded, with no feedback meanwhile.
         // A clip already under way (its prop or sound loading) holds as before.
         let stand_in = played.is_err()
             && active_emote.fallback.is_some()

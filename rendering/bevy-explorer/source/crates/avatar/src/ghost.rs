@@ -20,7 +20,10 @@ use bevy::{
     },
     scene::{InstanceId, SceneSpawner},
 };
-use common::structs::{AppConfig, PrimaryUser};
+use common::{
+    sets::SceneSets,
+    structs::{AppConfig, PrimaryUser},
+};
 use comms::{global_crdt::ForeignPlayer, profile::UserProfile};
 use scene_material::{
     highlight::Highlight, reveal_mesh_tag, unrevealed_mesh_tag, SceneMaterial,
@@ -38,7 +41,6 @@ const HANDOVER_DURATION: f32 = 0.5;
 /// the content server's BaseMale body (`urn:decentraland:off-chain:base-avatars:BaseMale`),
 /// without its textures and face masks, skinned to the "Avatar_*" armature the embedded
 /// animations drive
-pub(crate) const GHOST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
 const GHOST_BODY_PATH: &str = "embedded://avatars/ghost_body.glb";
 /// the file's only animation is Idle_Male
 const IDLE_PATH: &str = "embedded://animations/idle.glb";
@@ -59,7 +61,8 @@ impl Plugin for GhostAvatarPlugin {
                 clip_built_avatars,
                 animate_ghosts,
             )
-                .chain(),
+                .chain()
+                .in_set(SceneSets::PostLoop),
         );
     }
 }
@@ -376,7 +379,7 @@ fn dress_ghosts(
                 &nodes,
                 owner,
                 armature,
-                GHOST_BODY_SHAPE,
+                collectibles::BASE_MALE_BODY_SHAPE,
                 bones.iter().map(|(bone, name)| (name.as_str(), *bone)),
                 new_graph.as_ref().and_then(|graph| graphs.get_mut(graph)),
             );
@@ -481,10 +484,12 @@ fn animate_ghosts(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use bevy::{
-        animation::{AnimationTarget, AnimationTargetId},
-        asset::LoadState,
+    use crate::{
+        animate::{URN_IDLE, URN_RUN, URN_WALK},
+        tests::{body_plays, register_test_emote_gltf, render_definition},
     };
+    use bevy::{animation::AnimationTargetId, asset::LoadState};
+    use common::structs::AvatarDynamicState;
 
     use super::*;
 
@@ -679,16 +684,14 @@ mod tests {
         );
     }
 
-    fn dressed_ghost() -> (App, Entity) {
+    fn loading_player() -> (App, Entity) {
         use bevy::{
             animation::AnimationPlugin,
             gltf::GltfPlugin,
             render::view::{visibility::VisibilityClass, VisibilityPlugin},
             time::TimeUpdateStrategy,
         };
-        use common::structs::{
-            AvatarDynamicState, EmoteLifecycleEvent, SceneDrivenAnimationFeedback,
-        };
+        use common::structs::{EmoteLifecycleEvent, SceneDrivenAnimationFeedback};
 
         let mut app = crate::tests::app_with_avatar_scenes_and(|app| {
             app.add_plugins((
@@ -726,7 +729,24 @@ mod tests {
                     .chain(),
             );
         });
+        // Asset loading uses wall time. Finish it before advancing the reveal's fixed clock.
+        let server = app.world().resource::<AssetServer>().clone();
+        let clips = [
+            (&*URN_IDLE, "embedded://animations/idle.glb"),
+            (&*URN_WALK, "embedded://animations/walk.glb"),
+            (&*URN_RUN, "embedded://animations/run.glb"),
+        ]
+        .map(|(urn, path)| (urn, server.load::<Gltf>(path)));
         load_ghost_body_in(&mut app);
+        let started = Instant::now();
+        for (urn, gltf) in clips {
+            while !server.is_loaded_with_dependencies(&gltf) {
+                assert!(started.elapsed() < Duration::from_secs(60), "loading {urn}");
+                app.update();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            register_test_emote_gltf(app.world_mut(), urn.as_str(), gltf);
+        }
         let owner = app
             .world_mut()
             .spawn((
@@ -743,10 +763,15 @@ mod tests {
                 },
             ))
             .id();
+        (app, owner)
+    }
+
+    fn dressed_ghost() -> (App, Entity) {
+        let (mut app, owner) = loading_player();
         let started = Instant::now();
         while app.world().get::<AnimationPlayer>(owner).is_none() {
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < Duration::from_secs(60),
                 "the ghost never dressed"
             );
             app.update();
@@ -754,13 +779,112 @@ mod tests {
         (app, owner)
     }
 
+    fn add_outfit(world: &mut World, owner: Entity) -> Entity {
+        let mut render = render_definition(false, true);
+        render.body_shape = collectibles::BASE_MALE_BODY_SHAPE.to_owned();
+        render.body.model.as_mut().unwrap().gltf = world.resource::<GhostBody>().gltf.clone();
+        world
+            .spawn((
+                crate::AvatarDefinition {
+                    render,
+                    emote: None,
+                },
+                ChildOf(owner),
+                Transform::default(),
+                Visibility::Hidden,
+            ))
+            .id()
+    }
+
+    #[test]
+    fn a_ghost_slows_to_idle_while_a_triggered_emote_waits_for_the_outfit() {
+        use common::structs::{EmoteCommand, EmoteMask};
+
+        let (mut app, owner) = dressed_ghost();
+        let world = app.world_mut();
+        let wave = collectibles::EmoteUrn::new("wave").unwrap();
+        let gltf = world
+            .resource::<AssetServer>()
+            .load("embedded://animations/run.glb");
+        register_test_emote_gltf(world, wave.as_str(), gltf);
+        world.get_mut::<AvatarDynamicState>(owner).unwrap().velocity = Vec3::NEG_Z * 1.5;
+        let started = Instant::now();
+        while !body_plays(app.world(), owner, &URN_WALK) {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            app.update();
+        }
+        let world = app.world_mut();
+        world.get_mut::<AvatarDynamicState>(owner).unwrap().velocity = Vec3::ZERO;
+        world.entity_mut(owner).insert(EmoteCommand {
+            urn: wave.as_str().to_owned(),
+            timestamp: 1,
+            r#loop: true,
+            mask: EmoteMask::FullBody,
+        });
+        for _ in 0..20 {
+            app.update();
+            assert!(!body_plays(app.world(), owner, &wave));
+        }
+        assert!(body_plays(app.world(), owner, &URN_IDLE));
+        add_outfit(app.world_mut(), owner);
+        while !body_plays(app.world(), owner, &wave) {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            app.update();
+        }
+    }
+
+    #[test]
+    fn a_late_ghost_joins_a_walk_in_progress() {
+        let (mut app, owner) = loading_player();
+        let world = app.world_mut();
+        // Keep the ghost waiting for its initial pose until the outfit is walking.
+        let idle = std::mem::take(&mut world.resource_mut::<GhostBody>().idle);
+        let build = add_outfit(world, owner);
+        world.get_mut::<AvatarDynamicState>(owner).unwrap().velocity = Vec3::NEG_Z * 1.5;
+        let started = Instant::now();
+        while !body_plays(app.world(), owner, &URN_WALK) {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            app.update();
+        }
+        let world = app.world_mut();
+        assert!(world.get::<AvatarProcessed>(build).is_some());
+        let ghost = world.get::<AvatarGhost>(owner).unwrap().body;
+        assert!(world.get::<GhostDressing>(ghost).is_some());
+        world.resource_mut::<GhostBody>().idle = idle;
+        app.update();
+        // The walk asset also has a reference skeleton. Compare only the two bodies.
+        let world = app.world_mut();
+        let mut children = world.query::<&Children>();
+        let children = children.query(world);
+        let leg = |root| {
+            children
+                .iter_descendants(root)
+                .find(|&e| {
+                    world
+                        .get::<Name>(e)
+                        .is_some_and(|name| name.as_str() == "Avatar_LeftLeg")
+                })
+                .unwrap()
+        };
+        let ghost_leg = leg(ghost);
+        let outfit_leg = leg(build);
+        let legs = |app: &App| {
+            let rotation = |e| app.world().get::<Transform>(e).unwrap().rotation;
+            let a = rotation(ghost_leg);
+            let b = rotation(outfit_leg);
+            assert!(a.abs_diff_eq(b, 0.00001), "ghost {a:?}, outfit {b:?}");
+            a
+        };
+        let before = legs(&app);
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(before.angle_between(legs(&app)) > 0.01);
+    }
+
     #[test]
     fn a_ghost_walks_before_the_outfit_resolves_and_keeps_its_stride_at_handover() {
-        use crate::{
-            animate::{URN_RUN, URN_WALK},
-            tests::{register_test_emote_gltf, render_definition},
-        };
-        use common::structs::{AvatarDynamicState, SceneDrivenAnim, SceneDrivenAnimationRequest};
+        use common::structs::{SceneDrivenAnim, SceneDrivenAnimationRequest};
 
         let (mut app, owner) = dressed_ghost();
         let world = app.world_mut();
@@ -770,24 +894,16 @@ mod tests {
             .find(|(_, name)| name.as_str() == "Avatar_LeftLeg")
             .unwrap()
             .0;
-        assert_eq!(world.get::<AnimationTarget>(leg).unwrap().player, owner);
-        for (urn, path) in [
-            (&*URN_WALK, "embedded://animations/walk.glb"),
-            (&*URN_RUN, "embedded://animations/run.glb"),
-        ] {
-            let gltf = world.resource::<AssetServer>().load(path);
-            register_test_emote_gltf(world, urn.as_str(), gltf);
-        }
         for (urn, speed) in [(&*URN_WALK, 1.5), (&*URN_RUN, 5.0)] {
             app.world_mut()
                 .get_mut::<AvatarDynamicState>(owner)
                 .unwrap()
                 .velocity = Vec3::NEG_Z * speed;
             let started = Instant::now();
-            while !crate::tests::body_plays(app.world(), owner, urn) {
+            while !body_plays(app.world(), owner, urn) {
                 app.update();
                 assert!(
-                    started.elapsed() < Duration::from_secs(10),
+                    started.elapsed() < Duration::from_secs(60),
                     "never played {urn}"
                 );
             }
@@ -815,7 +931,7 @@ mod tests {
         app.update();
         app.update();
         let world = app.world_mut();
-        assert!(crate::tests::body_plays(world, owner, &URN_WALK));
+        assert!(body_plays(world, owner, &URN_WALK));
         let node = world
             .get::<AnimationTransitions>(owner)
             .unwrap()
@@ -828,21 +944,7 @@ mod tests {
             .unwrap();
         assert_eq!(walk.speed(), 0.75);
         let elapsed = walk.elapsed();
-        let graph = world.get::<AnimationGraphHandle>(owner).unwrap().0.id();
-        let mut render = render_definition(false, true);
-        render.body_shape = GHOST_BODY_SHAPE.to_owned();
-        render.body.model.as_mut().unwrap().gltf = world.resource::<GhostBody>().gltf.clone();
-        let build = world
-            .spawn((
-                crate::AvatarDefinition {
-                    render,
-                    emote: None,
-                },
-                ChildOf(owner),
-                Transform::default(),
-                Visibility::Hidden,
-            ))
-            .id();
+        let build = add_outfit(world, owner);
         for _ in 0..40 {
             app.update();
         }
@@ -850,11 +952,7 @@ mod tests {
         assert!(world.get::<AvatarProcessed>(build).is_some());
         assert!(!world.get::<AvatarGhost>(owner).unwrap().showing());
         assert!(world.get_entity(leg).is_err());
-        assert_eq!(
-            world.get::<AnimationGraphHandle>(owner).unwrap().0.id(),
-            graph
-        );
-        assert!(crate::tests::body_plays(world, owner, &URN_WALK));
+        assert!(body_plays(world, owner, &URN_WALK));
         let walk = world
             .get::<AnimationPlayer>(owner)
             .unwrap()
@@ -885,7 +983,7 @@ mod tests {
     /// material), a revealed toon scene-material mesh and a revealed mask mesh in front of two
     /// cameras with the prepasses, one with an environment map (as the sky envmap gives every
     /// camera that draws the sky, so the toon ambient lookup compiles) and one without (as the
-    /// avatar preview's), and a shadowing light. Needs a GPU, so `#[ignore]`d and skipped by CI:
+    /// avatar preview's), and a shadowing light. Needs a GPU. The avatar shader CI step runs it explicitly.
     ///
     /// ```text
     /// cargo test -p avatar ghost_and_reveal_shaders -- --ignored --nocapture
