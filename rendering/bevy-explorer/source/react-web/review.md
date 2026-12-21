@@ -1163,7 +1163,11 @@ Expectations:
   the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
   preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
   `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
-  tile reads separately when checking the imagery offline.
+  tile reads separately when checking the imagery offline. Both maps ask for the detail level of
+  the device px a parcel covers on screen (CSS px × `--ui-scale` × `devicePixelRatio`), and report
+  a new view only when it leaves the last one or needs another level (`nextDetailView`); each draws
+  a tile at its own rect's size. Nothing is asked before a map has measured its view, and the
+  minimap starts from none again whenever its satellite style shows again.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope
@@ -1191,8 +1195,8 @@ Expectations:
   The Quest Mini-Games layer, on by default, draws them on the map and on the Genesis City minimap; a
   pin outside the city is dropped. Every pin draws the default quest pin: the scene's own icon is
   not read. Clicking one selects its parcel, it never teleports. `?mock=1&mockpins=1` shows two pins.
-- Tests: `library/explorer-core/test/{navmap,mapCore,gridAge}.test.ts`, `library/ui/apps/hud/test/mapGridAge.test.tsx`,
-  `library/ui/apps/hud/test/hosted/map.page.test.tsx`,
+- Tests: `library/explorer-core/test/{navmap,mapCore,gridAge,satelliteTiles}.test.ts`, `library/ui/apps/hud/test/mapGridAge.test.tsx`,
+  `library/ui/apps/hud/test/hosted/map.page.test.tsx`, `hosted/minimapSatellite.test.tsx`,
   `hosted/home.session.test.tsx`, `hosted/placeDetail.test.tsx`, `mapEventInfo.test.tsx`, `mapPins.test.tsx`; here,
   `src/test/bridgePlaces.test.ts` and `bridgeEvents.test.ts`. Visual baseline: `panel-map`.
 - **Share menu** (`features/map/panel/ShareMenu.tsx`, the place panel, its event rows and the event

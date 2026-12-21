@@ -24,14 +24,17 @@ export interface DetailView {
   pxPerParcel: number
 }
 
+/** Share of a view's own size its reported rect reaches past it on each side. */
+const DETAIL_MARGIN = 0.25
+
 /**
  * The view a map reports for `exact`, the parcels it shows now: null while the last report still
- * covers them at the same detail level, else `exact` grown by `margin` of its own size, so a short
- * pan or walk asks for no new tiles.
+ * covers them at the same detail level, else `exact` grown by `DETAIL_MARGIN`, so a short pan or
+ * walk asks for no new tiles.
  */
-export function nextDetailView(reported: DetailView | null, exact: ParcelRect, pxPerParcel: number, margin: number): DetailView | null {
+export function nextDetailView(reported: DetailView | null, exact: ParcelRect, pxPerParcel: number): DetailView | null {
   if (reported != null && rectContains(reported.rect, exact) && levelFor(pxPerParcel) === levelFor(reported.pxPerParcel)) return null
-  return { rect: growRect(exact, margin), pxPerParcel }
+  return { rect: growRect(exact, DETAIL_MARGIN), pxPerParcel }
 }
 
 export interface DetailTile {

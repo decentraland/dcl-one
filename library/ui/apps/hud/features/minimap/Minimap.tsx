@@ -33,7 +33,7 @@ import { fetchPlaceAt, isEmptyPlace, setPlaceFavorite } from '@explorer-core/fea
 import { jumpInLink } from '@explorer-core/features/map/shareLinks'
 import { genesisStartParcel, minimapHomeTarget } from '@explorer-core/features/minimap/minimapHome'
 import type { DiscoverPlace } from '@explorer-core/features/places/placesApi'
-import { BASE_PX_PER_PARCEL, ParcelTiles, SatelliteTiles } from './MinimapTiles'
+import { LAYER_PX_PER_PARCEL, ParcelTiles, SatelliteTiles } from './MinimapTiles'
 import {
   MAX_VISIBLE_METERS,
   MIN_VISIBLE_METERS,
@@ -55,7 +55,7 @@ import peopleIcon from '../../assets/minimap/people.png'
 import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/protocol'
 import { hudInsetRef } from '../../lib/hudInset'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
-import { subscribeHudScale } from '@explorer-core/lib/hudScale'
+import { layoutScale, subscribeHudScale } from '@explorer-core/lib/hudScale'
 import styles from './Minimap.module.css'
 import { DclLogo, MaskIcon } from '@dcl/one-ui'
 import { pressedWith, releasePointerFocus, useMenuOpener } from '../../lib/pressedWith'
@@ -64,21 +64,11 @@ import { pressedWith, releasePointerFocus, useMenuOpener } from '../../lib/press
 const MAP_SIZE = 240
 /** Zoom easing, in seconds. Interpolated in log space so each step feels the same. */
 const ZOOM_TIME = 0.2
-/** Share of the view's own size the satellite detail view reaches past it, so walking a few
- *  parcels asks for no new tiles. */
-const DETAIL_MARGIN = 0.25
-
-/** Device px per layout px of an element: the page's transforms (--ui-scale) and the screen's
- *  pixel ratio. */
-function deviceScale(el: HTMLElement): number {
-  const layout = el.offsetWidth > 0 ? el.getBoundingClientRect().width / el.offsetWidth : 1
-  return layout * (window.devicePixelRatio || 1)
-}
 
 /** A world point's place in the map layer, by the rule the player's own position follows (the
  *  frame loop's `here`), so a pin's tip and the arrow agree on where a spot is. */
 function layerPx(worldX: number, worldZ: number): { left: number; top: number } {
-  const at = atlasPx(worldX - PARCEL_METERS / 2, worldZ - PARCEL_METERS / 2, BASE_PX_PER_PARCEL)
+  const at = atlasPx(worldX - PARCEL_METERS / 2, worldZ - PARCEL_METERS / 2, LAYER_PX_PER_PARCEL)
   return { left: at.x, top: at.y }
 }
 
@@ -154,6 +144,15 @@ export const Minimap = memo(function Minimap({
   // the engine-rendered style can show anything. Matches the SDK7 HUD's forceImposters.
   const effectiveStyle: MinimapStyle = inGenesis ? style : 'imposters'
 
+  // The detail view lasts while the satellite map shows: shown again (reopened, switched back to,
+  // back in Genesis City) it starts from none, so it loads no tiles around where it was before.
+  const satelliteShown = open && effectiveStyle === 'satellite'
+  const [detailShown, setDetailShown] = useState(satelliteShown)
+  if (detailShown !== satelliteShown) {
+    setDetailShown(satelliteShown)
+    setDetail(null)
+  }
+
   // Crossing between Genesis City and anywhere else swaps to that realm type's own open/closed
   // preference, so a World opens collapsed without discarding a manual collapse in Genesis.
   useEffect(() => {
@@ -179,23 +178,22 @@ export const Minimap = memo(function Minimap({
     let lastChunkKey = ''
     let lastTileUrl = ''
     let reported: DetailView | null = null
-    // Read at the start of a frame, before this frame's writes, so it forces no layout; read again
-    // once --ui-scale has changed (its signal fires after the write, a `resize` before it) or the
-    // pixel ratio has (a browser zoom or another screen, which fire `resize`).
-    let toDevice = 0
-    const remeasure = (): void => {
-      toDevice = 0
-    }
-    window.addEventListener('resize', remeasure)
-    const offScale = subscribeHudScale(remeasure)
+    // The page's transforms over the map (--ui-scale): read at the start of a frame, before this
+    // frame's writes, so it forces no layout, and again after the HUD scale signal (which fires
+    // after --ui-scale is written). The pixel ratio is read every frame, as it can change with no
+    // event (the window moved to another screen).
+    let layout = 0
+    const offScale = subscribeHudScale(() => {
+      layout = 0
+    })
     const tick = (): void => {
       raf = requestAnimationFrame(tick)
-      if (toDevice === 0) toDevice = deviceScale(surface)
+      if (layout === 0) layout = layoutScale(surface)
       const p = pose.current
       const meters = zoomRef.current
       const pxPerParcel = (MAP_SIZE / meters) * PARCEL_METERS
-      const scale = pxPerParcel / BASE_PX_PER_PARCEL
-      const here = atlasPx(p.x - PARCEL_METERS / 2, p.z - PARCEL_METERS / 2, BASE_PX_PER_PARCEL)
+      const scale = pxPerParcel / LAYER_PX_PER_PARCEL
+      const here = atlasPx(p.x - PARCEL_METERS / 2, p.z - PARCEL_METERS / 2, LAYER_PX_PER_PARCEL)
       // Map rotation is the negation of the heading we're aligning to: CSS rotates clockwise,
       // and turning right must swing the world left. `north` pins it at 0.
       const mapYaw = rotation === 'north' ? 0 : -p.camYaw
@@ -239,14 +237,14 @@ export const Minimap = memo(function Minimap({
         // Cull to the square's *rotated* extent — a corner reaches half a diagonal from the
         // centre, so use that in every direction or chunks pop in while turning.
         const r = (MAP_SIZE / 2 / scale) * Math.SQRT2
-        const next = chunksInRect(here.x - r, here.y - r, here.x + r, here.y + r, 40 * BASE_PX_PER_PARCEL)
+        const next = chunksInRect(here.x - r, here.y - r, here.x + r, here.y + r, 40 * LAYER_PX_PER_PARCEL)
         const key = next.map((c) => `${c.col},${c.row}`).join('|')
         if (key !== lastChunkKey) {
           lastChunkKey = key
           setChunks(next)
         }
         // the same extent for the detail tiles, at the device px a parcel covers on screen
-        const view = nextDetailView(reported, layerRect(here.x, here.y, r, BASE_PX_PER_PARCEL), pxPerParcel * toDevice, DETAIL_MARGIN)
+        const view = nextDetailView(reported, layerRect(here.x, here.y, r, LAYER_PX_PER_PARCEL), pxPerParcel * layout * (window.devicePixelRatio || 1))
         if (view != null) {
           reported = view
           setDetail(view)
@@ -262,7 +260,6 @@ export const Minimap = memo(function Minimap({
     raf = requestAnimationFrame(tick)
     return () => {
       cancelAnimationFrame(raf)
-      window.removeEventListener('resize', remeasure)
       offScale()
     }
   }, [pose, rotation, effectiveStyle, open])

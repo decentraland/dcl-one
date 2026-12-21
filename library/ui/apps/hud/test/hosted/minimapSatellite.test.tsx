@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { DETAIL_BASE_LEVEL, levelFor, tileRect } from '@explorer-core/features/map/atlas'
 import type { DetailTile, DetailView } from '@explorer-core/features/map/satelliteTiles'
 import { MIN_VISIBLE_METERS, saveZoom } from '@explorer-core/features/minimap/minimapPrefs'
+import { notifyHudScaleSubscribers } from '@explorer-core/lib/hudScale'
 import { Minimap } from '../../features/minimap/Minimap'
 import { fakeSession, renderSettled } from '../harness'
 
@@ -41,11 +42,14 @@ vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
 
 const lastView = (): DetailView | null => detail.state.views.at(-1) ?? null
 const width = (view: DetailView | null): number => (view == null ? NaN : view.rect.xMax - view.rect.xMin)
+const centre = (view: DetailView): { x: number; y: number } => ({ x: (view.rect.xMin + view.rect.xMax) / 2, y: (view.rect.yMin + view.rect.yMax) / 2 })
 /** The parcels the rotated square of `meters` shows, a quarter of that again on each side. */
 const reach = (meters: number): number => (meters / 16) * Math.SQRT2 * 1.5
+const setPixelRatio = (value: number): void => {
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value })
+}
 
-async function renderMinimap(): Promise<ReturnType<typeof renderSettled>> {
-  const session = fakeSession()
+async function renderMinimap(session = fakeSession()): Promise<ReturnType<typeof renderSettled>> {
   return renderSettled(<Minimap minimap={session.minimap} map={session.map} sceneTitle="Genesis Plaza" setEngineViewport={vi.fn()} />)
 }
 
@@ -58,6 +62,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   if (pixelRatio) Object.defineProperty(window, 'devicePixelRatio', pixelRatio)
   else delete (window as { devicePixelRatio?: number }).devicePixelRatio
 })
@@ -86,16 +91,51 @@ describe('the minimap satellite detail', () => {
     expect(width(lastView())).toBeLessThan(reach(256) / 2)
   })
 
-  it("counts the screen's pixels, around the player", async () => {
-    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 })
+  it("counts the screen's pixels, and keeps up with the HUD's scale and the pixel ratio", async () => {
+    // the minimap's 240 layout px drawn at half size (--ui-scale 0.5) on a 2× screen
+    let onScreen = 120
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(240)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ x: 0, y: 0, top: 0, left: 0, width: onScreen, height: onScreen, right: onScreen, bottom: onScreen, toJSON: () => ({}) }) as DOMRect
+    )
+    setPixelRatio(2)
     saveZoom(MIN_VISIBLE_METERS)
     await renderMinimap()
+    // 60 CSS px a parcel, × 0.5 × 2
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+    // The layer draws imagery half a parcel right of and above its atlas place, and the player
+    // half a parcel left of and below its own: the player at the world origin stands at (-1, -1)
+    // of the tiles' parcel grid.
+    expect(centre(lastView()!).x).toBeCloseTo(-1, 9)
+    expect(centre(lastView()!).y).toBeCloseTo(-1, 9)
+
+    // the HUD's scale grows to 1: measured again once its signal fires
+    onScreen = 240
+    act(() => notifyHudScaleSubscribers())
     await waitFor(() => expect(lastView()?.pxPerParcel).toBe(120))
     expect(levelFor(120)).toBe(DETAIL_BASE_LEVEL + 3)
-    const { rect } = lastView()!
-    // the player stands at the origin: the view is centred within a parcel of it
-    expect(Math.abs((rect.xMin + rect.xMax) / 2)).toBeLessThanOrEqual(1)
-    expect(Math.abs((rect.yMin + rect.yMax) / 2)).toBeLessThanOrEqual(1)
+
+    // the window moves to a 1× screen, which fires no event: read on the next frame
+    setPixelRatio(1)
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+  })
+
+  it('reopened after a teleport, asks for no tiles around where it was', async () => {
+    saveZoom(MIN_VISIBLE_METERS)
+    const session = fakeSession()
+    await renderMinimap(session)
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+    expect(centre(lastView()!).x).toBeCloseTo(-1, 9)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse minimap' }))
+    session.minimap.pose.current = { ...session.minimap.pose.current, x: 800, z: 800 }
+    const reopened = detail.state.views.length
+    fireEvent.click(screen.getByRole('button', { name: 'Expand minimap' }))
+    await waitFor(() => expect(detail.state.views.slice(reopened).some((view) => view != null)).toBe(true))
+    // 800 m is parcel 50, at 49 of the tiles' grid (see above)
+    for (const view of detail.state.views.slice(reopened)) {
+      if (view != null) expect(centre(view)).toEqual({ x: expect.closeTo(49, 9), y: expect.closeTo(49, 9) })
+    }
   })
 
   it('draws a finer tile at its own size, where its part of the base chunk sits', async () => {
