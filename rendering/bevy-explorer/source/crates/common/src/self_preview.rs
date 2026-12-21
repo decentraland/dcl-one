@@ -94,6 +94,7 @@ pub fn parse(
             wearables,
             emotes,
             skipped,
+            builder_trusted: false,
         }),
         warnings,
     )

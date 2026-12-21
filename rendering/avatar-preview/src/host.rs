@@ -14,7 +14,8 @@ use bevy::{
     winit::{EventLoopProxyWrapper, UpdateMode, WakeUp, WinitSettings},
 };
 use collectibles::{
-    urn::CollectibleUrn, wearables::Wearable, CollectibleType, Collectibles, Emote,
+    urn::CollectibleUrn, wearables::Wearable, CollectibleReplaced, CollectibleType, Collectibles,
+    Emote,
 };
 use common::runtime_analytics::AvatarLoadStage;
 use common::sets::SceneSets;
@@ -949,11 +950,11 @@ fn apply_commands(
         Res<EventLoopProxyWrapper<WakeUp>>,
         Local<bool>,
     ),
-    (items, mut gate, mut face, failures): (
+    (items, mut gate, mut face, mut replaced): (
         Query<Entity, With<PreviewItem>>,
         ResMut<LoadGate>,
         ResMut<HideFace>,
-        Query<&avatar::AvatarLoadFailures, With<PreviewAvatar>>,
+        EventWriter<CollectibleReplaced<Wearable>>,
     ),
     (flags, mut images, views, mut effect, (mut spring_bones, mut pose_requests)): (
         Res<crate::StageFlags>,
@@ -1315,27 +1316,16 @@ fn apply_commands(
                 if let Err(message) = inline.register(&kind, &urn, definition, files) {
                     emit(&Event::Error { message });
                 } else if kind == "wearable" {
-                    // the page sends a registration only when the item's files changed: an avatar
-                    // wearing it builds again with them, also when its model failed before (the
-                    // avatar code leaves a failed urn out until told otherwise)
-                    for (entity, selection, _) in avatars.iter() {
-                        let worn = wears(&selection.shape.0, &urn);
-                        let failed = failures.get(entity).ok().map(|f| f.sorted());
-                        match after_registration(worn, failed.as_ref(), &urn) {
-                            Some(Registered::Rebuild) => {
-                                gate.rebuild_expected = true;
-                                commands
-                                    .entity(entity)
-                                    .remove::<avatar::AvatarLoadFailures>()
-                                    .insert(avatar::RetryRenderAvatar);
-                            }
-                            Some(Registered::Forget) => {
-                                commands
-                                    .entity(entity)
-                                    .remove::<avatar::AvatarLoadFailures>();
-                            }
-                            None => {}
-                        }
+                    // the page sends a registration only when the item's files changed: the avatar
+                    // code rebuilds an avatar wearing it and forgets its failure
+                    if avatars
+                        .iter()
+                        .any(|(_, selection, _)| wears(&selection.shape.0, &urn))
+                    {
+                        gate.rebuild_expected = true;
+                    }
+                    if let Ok(urn) = CollectibleUrn::<Wearable>::new(&urn) {
+                        replaced.write(CollectibleReplaced { urn });
                     }
                 }
             }
@@ -2485,31 +2475,6 @@ fn first_failed(requested: &[String], failed: &[Vec<String>; 3]) -> Option<Strin
         .iter()
         .find(|urn| model_failed(failed, urn))
         .cloned()
-}
-
-/// What a wearable registered with new files does to an avatar.
-#[derive(Debug, PartialEq, Eq)]
-enum Registered {
-    /// it wears the item: it builds again with the new files
-    Rebuild,
-    /// it does not wear the item but its earlier files failed: the failure is forgotten, so the
-    /// outfit that wears it next tries the new files
-    Forget,
-}
-
-/// `worn`: the avatar wears `urn`; `failed`: its failures (`AvatarLoadFailures::sorted`).
-fn after_registration(
-    worn: bool,
-    failed: Option<&[Vec<String>; 3]>,
-    urn: &str,
-) -> Option<Registered> {
-    if worn {
-        Some(Registered::Rebuild)
-    } else if failed.is_some_and(|failed| model_failed(failed, urn)) {
-        Some(Registered::Forget)
-    } else {
-        None
-    }
 }
 
 /// Whether `urn` is among an avatar's failed files (`AvatarLoadFailures::sorted`: bodies, models
@@ -3739,27 +3704,6 @@ mod tests {
             load_answer(&mut LoadGate::default()),
             Some(Event::Load)
         ));
-    }
-
-    #[test]
-    fn a_registration_forgets_the_failure_of_an_item_not_worn() {
-        let urn = "urn:decentraland:off-chain:base-avatars:test_hat";
-        let failed = [vec![], vec![urn.to_owned()], vec![]];
-        let none: [Vec<String>; 3] = [vec![], vec![], vec![]];
-        assert_eq!(
-            after_registration(true, Some(&failed), urn),
-            Some(Registered::Rebuild)
-        );
-        assert_eq!(
-            after_registration(true, None, urn),
-            Some(Registered::Rebuild)
-        );
-        assert_eq!(
-            after_registration(false, Some(&failed), urn),
-            Some(Registered::Forget)
-        );
-        assert_eq!(after_registration(false, Some(&none), urn), None);
-        assert_eq!(after_registration(false, None, urn), None);
     }
 
     #[test]

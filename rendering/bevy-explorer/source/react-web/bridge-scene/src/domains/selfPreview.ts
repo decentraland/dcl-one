@@ -8,7 +8,7 @@ import { builderFailures, loadBuilderCollections, registerBuilderPreview } from 
 import type { Ctx } from '../bridge'
 import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
 
-const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [] }
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: false }
 
 let session: Promise<SelfPreviewOptions> | null = null
 

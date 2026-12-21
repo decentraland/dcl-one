@@ -334,7 +334,7 @@ fn the_preload_stops_asking_for_a_clip_whose_glb_failed_to_load() {
 }
 
 #[test]
-fn a_replaced_wearable_rebuilds_the_avatars_wearing_it_and_forgets_its_failure() {
+fn a_replaced_wearable_rebuilds_the_avatars_wearing_it_and_every_avatar_forgets_its_failure() {
     let mut world = World::new();
     world.init_resource::<Events<CollectibleReplaced<Wearable>>>();
     world.init_resource::<Events<AvatarLoadReport>>();
@@ -364,6 +364,14 @@ fn a_replaced_wearable_rebuilds_the_avatars_wearing_it_and_forgets_its_failure()
     };
     let wearing = avatar(&mut world, &[&hat, &boots]);
     let other = avatar(&mut world, &[&boots]);
+    let before = avatar(&mut world, &[&hat]);
+    world
+        .get_mut::<AvatarSelection>(before)
+        .unwrap()
+        .shape
+        .0
+        .wearables
+        .clear();
 
     world.send_event(CollectibleReplaced { urn: hat });
     world
@@ -373,6 +381,10 @@ fn a_replaced_wearable_rebuilds_the_avatars_wearing_it_and_forgets_its_failure()
     let [_, failed, _] = world.get::<AvatarLoadFailures>(wearing).unwrap().sorted();
     assert_eq!(failed, [boots.to_string()]);
     assert!(world.get::<RetryRenderAvatar>(other).is_none());
+    // an avatar no longer wearing it forgets its failure too, for the outfit that wears it next
+    assert!(world.get::<RetryRenderAvatar>(before).is_none());
+    let [_, failed, _] = world.get::<AvatarLoadFailures>(before).unwrap().sorted();
+    assert!(failed.is_empty());
 }
 
 #[test]

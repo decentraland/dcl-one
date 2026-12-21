@@ -264,6 +264,12 @@ pub async fn body_prefix(
 
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// An HTTP date (`Date`, `Retry-After`) as Unix seconds.
+pub fn http_date_seconds(value: &str) -> Option<i64> {
+    let at = httpdate::parse_http_date(value).ok()?;
+    i64::try_from(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()).ok()
+}
+
 /// Parse a delay in seconds or an HTTP date. Callers decide whether the delay fits their deadline.
 pub fn parse_retry_after(value: &str, now: std::time::SystemTime) -> Option<Duration> {
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {

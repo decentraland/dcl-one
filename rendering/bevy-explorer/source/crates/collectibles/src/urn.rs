@@ -9,6 +9,15 @@ use crate::CollectibleType;
 /// of the type's `source_collections`. Never sent to a content server.
 pub const UNKNOWN_SOURCE_COLLECTION: &str = "urn:decentraland:off-chain:unknown-source";
 
+/// The collection of an unpublished builder item, which only a self-preview session registers
+/// (`restricted_actions::self_preview`).
+pub const BUILDER_PREVIEW: &str = "builder-preview";
+
+/// The urn a builder item is equipped and listed by.
+pub fn builder_preview_urn(item_id: &str) -> String {
+    format!("urn:decentraland:off-chain:{BUILDER_PREVIEW}:{item_id}")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CollectibleUrnErr {
     msg: &'static str,
@@ -108,10 +117,8 @@ impl<T: CollectibleType> CollectibleUrn<T> {
         };
 
         let collection_segments = match *collection {
-            // `builder-preview`: an unpublished builder item by its item id, which only a
-            // self-preview session registers (`restricted_actions::self_preview`)
             "base-avatars" | "base-emotes" | "base-scene-emotes" | "unknown-source"
-            | "builder-preview" => 4,
+            | BUILDER_PREVIEW => 4,
             "collections-v1" | "collections-v2" | "scene-emote" => 5,
             "collections-thirdparty" => 6,
             _ => {
@@ -167,6 +174,11 @@ impl<T: CollectibleType> CollectibleUrn<T> {
 
     pub fn collection_type(&self) -> Option<&str> {
         self.urn.split(':').nth(3)
+    }
+
+    /// An unpublished builder item, which only this session can resolve.
+    pub fn is_builder_preview(&self) -> bool {
+        self.collection_type() == Some(BUILDER_PREVIEW)
     }
 
     pub fn collection(&self) -> Option<&str> {

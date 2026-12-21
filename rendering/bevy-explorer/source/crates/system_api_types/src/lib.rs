@@ -214,6 +214,9 @@ pub struct SelfPreviewOptions {
     pub emotes: Option<Vec<String>>,
     /// Launch values left out as invalid, each cut at 100 characters.
     pub skipped: Vec<String>,
+    /// Whether the builder may get the session's signed requests: one a link or flag named may
+    /// not, as it could replay them on a real one. Filled in when the engine answers.
+    pub builder_trusted: bool,
 }
 
 /// A builder collection's complete current item list for the self-preview session. Repeating it
@@ -248,9 +251,10 @@ pub enum PreviewFailureReason {
 #[serde(tag = "status", rename_all = "camelCase")]
 #[ts(export)]
 pub enum PreviewCollectionResult {
-    /// `skipped` names the items the engine can't load, which it left out.
+    /// `urns` maps each item the engine kept, by id, to the urn it is equipped and listed by; an
+    /// item it can't load is left out.
     Registered {
-        skipped: Vec<String>,
+        urns: std::collections::BTreeMap<String, String>,
     },
     Failed {
         reason: PreviewFailureReason,

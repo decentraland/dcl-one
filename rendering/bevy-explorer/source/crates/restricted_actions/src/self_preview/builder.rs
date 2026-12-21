@@ -11,10 +11,12 @@ use bevy::{
     tasks::{IoTaskPool, Task},
 };
 use collectibles::{
-    emotes::Emote, wearables::Wearable, CollectibleReplaced, CollectibleType, Collectibles,
+    emotes::Emote, urn::builder_preview_urn, wearables::Wearable, CollectibleReplaced,
+    CollectibleType, Collectibles,
 };
 use common::{
     base_domain::{self, Service},
+    gateway::Gateway,
     rpc::{RpcResultSender, RpcStreamSender},
     self_preview::{
         builder_granted_base, builder_unsigned_base, lowercase_uuid, SelfPreview,
@@ -27,6 +29,7 @@ use ipfs::{
     ContentMap, IpfsResource,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use system_bridge::{
     PreviewCollection, PreviewCollectionResult, PreviewFailureReason, PreviewItem, PreviewItemKind,
     SelfPreviewEvent, SelfPreviewEventKind, SystemApi,
@@ -42,7 +45,6 @@ const MAX_ITEM_METADATA_BYTES: usize = 64 * 1024;
 const MAX_HASH: usize = 128;
 const MAX_FILE_NAME: usize = 512;
 
-const GRANT_TTL: u16 = 600;
 /// `Issued` is set this far back, so a clock read through `Date` (whole seconds, plus latency)
 /// does not put it ahead of the node's.
 const ISSUED_BACK: i64 = 10;
@@ -102,10 +104,10 @@ pub(super) struct Registered {
     /// The complete list last handed over, kept to register again after a refused read and to
     /// answer thumbnails.
     pub items: Vec<PreviewItem>,
-    /// The ids of the last list's items the engine can't load.
-    skipped: Vec<String>,
     /// The items the collectibles hold now, by kind and id.
     pub registered: Vec<(PreviewItemKind, String)>,
+    /// A fingerprint of each registered item as it was registered, so an unchanged one is kept.
+    fingerprints: HashMap<String, u64>,
     pub state: CollectionState,
     /// Bumped by a new registration or an account change; a task of an older one is dropped.
     generation: u64,
@@ -118,6 +120,17 @@ impl Registered {
             self.state,
             CollectionState::Registered | CollectionState::Unsigned
         )
+    }
+
+    /// The answer to the bridge: the urn of each item kept from the last list.
+    fn registered_answer(&self) -> PreviewCollectionResult {
+        PreviewCollectionResult::Registered {
+            urns: self
+                .items
+                .iter()
+                .map(|item| (item.id.clone(), builder_preview_urn(&item.id)))
+                .collect(),
+        }
     }
 
     pub fn count(&self, kind: PreviewItemKind) -> usize {
@@ -175,11 +188,11 @@ fn normalised(base: impl AsRef<str>) -> String {
         .to_owned()
 }
 
-/// Decentraland's own builders, which serve draft files unsigned when they have no grant route.
+/// The builder of the session's Decentraland deployment, which serves draft files unsigned when it
+/// has no grant route. A grant is not tied to a node, so another deployment's builder gets none.
 fn upstream(builder_api: &str) -> bool {
-    builder_api
-        .strip_prefix("https://builder-api.")
-        .is_some_and(|domain| base_domain::DECENTRALAND_DOMAINS.contains(&domain))
+    base_domain::DECENTRALAND_DOMAINS.contains(&base_domain::get())
+        && normalised(base_domain::composed_service(Service::BuilderApi)) == builder_api
 }
 
 /// A file prefix no node accepts, for a collection with no grant. Each collection has its own, so
@@ -195,26 +208,23 @@ fn dead_base(builder_api: &str, collection_id: &str) -> String {
 pub(super) fn signs_for(builder_api: &str, page_origin: Option<&str>) -> bool {
     upstream(builder_api)
         || match page_origin {
-            Some(origin) => normalised(format!("{origin}/builder-api")) == builder_api,
+            Some(origin) => Gateway::parse(origin)
+                .ok()
+                .and_then(|node| node.service(Service::BuilderApi))
+                .is_some_and(|own| normalised(own) == builder_api),
             None => is_loopback_url(builder_api),
         }
-}
-
-/// The urn a builder item is equipped and listed by.
-fn item_urn(item_id: &str) -> String {
-    format!("urn:decentraland:off-chain:builder-preview:{item_id}")
 }
 
 fn item_hash(item_id: &str) -> String {
     format!("builder-preview-{item_id}")
 }
 
-/// The items of `collection` the engine can load, and the ids of those it leaves out; an error
-/// refuses the whole collection.
+/// The items of `collection` the engine can load; an error refuses the whole collection.
 pub(super) fn validate(
     collection: &PreviewCollection,
     session: &SelfPreview,
-) -> Result<(Vec<PreviewItem>, Vec<String>), String> {
+) -> Result<Vec<PreviewItem>, String> {
     if !session.active {
         return Err("not a self-preview session".to_owned());
     }
@@ -225,7 +235,7 @@ pub(super) fn validate(
         return Err("the session did not launch with this collection".to_owned());
     }
     let mut accepted = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = 0;
     for item in &collection.items {
         let problem = if accepted.len() == MAX_ITEMS {
             Some(format!("past the first {MAX_ITEMS} items"))
@@ -234,25 +244,24 @@ pub(super) fn validate(
         };
         match problem {
             Some(problem) => {
-                if skipped.is_empty() {
+                if skipped == 0 {
                     warn!(
                         "self preview: collection {} leaves out an item: {problem}",
                         collection.collection_id
                     );
                 }
-                skipped.push(item.id.clone());
+                skipped += 1;
             }
             None => accepted.push(item.clone()),
         }
     }
-    if skipped.len() > 1 {
+    if skipped > 1 {
         warn!(
-            "self preview: collection {} leaves out {} items",
-            collection.collection_id,
-            skipped.len()
+            "self preview: collection {} leaves out {skipped} items",
+            collection.collection_id
         );
     }
-    Ok((accepted, skipped))
+    Ok(accepted)
 }
 
 fn item_problem(item: &PreviewItem) -> Option<String> {
@@ -307,7 +316,7 @@ fn register_item<T: CollectibleType>(
     item: &PreviewItem,
     base_url: &str,
 ) -> Result<(), String> {
-    let urn = item_urn(&item.id);
+    let urn = builder_preview_urn(&item.id);
     let hash = item_hash(&item.id);
     let document = format!("inline-doc-{hash}");
     let bytes = entity_document(item, &hash, &urn)?;
@@ -325,13 +334,13 @@ fn unregister_item<T: CollectibleType>(
     id: &str,
 ) {
     ipfs.remove_collection(&item_hash(id));
-    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&item_urn(id)) {
+    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id)) {
         collectibles.remove_inline(urn);
     }
 }
 
 fn replaced<T: CollectibleType>(events: &mut EventWriter<CollectibleReplaced<T>>, id: &str) {
-    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&item_urn(id)) {
+    if let Ok(urn) = collectibles::urn::CollectibleUrn::<T>::new_quiet(&builder_preview_urn(id)) {
         events.write(CollectibleReplaced { urn });
     }
 }
@@ -387,14 +396,23 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
             drafts.unregister(*kind, id);
         }
     }
+    let fingerprints = std::mem::take(&mut entry.fingerprints);
     for item in &entry.items {
+        let key = (item.kind, item.id.clone());
+        let print = fingerprint(item);
+        // re-parsing a list's unchanged items would cost a frame on the web for nothing
+        if !reread && before.contains(&key) && fingerprints.get(&item.id) == Some(&print) {
+            entry.fingerprints.insert(key.1.clone(), print);
+            entry.registered.push(key);
+            continue;
+        }
         match drafts.register(item, &entry.base_url) {
             Ok(()) => {
-                let item = (item.kind, item.id.clone());
-                if reread || !before.contains(&item) {
-                    drafts.tell(item.0, &item.1);
+                if reread || !before.contains(&key) {
+                    drafts.tell(key.0, &key.1);
                 }
-                entry.registered.push(item);
+                entry.fingerprints.insert(key.1.clone(), print);
+                entry.registered.push(key);
             }
             Err(e) => {
                 warn!("self preview: {e}");
@@ -402,6 +420,14 @@ fn apply_items(entry: &mut Registered, builder_api: &str, drafts: &mut Drafts, r
             }
         }
     }
+}
+
+fn fingerprint(item: &PreviewItem) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let wearable = item.kind == PreviewItemKind::Wearable;
+    (wearable, &item.id, &item.metadata, &item.contents).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Points `entry`'s files, and any smart wearable scene derived from them, at `base_url`.
@@ -440,14 +466,14 @@ fn precheck_outcome(status: u16, builder_api: &str) -> Result<bool, PreviewFailu
 
 /// The builder's clock minus `local`, from an HTTP `Date` value.
 fn clock_offset(date: &str, local: f64) -> Option<i64> {
-    let server = chrono::DateTime::parse_from_rfc2822(date).ok()?.timestamp();
+    let server = platform::http::http_date_seconds(date)?;
     Some(server - local.round() as i64)
 }
 
 /// `Issued` and the expiry, on the builder's clock, for a grant signed at `local`.
 fn grant_window(local: f64, offset: Option<i64>) -> (i64, i64) {
     let issued = local.floor() as i64 + offset.unwrap_or(0) - ISSUED_BACK;
-    (issued, issued + i64::from(GRANT_TTL))
+    (issued, issued + i64::from(preview_grant::MAX_TTL))
 }
 
 async fn obtain(
@@ -458,7 +484,9 @@ async fn obtain(
     precheck: bool,
     mut offset: Option<i64>,
 ) -> Result<Granted, PreviewFailureReason> {
-    preview_grant::supported(&wallet).map_err(|e| reason_of(&e))?;
+    preview_grant::supported(&wallet)
+        .await
+        .map_err(|e| reason_of(&e))?;
     let collection =
         uuid::Uuid::parse_str(&collection_id).map_err(|_| PreviewFailureReason::NotFound)?;
     if precheck {
@@ -492,7 +520,7 @@ async fn obtain(
     let local = local_seconds();
     let (issued, expires) = grant_window(local, offset);
     let issued = u32::try_from(issued).map_err(|_| PreviewFailureReason::Clock)?;
-    let token = preview_grant::build(&wallet, collection, issued, GRANT_TTL)
+    let token = preview_grant::build(&wallet, collection, issued, preview_grant::MAX_TTL)
         .await
         .map_err(|e| reason_of(&e))?;
     Ok(Granted {
@@ -623,6 +651,7 @@ impl PreviewCollections {
             let dead = dead_base(&builder_api(), &entry.id);
             move_to(entry, &drafts.ipfs, dead);
             entry.items.clear();
+            entry.fingerprints.clear();
             for (kind, id) in std::mem::take(&mut entry.registered) {
                 drafts.unregister(kind, &id);
             }
@@ -670,7 +699,7 @@ pub(super) fn set_preview_collection(
         let SystemApi::SetPreviewCollection(collection, sender) = event else {
             continue;
         };
-        let (items, skipped) = match validate(collection, &preview) {
+        let items = match validate(collection, &preview) {
             Ok(valid) => valid,
             Err(e) => {
                 warn!(
@@ -696,8 +725,8 @@ pub(super) fn set_preview_collection(
                     denied: false,
                     grant: None,
                     items: Vec::new(),
-                    skipped: Vec::new(),
                     registered: Vec::new(),
+                    fingerprints: HashMap::new(),
                     state: CollectionState::Stale,
                     generation: 0,
                     busy: false,
@@ -707,13 +736,10 @@ pub(super) fn set_preview_collection(
         };
         let entry = &mut state.collections[at];
         entry.items = items;
-        entry.skipped = skipped;
         if entry.live() {
             // a repeat while the grant holds: no pre-check and no signature
             apply_items(entry, &builder_api(), &mut drafts, false);
-            sender.send(Ok(PreviewCollectionResult::Registered {
-                skipped: entry.skipped.clone(),
-            }));
+            sender.send(Ok(entry.registered_answer()));
             continue;
         }
         if entry.state == CollectionState::Signing {
@@ -825,9 +851,7 @@ pub(super) fn drive_grants(
                 }
                 if let Purpose::Register(waiting) = purpose {
                     for sender in waiting {
-                        sender.send(Ok(PreviewCollectionResult::Registered {
-                            skipped: entry.skipped.clone(),
-                        }));
+                        sender.send(Ok(entry.registered_answer()));
                     }
                 }
             }
@@ -944,16 +968,33 @@ fn thumbnail_file(item: &PreviewItem) -> Option<String> {
         .then(|| file.to_owned())
 }
 
-/// `bytes` as a PNG data URL no larger than the thumbnail size, or None for anything that is not
-/// an image within bounds.
+/// `bytes` as a data URL of an image no larger than the thumbnail size, or None for anything that
+/// is not an image within bounds. A PNG or JPEG already that small is sent as it is, undecoded.
 pub(super) fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {
     use base64::Engine;
     if bytes.len() > MAX_THUMBNAIL_BYTES {
         return None;
     }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
+    let reader = || {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()
+    };
+    let mime = match reader()?.format() {
+        Some(image::ImageFormat::Png) => Some("image/png"),
+        Some(image::ImageFormat::Jpeg) => Some("image/jpeg"),
+        _ => None,
+    };
+    if let Some(mime) = mime {
+        let (width, height) = reader()?.into_dimensions().ok()?;
+        if width <= THUMBNAIL_SIZE && height <= THUMBNAIL_SIZE {
+            return Some(format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            ));
+        }
+    }
+    let mut reader = reader()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_THUMBNAIL_SIDE);
     limits.max_image_height = Some(MAX_THUMBNAIL_SIDE);

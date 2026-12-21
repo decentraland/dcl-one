@@ -136,7 +136,10 @@ fn safe_urn(value: &str) -> bool {
 fn answer_self_preview(mut events: EventReader<SystemApi>, preview: Res<SelfPreview>) {
     for event in events.read() {
         if let SystemApi::GetSelfPreview(sender) = event {
-            sender.send(preview.0.clone());
+            let mut options = preview.0.clone();
+            options.builder_trusted = !options.builder_collections.is_empty()
+                && builder::signs_for(&builder::builder_api(), platform::page_origin().as_deref());
+            sender.send(options);
         }
     }
 }
@@ -261,6 +264,14 @@ mod tests {
             .send_event(SystemApi::GetSelfPreview(sender));
         app.update();
         receiver.poll_once().unwrap().unwrap()
+    }
+
+    #[test]
+    fn the_answer_says_whether_the_builder_may_get_signed_requests() {
+        let (preview, _) = from_launch(Some("0f5e3c8a-1b2c-4d5e-8f90-a1b2c3d4e5f6"), None, None);
+        // Decentraland's own builder, with no page
+        assert!(answer(preview).builder_trusted);
+        assert!(!answer(SelfPreview::default()).builder_trusted);
     }
 
     #[test]

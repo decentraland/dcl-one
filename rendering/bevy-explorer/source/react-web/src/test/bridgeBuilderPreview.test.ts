@@ -61,7 +61,7 @@ vi.mock('../../bridge-scene/src/identity', () => ({
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
 
-const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [] }
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [], builderTrusted: true }
 const C1 = '11111111-1111-4111-8111-111111111111'
 const C2 = '22222222-2222-4222-8222-222222222222'
 const ITEM_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -120,7 +120,9 @@ async function load(options: SelfPreviewOptions) {
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
   api.BevyApi.setPreviewCollection = async (collection) => {
     registered.push(collection)
-    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered', skipped: [] }
+    // as the engine answers: every item kept, by the urn it registered
+    const urns = Object.fromEntries(collection.items.map((i) => [i.id, `urn:decentraland:off-chain:builder-preview:${i.id}`]))
+    return answers.byCollection.get(collection.collectionId) ?? { status: 'registered', urns }
   }
   api.BevyApi.getPreviewThumbnail = async () => PICTURE
   return {
@@ -168,11 +170,10 @@ beforeEach(() => {
 })
 
 describe('mapping builder items', () => {
-  it('fills the wearable fields the engine requires and names the draft by its item id', async () => {
+  it('fills the wearable fields the engine requires and lowercases the item id', async () => {
     const { builder } = await load(NONE)
     const mapped = builder.mapItem(wearable(ITEM_A.toUpperCase(), 'Hat'))
     expect(mapped?.item.id).toBe(ITEM_A)
-    expect(mapped?.draft.urn).toBe(`urn:decentraland:off-chain:builder-preview:${ITEM_A}`)
     const metadata = JSON.parse(mapped!.item.metadata)
     expect(metadata.data).toMatchObject({ category: 'hat', tags: [], hides: [], replaces: [] })
     expect(metadata.data.representations[0]).toMatchObject({ overrideHides: [], overrideReplaces: [], contents: ['model.glb'] })
@@ -208,12 +209,14 @@ describe('mapping builder items', () => {
     expect([401, 403, 404, 500, 0].map(builder.listingFailure)).toEqual(['no-access', 'no-access', 'not-found', 'unavailable', 'unavailable'])
   })
 
-  it('hands the engine every item and lists none it left out', async () => {
+  it('hands the engine every item and lists only those it named', async () => {
     const { builder } = await load({ ...NONE, builderCollections: [C1] })
     const id = (n: number) => `${n.toString(16).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`
     const items = Array.from({ length: 400 }, (_, n) => ({ ...wearable(id(n), 'Hat'), description: 'é'.repeat(600) }))
     builderAnswers({ [`/v1/collections/${C1}/items`]: listing(...items) })
-    answers.byCollection.set(C1, { status: 'registered', skipped: [id(7)] })
+    const kept = Array.from({ length: 400 }, (_, n) => id(n)).filter((itemId) => itemId !== id(7))
+    const urns = Object.fromEntries(kept.map((itemId) => [itemId, `urn:decentraland:off-chain:builder-preview:${itemId}`]))
+    answers.byCollection.set(C1, { status: 'registered', urns })
     const drafts = await builder.builderDrafts([C1], 'wearable')
     expect(registered[0].items).toHaveLength(400)
     expect(drafts).toHaveLength(399)
@@ -235,6 +238,15 @@ describe('loading builder collections', () => {
     expect(registered.map((c) => [c.collectionId, c.items.length])).toEqual([[C1, 1]])
     expect(sent.at(-1)).toEqual({ kind: 'selfPreview', active: true, failures: [{ collectionId: C2, reason: 'no-access' }] })
     expect(http.signedBody).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends no signed listing to a builder the engine does not trust', async () => {
+    const { builder } = await load({ ...NONE, builderCollections: [C1], builderTrusted: false })
+    builderAnswers({ [`/v1/collections/${C1}/items`]: listing(wearable(ITEM_A, 'Hat')) })
+    await builder.loadBuilderCollections([C1])
+    expect(http.signedBody).not.toHaveBeenCalled()
+    expect(registered).toHaveLength(0)
+    expect(builder.builderFailures()).toEqual([{ collectionId: C1, reason: 'unavailable' }])
   })
 
   it('reports an unknown collection and the reason the engine gives for another', async () => {

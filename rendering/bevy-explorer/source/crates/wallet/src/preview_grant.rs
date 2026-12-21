@@ -11,10 +11,10 @@ use uuid::Uuid;
 
 use crate::Wallet;
 
-/// The longest life the node accepts for a grant, in seconds.
+/// The longest life the node accepts for a grant, in seconds: the life the Explorer signs.
 pub const MAX_TTL: u16 = 600;
 /// The longest token the node decodes.
-pub const MAX_TOKEN: usize = 576;
+const MAX_TOKEN: usize = 576;
 
 const COMPACT: u8 = 0x01;
 const FULL: u8 = 0x02;
@@ -47,7 +47,7 @@ impl std::fmt::Display for GrantError {
 impl std::error::Error for GrantError {}
 
 /// The message the ephemeral key signs to grant `collection` from `issued` to `expires`.
-pub fn grant_message(collection: Uuid, issued: u32, expires: u64) -> String {
+fn grant_message(collection: Uuid, issued: u32, expires: u64) -> String {
     format!(
         "{GRANT_PURPOSE}\nCollection: {}\nIssued: {issued}\nExpires: {expires}",
         collection.hyphenated()
@@ -150,8 +150,8 @@ fn delegation(
 }
 
 /// Whether `wallet`'s identity has the shape a grant carries, before anything is asked or signed.
-pub fn supported(wallet: &Wallet) -> Result<(), GrantError> {
-    let read = wallet.0.blocking_read();
+pub async fn supported(wallet: &Wallet) -> Result<(), GrantError> {
+    let read = wallet.0.read().await;
     delegation(read.root_address, &read.delegates).map(|_| ())
 }
 

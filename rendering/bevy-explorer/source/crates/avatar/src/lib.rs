@@ -949,8 +949,8 @@ fn retag_avatars_on_style_change(
     }
 }
 
-/// Rebuilds each avatar wearing a wearable that was registered again or removed, with its failure
-/// forgotten so its files are asked for again.
+/// Rebuilds each avatar wearing a wearable that was registered again or removed. Every avatar
+/// forgets that wearable's failures, so whichever outfit wears it next asks for its files again.
 fn rebuild_avatars_wearing_replaced(
     mut replaced: EventReader<CollectibleReplaced<Wearable>>,
     mut avatars: Query<(Entity, &AvatarSelection, Option<&mut AvatarLoadFailures>)>,
@@ -962,19 +962,22 @@ fn rebuild_avatars_wearing_replaced(
     }
     let urns: HashSet<_> = replaced.read().map(|event| event.urn.clone()).collect();
     for (entity, selection, failures) in &mut avatars {
-        let worn: Vec<_> = selection
+        if let Some(mut failures) = failures {
+            let failed = |map: &HashMap<WearableUrn, bool>| map.keys().any(|u| urns.contains(u));
+            if failed(&failures.wearables) || failed(&failures.fetches) {
+                failures.wearables.retain(|urn, _| !urns.contains(urn));
+                failures.fetches.retain(|urn, _| !urns.contains(urn));
+            }
+        }
+        let worn = selection
             .shape
             .0
             .wearables
             .iter()
             .flat_map(|w| WearableUrn::new_quiet(w).ok())
-            .filter(|urn| urns.contains(urn))
-            .collect();
-        if worn.is_empty() {
+            .any(|urn| urns.contains(&urn));
+        if !worn {
             continue;
-        }
-        if let Some(mut failures) = failures {
-            failures.wearables.retain(|urn, _| !worn.contains(urn));
         }
         commands.entity(entity).try_insert(RetryRenderAvatar);
         reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Resolving));

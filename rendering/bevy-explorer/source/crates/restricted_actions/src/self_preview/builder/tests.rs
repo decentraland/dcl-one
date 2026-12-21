@@ -46,17 +46,17 @@ fn entry(base_url: String, state: CollectionState, grant: Option<GrantTimes>) ->
         base_url,
         grant,
         items: vec![item()],
-        skipped: Vec::new(),
         old_base: None,
         denied: false,
         registered: Vec::new(),
+        fingerprints: HashMap::new(),
         state,
         generation: 0,
         busy: false,
     }
 }
 
-fn check(collection: &PreviewCollection) -> Result<(Vec<PreviewItem>, Vec<String>), String> {
+fn check(collection: &PreviewCollection) -> Result<Vec<PreviewItem>, String> {
     validate(collection, &session())
 }
 
@@ -77,9 +77,7 @@ fn items_out_of_bounds_are_left_out() {
     let refused = |change: &dyn Fn(&mut PreviewItem)| {
         let mut bad = item();
         change(&mut bad);
-        let id = bad.id.clone();
-        let (accepted, skipped) = check(&collection(vec![bad, item()])).unwrap();
-        accepted.len() == 1 && skipped == [id]
+        check(&collection(vec![bad, item()])).unwrap() == [item()]
     };
     assert!(refused(&|i| i.contents.clear()));
     assert!(refused(&|i| i.id = "not-a-uuid".to_owned()));
@@ -107,8 +105,7 @@ fn items_out_of_bounds_are_left_out() {
         &|i| i.contents = vec![("é".repeat(257), "bafk".into())]
     ));
     let many = (0..=MAX_ITEMS).map(|_| item()).collect();
-    let (accepted, skipped) = check(&collection(many)).unwrap();
-    assert_eq!((accepted.len(), skipped.len()), (MAX_ITEMS, 1));
+    assert_eq!(check(&collection(many)).unwrap().len(), MAX_ITEMS);
 }
 
 #[test]
@@ -118,13 +115,12 @@ fn a_full_collection_of_ordinary_items_is_accepted() {
         ..item()
     };
     let items = (0..MAX_ITEMS).map(ordinary).collect();
-    let (accepted, skipped) = check(&collection(items)).unwrap();
-    assert_eq!((accepted.len(), skipped.len()), (MAX_ITEMS, 0));
+    assert_eq!(check(&collection(items)).unwrap().len(), MAX_ITEMS);
 }
 
 #[test]
 fn the_document_names_the_draft_urn() {
-    let urn = item_urn(ITEM);
+    let urn = builder_preview_urn(ITEM);
     let doc: Value =
         serde_json::from_slice(&entity_document(&item(), &item_hash(ITEM), &urn).unwrap()).unwrap();
     assert_eq!(doc["metadata"]["id"], urn.as_str());
@@ -144,18 +140,15 @@ fn the_document_names_the_draft_urn() {
 
 #[test]
 fn only_decentralands_builders_and_loopback_get_a_grant_on_the_desktop() {
-    for api in [
-        "https://builder-api.decentraland.org",
-        "https://builder-api.decentraland.zone",
-    ] {
-        assert!(signs_for(api, None), "{api}");
-    }
+    assert!(signs_for("https://builder-api.decentraland.org", None));
     assert!(signs_for("http://127.0.0.1:5222/builder-api", None));
     assert!(signs_for("http://localhost:8000", None));
     for api in [
         API,
         "https://builder-api.decentraland.org.example.test",
         "https://builder-api.decentraland.today",
+        // another deployment's builder: a grant works on every node
+        "https://builder-api.decentraland.zone",
         "https://node.example.test/builder-api",
         "not a url",
     ] {
@@ -327,6 +320,23 @@ fn registration_puts_the_files_under_the_prefix_and_renewal_moves_them() {
         "nothing is left on the old grant"
     );
     assert_eq!(drafts.ipfs.rebase(&renewed, &granted()), 2);
+}
+
+#[test]
+fn an_unchanged_item_is_not_registered_again() {
+    let mut world = drafts_world();
+    let mut system = SystemState::<Drafts>::new(&mut world);
+    let mut drafts = system.get_mut(&mut world);
+    let mut registered = entry(granted(), CollectionState::Registered, None);
+    registered.items = vec![item()];
+    apply_items(&mut registered, API, &mut drafts, false);
+    // moved where no registration points: registering again would bring it back
+    assert_eq!(drafts.ipfs.rebase(&granted(), "moved"), 1);
+    apply_items(&mut registered, API, &mut drafts, false);
+    assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 0);
+    registered.items[0].metadata = r#"{"name":"Cap"}"#.to_owned();
+    apply_items(&mut registered, API, &mut drafts, false);
+    assert_eq!(drafts.ipfs.rebase(&granted(), &granted()), 1);
 }
 
 #[test]
@@ -597,7 +607,7 @@ fn a_read_refused_around_a_renewal_is_asked_for_again_under_the_new_grant() {
         settle(&mut app);
         assert_eq!(
             app.world().resource::<Told>().0,
-            [item_urn(ITEM)],
+            [builder_preview_urn(ITEM)],
             "{refused_after_the_move}"
         );
         let entry = &state(&mut app).collections[0];
@@ -609,7 +619,7 @@ fn a_read_refused_around_a_renewal_is_asked_for_again_under_the_new_grant() {
 #[test]
 fn recovery_tells_who_wears_a_draft_and_a_plain_renewal_does_not() {
     for (purpose, told) in [
-        (Purpose::Recover, vec![item_urn(ITEM)]),
+        (Purpose::Recover, vec![builder_preview_urn(ITEM)]),
         (Purpose::Renew, vec![]),
     ] {
         let mut app = app(entry(
@@ -734,13 +744,17 @@ fn a_repeat_while_the_grant_holds_signs_nothing() {
     second.id = "33333333-3333-4444-8555-666666666666".to_owned();
     let (sender, mut receiver) = RpcResultSender::channel();
     app.world_mut().send_event(SystemApi::SetPreviewCollection(
-        collection(vec![item(), second]),
+        collection(vec![item(), second.clone()]),
         sender,
     ));
     app.update();
     assert_eq!(
         receiver.poll_once().unwrap().unwrap(),
-        Ok(PreviewCollectionResult::Registered { skipped: vec![] })
+        Ok(PreviewCollectionResult::Registered {
+            urns: [ITEM, &second.id]
+                .map(|id| (id.to_owned(), builder_preview_urn(id)))
+                .into()
+        })
     );
     let state = app.world().resource::<PreviewCollections>();
     assert!(state.tasks.is_empty());
@@ -791,7 +805,7 @@ fn diagnostics_hold_no_grant() {
 }
 
 #[test]
-fn a_thumbnail_is_a_small_png_data_url() {
+fn a_thumbnail_is_a_small_image_data_url() {
     let png = |size: u32| {
         let mut bytes = Vec::new();
         image::DynamicImage::new_rgba8(size, size)
@@ -802,10 +816,13 @@ fn a_thumbnail_is_a_small_png_data_url() {
             .unwrap();
         bytes
     };
-    let url = thumbnail_data_url(&png(16)).unwrap();
-    assert!(url.starts_with("data:image/png;base64,"), "{url}");
-    let large = thumbnail_data_url(&png(1024)).unwrap();
     use base64::Engine;
+    let url = thumbnail_data_url(&png(16)).unwrap();
+    let small = base64::engine::general_purpose::STANDARD
+        .decode(url.strip_prefix("data:image/png;base64,").unwrap())
+        .unwrap();
+    assert_eq!(small, png(16), "a small picture is sent as it is");
+    let large = thumbnail_data_url(&png(1024)).unwrap();
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(large.trim_start_matches("data:image/png;base64,"))
         .unwrap();

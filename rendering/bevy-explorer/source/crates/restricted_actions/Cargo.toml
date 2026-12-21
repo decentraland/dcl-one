@@ -43,7 +43,6 @@ http = { workspace = true }
 web-time = { workspace = true }
 rand = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }
 image = { workspace = true }
 base64 = { workspace = true }
 

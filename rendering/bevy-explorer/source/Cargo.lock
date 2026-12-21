@@ -11381,7 +11381,6 @@ dependencies = [
  "bevy",
  "bevy_console",
  "bevy_dui",
- "chrono",
  "clap",
  "collectibles",
  "common",

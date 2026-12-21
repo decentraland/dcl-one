@@ -642,7 +642,7 @@ fn broadcast_emote(
     let prev_sent = local_emote
         .as_ref()
         .is_none_or(|local_emote| local_emote.sent)
-        && !prev.as_ref().is_some_and(|p| is_draft(&p.urn));
+        && !prev.as_ref().is_some_and(|p| p.urn.is_builder_preview());
     // the start of an emote that has ended does not go out when it is allowed
     if current.is_none() {
         local_emote = None;
@@ -662,7 +662,7 @@ fn broadcast_emote(
                         .and_then(|scene| scenes.get(scene).ok())
                         .is_none_or(|ctx| ctx.asks_to_send_local_file_paths())
                 });
-            let draft = is_draft(&emote.urn);
+            let draft = emote.urn.is_builder_preview();
             if ask.is_some() || draft {
                 // nothing replaces the emote on the wire: stop it
                 if let Some(p) = p.as_ref().filter(|_| prev_sent) {
@@ -784,13 +784,6 @@ pub(crate) fn local_scene_of(urn: &EmoteUrn) -> Option<&str> {
     urn.scene_emote_hashes()
         .map(|(scene, _)| scene)
         .filter(|scene| common::structs::names_local_file_paths(scene))
-}
-
-/// An unpublished builder item, which only this session can resolve: other players are not told of
-/// it.
-#[cfg(feature = "explorer")]
-fn is_draft(urn: &EmoteUrn) -> bool {
-    urn.collection_type() == Some("builder-preview")
 }
 
 /// Sends an emote's start to the other players and to the scenes subscribed to the player's

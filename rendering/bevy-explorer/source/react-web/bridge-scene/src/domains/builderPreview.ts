@@ -12,8 +12,6 @@ import { dropDefs, primeDefs, type ItemDef } from './collections'
 import type { PreviewItem, PreviewItemKind } from '@explorer-core/engine/generated'
 import type { SelfPreviewFailure } from '@explorer-core/engine/protocol'
 
-const PREVIEW_URN_PREFIX = 'urn:decentraland:off-chain:builder-preview:'
-
 const AUDIO = /\.(mp3|ogg)$/i
 
 const THUMBNAILS_AT_ONCE = 4
@@ -43,13 +41,14 @@ export type Draft = {
   def: ItemDef
 }
 
-type Mapped = { item: PreviewItem; draft: Draft; thumbnailHash?: string }
+/** A draft before the engine names its urn. */
+type Unnamed = Omit<Draft, 'urn' | 'def'> & { def: Omit<ItemDef, 'id'> }
 
-type Loaded = { id: string; mapped: Mapped[] }
+type Mapped = { item: PreviewItem; draft: Unnamed; thumbnailHash?: string }
 
-function previewUrn(itemId: string): string {
-  return `${PREVIEW_URN_PREFIX}${itemId.toLowerCase()}`
-}
+type Kept = { item: PreviewItem; draft: Draft; thumbnailHash?: string }
+
+type Loaded = { id: string; mapped: Kept[] }
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
@@ -79,13 +78,12 @@ export function mapItem(raw: BuilderItem): Mapped | null {
   const reps = Array.isArray(data.representations) ? data.representations.map(record) : []
   if (reps.length === 0) return null
 
-  const urn = previewUrn(id)
   const name = text(raw.name) ?? ''
   const description = text(raw.description)
   const rarity = text(raw.rarity) ?? 'base'
   const thumbnailFile = text(raw.thumbnail)
   const category = text(data.category) ?? 'unknown'
-  const common = { id: urn, name, description: description ?? '', thumbnail: thumbnailFile ?? '', rarity, i18n: [{ code: 'en', text: name }] }
+  const common = { name, description: description ?? '', thumbnail: thumbnailFile ?? '', rarity, i18n: [{ code: 'en', text: name }] }
 
   let metadata: object
   let defData: ItemDef['data']
@@ -122,14 +120,13 @@ export function mapItem(raw: BuilderItem): Mapped | null {
     item: { kind, id: id.toLowerCase(), metadata: json, contents: files },
     thumbnailHash: thumbnailFile != null ? contents[thumbnailFile] : undefined,
     draft: {
-      urn,
       kind,
       name,
       description,
       rarity,
       category,
       isSmart,
-      def: { id: urn, name, rarity, thumbnail: thumbnailFile, data: { ...defData, category } }
+      def: { name, rarity, thumbnail: thumbnailFile, data: { ...defData, category } }
     }
   }
 }
@@ -183,16 +180,20 @@ async function loadOne(builder: string, id: string, started: number): Promise<Lo
   }
   const mapped = listed.flatMap((raw) => mapItem(raw) ?? [])
   if (started !== generation) return null
-  let skipped: string[]
+  let urns: Partial<Record<string, string>>
   try {
     const result = await BevyApi.setPreviewCollection?.({ collectionId: id, items: mapped.map((m) => m.item) })
     if (result?.status === 'failed') return { collectionId: id, reason: result.reason }
-    skipped = result?.skipped ?? []
+    urns = result?.urns ?? {}
   } catch (e) {
     console.error('[builderPreview] the engine refused a collection', String(e))
     return { collectionId: id, reason: 'unavailable' }
   }
-  const kept = mapped.filter((m) => !skipped.includes(m.item.id))
+  // the engine names each item it kept; one it left out has no urn
+  const kept = mapped.flatMap((m): Kept[] => {
+    const urn = urns[m.item.id]
+    return urn == null ? [] : [{ ...m, draft: { ...m.draft, urn, def: { ...m.draft.def, id: urn } } }]
+  })
   const left = listed.length - kept.length
   if (left > 0) console.log(`[builderPreview] ${left} item(s) of a collection can't be previewed`)
   return { id, mapped: kept }
@@ -203,7 +204,9 @@ export async function loadBuilderCollections(ids: string[]): Promise<void> {
   if (ids.length === 0) return
   loading ??= (async () => {
     const started = generation
-    if (BevyApi.setPreviewCollection == null) {
+    // a builder the engine sends no grant to gets no signed listing either: it could replay it
+    const trusted = (await BevyApi.getSelfPreview?.().catch(() => null))?.builderTrusted === true
+    if (BevyApi.setPreviewCollection == null || !trusted) {
       failures = ids.map((collectionId) => ({ collectionId, reason: 'unavailable' }))
       return
     }
@@ -230,9 +233,9 @@ export function builderFailures(): SelfPreviewFailure[] {
   return failures
 }
 
-const thumbnailKey = (m: Mapped): string => `${m.item.id}:${m.thumbnailHash ?? ''}`
+const thumbnailKey = (m: Kept): string => `${m.item.id}:${m.thumbnailHash ?? ''}`
 
-function withThumbnail(m: Mapped): Draft {
+function withThumbnail(m: Kept): Draft {
   const url = thumbnails.get(thumbnailKey(m))
   m.draft.def.thumbnailUrl = url ?? undefined
   return m.draft
@@ -240,7 +243,7 @@ function withThumbnail(m: Mapped): Draft {
 
 /** Asks the engine for the pictures `mapped` lacks, a few at a time; a late one sends the lists
  *  again. */
-async function fetchThumbnails(mapped: Mapped[]): Promise<void> {
+async function fetchThumbnails(mapped: Kept[]): Promise<void> {
   const read = BevyApi.getPreviewThumbnail
   if (read == null) return
   const started = generation

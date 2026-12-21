@@ -72,14 +72,15 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   `getSelfPreviewEventStream` and the collection's files move to a base of its own that reads
   nothing. An account change drops every grant and unregisters every
   draft.
-- **The engine signs only for builders it trusts.** It signs for Decentraland's own builders, for
-  the builder route of the node that serves the page (`<origin>/builder-api`) on the web, and for a
-  loopback builder on the desktop; any other builder fails as unavailable.
-  `builder-api.<domain>` for each Decentraland domain (`decentraland.org`, `decentraland.zone`)
-  answers the access check with 404 or 405 and serves draft files unsigned, so its collections are
-  read through `/v1/storage/contents/` and never renewed. The bridge lists a collection's items
-  before the engine checks access, so a 404 from such a builder means it lacks the route, not the
-  collection; from any other builder a 404 means the collection is not found.
+- **The engine signs only for builders it trusts.** It signs for the builder of the session's
+  Decentraland deployment, for the builder route of the node that serves the page on the web, and
+  for a loopback builder on the desktop; any other builder, another deployment's included, fails as
+  unavailable, since a grant is not tied to a node. The bridge sends its signed item listing only
+  to a builder the engine trusts. The session's Decentraland builder answers the access check with
+  404 or 405 and serves draft files unsigned, so its collections are read through
+  `/v1/storage/contents/` and never renewed. The bridge lists a collection's items before the
+  engine checks access, so a 404 from that builder means it lacks the route, not the collection;
+  from any other builder a 404 means the collection is not found.
 - A collection that cannot be listed or read is left out and the Backpack's notice adds a line
   saying so: no access, not found, the Builder could not be reached, the device's clock is off,
   or the wallet type cannot preview. The others still load.
