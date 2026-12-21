@@ -123,7 +123,7 @@ describe('createBevyToolSurface', () => {
       });
       await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('failed');
       expect(reloadModel).toHaveBeenCalledWith(512, 'assets/a.glb');
-      expect(waits).toEqual(['5000', '10000']);
+      expect(waits).toEqual(['5000', '10000', '10000', '10000']);
     });
 
     it('should report the model shown once it loaded again', async () => {
@@ -138,16 +138,37 @@ describe('createBevyToolSurface', () => {
       await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('shown');
     });
 
-    it('should report a model that could not load at once', async () => {
+    it('should load again a model that could not load, and report it shown once it does', async () => {
       const reloadModel = vi.fn();
       forward.reloadModel = reloadModel;
-      surfaceAnswering(cmd =>
-        cmd === 'model_ready'
-          ? Promise.reject(new Error('assets/a.glb could not load'))
-          : Promise.resolve('editor_mesh 1'),
-      );
-      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('failed');
-      expect(reloadModel).not.toHaveBeenCalled();
+      let failed = false;
+      surfaceAnswering(cmd => {
+        if (cmd !== 'model_ready') return Promise.resolve('editor_mesh 1');
+        if (failed) return Promise.resolve('shown a.glb');
+        failed = true;
+        return Promise.reject(new Error('assets/a.glb could not load'));
+      });
+      await expect(surface.whenModelShown!(512, 'assets/a.glb')).resolves.toBe('shown');
+      expect(reloadModel).toHaveBeenCalledTimes(1);
+    });
+
+    it('should report a model that still could not load after its reloads', async () => {
+      vi.useFakeTimers();
+      try {
+        const reloadModel = vi.fn();
+        forward.reloadModel = reloadModel;
+        surfaceAnswering(cmd =>
+          cmd === 'model_ready'
+            ? Promise.reject(new Error('assets/a.glb could not load'))
+            : Promise.resolve('editor_mesh 1'),
+        );
+        const result = surface.whenModelShown!(512, 'assets/a.glb');
+        await vi.runAllTimersAsync();
+        await expect(result).resolves.toBe('failed');
+        expect(reloadModel).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should leave an engine without the command to the usual swap time', async () => {

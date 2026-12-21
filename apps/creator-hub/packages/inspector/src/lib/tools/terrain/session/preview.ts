@@ -221,12 +221,29 @@ export function installPreview(shared: Shared): void {
       });
   };
 
+  /**
+   * Ask the viewport to tell when each parcel shows its saved model: one that could not load
+   * (its file read while still being written) is loaded again, instead of leaving the parcel
+   * empty until the scene reloads.
+   */
+  const watchSavedModels = (keys: Iterable<string>) => {
+    if (!ctx.surface?.whenModelShown) return;
+    for (const key of keys) {
+      // One showing a preview model is watched once the preview ends.
+      if (shared.modelShown.has(key)) continue;
+      const chunk = shared.chunks.get(key);
+      if (chunk) void ctx.surface.whenModelShown(chunk.entity, chunk.src).catch(() => undefined);
+    }
+  };
+
   /** After a save: draw the saved models again and delete the preview files nothing uses. */
   const endModelPreview = async () => {
     shared.modelDirty.clear();
     await modelPump;
     for (const entity of shared.modelShown.values()) ctx.surface?.setPreviewModel?.(entity, null);
+    const shown = [...shared.modelShown.keys()];
     shared.modelShown.clear();
+    watchSavedModels(shown);
     const stale = [...shared.previewFiles].filter(path => !shared.keptFiles.has(path));
     shared.previewFiles.clear();
     if (stale.length > 0) await ctx.files.removeUntracked(stale);
@@ -241,5 +258,6 @@ export function installPreview(shared: Shared): void {
     showAnalysis,
     queueModelPreview,
     endModelPreview,
+    watchSavedModels,
   } satisfies Partial<Shared>);
 }

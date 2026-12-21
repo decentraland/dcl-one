@@ -320,6 +320,8 @@ export interface Shared {
   queueModelPreview: (parcels: Iterable<Coords>) => void;
   /** After a save: draw the saved models again and delete the preview files nothing uses. */
   endModelPreview: () => Promise<void>;
+  /** Have the viewport load again a saved chunk model that could not load. */
+  watchSavedModels: (keys: Iterable<string>) => void;
   /** Commit, then learn the ids of entities the commit created. */
   commit: (edits: { files?: Record<string, Uint8Array>; ecs?: EcsEdit[] }) => Promise<void>;
   /** The sculpt brush the modifier keys make of the chosen one: Ctrl smooths, Shift inverts. */

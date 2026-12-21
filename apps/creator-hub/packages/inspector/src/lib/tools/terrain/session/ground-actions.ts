@@ -121,6 +121,7 @@ export function groundActions(shared: Shared) {
       await shared.saveWater(water, { ref: 'root' }, files, ecs);
       await shared.commit({ files, ecs });
       await shared.load();
+      if (shared.modelPreview()) shared.watchSavedModels(shared.chunks.keys());
     },
     async remove() {
       if (shared.root === null) return;
@@ -193,6 +194,7 @@ export function groundActions(shared: Shared) {
       }
       await shared.commit({ files, ecs });
       await shared.load();
+      if (shared.modelPreview()) shared.watchSavedModels(shared.chunks.keys());
     },
     async setEdges(edges: EdgeSettings) {
       shared.settings = { ...shared.settings, edges };

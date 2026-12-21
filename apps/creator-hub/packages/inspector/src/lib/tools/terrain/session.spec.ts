@@ -292,6 +292,32 @@ describe('the terrain session with model previews', () => {
     session.dispose();
   });
 
+  it('should ask the viewport to watch the saved model once a preview gives way to it', async () => {
+    const asked: Array<[number, string]> = [];
+    Object.assign(surface, {
+      whenModelShown: vi.fn((entity: number, src: string) => {
+        asked.push([entity, src]);
+        return Promise.resolve('shown');
+      }),
+    });
+    const session = await start();
+    pointer('move', 8, 8);
+    pointer('down', 8, 8);
+    await until(() => surface.setPreviewModel.mock.calls.length > 1);
+    pointer('up', 8, 8);
+    await until(
+      () => surface.setPreviewModel.mock.calls.at(-1)?.[1] === null && !session.getState().saving,
+    );
+
+    const cleared = surface.setPreviewModel.mock.calls
+      .filter(([, path]) => path === null)
+      .map(([e]) => e as Entity);
+    for (const entity of cleared) {
+      expect(asked.some(([e, src]) => e === entity && [...chunkSrcs()].includes(src))).toBe(true);
+    }
+    session.dispose();
+  });
+
   it('should delete the preview files the saved scene does not use', async () => {
     const session = await start();
     const before = new Set(chunkFiles());
@@ -813,6 +839,8 @@ describe('the terrain session with model previews', () => {
         instancing: true,
         setInstances: vi.fn(),
         whenModelShown: vi.fn((entity: number, src: string) => {
+          // The ground's saved models are watched too.
+          if (!src.includes('/scatter/')) return Promise.resolve('shown');
           asked.push([entity, src]);
           return new Promise(resolve => (show = resolve));
         }),

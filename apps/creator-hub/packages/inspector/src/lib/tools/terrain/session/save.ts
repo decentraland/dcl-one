@@ -325,6 +325,7 @@ export function installSave(shared: Shared): void {
           });
           // Recorded before the commit lands, so the change it causes isn't taken for an outside edit.
           chunk.src = made.path;
+          if (shared.modelPreview()) shared.watchSavedModels([key]);
         }
       }
       if (what.scatter ?? true) {

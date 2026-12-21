@@ -135,8 +135,16 @@ const INSTANCES_GIVE_UP_MS = 60_000;
  * `src` changed while the previous one was loaded but not yet spawned; loading it again does.
  */
 const MODEL_SHOWN_FIRST_MS = 5_000;
-/** The second wait, after which a live mesh gives way anyway. */
+/** The waits after each reload, after the last of which a live mesh gives way anyway. */
 const MODEL_SHOWN_TIMEOUT_MS = 10_000;
+/**
+ * How many times a model that is late or could not load is loaded again. A file the engine read
+ * while it was still being written fails to load, and the engine keeps that failure until the
+ * model is taken off and set again; on Windows that happens to large terrain files often.
+ */
+const MODEL_RELOADS = 3;
+/** The pause before loading again a model that could not load, doubled each time. */
+const MODEL_FAILED_RETRY_MS = 500;
 /** How `/model_ready` says the model did not come: it could not load or ran out of time. */
 const MODEL_NOT_SHOWN = /could not load|not shown in time/;
 
@@ -529,13 +537,18 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
             return /not shown in time/.test(text) ? ('late' as const) : ('failed' as const);
           },
         );
-      const first = await wait(MODEL_SHOWN_FIRST_MS);
-      if (first !== 'late') return first;
-      const forward = options.forward();
-      if (!forward?.reloadModel) return 'failed';
-      forward.reloadModel(entity, src);
-      const second = await wait(MODEL_SHOWN_TIMEOUT_MS);
-      return second === 'late' ? 'failed' : second;
+      let result = await wait(MODEL_SHOWN_FIRST_MS);
+      for (let reload = 0; reload < MODEL_RELOADS; reload++) {
+        if (result !== 'late' && result !== 'failed') return result;
+        const forward = options.forward();
+        if (!forward?.reloadModel) return 'failed';
+        if (result === 'failed') {
+          await new Promise(resolve => setTimeout(resolve, MODEL_FAILED_RETRY_MS * 2 ** reload));
+        }
+        forward.reloadModel(entity, src);
+        result = await wait(MODEL_SHOWN_TIMEOUT_MS);
+      }
+      return result === 'late' ? 'failed' : result;
     },
     capturePointer(on) {
       capture = on;
