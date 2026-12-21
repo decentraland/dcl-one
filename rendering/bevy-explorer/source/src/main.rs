@@ -490,8 +490,10 @@ fn apply_place_link(
         (&mut client.self_preview_emotes, place.self_preview_emotes),
     ] {
         // a flag that names nothing must not turn the link's session into one that publishes
-        let names_a_value = |list: &String| list.split(',').any(|value| !value.trim().is_empty());
-        *flag = flag.take().filter(names_a_value).or(linked);
+        *flag = flag
+            .take()
+            .filter(|list| common::self_preview::names_a_value(list))
+            .or(linked);
     }
     client.force_open_backpack |= place.force_open_backpack;
     launch.realm = launch.realm.take().or(place.realm);

@@ -5193,8 +5193,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   let outfitError: string | null = null
   if (outfitFailure === 'confirmRow') {
     if (warnAboutClearingExtraOutfits) outfitError = OUTFIT_FAILED_MESSAGE.confirmRow
-  } else if (outfitFailure?.refusal != null && selfPreview.active) {
-    // trying again won't help in a self-preview session: the engine says why
+  } else if (outfitFailure?.refusal != null) {
+    // the bridge sends a refusal only for a self-preview session, where trying again won't help
     outfitError = outfitFailure.refusal
   } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]

@@ -168,7 +168,7 @@ export type PermissionUsedRaw = {
 
 export type BevyApiInterface = {
   getHomeScene: () => Promise<HomeScene>
-  /** The self-preview launch lists, all empty outside a self-preview session. Older engines lack it. */
+  /** The self-preview launch lists; a list the launch did not name is null. Older engines lack it. */
   getSelfPreview?: () => Promise<SelfPreviewOptions>
   /** Registers a builder collection's complete item list; repeating it replaces them. Answers
    *  whether the engine can read the files, and rejects with its refusal. Older engines lack it. */

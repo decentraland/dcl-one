@@ -13954,7 +13954,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "c775fbc51eb41d7e255245a2ba4f4a90ea636b787d5b19f2c67eac4ce900f755"
+      "sha256": "0494b75e0216e30a092ae3df8d8bed7376ee10fb363b7d3cc515386a63b300bf"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -14342,7 +14342,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeBuilderPreview.test.ts",
-      "sha256": "08df2fb454674d72c3793f14003ea73316f1389bd1b3845b0b488b3d61841515"
+      "sha256": "66a3f7982d0a5615e869efbd094e3c00f2d04f2d8bf80b6dcb2cf594a9935782"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -18696,7 +18696,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "44c7b088fd1a04e32176e4339ab0510e40b568d6d998e509b2848cf59b3347c5"
+      "sha256": "4468ec346113a4cadc5a30e42090ade918bae1b990a637c9121c0020ec3ab3d9"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19180,7 +19180,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "f19efc20564d9da3f3e2669cdb812020661191211f8447729b1a2af5acb27b79"
+      "sha256": "a2aef218891e7d884b1f0a43cfbfb74164fea42d6c408ba867238c4817328368"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -19724,7 +19724,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/selfPreview.test.tsx",
-      "sha256": "0ca8441cb8a597042ec1f15288c8980611ddca9b0860e5b267f4e0c8d5d54a8e"
+      "sha256": "275270566b5371748f3558376ffc399993ac5aa3fb753a94c725f4271e4304a1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
