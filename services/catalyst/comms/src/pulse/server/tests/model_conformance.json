@@ -2576,8 +2576,8 @@
           "now": 1003025,
           "sent": [
             {
-              "message": "2a020807",
-              "reliable": true
+              "message": "1a0d080710091819208d9a3d309701",
+              "reliable": false
             }
           ]
         },
@@ -2595,7 +2595,12 @@
         {
           "kind": "tick",
           "now": 1003125,
-          "sent": []
+          "sent": [
+            {
+              "message": "1a0c08071019181a20dc9c3d3010",
+              "reliable": false
+            }
+          ]
         },
         {
           "kind": "tick",
@@ -2611,7 +2616,12 @@
         {
           "kind": "tick",
           "now": 1003225,
-          "sent": []
+          "sent": [
+            {
+              "message": "1a0c0807101a181b20c09d3d301a",
+              "reliable": false
+            }
+          ]
         },
         {
           "kind": "tick",
@@ -2627,7 +2637,12 @@
         {
           "kind": "tick",
           "now": 1003325,
-          "sent": []
+          "sent": [
+            {
+              "message": "1a0c0807101b181c20a49e3d3023",
+              "reliable": false
+            }
+          ]
         },
         {
           "kind": "tick",
@@ -2643,7 +2658,12 @@
         {
           "kind": "tick",
           "now": 1003425,
-          "sent": []
+          "sent": [
+            {
+              "message": "1a0c0807101c181d20889f3d302d",
+              "reliable": false
+            }
+          ]
         },
         {
           "kind": "tick",
@@ -2664,7 +2684,12 @@
         {
           "kind": "tick",
           "now": 1003575,
-          "sent": []
+          "sent": [
+            {
+              "message": "1a0c0807101d181e20ec9f3d3036",
+              "reliable": false
+            }
+          ]
         },
         {
           "kind": "tick",
