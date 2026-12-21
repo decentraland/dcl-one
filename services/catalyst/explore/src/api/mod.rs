@@ -158,6 +158,17 @@ impl Sources {
         }
     }
 
+    fn moderation_warning(&self) -> Option<String> {
+        let (name, source) = self.moderation_source();
+        (source.is_empty() && !self.metadata_source().1.is_empty()).then(|| {
+            format!(
+                "{name} is blank while Registry metadata forwarding is enabled. \
+                 /asset-bundle-registry/denylist publishes only local rows. \
+                 Pollers may lift external denials."
+            )
+        })
+    }
+
     pub fn all(&self) -> [(&'static str, &str); 7] {
         [
             ("EXPLORER_LISTS_SOURCE_URL", &self.lists),
@@ -783,6 +794,9 @@ impl State {
         content: Arc<ContentState>,
     ) -> anyhow::Result<Shared> {
         settings.validate()?;
+        if let Some(warning) = settings.sources.moderation_warning() {
+            tracing::warn!("{warning}");
+        }
         let app = settings.feature_flags_app.clone();
         let settings_budget = (
             settings.satellite_source_budget_bytes,

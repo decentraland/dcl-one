@@ -52,12 +52,17 @@ Each omitted setting inherits `EXPLORER_REGISTRY_SOURCE_URL`. Each explicit
 blank disables forwarding for that group alone. The moderation base must
 name the Registry root. The gateway appends `/denylist`. This selection is
 independent of the Content reader's `DENYLIST_URLS` and the wallet policy.
+Under `island` and `journey`, `serve`, `index` and `profile-images` check
+explicit command-line settings against the same host rules as environment
+variables. This includes both Registry overrides and their shared fallback.
 
 Keep the shared setting during a rolling upgrade. After every replica supports
 the split, select the metadata backend independently and verify entity versions,
 signed status reads, queue status and world layouts. Keep the moderation source
 unless the node owns the entire published list. An empty moderation source
 publishes local rows alone and can lift external denials for downstream readers.
+When metadata forwarding is enabled and moderation has no source, startup
+logs a warning naming the empty setting. A fully local Registry stays quiet.
 Restore the original selectors before rolling back the binary.
 
 `ABGEN_ADMIN_URL` does not enable the gateway

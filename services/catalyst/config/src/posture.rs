@@ -1490,34 +1490,37 @@ fn refuse_remote_hosts(posture: Posture, config: &Config, env: &Lookup) -> anyho
     let values = Config::env_names()
         .iter()
         .filter_map(|key| env(key).map(|value| (key.as_str(), value)));
-    // The operator can also select a Registry with CLI flags after the
-    // posture expands. Check the parsed bases as well as raw environment values.
-    let registry = [
-        (
-            "EXPLORER_REGISTRY_SOURCE_URL",
-            Some(&config.explore.explorer_registry_source_url),
-        ),
-        (
-            "EXPLORER_REGISTRY_METADATA_SOURCE_URL",
-            config
-                .explore
-                .explorer_registry_metadata_source_url
-                .as_ref(),
-        ),
-        (
-            "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL",
-            config
-                .explore
-                .explorer_registry_denylist_source_url
-                .as_ref(),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(key, url)| url.map(|url| (key, url.clone())));
-    match remote_host(&own, values.chain(registry)) {
+    match remote_host(&own, values) {
         Some((key, host)) => Err(outside_host(posture, key, &host)),
         None => Ok(()),
     }
+}
+
+/// Apply the same host policy to explicit flags, after rejecting secrets on
+/// the command line. The environment selects the posture before clap runs.
+pub fn check_argv_hosts(
+    config: &Config,
+    args: &clap::ArgMatches,
+    env: &Lookup,
+) -> anyhow::Result<()> {
+    let Some(posture) = from_env(env)?.filter(|p| *p != Posture::Mirror) else {
+        return Ok(());
+    };
+    let values = Config::env_arguments()
+        .iter()
+        .filter(|(_, id)| {
+            args.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+        })
+        .flat_map(|(key, id)| {
+            args.get_raw(id.as_str())
+                .into_iter()
+                .flatten()
+                .map(move |v| (key.as_str(), v.to_string_lossy().into_owned()))
+        });
+    if let Some((key, host)) = remote_host(&own_hosts(config), values) {
+        return Err(outside_host(posture, key, &host));
+    }
+    Ok(())
 }
 
 /// `NODE_POSTURE` as `env` holds it; `None` when unset or empty.
