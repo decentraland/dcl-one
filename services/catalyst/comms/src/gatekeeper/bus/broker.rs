@@ -136,11 +136,81 @@ struct PendingRequest {
     result: oneshot::Sender<Result<Vec<u8>, RequestError>>,
 }
 
+/// One deadline shared by this link's bounded set of reply slots.
+#[derive(Default)]
+struct Pending {
+    slots: HashMap<String, PendingRequest>,
+    next: Option<Instant>,
+}
+
+impl Pending {
+    fn insert(&mut self, subject: String, request: PendingRequest) {
+        self.next = Some(
+            self.next
+                .map_or(request.deadline, |at| at.min(request.deadline)),
+        );
+        self.slots.insert(subject, request);
+    }
+
+    fn remove(&mut self, subject: &str) -> Option<PendingRequest> {
+        let request = self.slots.remove(subject)?;
+        if self.next == Some(request.deadline) {
+            self.next = self.slots.values().map(|r| r.deadline).min();
+        }
+        Some(request)
+    }
+
+    /// Expire before restoring a lost link. An unrelated reply or publish
+    /// can cancel this wait and the next iteration uses the updated deadline.
+    async fn wait_for_expiry(&mut self, link: &Link) -> bool {
+        let changed = tokio::select! {
+            _ = link.changed.notified() => true,
+            _ = async {
+                match self.next {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => false,
+        };
+        self.expire(link);
+        changed
+    }
+
+    fn expire(&mut self, link: &Link) {
+        let revision = link.revision.load(Ordering::SeqCst);
+        self.expire_at(Instant::now(), link.ready().then_some(revision));
+    }
+
+    fn expire_at(&mut self, now: Instant, revision: Option<u64>) {
+        self.next = None;
+        for (_, request) in self.slots.extract_if(|_, request| {
+            if Some(request.revision) != revision
+                || request.result.is_closed()
+                || now >= request.deadline
+            {
+                return true;
+            }
+            self.next = Some(
+                self.next
+                    .map_or(request.deadline, |at| at.min(request.deadline)),
+            );
+            false
+        }) {
+            let reason = if Some(request.revision) != revision {
+                RequestError::NoConnection
+            } else {
+                RequestError::TimedOut
+            };
+            let _ = request.result.send(Err(reason));
+        }
+    }
+}
+
 struct Requests {
     inbox: String,
     replies: async_nats::Subscriber,
     sequence: u64,
-    pending: HashMap<String, PendingRequest>,
+    pending: Pending,
 }
 
 impl Requests {
@@ -154,35 +224,12 @@ impl Requests {
             inbox,
             replies,
             sequence: 0,
-            pending: HashMap::new(),
+            pending: Pending::default(),
         })
     }
 
-    fn expire(&mut self, link: &Link) {
-        let expired: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|(subject, request)| {
-                let reason =
-                    if !link.ready() || request.revision != link.revision.load(Ordering::SeqCst) {
-                        Some(RequestError::NoConnection)
-                    } else if request.result.is_closed() || Instant::now() >= request.deadline {
-                        Some(RequestError::TimedOut)
-                    } else {
-                        None
-                    };
-                reason.map(|reason| (subject.clone(), reason))
-            })
-            .collect();
-        for (subject, reason) in expired {
-            if let Some(request) = self.pending.remove(&subject) {
-                let _ = request.result.send(Err(reason));
-            }
-        }
-    }
-
     async fn submit(&mut self, client: &async_nats::Client, link: &Arc<Link>, request: Request) {
-        self.expire(link);
+        self.pending.expire(link);
         if request.result.is_closed() {
             return;
         }
@@ -196,7 +243,7 @@ impl Requests {
             Some(RequestError::NoConnection)
         } else if Instant::now() >= request.deadline {
             Some(RequestError::TimedOut)
-        } else if self.pending.len() >= MAX_PENDING_REQUESTS {
+        } else if self.pending.slots.len() >= MAX_PENDING_REQUESTS {
             Some(RequestError::Overloaded)
         } else {
             None
@@ -706,8 +753,6 @@ async fn run(shared: &Shared, link: &Arc<Link>, rx: &mut mpsc::Receiver<Outbound
     let Ok(Ok(mut requests)) = timeout(BROKER_DEADLINE, Requests::new(client)).await else {
         return;
     };
-    let mut expiry = tokio::time::interval(Duration::from_millis(100));
-    expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut probe = tokio::time::interval(PROBE_INTERVAL);
     probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -715,16 +760,17 @@ async fn run(shared: &Shared, link: &Arc<Link>, rx: &mut mpsc::Receiver<Outbound
             return;
         }
         tokio::select! {
-            _ = expiry.tick() => requests.expire(link),
+            changed = requests.pending.wait_for_expiry(link) => {
+                if changed && (link.broken.load(Ordering::SeqCst) || restore(shared, link, &mut fence).await.is_err()) {
+                    return;
+                }
+            }
             reply = requests.replies.next() => {
                 let Some(reply) = reply else { return };
                 requests.receive(link, reply);
             }
             _ = probe.tick() => {
                 if restore(shared, link, &mut fence).await.is_err() { return; }
-            }
-            _ = link.changed.notified() => {
-                if link.broken.load(Ordering::SeqCst) || restore(shared, link, &mut fence).await.is_err() { return; }
             }
             _ = shared.changed.notified() => {
                 if restore(shared, link, &mut fence).await.is_err() { return; }
@@ -771,6 +817,69 @@ async fn run(shared: &Shared, link: &Arc<Link>, rx: &mut mpsc::Receiver<Outbound
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_expiry_follows_the_earliest_live_reply_slot() {
+        let now = Instant::now();
+        let mut pending = Pending::default();
+        let mut request = |name: &str, deadline| {
+            let (result, receiver) = oneshot::channel();
+            pending.insert(
+                name.into(),
+                PendingRequest {
+                    revision: 1,
+                    deadline,
+                    result,
+                },
+            );
+            receiver
+        };
+        let mut late = request("late", now + BROKER_DEADLINE);
+        let mut early = request("early", now);
+        drop(request("cancelled", now + BROKER_DEADLINE));
+        assert_eq!(pending.next, Some(now));
+        pending.expire_at(now, Some(1));
+        assert_eq!(early.try_recv().unwrap(), Err(RequestError::TimedOut));
+        assert_eq!(pending.slots.len(), 1);
+        assert_eq!(pending.next, Some(now + BROKER_DEADLINE));
+        pending.expire_at(now, Some(2));
+        assert_eq!(late.try_recv().unwrap(), Err(RequestError::NoConnection));
+        assert_eq!(pending.next, None);
+        assert!(pending.remove("late").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn invalidation_wakes_requests_before_their_deadline_and_deadlines_wake_without_a_probe()
+    {
+        let mut pending = Pending::default();
+        let link = Link::default();
+        let now = Instant::now();
+        let (result, receiver) = oneshot::channel();
+        pending.insert(
+            "pending".into(),
+            PendingRequest {
+                revision: 1,
+                deadline: now + BROKER_DEADLINE,
+                result,
+            },
+        );
+        link.invalidate();
+        assert!(pending.wait_for_expiry(&link).await);
+        assert_eq!(receiver.await.unwrap(), Err(RequestError::NoConnection));
+        assert_eq!(Instant::now(), now);
+        let (result, _receiver) = oneshot::channel();
+        pending.insert(
+            "next".into(),
+            PendingRequest {
+                revision: 2,
+                deadline: now + BROKER_DEADLINE,
+                result,
+            },
+        );
+        assert!(!pending.wait_for_expiry(&link).await);
+        assert_eq!(Instant::now(), now + BROKER_DEADLINE);
+        assert!(pending.slots.is_empty());
+    }
 
     #[tokio::test]
     #[ignore = "requires BUS_PUBLISH_TEST_URL pointing to an isolated test-owned broker"]

@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use assets::EmbedAssetsPlugin;
 use bevy::{
-    app::{ScheduleRunnerPlugin, TaskPoolThreadAssignmentPolicy},
+    app::{PluginGroupBuilder, ScheduleRunnerPlugin, TaskPoolThreadAssignmentPolicy},
     log::LogPlugin,
     prelude::*,
-    render::{render_resource::PipelineCompilationMode, settings::RenderCreation, RenderPlugin},
+    render::{render_resource::PipelineCompilationMode, RenderPlugin},
     window::ExitCondition,
     winit::WinitPlugin,
 };
@@ -45,24 +45,13 @@ pub fn offline_app_with_comms(
     content_server: String,
     comms: impl Plugin,
 ) -> App {
-    assemble(
-        config,
-        realm,
-        content_server,
-        comms,
-        RenderCreation::default(),
-    )
+    let engine = engine_plugins(&config, realm, content_server);
+    assemble(config, engine, comms)
 }
 
-fn assemble(
-    config: AppConfig,
-    realm: &str,
-    content_server: String,
-    comms: impl Plugin,
-    render_creation: RenderCreation,
-) -> App {
-    let mut app = App::new();
-    let plugins = DefaultPlugins
+/// Bevy's plugins, set up to render without a window and to load through the ipfs module.
+fn engine_plugins(config: &AppConfig, realm: &str, content_server: String) -> PluginGroupBuilder {
+    DefaultPlugins
         .set(TaskPoolPlugin {
             task_pool_options: TaskPoolOptions {
                 io: TaskPoolThreadAssignmentPolicy {
@@ -93,7 +82,6 @@ fn assemble(
         // with async compilation a draw whose pipeline is still compiling is skipped, so the
         // first frames a new camera type renders, and their readbacks, come back incomplete
         .set(RenderPlugin {
-            render_creation,
             pipeline_compilation_mode: PipelineCompilationMode::Sync,
             ..default()
         })
@@ -109,11 +97,12 @@ fn assemble(
             content_server_override: Some(content_server),
             num_slots: config.max_concurrent_remotes,
         })
-        .add_before::<IpfsIoPlugin>(NftReaderPlugin);
-    // the log subscriber is process-wide, and the benchmark log test installs its own
-    #[cfg(test)]
-    let plugins = plugins.disable::<LogPlugin>();
-    app.add_plugins(plugins);
+        .add_before::<IpfsIoPlugin>(NftReaderPlugin)
+}
+
+fn assemble(config: AppConfig, engine: PluginGroupBuilder, comms: impl Plugin) -> App {
+    let mut app = App::new();
+    app.add_plugins(engine);
 
     app.add_plugins(EmbedAssetsPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
@@ -171,7 +160,7 @@ fn assemble(
 
 #[cfg(test)]
 mod tests {
-    use bevy::render::settings::WgpuSettings;
+    use bevy::render::settings::{RenderCreation, WgpuSettings};
 
     use super::*;
 
@@ -179,18 +168,23 @@ mod tests {
     /// scene comms alone as with all of comms.
     #[test]
     fn an_offline_app_without_online_comms_updates() {
-        // no graphics device: the world's own systems run all the same
-        let no_device = RenderCreation::Automatic(WgpuSettings {
-            backends: None,
-            ..default()
-        });
-        let mut app = assemble(
-            AppConfig::default(),
+        let config = AppConfig::default();
+        let engine = engine_plugins(
+            &config,
             "https://realm.example.test/main",
             "https://content.example.test".to_owned(),
-            comms::LocalSceneCommsPlugin,
-            no_device,
-        );
+        )
+        // no graphics device: the world's own systems run all the same
+        .set(RenderPlugin {
+            render_creation: RenderCreation::Automatic(WgpuSettings {
+                backends: None,
+                ..default()
+            }),
+            ..default()
+        })
+        // the log subscriber is process-wide, and the benchmark log test installs its own
+        .disable::<LogPlugin>();
+        let mut app = assemble(config, engine, comms::LocalSceneCommsPlugin);
         // what every offline renderer adds for the scene and avatar systems
         app.add_plugins(collectibles::CollectiblesPlugin);
         // emotes load their sounds; the renderers' audio plugin would open an audio device here

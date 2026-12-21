@@ -87,14 +87,15 @@ The Explorer takes four launch options, read once at start and fixed for the ses
 - In URN mode the Backpack's wearables grid and emotes list show the named items, resolved from
   the catalyst, instead of the account's owned items. The grid's category and search filter them;
   smart-only shows none. Base emotes stay listed. A list that was not given leaves its tab on the
-  owned items, unless the session left a value out: that value may have named one of them, so the
-  tab then shows no owned item. A wearables page with an item that could not be looked up fails with
-  Retry, unless it lists drafts.
+  owned items; one whose values were all invalid shows none. A wearables page with an item that could
+  not be looked up fails with Retry, unless it lists drafts; the Emotes tab lists the rest and asks
+  again when reopened.
 - **Nothing is published.** Every profile edit, whatever the caller, goes through the engine's one
   profile queue, which applies it locally and submits nothing while the session is active; outfits
-  are refused at their save with "Outfits are not saved while previewing unpublished items.", which
-  the Backpack shows through its outfit error. A look change applies locally (`apply_local_edit`):
-  the own avatar and the scene's own `getUserData` show it, and the version grows.
+  are refused at their save with "Outfits are not saved while previewing unpublished items.", which the
+  Backpack shows through its outfit error. A guest's outfits are never published, in any session, so
+  they are kept for the session as usual. A look change applies locally (`apply_local_edit`): the
+  own avatar and the scene's own `getUserData` show it, and the version grows.
 - **Peers see the published profile.** For a signed-in account or a guest, comms keeps
   announcing the profile it held when the session's first edit was made; a realm read during the
   session replaces that profile and keeps the local look. Signing in with another account ends the
@@ -119,8 +120,8 @@ The Explorer takes four launch options, read once at start and fixed for the ses
   reports the world shown with nothing over it. It takes the route of a scene's `openExplorerUi`,
   so the two never toggle each other's page off.
 - A running client receives no place link: on desktop the OS starts a new client for one. The
-  test command `/open_deep_link` applies a link to the running client; it refuses one that names
-  other values than the running ones ("fixed when the client starts"), routes one naming the same
+  test command `/open_deep_link` applies a link to the running client; it refuses one whose
+  named lists differ from the running ones ("fixed when the client starts"), routes one naming the same
   lists, and ignores `force-open-backpack`.
 - The engine answers the session to scenes with SystemApi rights through
   `BevyExplorerApi.getSelfPreview()` (`SelfPreviewOptions`); `setPreviewCollection` and
@@ -142,6 +143,9 @@ code path on every platform.
 | Web explorer (react-web host) | entry-url params | the bridge tests (`bridgeSelfPreview.test.ts`); e2e `self-preview` |
 | Native desktop | flags and the `decentraland://` link | `cargo test` (deeplink, main, deep_link, profile, outfits); e2e `self-preview` with `DCL_E2E_TRANSPORT=native` |
 | Headless scene server | not accepted | it has no profile or HUD |
+
+Any web page can open such a link, so it can start a session that saves nothing with items it chose.
+The session lasts until the client closes, shows its notice throughout, and can't publish.
 
 A session that fails to resolve an item shows fewer items; it never saves.
 

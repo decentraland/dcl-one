@@ -13,8 +13,8 @@ in `source-contracts/` and those in `tooling/`; names need not match.
 | `decentraland/social-service-ea` | `b6b2cefefdf727b2ed47ddb887e77d226a41eea6` |
 | `decentraland/comms-gatekeeper` | `be6a4b97a2189157884503485892ff46d0ac68da` |
 
-Capture entry points require Node 26. The committed runtime receipts and CI
-use Node 26.12.0; use that version for byte comparisons, including V8 error
+Capture entry points require Node 26. The committed runtime receipts record
+Node 26.12.0. Use that version for byte comparisons, including V8 error
 messages. Install each source project's locked dependencies before capturing.
 The shared `tooling/social-capture-common.cjs` verifies each required checkout
 is the Git working-tree root, at its exact pin, with no staged, unstaged or
@@ -78,7 +78,7 @@ node tooling/social-capture-check.cjs
 python3 tooling/owners.py --check
 ```
 
-The `Social source captures` workflow runs these checks with Node 26.12.0 on
+The `Social source captures` workflow runs these checks with Node 26.15.1 on
 pull requests and main pushes that change a file the checks read; a test
 fails when the workflow's path lists miss one. It validates the complete
 script-to-fixture mapping, repository-contained paths, source/runtime

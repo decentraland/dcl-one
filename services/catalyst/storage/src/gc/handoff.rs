@@ -967,7 +967,7 @@ mod tests {
         assert_eq!((report.candidates, report.removed), (1, 0), "{report:?}");
         let scan = scan_scenes(&pool, &keys).await.unwrap();
         let mut lock = lock_store_exclusive(&pool).await.unwrap();
-        let failed = unlink_orphans_on(&mut lock, tree, &keys, &scan)
+        let failed = unlink_orphans_on(&mut lock, tree.admit_unlink().await.unwrap(), &keys, &scan)
             .await
             .unwrap();
         lock.commit().await.unwrap();

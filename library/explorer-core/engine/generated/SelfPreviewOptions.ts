@@ -14,13 +14,14 @@ active: boolean,
  */
 builderCollections: Array<string>, 
 /**
- * The wearable list's valid item URNs; the check is of their form, not of their kind.
+ * The wearable list's valid item URNs, empty when every value was invalid; absent when the
+ * launch named none. The check is of their form, not of their kind.
  */
-wearables: Array<string>, 
+wearables: Array<string> | null, 
 /**
- * The emote list's valid item URNs, checked the same way.
+ * The emote list's valid item URNs, the same way.
  */
-emotes: Array<string>, 
+emotes: Array<string> | null, 
 /**
  * Launch values left out as invalid, each cut at 100 characters.
  */

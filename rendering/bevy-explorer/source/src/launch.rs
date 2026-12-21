@@ -343,7 +343,7 @@ mod tests {
         let mut app = App::new();
         start_self_preview(&mut app, None, Some("not-an-urn"), None, true);
         let preview = app.world().resource::<SelfPreview>();
-        assert!(preview.active && preview.wearables.is_empty());
+        assert!(preview.active && preview.wearables == Some(vec![]));
         assert!(app
             .world()
             .contains_resource::<restricted_actions::self_preview::ForceOpenBackpack>());

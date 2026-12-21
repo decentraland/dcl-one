@@ -61,7 +61,7 @@ vi.mock('../../bridge-scene/src/identity', () => ({
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId: '0xme', emotes: [] }) }))
 vi.mock('~system/RestrictedActions', () => ({ triggerEmote: async () => {} }))
 
-const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: [], emotes: [], skipped: [] }
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [] }
 const C1 = '11111111-1111-4111-8111-111111111111'
 const C2 = '22222222-2222-4222-8222-222222222222'
 const ITEM_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -116,7 +116,7 @@ async function load(options: SelfPreviewOptions) {
   vi.resetModules()
   account.listeners.length = 0
   // as the engine answers: any launch list makes the session active
-  const active = options.builderCollections.length + options.wearables.length + options.emotes.length > 0
+  const active = options.builderCollections.length > 0 || options.wearables != null || options.emotes != null
   api.BevyApi.getSelfPreview = async () => ({ ...options, active })
   api.BevyApi.setPreviewCollection = async (collection) => {
     registered.push(collection)

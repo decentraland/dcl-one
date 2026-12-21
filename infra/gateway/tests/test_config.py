@@ -371,8 +371,10 @@ class ConfigurationTest(unittest.TestCase):
         table = {"sites": [], "internal": ["/metrics"], "node": [], "aliases": [], "deploy": ["/entities"]}
         text = gateway.render(table, cfg, "/mime.types")
         body = re.search(r"location \^~ /__protected_storage/ \{\n(.*?)\n\}", text, re.S)[1]
-        # The app's Cache-Control passes through the redirect; a second one would double it.
-        self.assertNotIn("Cache-Control", body)
+        self.assertIn("proxy_set_header X-Storage-Cache-Handoff 1;", text)
+        self.assertIn("add_header Cache-Control $upstream_http_x_storage_cache_control;", body)
+        self.assertIn("error_page 403 404 500 = @storage_unavailable;", body)
+        self.assertIn("add_header Cache-Control no-store always;", text.split("location @storage_unavailable")[1])
         self.assertIn("add_header Access-Control-Expose-Headers "
                       "$upstream_http_access_control_expose_headers always;", body)
         # A blob opened as a page runs sandboxed behind the redirect too.
@@ -551,6 +553,27 @@ class ConfigurationTest(unittest.TestCase):
                 gateway.main()
         self.assertEqual(exit.exception.code, 2)
         run.assert_not_called()
+
+    def test_active_dispatch_refuses_a_shared_or_symlinked_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            table = root / "routes.json"
+            table.write_text(json.dumps(self.production_table()))
+            alias = root / "alias"
+            alias.symlink_to(root)
+            public = root / "public"
+            public.mkdir()
+            public.chmod(0o755)
+            argv = ["gateway.py", "--table", str(table), "--nginx", "nginx", "--mime", "/mime", "--check"]
+            env = {"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_ACTIVE_READINESS": "true"}
+            with (mock.patch("sys.argv", argv), mock.patch.dict("os.environ", env, clear=True),
+                  mock.patch.object(gateway.subprocess, "run") as run, mock.patch("sys.stderr")):
+                for folder in (public, alias):
+                    with self.subTest(folder=folder), self.assertRaises(SystemExit):
+                        gateway.main(folder)
+                run.assert_not_called()
+                gateway.main(root)
+                run.assert_called_once()
 
     def worlds_locations(self):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})

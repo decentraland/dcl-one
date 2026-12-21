@@ -8,7 +8,7 @@ import { builderFailures, loadBuilderCollections, registerBuilderPreview } from 
 import type { Ctx } from '../bridge'
 import type { SelfPreviewOptions } from '@explorer-core/engine/generated'
 
-const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: [], emotes: [], skipped: [] }
+const NONE: SelfPreviewOptions = { active: false, builderCollections: [], wearables: null, emotes: null, skipped: [] }
 
 let session: Promise<SelfPreviewOptions> | null = null
 
@@ -26,24 +26,16 @@ export async function selfPreview(): Promise<SelfPreviewOptions> {
   return await session
 }
 
-// A value left out as invalid may have named an item of either list, so an empty list then shows
-// nothing rather than the owned items under a preview notice.
-function listed(urns: string[], { active, skipped }: SelfPreviewOptions): string[] | null {
-  return urns.length > 0 || (active && skipped.length > 0) ? urns : null
-}
-
 /** The wearable URNs the grid lists instead of the owned catalogue, or null outside that mode.
  *  Rejects when the engine cannot answer now. */
 export async function previewWearableUrns(): Promise<string[] | null> {
-  const options = await selfPreview()
-  return listed(options.wearables, options)
+  return (await selfPreview()).wearables
 }
 
 /** The emote URNs the grid lists beside the base emotes, or null outside that mode. Rejects when
  *  the engine cannot answer now. */
 export async function previewEmoteUrns(): Promise<string[] | null> {
-  const options = await selfPreview()
-  return listed(options.emotes, options)
+  return (await selfPreview()).emotes
 }
 
 /** The builder collection ids the grids list, or null outside that mode. Rejects when the engine
@@ -55,9 +47,8 @@ export async function previewBuilderCollections(): Promise<string[] | null> {
 
 export function registerSelfPreview(ctx: Ctx): void {
   const send = async (): Promise<void> => {
-    // an unanswered read sends nothing: the page asks again when the Backpack first opens
-    const options = await selfPreview().catch(() => null)
-    if (options == null) return
+    // an unanswered read rejects, so the page is told its request failed and can ask again
+    const options = await selfPreview()
     // the notice shows at once; the builder's answers can take a while
     ctx.send({ kind: 'selfPreview', active: options.active, failures: builderFailures() })
     if (options.builderCollections.length === 0) return

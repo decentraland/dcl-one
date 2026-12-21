@@ -813,7 +813,12 @@ const CollectionDetailPage = () => {
                 <CollectionActionsMenu
                   collection={collection}
                   address={address}
-                  onPreviewInWorld={hasItems && previewTarget ? () => previewCollectionFromDetail(collection.id, total, previewTarget) : undefined}
+                  onPreviewInWorld={
+                    // Only for who edits the items: a minter just sends copies of what is already approved.
+                    hasItems && canManage && previewTarget
+                      ? () => previewCollectionFromDetail(collection.id, total, previewTarget)
+                      : undefined
+                  }
                   items={allItems}
                   showActivity={autoCuration && !!curationAddress && !!standardCollection?.isPublished}
                   commentAs={commentAs}

@@ -8,7 +8,7 @@
 import { getPlayer } from '@dcl/sdk/players'
 import { triggerEmote } from '~system/RestrictedActions'
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, thumbnailUrl } from './collections'
+import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
 import { itemUrn, ownedCopies, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
@@ -182,9 +182,17 @@ export function registerEmotes(ctx: Ctx): void {
       slot: slotByItem.get(itemUrn(urn))
     }))
 
-    // an unanswered read lists the base emotes alone, never the owned ones a preview replaces
-    const previewUrns = await previewEmoteUrns().catch((): string[] => [])
-    const builderCollections = await previewBuilderCollections().catch(() => null)
+    // An unanswered read or lookup still lists what there is, never the owned emotes a preview
+    // replaces, then rejects: the page forgets the request and asks again the next time it opens.
+    let previewUrns: string[] | null
+    let builderCollections: string[] | null
+    try {
+      previewUrns = await previewEmoteUrns()
+      builderCollections = await previewBuilderCollections()
+    } catch (e) {
+      ctx.send({ kind: 'emotes', emotes: baseEmotes })
+      throw e
+    }
     if (previewUrns != null || builderCollections != null) {
       const seen = new Set(baseEmotes.map((e) => itemUrn(e.urn)))
       const drafts = (builderCollections != null ? await builderDrafts(builderCollections, 'emote') : []).map(
@@ -192,13 +200,14 @@ export function registerEmotes(ctx: Ctx): void {
       )
       for (const draft of drafts) seen.add(draft.urn)
       const items = [...new Set((previewUrns ?? []).map(itemUrn))].filter((urn) => !seen.has(urn))
-      const defs = await resolveDefsByUrn('emotes', base, items)
+      const { defs, failed } = await resolveDefsByUrnChecked('emotes', base, items)
       const previewed = items.flatMap((urn): Emote[] => {
         const def = defs.get(urn)
         if (def == null) return []
         return [{ urn, name: def.name ?? baseEmoteName(urn), rarity: def.rarity ?? 'base', thumbnail: thumbnailUrl(base, urn), slot: slotByItem.get(urn) }]
       })
       ctx.send({ kind: 'emotes', emotes: [...baseEmotes, ...drafts, ...previewed] })
+      if (failed.size > 0) throw new Error(`no answer for ${failed.size} preview emotes`)
       return
     }
 
