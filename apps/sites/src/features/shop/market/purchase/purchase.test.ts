@@ -4,7 +4,7 @@ import { decodeFunctionData, encodeFunctionData, getAddress, type Hex } from "vi
 import { reviewAttempt } from "@shop/model/review";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { CHAIN } from "@shop/model/chain";
+import { CHAIN, type ChainId } from "@shop/model/chain";
 import { manaFromWhole, type ManaWei } from "@shop/model/money";
 import { BOOK } from "@shop/payment/fixtures";
 import { createFakeLocks } from "@dcl/one-ui/apps/shop/checkout/fakes";
@@ -522,16 +522,18 @@ describe("bids are MANA only", () => {
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { market = NEWEST, approved = [NEWEST], fingerprint, steps, onRead, onWallet, pending }: { market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string> } = {},
+      { chainId = CHAIN.POLYGON, market = chainId === CHAIN.POLYGON ? NEWEST : latestOffChainMarketplace(chainId).address, approved = [market], fingerprint, steps, onRead, onWallet, pending, counts, failFirstSend }: { chainId?: ChainId; market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string>; counts?: { latest: number; pending: number }; failFirstSend?: unknown } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
       const bidder = fakeWallet({ key: `0x${"77".repeat(32)}` });
-      const owner = fakeWallet();
-      const target = { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "105312" };
+      const owner = fakeWallet({ chainId });
+      if (failFirstSend !== undefined) owner.failNext("eth_sendTransaction", failFirstSend);
+      const target = { contractAddress: BOOK.collection, chainId, tokenId: "105312" };
       restore = fakeChain({
         contracts: {
           [MARKET]: { abi: MARKETPLACE_ABI, answer: () => 0n },
+          [market]: { abi: MARKETPLACE_ABI, answer: () => 0n },
           [BOOK.collection]: {
             abi: [...ERC721_ABI, ...COLLECTION_V2_ABI],
             answer: (fn, args) => {
@@ -543,16 +545,17 @@ describe("bids are MANA only", () => {
           },
         },
         pending,
+        counts,
       });
       const signed = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: target, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000, fingerprint });
-      const offer = bid({ id: "b9", fingerprint: fingerprint ?? "", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: market });
+      const offer = bid({ id: "b9", fingerprint: fingerprint ?? "", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: market, chainId });
       const trade: Trade = { ...signed, id: "t-9", contract: market };
       const { setShopClient } = await import("@play/shop/api");
       const { fakeShop } = await import("../testing");
       setShopClient(fakeShop([{ method: "GET", path: /^\/v1\/trades\/t-9$/, reply: () => (over(trade) === null ? { status: 404, body: { ok: false, message: "not found" } } : { body: { ok: true, data: over(trade) } }) }]).client);
       // Each request the owner's wallet is asked, as it starts.
       const provider: Eip1193Provider = { request: (request) => (onWallet?.(request.method), owner.request(request)) };
-      const hash = await acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid: offer, token: TOKEN, wait: noWait, onStep: (step) => steps?.push(step) })
+      const hash = await acceptBid({ review: reviewAttempt(), approvalShown: true, provider, account: owner.address, bid: offer, token: { ...TOKEN, chainId }, wait: noWait, onStep: (step) => steps?.push(step) })
         .then((h) => ({ hash: h }), (error: unknown) => ({ error }))
         .finally(() => setShopClient(null));
       const approvals = relayed.map((tx) => decodeFunctionData({ abi: COLLECTION_V2_ABI, data: tx.params[1] }).args![1] as Hex).map((data) => lower(decodeFunctionData({ abi: ERC721_ABI, data }).args));
@@ -645,24 +648,35 @@ describe("bids are MANA only", () => {
       expect([second.sends, second.signs, second.acceptedOn, again]).toEqual([0, 0, [], ["approve"]]);
     });
 
-    it("says it is the permission when an earlier one's answer was lost, and signs or sends nothing", async () => {
+    it("says it is the permission when an earlier one on Ethereum may have gone out, and sends nothing", async () => {
+      // The wallet disconnects as it is asked for the permission, and another transaction of the owner's waits at the node.
+      const counts = { latest: 7, pending: 8 };
+      const first: AcceptStep[] = [];
+      const ran = await accept((t) => t, { chainId: CHAIN.ETHEREUM, approved: [], steps: first, counts, failFirstSend: Object.assign(new Error("Disconnected"), { code: 4900 }) });
+      expect([ran.sends, ran.acceptedOn, first]).toEqual([0, [], ["approve"]]);
+
+      const again: AcceptStep[] = [];
+      const second = await accept((t) => t, { chainId: CHAIN.ETHEREUM, approved: [], steps: again, counts });
+      expect((second as { error?: unknown }).error).toBeInstanceOf(OutcomeUnknownError);
+      // Nothing sent this time, and the dialog is told the permission's step, not the acceptance's.
+      expect([second.sends, second.acceptedOn, again]).toEqual([0, [], ["approve"]]);
+    });
+
+    it("asks again for a permission whose relay answer was lost, at the same nonce, and accepts", async () => {
       // The relay is handed the first permission, and its answer never comes back.
       const relay = globalThis.fetch;
       globalThis.fetch = (async (url: string, init?: RequestInit) => {
         await relay(url, init);
         throw new TypeError("Failed to fetch");
       }) as typeof fetch;
-      const first: AcceptStep[] = [];
-      const ran = await accept((t) => t, { approved: [], steps: first });
+      const ran = await accept((t) => t, { approved: [] });
       globalThis.fetch = relay;
-      expect((ran as { error?: unknown }).error).toBeInstanceOf(OutcomeUnknownError);
-      expect([ran.signs, ran.acceptedOn, first]).toEqual([1, [], ["approve"]]);
+      expect([ran.signs, ran.acceptedOn]).toEqual([1, []]);
 
-      const again: AcceptStep[] = [];
-      const second = await accept((t) => t, { approved: [], steps: again });
-      expect((second as { error?: unknown }).error).toBeInstanceOf(OutcomeUnknownError);
-      // Nothing signed or relayed this time, and the dialog is told the permission's step, not the acceptance's.
-      expect([second.sends, second.signs, second.acceptedOn, again]).toEqual([0, 0, [], ["approve"]]);
+      const steps: AcceptStep[] = [];
+      const second = await accept((t) => t, { approved: [], steps });
+      expect(second).not.toHaveProperty("error");
+      expect([second.signs, second.approvals, second.acceptedOn, steps]).toEqual([1, [[NEWEST, true]], [NEWEST], ["approve", "accept"]]);
     });
 
     it("sends no acceptance of an offer that ran out while its approval was confirming", async () => {

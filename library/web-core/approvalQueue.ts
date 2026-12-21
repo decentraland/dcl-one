@@ -22,7 +22,8 @@ const queue = new Map<string, Promise<unknown>>();
  * `decide` gets `release`. It calls it once the last approval it sends is recorded, so the next decision runs while that
  * one confirms, finds it recorded and unfinished, and says so with its hash. Until then the key stays held, an open wallet
  * prompt included: freeing it while a prompt is open would let a second approval through. A decision's reads are bounded,
- * so a wallet that stops answering doesn't hold the key.
+ * so a wallet that stops answering a read doesn't hold the key; a prompt or a relay request left unanswered does, for as
+ * long as it lasts, and only `waitMs` lets the decisions behind it give up.
  */
 export function serialized<T>(key: string, decide: (release: () => void) => Promise<T>, waitMs?: number): Promise<T> {
   const prior = queue.get(key) ?? Promise.resolve();

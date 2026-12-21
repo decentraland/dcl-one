@@ -295,20 +295,18 @@ describe("AcceptOfferDialog", () => {
       expect(locked()).toBe(false);
     });
 
-    it("should say it is the permission, and hold nothing back, when an earlier attempt's permission was lost", async () => {
-      relay = LOST[0]![1];
+    it.each(LOST)("should ask again for a permission after %s from the relay, and accept, with no reload", async (_what, answer) => {
+      relay = answer;
       await review();
       await accept();
       await screen.findByTestId("shop-accept-unknown");
       cleanup();
-      // The dialog is opened again on the same page, and the first permission's outcome is still unknown.
+      // The dialog is opened again on the same page: the permission is signed again at the same nonce, and goes through.
       relay = took;
-      const { wallet, locked } = await review();
+      const { wallet } = await review();
       await accept();
-      expect(await screen.findByTestId("shop-accept-unknown")).toHaveTextContent("We couldn't tell whether the Marketplace's permission went out, so the offer wasn't accepted.");
-      expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([1, 0, 0]);
-      // No acceptance went out: the page may still accept an offer on the token.
-      expect(locked()).toBe(false);
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([2, 1, 1]);
     });
 
     it("should send no acceptance of an offer that ran out while the permission was confirming", async () => {

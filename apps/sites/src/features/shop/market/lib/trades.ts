@@ -532,6 +532,8 @@ async function decidePermission(
   const granted = () => bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs);
   const collection = collectionV2(opts.chainId, opts.contractAddress);
   const earlier = pendingPermissions.get(key);
+  // The nonce of a relayed permission whose answer was lost: it is asked for again at that nonce.
+  let again: bigint | undefined;
   if (earlier) {
     if (!(await permissionEnded(opts.chainId, owner, collection, earlier, readTimeoutMs))) {
       // Over once the permission shows, whatever hash gave it.
@@ -539,19 +541,25 @@ async function decidePermission(
         if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
         return null;
       }
-      throw earlier.hash !== undefined ? new TxPendingError(earlier.hash, "The approval") : new OutcomeUnknownError();
+      if (earlier.hash !== undefined) throw new TxPendingError(earlier.hash, "The approval");
+      // A meta-transaction runs at most once at the nonce it was signed with: signing it again at that nonce lets at most
+      // one of the two through, so the permission is never given twice and nothing holds it until a reload. A send on
+      // Ethereum has no such nonce, and a second one would cost a second fee: it stays unknown.
+      if (earlier.nonce === undefined) throw new OutcomeUnknownError();
+      again = earlier.nonce;
+    } else if (pendingPermissions.get(key) === earlier) {
+      // Ended: it no longer holds another permission back.
+      pendingPermissions.delete(key);
     }
-    // Ended: it no longer holds another permission back.
-    if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
   }
-  if (await granted()) return null;
+  if (again === undefined && (await granted())) return null;
   if (opts.shown === false) throw new ApprovalNotShownError();
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
   let record: PendingPermission & { hash: string };
   if (isPolygon(opts.chainId)) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
-    const nonce = await bounded(readNonce(collection, owner), readTimeoutMs);
+    const nonce = again ?? (await bounded(readNonce(collection, owner), readTimeoutMs));
     let posted = false;
     const posting = postingWith(() => {
       posted = true;
