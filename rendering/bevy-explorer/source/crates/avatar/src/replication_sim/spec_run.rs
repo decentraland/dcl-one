@@ -746,13 +746,13 @@ mod tests {
     const PRODUCTION_CLEAN_JUMPS: [f64; 3] = [15.3, 124.0, 58.6];
 
     /// The rig's observer on `s62-genesis` without impairment jumps where the source's speed
-    /// changes, as the live observers on the parcel do: over ten seeds 5.5 jumps a minute where it
-    /// holds and 80 where it changes, half the steady motion each, 41 in all. On the flat `s62`
-    /// all its 42.5 jumps a minute come where the source's speed holds, eight times the live
-    /// observers' rate there. The whole stays below production's 58.6, the gap on the changing
-    /// part (80 against 107 to 124): the source now changes its speed as the live one did, and
-    /// the rest of the gap lies in how the observer follows it, so the whole is held only to
-    /// within 0.6 to 1.2 of production's.
+    /// changes, as the live observers on the parcel do: over ten seeds about half the steady
+    /// motion holds its speed, the jumps there stay below production's rate and those where it
+    /// changes reach 60 a minute or more. On the flat `s62` all its jumps come where the source's
+    /// speed holds, eight times the live observers' rate there. With the sender's frame clock as
+    /// a live client's (`the_rig_spaces_its_sends_as_the_live_clients_do`) the whole comes to 53
+    /// a minute, 0.9 of production's 58.6, where on exact frames it came to 41, 0.7; it is held
+    /// to within 0.8 to 1.2 of production's.
     #[test]
     fn the_rig_on_the_genesis_source_jumps_where_its_speed_changes() {
         let clean = link_cases::find("clean").unwrap();
@@ -781,7 +781,83 @@ mod tests {
         assert!(Jumps::rate(genesis.flat) <= held, "{report}");
         assert!(Jumps::rate(genesis.changing) >= 60.0, "{report}");
         let whole = Jumps::rate(genesis.total()) / all;
-        assert!((0.6..=1.2).contains(&whole), "{report}");
+        assert!((0.8..=1.2).contains(&whole), "{report}");
+    }
+
+    /// The newest state's server time steps, milliseconds, between the observer's frames from 1 s
+    /// after both sides start to 1 s before either ends, each step one of 70 to 130 ms: the sends
+    /// of the source's steady motion, without the gaps of its stands and losses.
+    fn stamp_steps(recording: &Recording) -> Vec<f64> {
+        let (a, b) = (&recording.source, &recording.observer);
+        let t0 = a[0].t.max(b[0].t) + 1.0;
+        let t1 = a[a.len() - 1].t.min(b[b.len() - 1].t) - 1.0;
+        let mut newest: Option<f64> = None;
+        let mut steps = Vec::new();
+        for sample in b.iter().filter(|s| (t0..=t1).contains(&s.t)) {
+            let Some(stamp) = sample.playback.and_then(|p| p.newest_server_secs) else {
+                continue;
+            };
+            if let Some(prev) = newest.filter(|prev| stamp > *prev) {
+                let ms = (stamp - prev) * 1000.0;
+                if (70.0..=130.0).contains(&ms) {
+                    steps.push(ms);
+                }
+            }
+            if newest.is_none_or(|prev| stamp > prev) {
+                newest = Some(stamp);
+            }
+        }
+        steps
+    }
+
+    /// A live client sends its movement on the first frame 0.1 s past its last send, and its frame
+    /// clock strays around the display's refresh, 14 to 20 ms a frame at 60 fps: about half its
+    /// sends wait for a seventh frame, so the server's stamps step 100 or 117 ms apart, 106 to
+    /// 109 ms on average in the production sessions. The rig's sender, on its frame clock, steps
+    /// the same way: over ten seeds on `s62-genesis` without impairment its steps average 104 to
+    /// 112 ms, and 0.35 to 0.65 of them take 108 ms or more. On exact frames every send fell on
+    /// the sixth, 99.4 ms on average.
+    #[test]
+    fn the_rig_spaces_its_sends_as_the_live_clients_do() {
+        let clean = link_cases::find("clean").unwrap();
+        let (scenario, net) = scenario(clean, Some(GENESIS)).unwrap();
+        let steps: Vec<f64> = (1..=10)
+            .flat_map(|seed| {
+                stamp_steps(&run(
+                    &scenario,
+                    &net,
+                    Frames::at(60.0),
+                    seed,
+                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                ))
+            })
+            .collect();
+        assert!(steps.len() > 1000, "{} steps", steps.len());
+        let mean = steps.iter().sum::<f64>() / steps.len() as f64;
+        let late = steps.iter().filter(|ms| **ms >= 108.0).count() as f64 / steps.len() as f64;
+        assert!(
+            (104.0..=112.0).contains(&mean) && (0.35..=0.65).contains(&late),
+            "mean step {mean:.1} ms, {late:.2} of the steps 108 ms or more"
+        );
+    }
+
+    /// The median lag of ten seeds of `scenario` over `net`, as the analyzers read a run's,
+    /// milliseconds.
+    fn median_lag(scenario: &Scenario, net: &Net) -> f64 {
+        let mut lags: Vec<f64> = (1..=10)
+            .map(|seed| {
+                let recording = run(
+                    scenario,
+                    net,
+                    Frames::at(60.0),
+                    seed,
+                    &mut CurrentReceiver::new(SOURCE_WALLET),
+                );
+                analyzer_window(&recording).k as f64 * GRID * 1000.0
+            })
+            .collect();
+        lags.sort_by(f64::total_cmp);
+        (lags[4] + lags[5]) / 2.0
     }
 
     /// The production sessions' lag without impairment, the median of their runs', milliseconds.
@@ -797,31 +873,32 @@ mod tests {
     fn the_rig_on_clean_lags_as_the_production_sessions_do() {
         let clean = link_cases::find("clean").unwrap();
         let (scenario, net) = scenario(clean, Some(GENESIS)).unwrap();
-        let lag = |net: &Net| {
-            let mut lags: Vec<f64> = (1..=10)
-                .map(|seed| {
-                    let recording = run(
-                        &scenario,
-                        net,
-                        Frames::at(60.0),
-                        seed,
-                        &mut CurrentReceiver::new(SOURCE_WALLET),
-                    );
-                    analyzer_window(&recording).k as f64 * GRID * 1000.0
-                })
-                .collect();
-            lags.sort_by(f64::total_cmp);
-            (lags[4] + lags[5]) / 2.0
-        };
-        let on_path = lag(&net);
+        let on_path = median_lag(&scenario, &net);
         assert!(
             (on_path - PRODUCTION_CLEAN_LAG_MS).abs() <= 17.0,
             "{on_path:.0} ms, production {PRODUCTION_CLEAN_LAG_MS} ms"
         );
-        let without = lag(&Net::CLEAN.with_hosts(true));
+        let without = median_lag(&scenario, &Net::CLEAN.with_hosts(true));
         assert!(
             on_path - without > 100.0,
             "{without:.0} ms without the path"
+        );
+    }
+
+    /// The production sessions' lag on `n3`, the median of their runs', milliseconds.
+    const PRODUCTION_N3_LAG_MS: f64 = 450.0;
+
+    /// The rig on `n3` lags as the production sessions do, within the agreement's 17 ms: over ten
+    /// seeds on `s62-genesis` its median is 433 ms. On exact frames its sender sent ten states a
+    /// second where a live client sends about 9.3, and it stood 33 ms short.
+    #[test]
+    fn the_rig_on_n3_lags_as_the_production_sessions_do() {
+        let n3 = link_cases::find("n3").unwrap();
+        let (scenario, net) = scenario(n3, Some(GENESIS)).unwrap();
+        let lag = median_lag(&scenario, &net);
+        assert!(
+            (lag - PRODUCTION_N3_LAG_MS).abs() <= 17.0,
+            "{lag:.0} ms, production {PRODUCTION_N3_LAG_MS} ms"
         );
     }
 

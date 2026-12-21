@@ -4,6 +4,7 @@
 
 use alloy_core::primitives::Address;
 use bevy::{math::Vec3, platform::time::Instant};
+use common::seeded_draws::SeededDraws;
 use comms::pulse::PulseParcelGrid;
 
 use super::{
@@ -26,6 +27,12 @@ pub const SOURCE_WALLET: Address = Address::repeat_byte(0xaa);
 pub(super) const TICK: f64 = TICK_SECS;
 /// How long the observer is recorded past the end of the scenario, seconds.
 const TAIL: f64 = 1.0;
+/// How far a live client's frame clock strays either way from the display's refresh, seconds:
+/// its frames take 14 to 20 ms at 60 fps, so the 0.1 s sending pace waits for a seventh frame
+/// about as often as the sixth reaches it.
+const SENDER_CLOCK_JITTER: f64 = 0.002;
+/// The mix of the sender's frame clock stream ([`SeededDraws::mixed`]).
+const SENDER_CLOCK_STREAM: u64 = 0xA24B_AED4_963E_E407;
 
 /// The Pulse server's first tick for `seed`, seconds: the ticks fall where they will against the
 /// source's frames, one of 50 phases. The seed is scrambled first, so neighbouring seeds land
@@ -134,6 +141,10 @@ fn play(
     );
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
+    // the sender's frame clock strays around the source's frames, as a live client's does: its
+    // pace then spaces the sends six or seven frames apart, where on the exact frames every send
+    // falls on the sixth
+    let mut sender_clock = SeededDraws::mixed(seed, SENDER_CLOCK_STREAM);
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if lose_stops {
         loopback.lose_stops();
@@ -156,7 +167,7 @@ fn play(
         if now == source_t {
             // past its script the source stands as it ended
             let mut frame = scenario.frames[source_i.min(scenario.frames.len() - 1)].clone();
-            frame.t = source_t;
+            frame.t = source_t + SENDER_CLOCK_JITTER * (2.0 * sender_clock.draw() - 1.0);
             if sender_frames.frame(now_ms) {
                 if let Some(sent) = sender.frame(&frame) {
                     for registration in sent.registrations {
