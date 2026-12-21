@@ -22,13 +22,12 @@
 //! `content.content_files` (the navmap thumbnail) and `content.local_entities`.
 //! Committed world edits queue targeted refreshes. A full reconciliation runs
 //! every `PLACES_DERIVE_INTERVAL_SECS`, and sooner when an operator asks
-//! ([`super::derive_control`]). A reconciliation keeps the IDs of unchanged
-//! rows and stamps changed ones. Only a complete walk may prune absent rows.
-//! Requested rebuilds force every write. Rebuild: the same
-//! pass (every derived row is recomputed from its deployment; the operator's
-//! keys in `raw` and the moderation overlay survive). A derived row never
-//! overwrites a mirrored one on an id collision: the upstream is the
-//! authority for the rows it lists.
+//! ([`super::derive_control`]). A complete walk prunes missing scenes by
+//! `fetched_at`, sparing skipped IDs, and missing local worlds by the set of
+//! projected IDs. Operator rebuilds recompute both projections and rewrite
+//! every scene. Unchanged local worlds retain their last write time. The
+//! operator's keys in `raw` and the moderation overlay survive. On an ID
+//! collision a mirrored place takes precedence over a derived one.
 //!
 //! Every derived row records the entity it was derived from in
 //! `raw.entity_id`, which tells a pass a new place, a redeployment and an
@@ -515,16 +514,11 @@ fn same_scene(previous: &Value, current: &Value) -> bool {
 /// by the lowercase name as upstream keys its worlds: the world row's settings
 /// with its newest local scene's base parcel, contact and deploy time. `$1` the
 /// content public URL the thumbnail is served under. The moderation and ranking
-/// overlays apply as in the places mirror; a row this pass did not write is
-/// left alone. `raw.entity_id` is that newest scene's entity; `prev` holds
-/// each row's entity before the statement.
+/// overlays apply as in the places mirror. The projected ids include unchanged
+/// worlds for pruning. Only writes return notice data, with the previous entity
+/// read from the same statement snapshot.
 const UPSERT_LOCAL_WORLDS: &str = r#"
-    WITH prev AS (
-        SELECT id, raw->>'entity_id' AS entity_id FROM explore.place_world_local
-    )
-    INSERT INTO explore.place_world_local AS l
-        (id, base_position, title, description, creator_address, content_rating,
-         categories, deployed_at, disabled, highlighted, raw, fetched_at, world_name, world)
+    WITH projected AS (
     SELECT u.id, u.base_position, u.title, u.description, u.owner,
            COALESCE(m.content_rating, u.content_rating), u.categories, u.deployed_at,
            COALESCE(m.disabled, false), COALESCE(m.highlighted, false),
@@ -545,8 +539,8 @@ const UPSERT_LOCAL_WORLDS: &str = r#"
                jsonb_build_object(
                    'title', COALESCE(w.title, NULLIF(btrim(s.meta->'display'->>'title'), '')),
                    'description', w.description,
-                   'image', CASE WHEN COALESCE(w.thumbnail_hash, s.thumbnail_hash) IS NOT NULL
-                                 THEN rtrim($1, '/') || '/contents/' || COALESCE(w.thumbnail_hash, s.thumbnail_hash) END,
+                   'image', CASE WHEN COALESCE(w.thumbnail_hash, thumb.hash) IS NOT NULL
+                                 THEN rtrim($1, '/') || '/contents/' || COALESCE(w.thumbnail_hash, thumb.hash) END,
                    'owner', w.owner,
                    'content_rating', w.content_rating,
                    'categories', to_jsonb(COALESCE(w.categories, '{}')),
@@ -571,19 +565,31 @@ const UPSERT_LOCAL_WORLDS: &str = r#"
         FROM worlds.worlds w
         CROSS JOIN LATERAL (
             SELECT ws.entity_id, ws.entity->'metadata' AS meta, ws.parcels, ws.created_at,
-                   (SELECT file->>'hash' FROM jsonb_array_elements(ws.entity->'content') file
-                    WHERE file->>'file' = ws.entity->'metadata'->'display'->>'navmapThumbnail'
-                    LIMIT 1) AS thumbnail_hash
+                   ws.entity, CASE WHEN w.thumbnail_hash IS NULL
+                       THEN ws.entity->'metadata'->'display'->>'navmapThumbnail' END AS thumbnail_path
             FROM worlds.world_scenes ws
             WHERE ws.world_name = w.name AND ws.mirror_source IS NULL
             ORDER BY ws.created_at DESC, ws.entity_id
             LIMIT 1
         ) s
+        -- Read the thumbnail path from the selected metadata once per scene.
+        LEFT JOIN LATERAL (
+            SELECT file->>'hash' AS hash
+            FROM jsonb_array_elements(s.entity->'content') file
+            WHERE s.thumbnail_path IS NOT NULL
+              AND file->>'file' = s.thumbnail_path
+            LIMIT 1
+        ) thumb ON true
         WHERE w.mirror_source IS NULL AND w.blocked_since IS NULL
           /* affected worlds */
     ) u
     LEFT JOIN explore.place_moderation m ON m.place_id = u.id
     LEFT JOIN explore.place_ranking r ON r.place_id = u.id
+    ), written AS (
+    INSERT INTO explore.place_world_local AS l
+        (id, base_position, title, description, creator_address, content_rating,
+         categories, deployed_at, disabled, highlighted, raw, fetched_at, world_name, world)
+    SELECT * FROM projected
     ON CONFLICT (id) DO UPDATE SET
         base_position   = EXCLUDED.base_position,
         title           = EXCLUDED.title,
@@ -598,14 +604,24 @@ const UPSERT_LOCAL_WORLDS: &str = r#"
         fetched_at      = EXCLUDED.fetched_at,
         world_name      = EXCLUDED.world_name
     WHERE l.raw->>'source' = 'worlds'
-    RETURNING l.id, (l.xmax = 0) AS inserted,
-              (SELECT p.entity_id FROM prev p WHERE p.id = l.id) AS previous_entity_id,
-              l.raw->>'entity_id' AS entity_id, l.base_position, l.world_name, l.title,
-              l.description, l.raw->>'image' AS image
+      AND (l.base_position, l.title, l.description, l.creator_address, l.content_rating,
+           l.categories, l.deployed_at, l.disabled, l.highlighted, l.raw, l.world_name)
+          IS DISTINCT FROM
+          (EXCLUDED.base_position, EXCLUDED.title, EXCLUDED.description, EXCLUDED.creator_address,
+           EXCLUDED.content_rating, EXCLUDED.categories, EXCLUDED.deployed_at, EXCLUDED.disabled,
+           EXCLUDED.highlighted, EXCLUDED.raw, EXCLUDED.world_name)
+    RETURNING l.id, (l.xmax = 0) AS inserted, l.raw->>'entity_id' AS entity_id,
+              l.base_position, l.world_name, l.title, l.description, l.raw->>'image' AS image
+    )
+    SELECT p.id, w.inserted, old.raw->>'entity_id' AS previous_entity_id,
+           w.entity_id, w.base_position, w.world_name, w.title, w.description, w.image
+    FROM projected p
+    LEFT JOIN written w ON w.id = p.id
+    LEFT JOIN explore.place_world_local old ON old.id = w.id
 "#;
 
 /// Upserts the local worlds (`affected` only, or all), queues the notices of
-/// the changed ones in the same transaction, and answers the written ids.
+/// the changed ones in the same transaction, and returns every projected id.
 async fn upsert_local_worlds(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     content_public_url: &str,
@@ -680,10 +696,12 @@ const DISPLACE_MIRRORED_WORLDS: &str = r#"
     WHERE p.world IS TRUE AND (p.id = local.name OR lower(p.world_name) = local.name)
 "#;
 
-/// The local world rows a pass did not stamp (every local scene unpublished,
-/// the world blocked, or mirrored again): `$1` the pass start.
-const PRUNE_LOCAL_WORLDS: &str =
-    "DELETE FROM explore.place_world_local WHERE raw->>'source' = 'worlds' AND fetched_at < $1";
+/// Keep the ids from the same snapshot as the projection, including unchanged rows.
+/// The ids are non-null strings. A hashed subplan avoids scanning the array for
+/// each row when a prepared plan underestimates the number of worlds.
+const PRUNE_LOCAL_WORLDS: &str = "
+    DELETE FROM explore.place_world_local WHERE raw->>'source' = 'worlds'
+    AND id NOT IN (SELECT unnest($1::text[]))";
 
 /// Coalesce edits in the same transaction as the Worlds write. The conflict
 /// must lock the pending row through commit so it cannot be drained while
@@ -1260,15 +1278,14 @@ async fn derive_catalogue(
     commit_with_notices(pool, tx, pass.as_mut()).await?;
     let mut tx = pool.begin().await?;
     lock_world_projection(&mut tx).await?;
-    derived += upsert_local_worlds(&mut tx, content_public_url, None, pass.as_mut())
-        .await?
-        .len();
+    let projected = upsert_local_worlds(&mut tx, content_public_url, None, pass.as_mut()).await?;
+    derived += projected.len();
     sqlx::query(DISPLACE_MIRRORED_WORLDS)
         .bind(None::<Vec<String>>)
         .execute(&mut *tx)
         .await?;
     pruned += sqlx::query(PRUNE_LOCAL_WORLDS)
-        .bind(started)
+        .bind(&projected)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -4199,6 +4216,128 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn scene_wakes_defer_world_pruning_and_rebuilds_spare_unchanged_worlds() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "world_scene_wake",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        world(pool, "keep.dcl.eth", None, "unrestricted").await;
+        world(pool, "drop.dcl.eth", None, "unrestricted").await;
+        scene(pool, "scene1", "1,1", &["1,1"], None).await;
+        let mut index = None;
+        let first = walk(pool, &mut index, None, true).await.unwrap();
+        assert_eq!((first.derived, first.pruned), (3, 0));
+        let versions = || {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT w.xmin::text, p.xmin::text
+                 FROM explore.place_world_local w CROSS JOIN explore.place p
+                 WHERE w.id = 'keep.dcl.eth' AND p.base_position = '1,1'",
+            )
+            .fetch_one(pool)
+        };
+        let original = versions().await.unwrap();
+
+        sqlx::query("DELETE FROM worlds.world_scenes WHERE world_name = 'drop.dcl.eth'")
+            .execute(pool)
+            .await
+            .unwrap();
+        scene(pool, "scene2", "2,2", &["2,2"], None).await;
+        let changes = delta(pool, &index).await;
+        let wake = walk(pool, &mut index, Some(changes), false).await.unwrap();
+        assert_eq!((wake.derived, wake.pruned), (1, 0));
+        let full = walk(pool, &mut index, None, false).await.unwrap();
+        assert_eq!((full.derived, full.pruned), (3, 1));
+        assert_eq!(versions().await.unwrap(), original);
+
+        walk(pool, &mut index, None, true).await.unwrap();
+        let rebuilt = versions().await.unwrap();
+        assert_eq!(rebuilt.0, original.0);
+        assert_ne!(rebuilt.1, original.1);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn unchanged_worlds_survive_full_and_queued_refreshes_without_a_rewrite() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "world_noop",
+            crate::db::scratch::Schema::Full,
+            2,
+        )
+        .await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let url = "https://node.example/content";
+        let name = "keep.dcl.eth";
+        world(pool, name, None, "unrestricted").await;
+        world(pool, "drop.dcl.eth", None, "unrestricted").await;
+        sqlx::query(
+            r#"UPDATE worlds.world_scenes SET entity =
+            jsonb_set(entity, '{metadata,display}', '{"navmapThumbnail":"map.png"}')
+            || '{"content":[{"file":"other","hash":"other"},{"file":"map.png","hash":"map"}]}'"#,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE worlds.worlds SET thumbnail_hash = NULL WHERE name = $1")
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
+        let run = || run_once(pool, DeriveScope::Local, url);
+        assert_eq!(run().await.unwrap().derived, 2);
+        let images: Vec<String> =
+            sqlx::query_scalar("SELECT raw->>'image' FROM explore.place_world_local ORDER BY id")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            images,
+            [
+                format!("{url}/contents/bafythumb"),
+                format!("{url}/contents/map")
+            ]
+        );
+
+        let version = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT xmin::text FROM explore.place_world_local WHERE id = $1",
+            )
+            .bind(name)
+            .fetch_one(pool)
+        };
+        let original = version().await.unwrap();
+        sqlx::query("DELETE FROM worlds.world_scenes WHERE world_name = 'drop.dcl.eth'")
+            .execute(pool)
+            .await
+            .unwrap();
+        let summary = run().await.unwrap();
+        assert_eq!((summary.derived, summary.pruned), (1, 1));
+        assert_eq!(version().await.unwrap(), original);
+
+        let mut edit = pool.begin().await.unwrap();
+        mark_world_dirty(&mut edit, name).await.unwrap();
+        edit.commit().await.unwrap();
+        assert_eq!(refresh_queued_worlds(pool, url, None).await.unwrap(), 1);
+        assert_eq!(version().await.unwrap(), original);
+
+        sqlx::query("DELETE FROM worlds.world_scenes")
+            .execute(pool)
+            .await
+            .unwrap();
+        let summary = run().await.unwrap();
+        assert_eq!((summary.derived, summary.pruned), (0, 1));
+        db.drop().await;
     }
 
     /// A world this node publishes is a catalogue row of the local leg, keyed by

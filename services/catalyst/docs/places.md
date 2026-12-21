@@ -72,6 +72,7 @@ The `places-derive` job checks eligible scene deployments every
 `PLACES_DERIVE_INTERVAL_SECS` (300 s by default). It skips matching rows
 and restores missing ranking and moderation metadata. The first pass
 of a new owner and an operator rebuild rewrite every derived scene.
+Both keep unchanged local world listings at their last write time.
 A busy or failed POI sync requires a category repair only.
 
 After a successful walk the job can process small scene changes on a
@@ -112,7 +113,11 @@ Both requests are refused with 503 `place-derive-not-running`, and nothing is qu
 
 A body the world route cannot read answers the envelope too, after the writes check: `invalid-body` with 400 for malformed JSON, 422 for a `world_name` that is not a string, and 415 without `Content-Type: application/json`. With writes off both answer 503 `writes-disabled`.
 
-The world route covers the worlds this node publishes: a world deployed to this node, whose row this node holds itself. The refresh rewrites its listing from the world's settings and its newest scene here, or removes the listing when the world is blocked or has no scene here. `queuedWorlds` returns to its previous value once the refresh ran. The route does not rebuild other worlds and says so:
+The world route refreshes one world published on this node. It updates
+the listing when the world's settings or newest local scene change the
+projected values. It removes the listing when the world is blocked or has
+no local scene. `queuedWorlds` returns to its previous value once the
+refresh runs.
 
 | Answer | Meaning |
 | --- | --- |
