@@ -7,7 +7,8 @@ import { Color4 } from '@dcl/sdk/math'
 import {
   BurstEmitters, DUST, FOOT_DUST, FootDust, JOG_DUST, LocomotionVfx, RING, RUN_DUST,
 } from '../src/locomotion-vfx'
-import { SkyTint, skyTint, TIME_TO_PHASE, TINT_POLL, TINT_STEP, WorldTime } from '../src/sky-tint'
+import type { GetWorldTimeResponse as WorldTime } from '~system/Runtime'
+import { SkyTint, skyTint, TIME_TO_PHASE, TINT_POLL, TINT_STEP } from '../src/sky-tint'
 
 const HOUR = 3600
 // Rec. 709 luma of an sRGB colour

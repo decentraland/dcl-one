@@ -96,7 +96,10 @@ export class AvatarSounds {
   private trackedSrc: string | undefined = undefined;
   private trackedTime = 0;
   // s, the scene's clock: the time the foot of the last step heard landed.
-  stepTime = -Infinity;
+  private lastStepTime = -Infinity;
+  get stepTime(): number {
+    return this.lastStepTime;
+  }
   // The highest point since the avatar left the ground, for the landing's drop.
   private topHeight = -Infinity;
   private wasJumpingOrFalling = false;
@@ -203,8 +206,8 @@ export class AvatarSounds {
 
   // The step of the `foot` that landed at `time`, when the step rule (stepAllowed) lets it sound.
   private step(t: SoundTick, time: number, foot: Foot): string[] {
-    if (!stepAllowed(t, time, this.stepTime)) return [];
-    this.stepTime = time;
+    if (!stepAllowed(t, time, this.lastStepTime)) return [];
+    this.lastStepTime = time;
     this.heardStep = { src: t.locomotion.src, foot };
     return [this.pick(STEPS[t.gait].sounds)];
   }
@@ -223,7 +226,7 @@ export function stepAllowed(t: SoundTick, time: number, lastStepTime: number): b
 
 // A mark a clip crosses: its index in the clip's marks, the loop it is crossed in, counted from the clip's start, and
 // its time (s) so counted.
-export type MarkCrossing = { mark: number; loop: number; at: number };
+type MarkCrossing = { mark: number; loop: number; at: number };
 
 // The marks (s into a looping clip of `duration` s) the clip crosses playing forward from `from` to `to`, both counted
 // from its start through as many loops as they span, in order. A clip of no length crosses each mark once. The one

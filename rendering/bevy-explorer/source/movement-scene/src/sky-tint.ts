@@ -4,6 +4,7 @@
 // time the sky shows (~system/Runtime getWorldTime): the player's clock, a scene's fixed time where the player stands,
 // or a time the player forces, and the skip between them.
 import { Color4 } from '@dcl/sdk/math'
+import type { GetWorldTimeResponse } from '~system/Runtime'
 
 // s: a day
 const DAY = 24 * 3600;
@@ -53,13 +54,10 @@ export const TINT_POLL = 1;
 // a second or two, and the tint follows it a read at a time.
 export const TINT_STEP = 600;
 
-// What getWorldTime answers: the sky's time, s past midnight, and who sets it. A scene holds midnight, unlocked, off
-// the clock and stopped until the engine first sends it the sky's time.
-export type WorldTime = { seconds: number; locked?: boolean; speed?: number; followsClock?: boolean };
-
-// Whether `time` is the scene's own until the engine first sends the sky's time: a read then would tint the lumps for
-// midnight, and at any other hour they would flash to it once.
-function unsent(time: WorldTime): boolean {
+// Whether `time`, what getWorldTime answers, is the scene's own until the engine first sends the sky's time: midnight,
+// unlocked, off the clock and stopped. A read then would tint the lumps for midnight, and at any other hour they would
+// flash to it once.
+function unsent(time: GetWorldTimeResponse): boolean {
   return time.seconds === 0 && !time.locked && !time.followsClock && !time.speed;
 }
 
@@ -72,7 +70,7 @@ export class SkyTint {
   private lastRead = -Infinity;
 
   constructor(
-    private readonly read: () => Promise<WorldTime>,
+    private readonly read: () => Promise<GetWorldTimeResponse>,
     private readonly apply: (tint: Color4) => void,
     private readonly log: (error: unknown) => void = (error) => console.error('sky tint:', error),
   ) {}
@@ -83,7 +81,7 @@ export class SkyTint {
     this.lastRead = now;
     this.reading = true;
     // a read that throws rejects here, so it lands in the catch
-    new Promise<WorldTime>((resolve) => resolve(this.read()))
+    new Promise<GetWorldTimeResponse>((resolve) => resolve(this.read()))
       .then((time) => {
         this.reading = false;
         if (!unsent(time)) this.set(time.seconds);

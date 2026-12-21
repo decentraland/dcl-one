@@ -958,9 +958,10 @@ test('a tick whose report reaches past two marks takes both, and takes neither a
 })
 
 // The sounds and the footstep dust take a foot's step by one rule, the sounds' stepAllowed. A walk reported from its
-// start crosses its right foot's mark, which both take, then its left foot's on a tick that draws every field the
-// sounds read at random: whether that step sounds and whether the dust takes it ahead both follow stepAllowed. A rule
-// added to one and not to the other fails here.
+// start crosses its right foot's mark, which both take, then its left foot's on a tick that draws at random its gait,
+// move blend, jump and fall state, new jump, height and glider, and how long after the right foot and past its mark
+// it lands; its pose, clips and start stay the walk's. Whether that step sounds and whether the dust takes it ahead
+// both follow stepAllowed. A rule added to one and not to the other on those fields fails here.
 test('the sounds and the footstep dust take a step by one rule, whatever else a tick carries', () => {
   const { walk } = LOCOMOTION
   const length = CHARACTER_ANIMATOR.clips[walk].length

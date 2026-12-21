@@ -1,7 +1,7 @@
 // The type check of the tests and the scene modules they import. The tests run in Node.js, so they take Node's types
 // in place of the scene runtime's (`@dcl/js-runtime`), whose globals clash with them; its `~system/*` modules, which
-// declare no globals, type the scene's calls into the engine. The bake in tools/, which Node runs on its own, names the
-// modules it imports with their `.ts` extension.
+// declare no globals, type the scene's calls into the engine. The bake in tools/, which Node runs on its own, is checked
+// here too; it names the modules it imports with their `.ts` extension.
 {
 	"extends": "../tsconfig.json",
 	"compilerOptions": {
@@ -12,6 +12,7 @@
 	"files": ["../node_modules/@dcl/js-runtime/apis.d.ts"],
 	"include": [
 		"../src/**/*.ts",
+		"../tools/**/*.ts",
 		"./**/*.ts"
 	]
 }

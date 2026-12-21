@@ -3,9 +3,6 @@
 // opaque, the least time between two puffs, and how big a lump is drawn from its config's sizes and its sheet's frames.
 // Nothing here models how the engine moves, sizes or colours a particle: where a puff shows next to the avatar, how
 // high it rises, the ring's width over time, colour and brightness need a render and are checked there.
-//
-// A check the current effects miss is listed by name in KNOWN_GAPS and runs inverted: it fails once the gap closes, so
-// the name comes off the list and the check holds from then on.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { DUST, DUST_INTERVAL, FOOT_DUST, JOG_DUST, RING, ringSheet, RUN_DUST } from '../src/locomotion-vfx'
@@ -13,19 +10,9 @@ import { DUST_FRAMES } from '../src/lump-sheets'
 import { DUST_MELT, LUMP_EXTENT, Melt, RING_MELT } from '../tools/textures'
 import { FRAME_SPACING_MS, Range, REFERENCE, Stat } from './fixtures/reference-vfx'
 
-// The checks the current effects miss, by name.
-const KNOWN_GAPS = new Set<string>([])
-
-const named = new Set<string>()
-// A check by its name: it holds, or, listed in KNOWN_GAPS, it still misses. `gap` says by how much, either way.
+// A check by its name, a test that holds when `ok`; `gap` says by how much it misses.
 function check(name: string, ok: boolean, gap: string) {
-  assert.ok(!named.has(name), `two checks named ${name}`)
-  named.add(name)
-  if (KNOWN_GAPS.has(name)) {
-    test(`${name} (known gap: ${gap})`, () => assert.ok(!ok, `the gap has closed: take "${name}" off KNOWN_GAPS`))
-  } else {
-    test(name, () => assert.ok(ok, gap))
-  }
+  test(name, () => assert.ok(ok, gap))
 }
 
 const within = (x: number, [lo, hi]: Range, tolerance = 0) => x >= lo - tolerance && x <= hi + tolerance
@@ -135,7 +122,3 @@ for (const [name, effect, range, stat] of [
   check(`${name}: lumps first seen as large as the reference's`, Math.abs(m - stat.median) <= tol,
     `${f3(m)} m (median) vs the reference's ${f3(stat.median)} m, ${f3(tol)} m either way`)
 }
-
-test('every known gap names a check', () => {
-  for (const name of KNOWN_GAPS) assert.ok(named.has(name), `no check named ${name}`)
-})
