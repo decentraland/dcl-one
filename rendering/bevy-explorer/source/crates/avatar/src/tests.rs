@@ -77,7 +77,7 @@ fn a_removed_selection_releases_the_avatars_downloads() {
 }
 
 /// The resources `file_emote_downloads` reads, with no emote pointer resolved.
-fn app_with_emote_downloads() -> App {
+pub(crate) fn app_with_emote_downloads() -> App {
     emote_downloads_app(App::new())
 }
 

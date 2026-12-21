@@ -1,7 +1,6 @@
 use anyhow::anyhow;
 use bevy::{
     asset::AssetLoader,
-    diagnostic::FrameCount,
     gltf::Gltf,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -15,7 +14,7 @@ use crate::{
     ext::AvatarEmotesExt,
     urn::{CollectibleInstance, CollectibleUrn},
     Collectible, CollectibleData, CollectibleError, CollectibleManager, CollectibleType,
-    Collectibles, CollectiblesTypePlugin,
+    CollectiblesTypePlugin,
 };
 
 pub fn base_bodyshapes() -> Vec<String> {
@@ -43,31 +42,11 @@ impl Plugin for EmotesPlugin {
         app.init_resource::<BaseEmotes>();
         app.add_plugins(EmoteMetadataPlugin);
         app.register_asset_loader(EmoteLoader);
-        app.add_systems(Update, (load_animations, retain_emotes));
+        app.add_systems(
+            Update,
+            (load_animations, crate::retain_collectibles::<Emote>),
+        );
     }
-}
-
-/// The emotes an entity refers to: what an avatar plays in either slot, and the player's equipped
-/// ones. [`retain_emotes`] keeps them loaded, as `UsedWearables` keeps wearables.
-#[derive(Component, Debug, Default, Clone, PartialEq)]
-pub struct UsedEmotes(pub HashSet<CollectibleUrn<Emote>>);
-
-/// Releases the emotes no entity's [`UsedEmotes`] names and nothing asked for within
-/// `RETAIN_TICKS` frames, with their metadata and resolutions, as `retain_wearables`
-/// does for wearables. A built-in emote stays.
-pub(crate) fn retain_emotes(
-    used: Query<&UsedEmotes>,
-    base: Res<BaseEmotes>,
-    mut collectibles: ResMut<Collectibles<Emote>>,
-    frame: Res<FrameCount>,
-) {
-    let urns = used
-        .iter()
-        .flat_map(|used| used.0.iter())
-        .chain(base.0.iter())
-        .collect::<HashSet<_>>();
-
-    collectibles.retain(frame.0, |urn| urns.contains(urn));
 }
 
 pub type EmoteUrn = CollectibleUrn<Emote>;
@@ -571,6 +550,10 @@ impl CollectibleType for Emote {
     fn data_extension() -> &'static str {
         "emote_data"
     }
+
+    fn resolves_by_pointer(urn: &EmoteUrn) -> bool {
+        urn.scene_emote().is_none()
+    }
 }
 
 pub struct EmoteLoader;
@@ -709,320 +692,5 @@ impl AssetLoader for EmoteMetaLoader {
                 loops: meta.emote_extended_data.loops,
             },
         })
-    }
-}
-
-#[cfg(test)]
-mod release_tests {
-    use super::*;
-    use crate::{
-        wearables::{
-            retain_wearables, UsedWearables, Wearable, WearableCategory, WearableExtraData,
-            WearableUrn,
-        },
-        Pointer, PointerResult, RETAIN_TICKS,
-    };
-
-    const BODY: &str = "urn:decentraland:off-chain:base-avatars:basemale";
-    const DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
-    const CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-    const HAT: &str = "urn:decentraland:matic:collections-v2:0xdef:0";
-    const BARE_DANCE: &str = "dance";
-
-    /// The emote and wearable sweeps over their caches, with nothing loaded.
-    fn app() -> App {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Gltf>()
-            .init_asset::<Collectible<Emote>>()
-            .init_asset::<CollectibleData<Emote>>()
-            .init_asset::<Collectible<Wearable>>()
-            .init_asset::<CollectibleData<Wearable>>()
-            .init_resource::<Collectibles<Emote>>()
-            .init_resource::<Collectibles<Wearable>>()
-            .init_resource::<BaseEmotes>()
-            .add_systems(Update, (retain_emotes, retain_wearables));
-        app.update();
-        app
-    }
-
-    fn frame(world: &World) -> u32 {
-        world.resource::<FrameCount>().0
-    }
-
-    fn data<T: CollectibleType>(urn: &str, extra_data: T::ExtraData) -> CollectibleData<T> {
-        CollectibleData {
-            hash: format!("bafy{urn}"),
-            urn: urn.to_owned(),
-            thumbnail: String::new(),
-            available_representations: HashSet::from_iter([BODY.to_owned()]),
-            name: String::new(),
-            description: String::new(),
-            extra_data,
-        }
-    }
-
-    /// `urn` resolved, its emote and metadata loaded as a fetch leaves them, asked for this
-    /// frame; returns its model's id.
-    fn load_emote(world: &mut World, urn: &str) -> AssetId<Gltf> {
-        let gltf = world.resource_mut::<Assets<Gltf>>().add(Gltf {
-            scenes: default(),
-            named_scenes: default(),
-            meshes: default(),
-            named_meshes: default(),
-            materials: default(),
-            named_materials: default(),
-            nodes: default(),
-            named_nodes: default(),
-            skins: default(),
-            named_skins: default(),
-            default_scene: None,
-            animations: default(),
-            named_animations: default(),
-            source: None,
-        });
-        let id = gltf.id();
-        let emote = Emote {
-            gltf,
-            default_repeat: false,
-            sound: Vec::new(),
-        };
-        let collectible = world
-            .resource_mut::<Assets<Collectible<Emote>>>()
-            .add(Collectible {
-                representations: HashMap::from_iter([(BODY.to_owned(), emote)]),
-                data: data(urn, EmoteExtraData::default()),
-            });
-        let meta = world
-            .resource_mut::<Assets<CollectibleData<Emote>>>()
-            .add(data(urn, EmoteExtraData::default()));
-        let frame = frame(world);
-        hold(
-            world.resource_mut::<Collectibles<Emote>>().into_inner(),
-            urn,
-            collectible,
-            meta,
-            frame,
-        );
-        id
-    }
-
-    /// `urn` resolved, its wearable and metadata loaded, asked for this frame.
-    fn load_wearable(world: &mut World, urn: &str) {
-        let extra = WearableExtraData {
-            category: WearableCategory::UNKNOWN,
-            scene_json_files: Vec::new(),
-        };
-        let collectible = world
-            .resource_mut::<Assets<Collectible<Wearable>>>()
-            .add(Collectible {
-                representations: HashMap::new(),
-                data: data(urn, extra.clone()),
-            });
-        let meta = world
-            .resource_mut::<Assets<CollectibleData<Wearable>>>()
-            .add(data(urn, extra));
-        let frame = frame(world);
-        hold(
-            world.resource_mut::<Collectibles<Wearable>>().into_inner(),
-            urn,
-            collectible,
-            meta,
-            frame,
-        );
-    }
-
-    fn hold<T: CollectibleType>(
-        collectibles: &mut Collectibles<T>,
-        urn: &str,
-        collectible: Handle<Collectible<T>>,
-        meta: Handle<CollectibleData<T>>,
-        frame: u32,
-    ) {
-        let urn = CollectibleUrn::<T>::new(urn).unwrap();
-        collectibles.pointers.insert(
-            urn.clone(),
-            Pointer::resolved(PointerResult::Hash(format!("bafy{urn}")), frame),
-        );
-        collectibles
-            .cache
-            .insert(urn.clone(), (frame + RETAIN_TICKS, collectible));
-        collectibles
-            .data_cache
-            .insert(urn, (frame + RETAIN_TICKS, meta));
-    }
-
-    /// As the avatar's playback does each frame: ask for `urn` again now.
-    fn ask<T: CollectibleType>(world: &mut World, urn: &str) {
-        let expiry = frame(world) + RETAIN_TICKS;
-        let urn = CollectibleUrn::<T>::new(urn).unwrap();
-        let mut collectibles = world.resource_mut::<Collectibles<T>>();
-        if let Some((held, _)) = collectibles.cache.get_mut(&urn) {
-            *held = expiry;
-        }
-        if let Some((held, _)) = collectibles.data_cache.get_mut(&urn) {
-            *held = expiry;
-        }
-        if let Some(pointer) = collectibles.pointers.get_mut(&urn) {
-            pointer.expiry = expiry;
-        }
-    }
-
-    fn emote_urn(urn: &str) -> EmoteUrn {
-        EmoteUrn::new(urn).unwrap()
-    }
-
-    fn used_emotes(urns: &[&str]) -> UsedEmotes {
-        UsedEmotes(urns.iter().map(|urn| emote_urn(urn)).collect())
-    }
-
-    /// An avatar's emote is held while the avatar is there. Once it is gone, the emote, its
-    /// model, metadata and resolution (an alias included) go after the frames a wearable is kept
-    /// past its last ask, on the same frame as the avatar's wearable.
-    #[test]
-    fn an_emote_is_released_with_its_lookups_once_its_avatar_is_gone() {
-        let mut app = app();
-        let world = app.world_mut();
-        let model = load_emote(world, DANCE);
-        load_wearable(world, HAT);
-        // the emote was asked for by a bare name, which resolved to the source urn
-        let bare = emote_urn(BARE_DANCE);
-        {
-            let mut emotes = world.resource_mut::<Collectibles<Emote>>();
-            emotes.pointers.insert(
-                bare.clone(),
-                Pointer::resolved(PointerResult::Hash("bafydance".to_owned()), 0),
-            );
-            emotes.aliases.insert(bare.clone(), emote_urn(DANCE));
-        }
-        let avatar = world
-            .spawn((
-                used_emotes(&[DANCE, BARE_DANCE]),
-                UsedWearables(HashSet::from_iter([WearableUrn::new(HAT).unwrap()])),
-            ))
-            .id();
-
-        for _ in 0..RETAIN_TICKS * 4 {
-            app.update();
-        }
-        let world = app.world_mut();
-        let emotes = world.resource::<Collectibles<Emote>>();
-        assert!(
-            emotes.is_held(&emote_urn(DANCE)),
-            "its avatar still plays it"
-        );
-        assert!(emotes.is_resolved(&bare));
-        assert!(world.resource::<Assets<Gltf>>().contains(model));
-
-        // the avatar's last frame: it asks for both, then leaves
-        ask::<Emote>(world, DANCE);
-        ask::<Wearable>(world, HAT);
-        world.despawn(avatar);
-        let last_ask = frame(world);
-
-        let mut released = None;
-        for _ in 0..RETAIN_TICKS * 4 {
-            app.update();
-            let world = app.world();
-            let emote_held = world
-                .resource::<Collectibles<Emote>>()
-                .is_held(&emote_urn(DANCE));
-            let wearable_held = world
-                .resource::<Collectibles<Wearable>>()
-                .is_held(&WearableUrn::new(HAT).unwrap());
-            assert_eq!(
-                emote_held, wearable_held,
-                "the emote and the wearable go on the same frame"
-            );
-            if !emote_held && released.is_none() {
-                // the frame the sweep ran on: the count advances at the end of each update
-                released = Some(frame(world) - 1);
-            }
-        }
-        assert_eq!(
-            released,
-            Some(last_ask + RETAIN_TICKS + 1),
-            "kept {RETAIN_TICKS} frames past its last ask, then released"
-        );
-
-        let world = app.world();
-        let emotes = world.resource::<Collectibles<Emote>>();
-        assert!(
-            !emotes.is_resolved(&emote_urn(DANCE)),
-            "its pointer is swept"
-        );
-        assert!(
-            !emotes.is_resolved(&bare),
-            "and so is the bare name's alias"
-        );
-        assert!(world.resource::<Assets<Collectible<Emote>>>().is_empty());
-        assert!(world
-            .resource::<Assets<CollectibleData<Emote>>>()
-            .is_empty());
-        assert!(
-            !world.resource::<Assets<Gltf>>().contains(model),
-            "the emote's model, its clips and props, is freed"
-        );
-        assert!(!world
-            .resource::<Collectibles<Wearable>>()
-            .is_resolved(&WearableUrn::new(HAT).unwrap()));
-    }
-
-    /// An emote another avatar still refers to stays, and so do a base emote and an emote the
-    /// engine supplies; an unused scene emote goes.
-    #[test]
-    fn an_emote_still_in_use_is_kept() {
-        let mut app = app();
-        let world = app.world_mut();
-        let dance = load_emote(world, DANCE);
-        let clap = load_emote(world, CLAP);
-        world.resource_mut::<BaseEmotes>().0.insert(emote_urn(CLAP));
-        let builtin = emote_urn("urn:decentraland:off-chain:base-emotes:walk");
-        let scene = emote_urn("urn:decentraland:off-chain:scene-emote:bafyscene-bafyfile-false");
-        let supplied = |world: &mut World| {
-            world
-                .resource_mut::<Assets<Collectible<Emote>>>()
-                .add(Collectible {
-                    representations: HashMap::new(),
-                    data: data("supplied", EmoteExtraData::default()),
-                })
-        };
-        let (builtin_handle, scene_handle) = (supplied(world), supplied(world));
-        {
-            let mut emotes = world.resource_mut::<Collectibles<Emote>>();
-            emotes.pointers.insert(
-                builtin.clone(),
-                Pointer::pinned(PointerResult::Builtin(builtin_handle)),
-            );
-            emotes.pointers.insert(
-                scene.clone(),
-                Pointer::resolved(PointerResult::Builtin(scene_handle), 0),
-            );
-        }
-        let leaving = world.spawn(used_emotes(&[DANCE])).id();
-        world.spawn(used_emotes(&[DANCE]));
-        app.update();
-        app.world_mut().despawn(leaving);
-
-        for _ in 0..RETAIN_TICKS * 4 {
-            app.update();
-        }
-
-        let world = app.world();
-        let emotes = world.resource::<Collectibles<Emote>>();
-        assert!(
-            emotes.is_held(&emote_urn(DANCE)),
-            "the other avatar plays it"
-        );
-        assert!(emotes.is_resolved(&emote_urn(DANCE)));
-        assert!(world.resource::<Assets<Gltf>>().contains(dance));
-        assert!(
-            emotes.is_held(&emote_urn(CLAP)),
-            "a base emote stays loaded"
-        );
-        assert!(world.resource::<Assets<Gltf>>().contains(clap));
-        assert!(emotes.is_resolved(&builtin), "an engine emote stays");
-        assert!(!emotes.is_resolved(&scene), "an unused scene emote goes");
-        assert_eq!(world.resource::<Assets<Collectible<Emote>>>().len(), 3);
     }
 }
