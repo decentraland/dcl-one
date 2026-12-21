@@ -72,7 +72,15 @@ with TemporaryDirectory() as tmp:
         assert_eq!(second, ScanRange { from: 20, to: 119 });
         width.committed(second, 79);
         assert_eq!(width.after(79, 200), Some(ScanRange { from: 80, to: 139 }));
-    """, [("extra block", "width.saturating_sub(1)", "width"),
+        let mut dense = ScanWidth::new(101, true);
+        for (cursor, expected) in [(0,101), (1,51)] {
+            let range = dense.after(cursor, 300).unwrap();
+            dense.committed(range, range.from);
+            assert_eq!(dense.after(cursor+1,300).unwrap().to-range.from, expected);
+        }
+    """, [("unconfirmed reduction", "if self.previous_short {", "if true {"),
+          ("rounded down floor", "requested.div_ceil(2)", "requested / 2"),
+          ("extra block", "width.saturating_sub(1)", "width"),
           ("wrapped endpoint", "from.saturating_add(", "from.wrapping_add("),
           ("lost prefix block", "(reached - range.from).saturating_add(1)", "reached - range.from"),
           ("repeated last block", "committed.checked_add(1)?", "committed.saturating_add(1)")])

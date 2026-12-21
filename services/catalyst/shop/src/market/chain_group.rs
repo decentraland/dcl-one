@@ -552,6 +552,11 @@ pub async fn walk_together(
         if walking.is_empty() {
             break;
         }
+        let readers = walking.len();
+        if readers != initial_members {
+            // The next read already describes the remaining filters.
+            width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
+        }
         walking.sort_by_key(|w| w.member.slot);
         let filters: Vec<&Filter> = walking
             .iter()
@@ -656,10 +661,10 @@ pub async fn walk_together(
         }
         // Learn only from durable progress by the same group. Losing a
         // member changes the union, so discard the old density estimate.
-        if survivors.len() != initial_members {
+        if survivors.len() != readers {
             width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
         } else if window.portal_sends == 0 {
-            width.committed(range, window.reached);
+            width.observe(range, window.reached, window.shortening);
         }
         walking = survivors;
     }

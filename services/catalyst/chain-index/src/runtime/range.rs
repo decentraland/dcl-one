@@ -19,6 +19,15 @@ impl ScanRange {
     }
 }
 
+/// Why a log request returned a shorter prefix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shortening {
+    #[default]
+    Unknown,
+    Range,
+    ExplicitLimit,
+}
+
 /// Per-pass hint for the next scan. Always derive the start from the
 /// durable cursor. The hint never grants budget or establishes coverage.
 pub struct ScanWidth {
@@ -27,6 +36,7 @@ pub struct ScanWidth {
     adaptive: bool,
     full: u8,
     previous_short: bool,
+    previous_limit: Option<u64>,
 }
 
 impl ScanWidth {
@@ -39,6 +49,7 @@ impl ScanWidth {
             adaptive,
             full: 0,
             previous_short: false,
+            previous_limit: None,
         }
     }
 
@@ -46,27 +57,47 @@ impl ScanWidth {
         ScanRange::after(committed, target, self.width)
     }
 
-    /// Confirm an initial limit on a second committed window. A single
+    /// Confirm each reduction on a second committed window. A single
     /// dense interval can otherwise throttle the rest of the pass.
     /// Once narrowed, probe a wider range after four full windows.
     pub fn committed(&mut self, range: ScanRange, reached: u64) {
+        self.observe(range, reached, Shortening::Range);
+    }
+
+    pub fn observe(&mut self, range: ScanRange, reached: u64, cause: Shortening) {
         if !self.adaptive || !(range.from..=range.to).contains(&reached) {
             return;
         }
         let covered = (reached - range.from).saturating_add(1);
         if reached < range.to {
-            if self.previous_short || self.width < self.maximum {
-                // A dense block or an opaque timeout can return one block.
+            self.full = 0;
+            if cause == Shortening::Unknown {
+                self.previous_short = false;
+                self.previous_limit = None;
+                return;
+            }
+            let limit = (cause == Shortening::ExplicitLimit).then_some(covered);
+            if self.previous_short {
+                // A dense block can return one block.
                 // Bound the reduction relative to the actual request, even
                 // when the target already clips the configured maximum.
                 let requested = (range.to - range.from).saturating_add(1);
-                self.width = covered.max(requested.div_ceil(2)).min(self.maximum);
+                self.width = if limit.is_some() && limit == self.previous_limit {
+                    covered
+                } else {
+                    covered.max(requested.div_ceil(2))
+                }
+                .min(self.maximum);
+                self.previous_short = false;
+                self.previous_limit = None;
+            } else {
+                self.previous_short = true;
+                self.previous_limit = limit;
             }
-            self.previous_short = true;
-            self.full = 0;
             return;
         }
         self.previous_short = false;
+        self.previous_limit = None;
         if covered == self.width && self.width < self.maximum {
             self.full += 1;
             if self.full == Self::FULL_BEFORE_PROBE {
@@ -118,6 +149,7 @@ mod tests {
             (5, 5),
             (5, 5),
             (5, 1),
+            (5, 1),
             (3, 3),
             (3, 3),
             (3, 3),
@@ -138,13 +170,30 @@ mod tests {
     #[test]
     fn repeated_single_block_probes_cannot_collapse_a_wide_scan() {
         let mut scan = ScanWidth::new(10_000, true);
-        for (cursor, expected) in [(0, 10_000), (1, 5_000), (2, 2_500)] {
+        for (cursor, expected) in [(0, 10_000), (1, 5_000), (2, 5_000), (3, 2_500)] {
             let r = scan.after(cursor, 100_000).unwrap();
             scan.committed(r, r.from);
             assert_eq!(
                 scan.after(cursor + 1, 100_000).unwrap().to - r.from,
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn only_matching_explicit_limits_bypass_the_half_floor() {
+        for (cause, expected) in [
+            (Shortening::Unknown, 100),
+            (Shortening::Range, 50),
+            (Shortening::ExplicitLimit, 10),
+        ] {
+            let mut scan = ScanWidth::new(100, true);
+            for cursor in [0, 10] {
+                let range = scan.after(cursor, 999).unwrap();
+                assert_eq!(range.to - range.from + 1, 100);
+                scan.observe(range, range.from + 9, cause);
+            }
+            assert_eq!(scan.after(20, 999).unwrap().to, 20 + expected);
         }
     }
 

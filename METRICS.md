@@ -193,7 +193,9 @@ With timestamp sharing enabled,
 one decision per batch. A `leader` starts a read, a `shared` follower reuses
 it, and a `bypass` lacks a complete key. A follower sends independently
 after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
-Compare totals by network because the leader can vary across projections.
+Group walks use `indexer="shared"`. Compare totals by network because the
+leader can vary across projections. Divide timeouts by all follower outcomes
+(`shared`, `timeout`, `closed`) to measure the share that exhaust the wait.
 
 Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
 in Grafana. Select a source scoped to one deployment using the dashboard's

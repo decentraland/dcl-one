@@ -381,6 +381,7 @@ impl LogSource for &FakeRpc {
             requests,
             charge: requests,
             portal_sends: 0,
+            shortening: Default::default(),
         })
     }
     async fn block_times(&self, _logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {

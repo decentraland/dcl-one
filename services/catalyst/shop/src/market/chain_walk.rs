@@ -3049,7 +3049,7 @@ async fn walk(
         ix.window_committed().await;
         receipt.record(&mut out);
         if window.portal_sends == 0 {
-            width.committed(range, window.reached);
+            width.observe(range, window.reached, window.shortening);
         }
         expected = (out.indexed_to, Some(header.hash));
         progress(format!(

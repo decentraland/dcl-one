@@ -333,11 +333,11 @@ impl<'a> Rpc<'a> {
         self.timestamp_flights
     }
 
-    pub(crate) fn timestamp_outcome(&self, outcome: &'static str) {
+    pub(crate) fn timestamp_outcome(&self, outcome: crate::logs::TimestampOutcome) {
         if let Some(cost) = self.cost {
             let [indexer, network, _] = cost.labels;
             SHARED_TIMESTAMPS
-                .handle([indexer, network, outcome])
+                .handle([indexer, network, outcome.label()])
                 .increment(1);
         }
     }
@@ -725,6 +725,21 @@ impl<'a> Rpc<'a> {
         topics: &Value,
         budget: usize,
     ) -> Result<(Vec<RpcLog>, u64, usize), RpcError> {
+        self.get_logs_with_cause(from, to, address, topics, budget)
+            .await
+            .map(|(logs, end, sends, _)| (logs, end, sends))
+    }
+
+    pub(crate) async fn get_logs_with_cause(
+        &self,
+        from: u64,
+        to: u64,
+        address: &Value,
+        topics: &Value,
+        budget: usize,
+    ) -> Result<(Vec<RpcLog>, u64, usize, crate::runtime::Shortening), RpcError> {
+        use crate::runtime::Shortening;
+        let mut cause = Shortening::Unknown;
         let deadline = Instant::now() + LOG_READ_TIMEOUT;
         let observation = crate::observe::begin(self, address, topics);
         let mut upper = to;
@@ -777,8 +792,9 @@ impl<'a> Rpc<'a> {
                     upper = next;
                     continue;
                 }
-                return Ok((logs, upper, requests));
+                return Ok((logs, upper, requests, cause));
             }
+            cause = Shortening::Unknown;
             let hint = match answer {
                 // Treat timeouts and body cap errors like opaque refusals.
                 // The transport has already counted this request's failure.
@@ -817,6 +833,11 @@ impl<'a> Rpc<'a> {
                     if upper <= from {
                         return Err(RpcError::Rpc(message));
                     }
+                    if hint.is_some() && hint == width {
+                        cause = Shortening::ExplicitLimit;
+                    } else if range && single.is_none() && opaque == 0 {
+                        cause = Shortening::Range;
+                    }
                     if !range {
                         opaque += 1;
                     }
@@ -828,7 +849,10 @@ impl<'a> Rpc<'a> {
             let next = hint.unwrap_or_else(|| from + (upper - from) / 2);
             if next == from || requests >= 64 || requests == budget {
                 if let Some(logs) = single {
-                    return Ok((logs, from, requests));
+                    return Ok((logs, from, requests, Shortening::Unknown));
+                }
+                if requests >= 64 {
+                    cause = Shortening::Unknown;
                 }
                 upper = if requests >= 64 { from } else { next };
             } else if opaque >= 3 && single.is_none() {
@@ -842,7 +866,7 @@ impl<'a> Rpc<'a> {
         }
         // A successful probe is still complete for its one block.
         match single {
-            Some(logs) => Ok((logs, from, requests)),
+            Some(logs) => Ok((logs, from, requests, Shortening::Unknown)),
             // A bounded pass can retain the narrower window across attempts.
             // Without that hint, slow refusals can consume every pass
             // rediscovering the same limit.

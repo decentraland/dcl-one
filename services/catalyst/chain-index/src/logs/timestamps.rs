@@ -9,6 +9,27 @@ use tokio::sync::broadcast;
 
 const FOLLOWER_WAIT: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy)]
+pub(crate) enum Outcome {
+    Leader,
+    Shared,
+    Timeout,
+    Closed,
+    Bypass,
+}
+
+impl Outcome {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Leader => "leader",
+            Self::Shared => "shared",
+            Self::Timeout => "timeout",
+            Self::Closed => "closed",
+            Self::Bypass => "bypass",
+        }
+    }
+}
+
 type Headers = HashMap<u64, BlockHeader>;
 type Key = Arc<(String, Vec<(u64, String)>)>;
 type Reply = Result<(Headers, usize), RpcError>;
@@ -106,12 +127,12 @@ impl TimestampFlights {
         url: &str,
         heights: &[u64],
         pins: &Pins<'_>,
-        observe: impl FnOnce(&'static str),
+        observe: impl FnOnce(Outcome),
         request: impl Future<Output = Reply>,
     ) -> Reply {
         let request = async { pins.checked(heights, request.await?) };
         let Some(key) = pins.key(url, heights) else {
-            observe("bypass");
+            observe(Outcome::Bypass);
             return request.await;
         };
         let receiver = {
@@ -129,16 +150,16 @@ impl TimestampFlights {
         if let Some(mut receiver) = receiver {
             match tokio::time::timeout(FOLLOWER_WAIT, receiver.recv()).await {
                 Ok(Ok(headers)) => {
-                    observe("shared");
+                    observe(Outcome::Shared);
                     return Ok((headers, 0));
                 }
-                Ok(Err(_)) => observe("closed"),
-                Err(_) => observe("timeout"),
+                Ok(Err(_)) => observe(Outcome::Closed),
+                Err(_) => observe(Outcome::Timeout),
             }
             return request.await;
         }
         let leader = Leader { table: self, key };
-        observe("leader");
+        observe(Outcome::Leader);
         let (headers, sends) = request.await?;
         let sender = self
             .active
@@ -212,7 +233,7 @@ mod tests {
                 "a",
                 &[9],
                 &logs,
-                |outcome| outcomes.lock().unwrap().push(outcome),
+                |outcome| outcomes.lock().unwrap().push(outcome.label()),
                 async {
                     tokio::task::yield_now().await;
                     Ok(reply(A))
@@ -256,6 +277,63 @@ mod tests {
             );
             assert_eq!(first.is_ok(), returned == A);
             assert!(second.is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn grouped_timestamp_metrics_distinguish_bypass_timeout_and_closed_channels() {
+        use crate::rpc::{Rpc, RpcCost};
+        let recorder = dcl_metrics::Registry::new(&[crate::rpc::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let http = crate::http::Outbound::for_tests();
+        let cost = RpcCost::group("matic");
+        let rpc = Rpc::at(&http, "unused").with_cost(&cost);
+        let table = TimestampFlights::default();
+        let pins = Pins {
+            hashes: HashMap::from([(9, A)]),
+        };
+        let observe = |outcome| rpc.timestamp_outcome(outcome);
+        table
+            .read("a", &[9], &Pins::default(), observe, async { Ok(reply(A)) })
+            .await
+            .unwrap();
+        for delay in [10, 500] {
+            let leader = table.read("a", &[9], &pins, observe, std::future::pending());
+            let follower = table.read("a", &[9], &pins, observe, async { Ok(reply(A)) });
+            let (expired, retried) = tokio::join!(biased;
+                tokio::time::timeout(Duration::from_millis(delay), leader), follower);
+            assert!(expired.is_err());
+            assert_eq!(retried.unwrap().1, 1);
+        }
+        let call = || {
+            table.read("a", &[9], &pins, observe, async {
+                tokio::task::yield_now().await;
+                Ok(reply(A))
+            })
+        };
+        let (leader, follower) = tokio::join!(biased; call(), call());
+        assert_eq!(leader.unwrap().1, 1);
+        assert_eq!(follower.unwrap().1, 0);
+        let scrape = handle.render();
+        for (label, count) in [
+            ("leader", 3),
+            ("shared", 1),
+            ("bypass", 1),
+            ("timeout", 1),
+            ("closed", 1),
+        ] {
+            let sample = format!(
+                r#"catalyst_index_shared_timestamps_total{{indexer="shared",network="matic",outcome="{label}"}} {count}"#
+            );
+            assert!(
+                scrape.lines().any(|line| line == sample),
+                "{sample} missing from {scrape}"
+            );
         }
     }
 

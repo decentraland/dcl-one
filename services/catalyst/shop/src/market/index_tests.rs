@@ -1161,6 +1161,36 @@ async fn adaptive_windows_do_not_learn_a_one_off_density_refusal() {
 }
 
 #[tokio::test]
+async fn adaptive_windows_keep_solo_progress_after_one_dense_prefix() {
+    let mut fixed = None;
+    for adaptive_windows in [false, true] {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let index = TradeEventsIndex::mainnet(ChainNet::Matic);
+        let target = index.start_block() + 6000;
+        let chain = FakeChain::new(target + 64, vec![], 10000, 10);
+        chain.dense_once.store(true, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let settings = IndexSettings {
+            adaptive_windows,
+            ..index_settings(100, 10000)
+        };
+        let state = state_over(db.pool.clone(), &url, settings, false);
+        let outcome = pass(&state, &url, &index).await;
+        assert!(outcome.published && !outcome.paused);
+        assert_eq!(outcome.indexed_to, target as i64);
+        assert!(!chain.dense_once.load(Ordering::SeqCst));
+        let reads = chain.get_logs.load(Ordering::SeqCst);
+        if let Some(expected) = fixed {
+            assert_eq!(reads, expected);
+        }
+        fixed = Some(reads);
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
 async fn adaptive_windows_preserve_trade_rows_and_avoid_repeated_range_refusals() {
     let mut baseline = None;
     for adaptive_windows in [false, true] {
@@ -8099,7 +8129,7 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_timestamp_fallbacks_share_multiple_http_batches_only_when_enabled() {
     let http = crate::http::Outbound::for_tests();
     for enabled in [false, true] {
@@ -8123,7 +8153,21 @@ async fn concurrent_timestamp_fallbacks_share_multiple_http_batches_only_when_en
             })
             .collect();
         let read = || walker::window_times(&source, &logs, &header);
-        let (a, b, c) = tokio::join!(read(), read(), read());
+        // Keep virtual time fixed during real socket I/O. A runnable task
+        // prevents Tokio from advancing to the follower timeout while idle.
+        let started = std::time::Instant::now();
+        let (a, b, c, fresh) = tokio::select! {
+            results = async {
+                let (a,b,c) = tokio::join!(read(), read(), read());
+                let fresh = read().await.unwrap();
+                (a,b,c,fresh)
+            } => results,
+            () = async {
+                while started.elapsed() < std::time::Duration::from_secs(10) {
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("timestamp fixture stalled"),
+        };
         let mut sends = 0;
         for times in [a, b, c] {
             let times = times.unwrap();
@@ -8131,12 +8175,9 @@ async fn concurrent_timestamp_fallbacks_share_multiple_http_batches_only_when_en
             assert_eq!(times.value[&100], time_of(100));
             sends += times.requests;
         }
-        // A loaded HTTP server may outlast the follower deadline. The paused
-        // clock test checks exact sharing without relying on wall time.
-        let minimum = if enabled { 2 } else { 6 };
-        assert!((minimum..=6).contains(&sends));
-        assert_eq!(chain.batches.load(Ordering::SeqCst), sends);
-        assert_eq!(read().await.unwrap().requests, 2);
+        assert_eq!(sends, if enabled { 2 } else { 6 });
+        assert_eq!(fresh.requests, 2);
+        assert_eq!(chain.batches.load(Ordering::SeqCst), sends + fresh.requests);
     }
 }
 
@@ -14097,7 +14138,15 @@ mod supervisor {
         let chain = FakeChain::new(100, vec![], 1000, 1000);
         chain.finalized_lag.store(2, Ordering::SeqCst);
         let url = serve(chain.clone()).await;
-        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let st = state_over(
+            db.pool.clone(),
+            &url,
+            IndexSettings {
+                adaptive_windows: true,
+                ..walk_settings()
+            },
+            false,
+        );
         let hooks = Hooked {
             groups_gate: Some(Arc::new(tokio::sync::Semaphore::new(0))),
             ..Hooked::default()

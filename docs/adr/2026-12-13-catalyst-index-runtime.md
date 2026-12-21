@@ -214,8 +214,9 @@ checks whether the projections can share this window.
    `walker::read_window`. The reader checks the returned prefix and the
    headers around the read. After coverage validation the checkpoint
    header can overlap timestamp resolution and the shortened prefix header.
-   The closing header is read after both operations finish. If the checkpoint hash has changed, Shop
-   withdraws each affected publication and schedules independent recovery.
+   The reader fetches the closing header after both lanes finish. If the
+   checkpoint hash has changed, Shop withdraws each affected publication
+   and schedules independent recovery.
 3. On a matching branch, `routing::route` tests each log against the
    original filters in the same member order. A transfer matching both
    reaches both. A sale matching only Sales reaches Sales.
@@ -437,22 +438,23 @@ With `MARKETPLACE_INDEX_SHARE_TIMESTAMPS=true` a Shop supervisor can
 share each in-flight batch of up to 100 missing timestamps independently between
 walks on the same endpoint. Every height and log hash must match and the
 returned headers must confirm those hashes. Direct reads and fallback retries
-also verify the requested heights and every available log hash. Only the sender counts the RPC.
+also verify the requested heights and every available log hash.
 A second walk waits up to 250 ms before using its own provider request.
 Cancellation or an error also releases waiters. No completed result is
 cached. Each walk reads its own opening, checkpoint and closing evidence.
 Only the sender is charged, so compare network totals across projections.
-Track `catalyst_index_shared_timestamps_total` by outcome and measure
-leader p50 and p99 against the wait limit. This is off by default.
-Compare sends per accepted window and tail latency
-before enabling it for workloads with concurrent timestamp fallbacks.
+Track `catalyst_index_shared_timestamps_total` by outcome. Compare the
+fraction of followers timing out or seeing a closed channel with sends
+per accepted window during rollout. Sharing defaults to off.
 
 With `MARKETPLACE_INDEX_ADAPTIVE_WINDOWS=true` a solo or grouped Shop
-walk keeps its initial width through one shortened RPC prefix. Two
-consecutive shortened commits trigger a reduction. While reduced, each
-shortened commit updates the width. The next width is at least half the
-requested span, rounded up, even when the provider returned one block.
-A change in group membership resets the estimate for the remaining filters.
+walk requires two consecutive RPC commits shortened by range or result
+limits before each reduction. Portal reads do not count or interrupt
+that sequence. Opaque failures clear the sequence. Two matching explicit
+block limits set the new width directly. Otherwise it stays at least half
+the requested span, rounded up. When membership changes before a grouped
+read, the remaining members start a new estimate with that read. A member
+lost during commit invalidates the reading for the previous group.
 Four complete windows at that width let the next request try
 twice as many blocks, capped by `MARKETPLACE_INDEX_WINDOW_BLOCKS`.
 Every pass starts at the configured maximum and resumes from durable

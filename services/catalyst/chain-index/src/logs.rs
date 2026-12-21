@@ -25,6 +25,7 @@
 //!   its range and an address-count refusal after them included.
 
 mod timestamps;
+pub(crate) use timestamps::Outcome as TimestampOutcome;
 pub use timestamps::TimestampFlights;
 
 use std::collections::{BTreeSet, HashMap};
@@ -59,6 +60,8 @@ pub struct Window {
     pub charge: usize,
     /// The portal requests the window sent, discarded attempts included.
     pub portal_sends: usize,
+    /// Cause of the tightest RPC prefix across all filters.
+    pub shortening: crate::runtime::Shortening,
 }
 
 /// A value and the requests reading it took, as the module documentation
@@ -322,10 +325,10 @@ pub(crate) async fn fetch_window(
                 limit => limit - spent,
             };
             match rpc
-                .get_logs_bounded(from, out.reached, &address, &group.topics, remaining)
+                .get_logs_with_cause(from, out.reached, &address, &group.topics, remaining)
                 .await
             {
-                Ok((logs, upper, _)) => {
+                Ok((logs, upper, _, cause)) => {
                     // In the window, `upper <= to` fits i64.
                     let in_window = upper >= from && upper <= out.reached;
                     let upper_i = i64::try_from(upper).ok().filter(|_| in_window);
@@ -346,6 +349,7 @@ pub(crate) async fn fetch_window(
                         ));
                     }
                     if upper < out.reached {
+                        out.shortening = cause;
                         out.reached = upper;
                         reached_i = upper_i;
                         out.logs.retain(|l| log_position(l).0 <= upper_i);
