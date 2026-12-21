@@ -7,9 +7,9 @@
 // only on the chain the caller names, and never switch it (the buyer does, from a click).
 
 import { ALLOWANCE_UNREAD, AllowanceClearedError, clearsFirst, tookEffect } from "@shop/market/lib/allowance";
-import { bounded, READ_TIMEOUT_MS } from "../../../../web-core/bounded";
+import { bounded, READ_TIMEOUT_MS, readBudget } from "../../../../web-core/bounded";
 import { resetApprovalQueueForTests, serialized } from "../../../../web-core/approvalQueue";
-import { learnNonce, nonceUsed, noteSent, type Ask } from "@shop/market/lib/sent";
+import { learnNonce, noteSent, overBy, type Ask } from "@shop/market/lib/sent";
 import { assertReviewLive, type ReviewToken } from "@shop/model/review";
 import { encodeFunctionData, erc20Abi, parseAbi, type Abi, type Hex } from "viem";
 
@@ -268,18 +268,20 @@ export async function hasEnded(provider: Eip1193Provider, hash: string, readTime
 }
 
 /**
- * `hasEnded`, with the block a successful receipt says it mined in: null when it reverted, when only its nonce says it
- * ended, or when the receipt names no block that can be read.
+ * `hasEnded`, with a block by which what it did shows: the one a successful receipt says it mined in, or, when only its
+ * nonce says it ended, the block by which its sender had used that nonce (`overBy`), whether it ran or another took its
+ * place. Null when it reverted, or when the receipt names no block that can be read.
  */
-async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number): Promise<{ ended: boolean; mined: bigint | null }> {
+async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number): Promise<{ ended: boolean; by: bigint | null }> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
   const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
   const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
   if (receipt != null) {
     const status = typeof receipt.status === "string" ? Number.parseInt(receipt.status, 16) : receipt.status;
-    return { ended: true, mined: status === 1 ? minedIn(receipt) : null };
+    return { ended: true, by: status === 1 ? minedIn(receipt) : null };
   }
-  return { ended: await answered(nonceUsed(asking(provider), hash), false), mined: null };
+  const by = await answered(overBy(asking(provider), hash), null);
+  return { ended: by !== null, by };
 }
 
 /**
@@ -325,9 +327,10 @@ export async function ensureAllowance(
  * `owner`'s allowance for `spender`, read as of the newest block a node answers and never before `floor`, the newest block
  * at which this page saw an approval for them confirm: a node behind it would answer the allowance that approval replaced.
  * A head behind the floor, or a read that fails or doesn't answer within `readMs`, is tried again with a new head, up to
- * `FLOOR_READS` tries `gapMs` apart, whose reads take no longer in all than one whole try (`readsWithin`); then it throws
- * ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves those reads to the wallet's. With no
- * floor it is read once, as of the newest block, as it always was.
+ * `FLOOR_READS` tries `gapMs` apart. Their reads share one budget of two reads (`readBudget`): a head gets what is left of
+ * it, and the allowance as of a head at the floor its whole `readMs`, so a slow node isn't cut short with a head in hand.
+ * Once the budget is spent it throws ALLOWANCE_UNREAD, and nothing is asked. A reader that can't read as of a block leaves
+ * those reads to the wallet's. With no floor it is read once, as of the newest block, as it always was.
  */
 async function allowanceSince(
   provider: Eip1193Provider,
@@ -340,36 +343,20 @@ async function allowanceSince(
   const args = [opts.owner, opts.spender];
   if (floor === undefined) return bounded(readContract<bigint>(reader, opts.token, erc20Abi, "allowance", args), readMs);
   const pinned = reader.blockNumber && reader.callAt ? reader : walletReader(provider, opts.chainId);
-  const read = readsWithin(2 * readMs, readMs);
+  const budget = readBudget(2 * readMs, readMs);
   for (let attempt = 0; attempt < FLOOR_READS; attempt++) {
-    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, gapMs));
-    if (read.spent()) break;
+    if (attempt > 0) {
+      if (budget.spent()) break;
+      await new Promise((resolve) => setTimeout(resolve, gapMs));
+    }
     try {
-      const head = await read(pinned.blockNumber!());
-      if (head >= floor) return await read(readContractAt<bigint>(pinned, head, opts.token, erc20Abi, "allowance", args));
+      const head = await budget.capped(pinned.blockNumber!());
+      if (head >= floor) return await budget.whole(readContractAt<bigint>(pinned, head, opts.token, erc20Abi, "allowance", args));
     } catch {
       // No answer, or a node that hasn't got that block: tried again with a new head.
     }
   }
   throw new Error(ALLOWANCE_UNREAD);
-}
-
-/**
- * Bounds reads that take no longer than `totalMs` in all, each within `readMs`, so a node that stops answering holds the key
- * for one whole try, not for every try. Once that time is spent, `spent()` says so, and a read still asked for gets a
- * millisecond.
- */
-function readsWithin(totalMs: number, readMs: number) {
-  let left = totalMs;
-  const read = async <T>(answer: Promise<T>): Promise<T> => {
-    const start = Date.now();
-    try {
-      return await bounded(answer, Math.max(1, Math.min(readMs, left)));
-    } finally {
-      left -= Date.now() - start;
-    }
-  };
-  return Object.assign(read, { spent: () => left <= 0 });
 }
 
 async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string, release: () => void): Promise<string | null> {
@@ -386,7 +373,7 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
     // One whose wait ran out may have confirmed since: its block is a floor as much as one seen confirming here.
     const end = await endedAt(provider, earlier.hash, readMs);
     ended = end.ended;
-    raiseFloor(end.mined);
+    raiseFloor(end.by);
   }
   const settled = async (hash: string, allows: bigint) => {
     const clears = allows === 0n;

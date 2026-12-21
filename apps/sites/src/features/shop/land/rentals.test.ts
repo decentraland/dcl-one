@@ -932,6 +932,31 @@ describe("ACCEPT_RENTAL_LISTING when the wallet stops answering at the rental", 
     await expect(rent).rejects.toMatchObject({ name: "ReadTimeoutError" });
     expect(wallet.sent).toHaveLength(0);
   });
+
+  it("ends the approval in front of the rental unsent once its allowance read takes longer than the rental's read limit", async () => {
+    const wallet = fakeWallet({ account: TENANT, chainId: 1, reads: [{ abi: erc20Abi, name: "allowance", answer: () => 0n }, ...rentableReads(listing())], writes: [rentalsAbi, erc20Abi] });
+    // The node never answers the allowance (`allowance(address,address)`), and answers everything else.
+    const allowance = "0xdd62ed3e";
+    const rent = acceptRentalListing({
+      review: reviewAttempt(),
+      provider: wallet,
+      account: TENANT,
+      asset: { chainId: 1, contractAddress: MAINNET.land, tokenId: "42", openRentalId: "rental-1" },
+      rental: listing(),
+      periodIndex: 1,
+      operator: TENANT,
+      agreedWei: 30n * 10n ** 18n,
+      client: stubClient({}),
+      reader: {
+        chainId: 1,
+        call: (to: string, data: Hex) => (data.startsWith(allowance) ? new Promise<Hex>(() => {}) : (wallet.request({ method: "eth_call", params: [{ to, data }] }) as Promise<Hex>)),
+      },
+      poll: { retries: 2, delayMs: 0 },
+      wait: { pollMs: 0, timeoutMs: 50, readTimeoutMs: 20 },
+    });
+    await expect(rent).rejects.toMatchObject({ name: "ReadTimeoutError" });
+    expect(wallet.sent).toHaveLength(0);
+  });
 });
 
 describe("CLAIM_ASSET and REMOVE_RENTAL", () => {
