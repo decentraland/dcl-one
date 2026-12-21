@@ -296,65 +296,68 @@ const CollectionsPage = () => {
         </div>
       </div>
 
-      <div className={styles.toolbar}>
-        <div className={styles.filters} data-testid="status-filters">
-          {counts &&
-            STATUS_FILTERS.filter(filter => filter === status || isStatusFilterShown(filter, counts)).map(filter => {
-              const isRejected = filter === CollectionStatusFilter.REJECTED
-              return (
-                <Chip
-                  key={filter}
-                  variant="pill-text"
-                  selected={status === filter}
-                  data-testid={`status-filter-${filter}`}
-                  label={
-                    filter !== CollectionStatusFilter.ALL
-                      ? t(`collections_page.filter.${filter}`, { count: counts[filter] })
-                      : linkedTotal === undefined
-                        ? t('collections_page.filter.all_uncounted')
-                        : t('collections_page.filter.all', { count: allCount })
-                  }
-                  badge={isRejected ? <CountBadge count={counts.rejected} announce /> : undefined}
-                  onClick={() => changeParams({ status: filter === CollectionStatusFilter.ALL ? null : filter })}
-                />
-              )
-            })}
-          {counts && (
-            <Chip
-              variant="pill-text"
-              selected={status === LINKED_FILTER}
-              data-testid={`status-filter-${LINKED_FILTER}`}
-              icon={<GeneralLink size={16} aria-hidden />}
-              label={
-                linkedTotal === undefined
-                  ? t('collections_page.filter.linked_uncounted')
-                  : t('collections_page.filter.linked', { count: linkedTotal })
-              }
-              onClick={() => {
-                if (linkedTotal !== undefined) track('bd_linked_collections_filtered', { count: linkedTotal })
-                changeParams({ status: LINKED_FILTER })
-              }}
+      {!(restored && !session) && (
+        <div className={styles.toolbar}>
+          <div className={styles.filters} data-testid="status-filters">
+            {counts &&
+              STATUS_FILTERS.filter(filter => filter === status || isStatusFilterShown(filter, counts)).map(filter => {
+                const isRejected = filter === CollectionStatusFilter.REJECTED
+                return (
+                  <Chip
+                    key={filter}
+                    variant="pill-text"
+                    selected={status === filter}
+                    data-testid={`status-filter-${filter}`}
+                    label={
+                      filter !== CollectionStatusFilter.ALL
+                        ? t(`collections_page.filter.${filter}`, { count: counts[filter] })
+                        : linkedTotal === undefined
+                          ? t('collections_page.filter.all_uncounted')
+                          : t('collections_page.filter.all', { count: allCount })
+                    }
+                    badge={isRejected ? <CountBadge count={counts.rejected} announce /> : undefined}
+                    onClick={() => changeParams({ status: filter === CollectionStatusFilter.ALL ? null : filter })}
+                  />
+                )
+              })}
+            {counts && (
+              <Chip
+                variant="pill-text"
+                selected={status === LINKED_FILTER}
+                data-testid={`status-filter-${LINKED_FILTER}`}
+                icon={<GeneralLink size={16} aria-hidden />}
+                label={
+                  linkedTotal === undefined
+                    ? t('collections_page.filter.linked_uncounted')
+                    : t('collections_page.filter.linked', { count: linkedTotal })
+                }
+                onClick={() => {
+                  if (linkedTotal !== undefined) track('bd_linked_collections_filtered', { count: linkedTotal })
+                  changeParams({ status: LINKED_FILTER })
+                }}
+              />
+            )}
+          </div>
+          <div className={styles.viewSwitch}>
+            <SegmentedSwitchIcon
+              size="sm"
+              device="desktop"
+              aria-label={t('collections_page.view_mode')}
+              value={view}
+              onChange={setView}
+              options={[
+                { value: 'grid', label: t('collections_page.view_grid'), icon: <GeneralGrid /> },
+                { value: 'list', label: t('collections_page.view_list'), icon: <GeneralEntityList /> }
+              ]}
             />
-          )}
+          </div>
         </div>
-        <div className={styles.viewSwitch}>
-          <SegmentedSwitchIcon
-            size="sm"
-            device="desktop"
-            aria-label={t('collections_page.view_mode')}
-            value={view}
-            onChange={setView}
-            options={[
-              { value: 'grid', label: t('collections_page.view_grid'), icon: <GeneralGrid /> },
-              { value: 'list', label: t('collections_page.view_list'), icon: <GeneralEntityList /> }
-            ]}
-          />
-        </div>
-      </div>
+      )}
 
       {restored && !session ? (
         <EmptyState
           variant="panel"
+          className={styles.panel}
           data-testid="sign-in-panel"
           icon={<MenusEditProfile size={64} />}
           titleAs="h2"
@@ -375,6 +378,7 @@ const CollectionsPage = () => {
       ) : collections.isError ? (
         <EmptyState
           variant="panel"
+          className={styles.panel}
           data-testid="collections-error"
           titleAs="h2"
           title={t('collections_page.error.title')}
@@ -388,6 +392,7 @@ const CollectionsPage = () => {
       ) : isLinkedUnavailable ? (
         <EmptyState
           variant="panel"
+          className={styles.panel}
           data-testid="linked-collections-unavailable"
           titleAs="h2"
           title={t('collections_page.linked_unavailable.title')}
@@ -410,6 +415,7 @@ const CollectionsPage = () => {
       ) : isEmpty ? (
         <EmptyState
           variant="panel"
+          className={styles.panel}
           data-testid="collections-empty"
           icon={<img src={emptyCollectionsArt} alt="" />}
           titleAs="h2"
@@ -444,6 +450,7 @@ const CollectionsPage = () => {
       ) : isLinkedEmpty ? (
         <EmptyState
           variant="panel"
+          className={styles.panel}
           data-testid="linked-collections-empty"
           icon={<img src={emptyCollectionsArt} alt="" />}
           titleAs="h2"
@@ -482,6 +489,7 @@ const CollectionsPage = () => {
       ) : noResults ? (
         <EmptyState
           variant="panel"
+          className={styles.panel}
           data-testid="collections-no-results"
           icon={<img src={emptyCollectionsArt} alt="" />}
           titleAs="h2"

@@ -23051,7 +23051,7 @@
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
-      "sha256": "2a9f63661a95cdb4a6f672e5e6de6720cadfb2c9a00f8df6305213788f0f8ea5"
+      "sha256": "e2acac467274ffbf8c5b82ab2a24df9be04082e4871c1759e3b82ec6a03bd22f"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.tsx",

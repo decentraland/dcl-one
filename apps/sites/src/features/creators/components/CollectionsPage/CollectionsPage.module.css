@@ -42,6 +42,8 @@
 }
 
 .viewSwitch {
+  --ss-color: var(--dcl-icon-default);
+
   display: flex;
   flex: none;
   align-items: center;
@@ -49,6 +51,20 @@
 
   @media (max-width: 768px) {
     display: none;
+  }
+}
+
+/* A page-level state fills the screen down to the page's bottom padding: the header, its gap and the two paddings
+   are 192px, and the filters with their gap 72px more when they show. */
+.panel {
+  min-height: max(400px, calc(100dvh - var(--nav-h) - var(--sub-nav-h) - 264px));
+
+  &[data-testid='sign-in-panel'] {
+    min-height: max(400px, calc(100dvh - var(--nav-h) - var(--sub-nav-h) - 192px));
+  }
+
+  @media (max-width: 768px) {
+    min-height: 0;
   }
 }
 
