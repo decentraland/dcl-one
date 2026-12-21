@@ -2516,7 +2516,7 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
 }
 
 #[test]
-fn baseline_input_boundaries_rate_rejections_are_terminal() {
+fn baseline_input_boundaries_discrete_rate_rejections_are_terminal() {
     use crate::protocol::pulse::decentraland::pulse::EmoteStart;
     for (message, reason) in [
         (

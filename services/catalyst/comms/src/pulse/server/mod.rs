@@ -1061,28 +1061,34 @@ impl PulseServer {
     }
 
     fn apply_gameplay(&mut self, peer: u32, now: u32, msg: client_message::Message) -> Action {
-        let accepted = match &msg {
+        // The answer to a message over its rate budget; `None` lets it through.
+        let over_budget = match &msg {
             client_message::Message::Input(_) => {
                 match self.gameplay_limiter.admit_input(peer, now) {
-                    InputVerdict::Accept => true,
-                    InputVerdict::Drop => return Action::Ignore,
+                    InputVerdict::Accept => None,
+                    InputVerdict::Drop => Some(Action::Ignore),
                     InputVerdict::Disconnect => {
-                        return self.reject_gameplay(peer, DisconnectReason::InputRateExceeded);
+                        Some(self.reject_gameplay(peer, DisconnectReason::InputRateExceeded))
                     }
                 }
             }
             client_message::Message::Teleport(_)
             | client_message::Message::EmoteStart(_)
             | client_message::Message::EmoteStop(_) => {
-                self.gameplay_limiter.try_accept_discrete(peer, now)
+                if self.gameplay_limiter.try_accept_discrete(peer, now) {
+                    None
+                } else {
+                    Some(self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded))
+                }
             }
             // A budget of their own, and one over it is dropped, not refused: the inputs that
             // name its index keep the clip the server holds.
             client_message::Message::SceneContent(_) => {
-                if !self.gameplay_limiter.try_accept_registration(peer, now) {
-                    return Action::Ignore;
+                if self.gameplay_limiter.try_accept_registration(peer, now) {
+                    None
+                } else {
+                    Some(Action::Ignore)
                 }
-                true
             }
             client_message::Message::ProfileAnnouncement(_)
             | client_message::Message::Resync(_)
@@ -1091,10 +1097,10 @@ impl PulseServer {
             | client_message::Message::SceneListenerUpdate(_)
             | client_message::Message::ApplicationJoin(_)
             | client_message::Message::ApplicationLeave(_)
-            | client_message::Message::ApplicationSend(_) => true,
+            | client_message::Message::ApplicationSend(_) => None,
         };
-        if !accepted {
-            return self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded);
+        if let Some(answer) = over_budget {
+            return answer;
         }
         if self.avatar_admissions.is_some()
             && !self.is_scene_listener(peer)

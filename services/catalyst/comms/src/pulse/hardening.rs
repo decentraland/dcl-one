@@ -1265,7 +1265,7 @@ pub const DEFAULT_INPUT_MAX_HZ: u32 = 20;
 
 pub const DEFAULT_INPUT_BURST: u32 = 16;
 
-pub const INPUT_OVERFLOW_GAP_MS: u32 = 1_000;
+pub const INPUT_OVERFLOW_STREAK_GAP_MS: u32 = 1_000;
 
 pub const INPUT_SUSTAINED_OVERFLOW_MS: u32 = 5_000;
 
@@ -1364,7 +1364,7 @@ impl GameplayRateLimiter {
 
     /// An input over the bucket is dropped, not refused: each input carries the whole player
     /// state, and an uplink stall delivers seconds of inputs at once. The peer is disconnected only
-    /// when drops keep coming, each within [`INPUT_OVERFLOW_GAP_MS`] of the one before, for
+    /// when drops keep coming, each within [`INPUT_OVERFLOW_STREAK_GAP_MS`] of the one before, for
     /// [`INPUT_SUSTAINED_OVERFLOW_MS`].
     pub fn admit_input(&mut self, peer: u32, now_ms: u32) -> InputVerdict {
         if !self.input.is_enabled() {
@@ -1375,7 +1375,7 @@ impl GameplayRateLimiter {
             return InputVerdict::Accept;
         }
         let since_ms = match buckets.input_overflow {
-            Some(streak) if now_ms.wrapping_sub(streak.last_ms) <= INPUT_OVERFLOW_GAP_MS => {
+            Some(streak) if now_ms.wrapping_sub(streak.last_ms) <= INPUT_OVERFLOW_STREAK_GAP_MS => {
                 streak.since_ms
             }
             _ => now_ms,
@@ -1436,8 +1436,8 @@ impl GameplayRateLimiter {
 mod limiter_tests {
     use super::{
         CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
-        DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, GameplayRateLimiter, INPUT_OVERFLOW_GAP_MS,
-        INPUT_SUSTAINED_OVERFLOW_MS, InputVerdict,
+        DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, GameplayRateLimiter,
+        INPUT_OVERFLOW_STREAK_GAP_MS, INPUT_SUSTAINED_OVERFLOW_MS, InputVerdict,
     };
 
     #[test]
@@ -1548,7 +1548,7 @@ mod limiter_tests {
             }
             // stalls that are further apart than the gap do not add up to a disconnect
             for _ in 0..10 {
-                now += INPUT_OVERFLOW_GAP_MS + 1_000;
+                now += INPUT_OVERFLOW_STREAK_GAP_MS + 1_000;
                 for _ in 0..60 {
                     assert_ne!(l.admit_input(1, now), InputVerdict::Disconnect);
                 }
