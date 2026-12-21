@@ -13982,7 +13982,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "c93b05106bfb434a3a1e4b7cae5c3c1a5674a7e5e9a49bab2f1bdb4064bcf223"
+      "sha256": "d22e5156819c6a7b3075052128948cf65c87900648d81f551832bb62bca2f949"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -14330,7 +14330,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarPreviewShop.test.ts",
-      "sha256": "eb892b64bc621b5b4f8a2e4752fd59c719732e6599f640df575ce29bc27ce302"
+      "sha256": "dc59d77fd5059914d1af8198cd13c2f668cc28af51b73840590772c2d8acccf7"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCatalog.test.ts",
@@ -17506,7 +17506,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "9e7119f77f25c2c871a5a0d864f47cabfa7d6ed2dd3003ffe74f253b87850c23"
+      "sha256": "2520e41d1868ae4e61ff660870f603b08493c3915e4882d3cd23f82a3d17d5ba"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
@@ -18678,7 +18678,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "245e2bebec43642f4bfa439d49d5978275e8a0bd17a2e7dfff9428cefabeaad6"
+      "sha256": "fcbb2f9b63e81665064e2205a1ba0928690daceebc1269b8b1f099423597aab0"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19782,7 +19782,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
-      "sha256": "a90655fb7a7a42d131cd53be34878703257020ca75e2b6c33fac5deabd3bb39a"
+      "sha256": "b6e427478c59cb3e53e12053bc5e777568800f25e15ab4640bdac07f54df18b3"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",

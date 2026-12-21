@@ -5093,7 +5093,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     [previewIsBase, lookRequest, equippedWearables]
   )
   const previewWearables = useCallback((urns: string[] | null) => {
-    setPreviewIsBase(urns == null ? null : urns.every(isBaseWearable))
+    setPreviewIsBase(urns == null ? null : urns.length > 0 && urns.every(isBaseWearable))
     driverRef.current?.send({ kind: 'previewAvatar', urns })
   }, [])
   const focusPreview = useCallback((focus: PreviewFocus) => {
@@ -5212,9 +5212,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const previewOutfit = useCallback((slot: number) => {
     const driver = driverRef.current
     if (driver == null) return
+    // Saved previews update the equipped list through sendEquipped. Drop a Shop try-on
+    // before the draft takes over so its classification cannot mask that list.
+    previewWearables(null)
     setOutfitEquipping(slot)
     driver.send({ kind: 'previewOutfit', slot })
-  }, [])
+  }, [previewWearables])
   const restoreOutfitPreview = useCallback(() => {
     driverRef.current?.send({ kind: 'restoreOutfitPreview' })
   }, [])

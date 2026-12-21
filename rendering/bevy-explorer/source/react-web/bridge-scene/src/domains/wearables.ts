@@ -12,7 +12,7 @@ import type { Ctx } from '../bridge'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { currentLook, editLook } from './avatarDraft'
 import { bodyShapesOf, splitBodyShape } from '@explorer-core/engine/bodyShape'
-import { itemHides, type HideData } from '@explorer-core/engine/avatarHides'
+import { hiddenBy, itemHides, type HideData } from '@explorer-core/engine/avatarHides'
 import { identity } from '../identity'
 
 // An item's shown name: its `i18n` English text when there is one, else `name`. Base wearables need it: their `name` is the item id
@@ -39,27 +39,38 @@ type CatalogElement = {
   entity?: { metadata?: { description?: unknown; i18n?: unknown; thumbnail?: string; data?: HideData }; content?: Array<{ file: string; hash: string }> }
 }
 
-// item-urn → deployable token urn (see tokenUrnOf), what the equip handler sends. The map
-// accumulates across fetched pages + the equipped set, so any item the user has actually
-// seen/equipped can be equipped.
-const tokenUrnByItem = new Map<string, string>()
+// Index the local player's catalogue pages and equipped set by item URN. Keep just the
+// deployable token and the visibility information used by the preview camera.
+type LocalItem = { token?: string; bodyShape?: string; category?: string; hides?: string[] }
+const localItems = new Map<string, LocalItem>()
 // Bumped on an account change, so a page that was requested for the previous account adds no tokens.
 let account = 0
 identity.onChange(() => {
   account += 1
-  tokenUrnByItem.clear()
+  localItems.clear()
 })
 
-function accumulateTokens(elements: CatalogElement[]): void {
-  for (const el of elements) {
-    const full = tokenUrnOf(el)
-    if (full !== el.urn) tokenUrnByItem.set(el.urn, full)
+function rememberItems(items: Wearable[], bodyShape?: string): void {
+  for (const { urn, category, hides } of items) {
+    if (category !== 'unknown') localItems.set(urn, { token: localItems.get(urn)?.token, bodyShape, category, hides })
   }
+}
+
+/** Compare only what can change the rendered look. Keep unknown items in the comparison
+ *  so an uncached try-on still waits for the renderer. */
+export function visibleWearables(urns: readonly string[], bodyShape: string | undefined, forced: readonly string[]): string[] {
+  const items = urns.map((urn) => {
+    const id = itemUrn(urn)
+    const item = localItems.get(id)
+    return { id, category: item?.category ?? id, hides: item?.bodyShape === bodyShape ? item?.hides : undefined }
+  })
+  const hidden = hiddenBy(items, [...forced])
+  return items.filter((item) => item.id !== bodyShape && !hidden.has(item.category)).map((item) => item.id).sort()
 }
 
 /** The urn the look deploys for an item seen in a fetched page or the equipped set. */
 export function deployableUrn(urn: string): string {
-  return tokenUrnByItem.get(urn) ?? urn
+  return localItems.get(urn)?.token ?? urn
 }
 
 export type CatalogPageParams = {
@@ -105,7 +116,12 @@ export async function fetchWearablesPage(
     return undefined
   })
   const elements = data?.elements ?? []
-  if (requestedFor === account) accumulateTokens(elements)
+  if (requestedFor === account) {
+    for (const el of elements) {
+      const token = tokenUrnOf(el)
+      if (token !== el.urn) localItems.set(el.urn, { ...localItems.get(el.urn), token })
+    }
+  }
   const look = currentLook()
   const owned = look != null ? [look.bodyShape, ...look.wearables] : []
   const items: Wearable[] = elements.map((el) => {
@@ -127,6 +143,7 @@ export async function fetchWearablesPage(
       ...ownedCopies(el)
     }
   })
+  if (requestedFor === account && p.includeEntities !== false) rememberItems(items, look?.bodyShape)
   return { items, total: data?.totalAmount ?? items.length, failed }
 }
 
@@ -178,16 +195,19 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
 // The LOCAL PLAYER's equipped set: resolveWearables plus item→token indexing so a later equip can
 // deploy them (equip needs it even before any grid page is fetched). Shared by `getWearables` (the
 // live avatar), `equipOutfit` (a saved outfit's wearables) and the passport's own-profile path.
-// Own urns ONLY: tokenUrnByItem is keyed by ITEM urn and is what the equip handler deploys, so
+// Own urns ONLY: localItems is keyed by ITEM urn and is what the equip handler deploys, so
 // another user's tokenId would overwrite ours for a commonly-owned item and the next equip would
 // claim a token we don't own — the catalyst rejects that deploy and the change silently doesn't
 // persist. Anyone else's urns go through resolveWearables.
 export async function resolveEquippedSet(urns: string[], opts: ResolveOpts = {}): Promise<Wearable[]> {
   for (const u of urns) {
     const item = itemUrn(u)
-    if (item !== u) tokenUrnByItem.set(item, u)
+    if (item !== u) localItems.set(item, { ...localItems.get(item), token: u })
   }
-  return await resolveWearables(urns, opts)
+  const requestedFor = account
+  const items = await resolveWearables(urns, opts)
+  if (requestedFor === account) rememberItems(items, opts.bodyShape)
+  return items
 }
 
 // A retry or a newer look supersedes a lookup still resolving item definitions.

@@ -106,9 +106,6 @@
   left: 0;
   width: var(--card-left);
 }
-.inModal .avatarDrag .fitView {
-  right: 20px;
-}
 .inModal .hints {
   left: 20px;
 }

@@ -83,6 +83,14 @@ vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ ge
 vi.mock('../../bridge-scene/node_modules/@dcl/react-ecs/dist/index.js', () => ({ default: { createElement: () => null }, UiEntity: () => null }))
 const draft = vi.hoisted(() => ({ look: null as Record<string, unknown> | null }))
 vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => draft.look }))
+vi.mock('../../bridge-scene/src/http', () => ({ catalystBase: async () => 'https://example.invalid' }))
+vi.mock('../../bridge-scene/src/domains/collections', () => ({
+  thumbnailUrl: () => undefined,
+  resolveDefsByUrnChecked: async () => ({
+    defs: new Map(['shirt', 'coat', 'skin'].map((item) => ['urn:' + item, { data: { category: item === 'skin' ? 'skin' : 'upper_body' } }])),
+    failed: new Set()
+  })
+}))
 const { api } = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
@@ -215,6 +223,68 @@ describe('camera timing when a wearable changes', () => {
     page.zoom(PREVIEW_MIN_ZOOM)
     page.wear(null)
     page.zoom(1)
+    expect(page.camera()).toBeCloseTo(BODY)
+  })
+
+  it('does not wait for a new render when Shop only reorders the same items', async () => {
+    const page = await dressed('catalog')
+    page.emit({ kind: 'previewAvatar', urns: ['urn:shirt', 'urn:hat'] } as PageToScene)
+    page.report(2, 4)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.emit({ kind: 'previewAvatar', urns: ['urn:hat', 'urn:shirt'] } as PageToScene)
+    page.zoom(1)
+    expect(page.camera()).toBeCloseTo(SHOP_FRAMING.range)
+  })
+
+  it.each([null, 'catalog'] as const)('applies a page switch during an outfit load from %s', async (stage) => {
+    const page = await dressed(stage)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:hat')
+    page.zoom(1)
+    page.report(2, 1)
+    page.emit({ kind: 'previewStage', rect: stage == null ? STAGE : null, framing: 'catalog' } as PageToScene)
+    const expected = stage == null ? SHOP_FRAMING.range : BODY
+    expect(page.camera()).toBeCloseTo(expected)
+    page.report(3, 4)
+    expect(page.camera()).toBeCloseTo(expected)
+  })
+
+  it('allows a category change while the renderer is silent', async () => {
+    const page = await dressed(null)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:hidden')
+    page.zoom(1)
+    page.emit({ kind: 'previewFocus', focus: 'head' } as PageToScene)
+    page.frame(1 / 60)
+    expect(page.camera()).toBeLessThan(BODY)
+    page.frame(1)
+    expect(page.camera()).toBeCloseTo(HEAD)
+  })
+
+  it('updates the viewport framing immediately during a reset', async () => {
+    const page = await dressed(null)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.wear('urn:sweater')
+    page.zoom(1)
+    page.emit({ kind: 'engineViewport', region: 'avatarPreview', rect: WINDOW, focus: { ...WINDOW, height: WINDOW.height / 2 }, dpr: 1 } as PageToScene)
+    expect(page.camera()).toBeCloseTo(BODY * 2)
+  })
+
+  it('resets immediately when a skin hides the changed shirt', async () => {
+    const page = await dressed(null)
+    const { resolveEquippedSet } = await import('../../bridge-scene/src/domains/wearables')
+    const shape = 'urn:decentraland:off-chain:base-avatars:BaseMale'
+    await resolveEquippedSet(['urn:shirt', 'urn:coat', 'urn:skin'], { bodyShape: shape })
+    page.emit({ kind: 'previewAvatar', urns: ['urn:skin', 'urn:shirt'] } as PageToScene)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    page.emit({ kind: 'previewAvatar', urns: ['urn:skin', 'urn:coat'] } as PageToScene)
+    page.zoom(1)
+    expect(page.camera()).toBeCloseTo(BODY)
+    page.zoom(PREVIEW_MIN_ZOOM)
+    draft.look = { ...draft.look, forceRender: ['upper_body'] }
+    page.zoom(1)
+    expect(page.camera()).toBeCloseTo(BODY / PREVIEW_MIN_ZOOM)
+    page.report(2, 4)
     expect(page.camera()).toBeCloseTo(BODY)
   })
 

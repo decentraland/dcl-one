@@ -279,7 +279,7 @@
 .preview .fitView {
   position: absolute;
   bottom: 20px;
-  right: 20px;
+  right: 32px;
   pointer-events: auto;
 }
 /* Over the avatar while the Shop's first page loads, where the preview avatar will stand: its window's middle. */

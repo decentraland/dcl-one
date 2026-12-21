@@ -21,6 +21,7 @@ import type { Entity } from '@dcl/ecs'
 import type { Ctx } from '../bridge'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, type EngineViewportRequest, type FeatureFlag, type PreviewFocus, type PreviewNametag, type PreviewStageTheme } from '@explorer-core/engine/protocol'
 import { currentLook } from './avatarDraft'
+import { visibleWearables } from './wearables'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, chosenStagePreset, offeredStagePresets } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
@@ -204,6 +205,7 @@ let lookLoad: { watch: LoadWatch; done: () => void } | null = null
 type LoadWatch = {
   entity: Entity
   since: number
+  holdReset?: boolean
   frames: number
   done: boolean
 }
@@ -306,7 +308,8 @@ function shapeOf(look: WornLook, override: string[] | null = null): ShapeData {
   }
 }
 
-const shapeKey = (shape: ShapeData): string => JSON.stringify(shape)
+// A try-on can move an already worn item to the end of the list.
+const shapeKey = (shape: ShapeData): string => JSON.stringify({ ...shape, wearables: [...shape.wearables].sort(), forceRender: [...shape.forceRender].sort() })
 
 function setShape(entity: Entity, shape: ShapeData): void {
   const mut = AvatarShape.getMutableOrNull(entity)
@@ -653,12 +656,22 @@ export function syncShape(): void {
   }
   if (stage !== 'lobby' || standbyEntity == null || !AvatarShape.has(avatarEntity)) {
     const first = !AvatarShape.has(avatarEntity)
+    // A hidden replacement or a no-op force-render edit changes the draft, but the
+    // renderer emits no load report for an unchanged appearance.
+    const before = AvatarShape.getOrNull(avatarEntity)
+    const watching = shownLoaded && region === 'avatarPreview' && (zoom !== 1 || userView || showLoad?.holdReset)
+    const changed = watching && before != null && (
+      before.bodyShape !== shape.bodyShape ||
+      JSON.stringify(visibleWearables(before.wearables, before.bodyShape, before.forceRender ?? [])) !==
+        JSON.stringify(visibleWearables(shape.wearables, shape.bodyShape, shape.forceRender))
+    )
     setShape(avatarEntity, shape)
     if (stage === 'lobby') shownKey = key
     // The renderer keeps the previous avatar on screen until the replacement finishes.
     // Watch replacements as well as the initial load, without closing the preview again.
     if (first || stage === 'lobby') shownLoaded = false
-    showLoad = watchLoad(avatarEntity)
+    if (!shownLoaded) showLoad = watchLoad(avatarEntity)
+    else if (changed) showLoad = { ...watchLoad(avatarEntity), holdReset: showLoad?.holdReset }
     return
   }
   wanted = { key, shape }
@@ -791,6 +804,12 @@ export function deliverNametag(
   return { avatar, tag }
 }
 
+// A later camera command takes precedence over the outfit reset. The first load still
+// owns the opening cover, even if the page or viewport has changed.
+function cancelReplacement(): void {
+  if (shownLoaded) showLoad = null
+}
+
 export function registerAvatarPreview(ctx: Ctx): void {
   loadOfferedPresets(ctx)
   // a page that starts listening late missed the answer, and may never report a lobby region
@@ -850,6 +869,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     }
     region = msg.region
     if (msg.rect == null) {
+      if (stage === 'backpack') cancelReplacement()
       if (avatarEntity != null) disposeIn = DISPOSE_FRAMES
       else rect = null
       return
@@ -874,6 +894,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       const next = focus != null && focus.height > 0 && msg.rect.height > 0 ? { scale: msg.rect.height / focus.height, centre: (focus.y + focus.height / 2 - msg.rect.y) / msg.rect.height } : WHOLE_RECT
       if (next.scale !== fit.scale || next.centre !== fit.centre || !same) {
         fit = next
+        cancelReplacement()
         applyFraming(framing)
       }
     }
@@ -904,7 +925,10 @@ export function registerAvatarPreview(ctx: Ctx): void {
     const to = FRAMING[msg.focus] ?? FRAMING.body
     if (to === framingTo && !userView) return
     // Randomize and undo can change the draft between the regular shape polls.
-    if (userView) syncShape()
+    if (userView) {
+      syncShape()
+      if (shownLoaded && showLoad != null) showLoad.holdReset = true
+    } else if (showLoad?.holdReset) cancelReplacement()
     scrollTarget = null
     userView = false
     framingFrom = framing
@@ -932,8 +956,8 @@ export function registerAvatarPreview(ctx: Ctx): void {
     } else if (stage === 'backpack' && showLoad != null) {
       pollLoad(showLoad)
       if (showLoad.done) {
+        if (showLoad.holdReset) applyFraming(framing)
         showLoad = null
-        if (shownLoaded) applyFraming(framing)
         shownLoaded = true
       }
     }
@@ -956,7 +980,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
       range: framingFrom.range + (framingTo.range - framingFrom.range) * e,
       centerY: framingFrom.centerY + (framingTo.centerY - framingFrom.centerY) * e
     }
-    applyFraming(framing)
+    if (!showLoad?.holdReset) applyFraming(framing)
   })
   ctx.push((dt) => {
     if (scrollTarget == null || framingT < 1 || cameraEntity == null || !backpackOwnCamera()) return
@@ -981,6 +1005,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     if (shopStage != null && msg.rect != null) {
       shopStage = msg.rect
       if (page !== framingTo) {
+        cancelReplacement()
         framingFrom = framing
         framingTo = page
         framingT = 0
@@ -989,6 +1014,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     }
     // The stage coming up or going: the page's framing at once.
     shopStage = msg.rect
+    cancelReplacement()
     showPodium(shopStage == null)
     resetView(shopStage != null ? page : FRAMING.body)
     applyFraming(framing)
@@ -1006,14 +1032,17 @@ export function registerAvatarPreview(ctx: Ctx): void {
   ctx.on('previewZoom', (msg) => {
     if (stage !== 'backpack') return
     const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, Number.isFinite(msg.zoom) ? msg.zoom : 1))
-    if (next === 1 && zoom !== 1) syncShape()
+    if (next === 1 && zoom !== 1) {
+      syncShape()
+      if (shownLoaded && showLoad != null) showLoad.holdReset = true
+    } else cancelReplacement()
     const anchor = Number.isFinite(msg.anchor) ? Math.min(1, Math.max(0, msg.anchor)) : 0.5
     // The height under the anchor stays where it is: the same share of the view above the framing's centre, before and after.
     const above = (fit.centre - anchor) * fit.scale
     const height = framing.centerY + shiftWithin(framing, zoom, zoomShift) + (framing.range / zoom) * above
     zoomShift = shiftWithin(framing, next, height - (framing.range / next) * above - framing.centerY)
     zoom = next
-    applyFraming(framing)
+    if (!showLoad?.holdReset) applyFraming(framing)
   })
 
   ctx.on('previewScroll', (msg) => {
@@ -1023,6 +1052,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     const from = fovForRange(base.range, FRAMING.body.range)
     const to = scrolledFov(from, msg.delta)
     if (to === from) return
+    cancelReplacement()
     userView = true
     // a category's framing still easing in stops there: the view follows the wheel from where it is
     framingT = 1
@@ -1037,6 +1067,7 @@ export function registerAvatarPreview(ctx: Ctx): void {
     if (!backpackOwnCamera() || framingT < 1) return
     const centerY = panned(framing.centerY, msg.dy, fovForRange(framing.range, FRAMING.body.range), PAN_BOUNDS)
     if (centerY === framing.centerY) return
+    cancelReplacement()
     userView = true
     // a view still following the wheel ends where the wheel would have sent it had the drag come first
     if (scrollTarget != null) {
@@ -1135,9 +1166,6 @@ function backpackOwnCamera(): boolean {
 // otherwise), the view kept inside the framing.
 function applyFraming(f: { range: number; centerY: number }, z: number = zoom, shift: number = zoomShift, within: { scale: number; centre: number } = fit): void {
   if (cameraEntity == null || stage !== 'backpack') return
-  // Keep the old look at its current size until the renderer swaps it. The target framing
-  // can still advance, and a later Fit or manual adjustment takes precedence.
-  if (region === 'avatarPreview' && shownLoaded && showLoad != null && z === 1 && !userView) return
   const cam = TextureCamera.getMutableOrNull(cameraEntity)
   const range = (f.range / z) * within.scale
   if (cam?.mode?.$case === 'orthographic') cam.mode.orthographic.verticalRange = range
