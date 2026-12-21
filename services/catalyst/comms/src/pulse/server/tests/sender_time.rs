@@ -181,6 +181,20 @@ fn a_teleport_starts_the_senders_clock_afresh() {
     assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1600);
 }
 
+#[test]
+fn a_reconnect_starts_the_senders_clock_afresh() {
+    let mut srv = observed();
+    srv.dispatch(SENDER, 0, &input_at(8.0, Some(100)), 0, 1100);
+    srv.dispatch(SENDER, 0, &input_at(9.0, Some(200)), 0, 1300);
+    assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1200);
+    srv.remove_peer_state(SENDER);
+    authed(&mut srv, SENDER, "wallet-1");
+    // 100 ms slower than the fastest input before the disconnect, but on a new clock: placed at
+    // its arrival.
+    srv.dispatch(SENDER, 0, &input_at(8.0, Some(300)), 0, 1400);
+    assert_eq!(srv.board.try_read(SENDER).unwrap().sample_tick, 1400);
+}
+
 /// Emote events are stamped on the subject's clock, as its deltas are. The emote's own timer keeps
 /// arrival time.
 #[test]
