@@ -1059,6 +1059,11 @@ mod tests {
     /// An observer frame at 60 frames a second, milliseconds.
     const FRAME: f64 = 1000.0 / 60.0;
 
+    /// An observer frame at 59 frames a second, milliseconds: three frames take 50.8 ms, so a
+    /// frame's phase against the ticks goes round every 1.2 s, as the live client's frames drift
+    /// against the server's ticks.
+    const DRIFTING: f64 = 1000.0 / 59.0;
+
     fn median(values: &mut [f64]) -> f64 {
         values.sort_by(f64::total_cmp);
         values[values.len() / 2]
@@ -1072,9 +1077,6 @@ mod tests {
     /// frame. Without the hosts the decoder stamps each at its arrival.
     #[test]
     fn a_web_observer_stamps_its_receipts_a_frame_or_two_after_their_arrival() {
-        // 59 frames a second: three frames take 50.8 ms, so a frame's phase against the ticks
-        // goes round every 1.2 s
-        const DRIFTING: f64 = 1000.0 / 59.0;
         let mut lags = run_frames(&Net::N3.with_hosts(true), 30.0, DRIFTING).receipt_lags;
         assert!(lags.len() > 300, "{}", lags.len());
         let median = median(&mut lags);
@@ -1115,12 +1117,14 @@ mod tests {
     /// frame that takes in the delta that made them reads it, a frame or two after it arrived:
     /// under N3 a frame or more after that delta arrived at the median (the live rig's, 20 to
     /// 25 ms). Each reaches the server past the tick after the one that sent that delta and waits
-    /// for the next: 35 to 50 ms at the median (the live server's, 43 to 44 ms). Without the
-    /// hosts a request leaves on the frame that read the delta.
+    /// for the next: 35 to 50 ms at the median (the live server's, 43 to 44 ms). The frames drift
+    /// against the ticks, as the live client's do: at 60 frames a second three frames make a
+    /// tick, the deltas reach the observer at one phase of its frame and the wait shows that
+    /// phase. Without the hosts a request leaves on the frame that read the delta.
     #[test]
     fn the_web_clients_requests_leave_on_its_next_frame() {
         let requests = |net: &Net| {
-            let mut loopback = run_frames(net, 60.0, FRAME);
+            let mut loopback = run_frames(net, 60.0, DRIFTING);
             assert!(
                 loopback.request_lags.len() > 40,
                 "{}",
@@ -1132,10 +1136,10 @@ mod tests {
             )
         };
         let (lag, wait) = requests(&Net::N3.with_hosts(true));
-        assert!(lag >= FRAME, "{lag} ms");
+        assert!(lag >= DRIFTING, "{lag} ms");
         assert!((35.0..50.0).contains(&wait), "{wait} ms");
         let (lag, _) = requests(&Net::N3);
-        assert!(lag < FRAME, "{lag} ms");
+        assert!(lag < DRIFTING, "{lag} ms");
     }
 
     /// The live tools' relay impairs only the way down to the observer: under a case they play,

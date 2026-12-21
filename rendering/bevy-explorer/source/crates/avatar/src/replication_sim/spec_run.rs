@@ -420,9 +420,10 @@ mod tests {
     /// target delay takes that spread in and the states it plays toward lead its playhead
     /// further. Its receipts also lead the clock its playback reads, by 12 ms (the live
     /// client's, 11.9 ms at the median), so its playhead plays that much further behind each
-    /// state it reads. Over ten seeds the rig's web client keeps a margin of 136 ms or more at
-    /// the median before each hole (130 ms with its receipts on its playback's clock, 122 ms
-    /// stamped at their arrival; the live client's 154 ms), and no hole outlasts the stall.
+    /// state it reads. Over ten seeds the rig's web client keeps a margin of 140 ms or more at
+    /// the median before each hole (143 ms on these seeds; 130 ms with its receipts on its
+    /// playback's clock, 122 ms stamped at their arrival; the live client's 154 ms), and no hole
+    /// outlasts the stall.
     #[test]
     fn a_web_observer_keeps_its_margin_before_a_wifi_spike_hole() {
         let (scenario, net) = scenario(link_cases::find("wifi-spike").unwrap(), None).unwrap();
@@ -451,7 +452,7 @@ mod tests {
         margins.sort_by(f64::total_cmp);
         let margin = margins[margins.len() / 2];
         assert!(
-            longest < 301.0 && margin >= 136.0,
+            longest < 301.0 && margin >= 140.0,
             "longest hole {longest:.0} ms, margin {margin:.0} ms at the median (live \
              {LIVE_MARGIN_MS} ms); holes (ms/margin ms): {report}"
         );
