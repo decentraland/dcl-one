@@ -573,9 +573,13 @@ impl RemoteTimeline {
         if self.cadence.tier() != tier {
             self.buffer.set_tier(self.cadence.tier());
         }
-        if self.cadence.tier() == Tier::Far && !received.far_tier_motion {
+        if self.cadence.tier() == Tier::Far
+            && !received.far_tier_motion
+            && sample.clock_epoch != SENDER_CLOCK_EPOCH
+        {
             // A server that does not state it sends them may leave the velocity and gait blend
-            // out of a far delta: what the decoder holds may be from the last nearer state.
+            // out of a far delta: what the decoder holds may be from the last nearer state. A
+            // state on its sender's clock does not come from that server: it carries its own.
             sample.pose.velocity = None;
             sample.pose.movement_blend = None;
         }
@@ -2391,9 +2395,10 @@ mod tests {
     /// A sender paces its movement at least 100 ms apart, on the first frame past that: 125 ms
     /// at 24 fps, about 111 ms at 45 or 72 fps, 133 ms at 15 fps. A far delta carries the newest
     /// input that reached the server before its 200 ms tick, stamped at that input on a steady
-    /// link (at its arrival or at its sampling time), so a gap under 140 ms comes every two
-    /// to five gaps: the far tier shows once six gaps are in, and stays. The same sender at a
-    /// nearer tier, one delta per input, never shows it.
+    /// link (at its arrival or at its sampling time), so a gap as short as 111 ms comes every two
+    /// to five gaps, and the mean of six stays over [`FAR_CADENCE_ABOVE_SECS`]: the far tier
+    /// shows once six gaps are in, and stays. The same sender at a nearer tier, one delta per
+    /// input, never shows it.
     #[test]
     fn a_far_tier_sender_paced_over_a_tenth_of_a_second_is_the_far_tier() {
         for spacing_ms in [111u32, 125, 133] {
@@ -2499,6 +2504,25 @@ mod tests {
         }
     }
 
+    /// A state on its sender's clock (a LiveKit movement, which has no Pulse receipt) carries its
+    /// sender's own velocity and gait blend at any cadence, so the far tier keeps them whatever
+    /// the Pulse server states, or with no Pulse connection at all.
+    #[test]
+    fn the_far_tier_keeps_the_velocity_of_a_state_on_its_senders_clock() {
+        let mut timeline = RemoteTimeline::new();
+        let mut clock = PulseClock::default();
+        for k in 0..9 {
+            let mut state = received(0.2 * k as f64, Vec3::X);
+            state.far_tier_motion = false;
+            state.sample.clock_epoch = SENDER_CLOCK_EPOCH;
+            timeline.ingest(state, 1.0 / 60.0, &mut clock);
+            let newest = timeline.buffer.points().last().unwrap();
+            assert_eq!(newest.velocity, Some(Vec3::X), "delta {k}");
+            assert_eq!(newest.movement_blend, Some(1.0), "delta {k}");
+        }
+        assert_eq!(timeline.cadence.tier(), Tier::Far);
+    }
+
     /// One far-tier delta from the state at sequence `from_seq` to the one at `seq`, as Pulse
     /// builds it for any tier: the fields that changed, the velocity and gait blend included.
     fn far_delta(
@@ -2531,11 +2555,12 @@ mod tests {
 
     /// A player who joined standing runs on at the far tier of a server that states it sends the
     /// velocity and gait blend there: steadily, then speeding up and slowing down between a jog
-    /// and a run, then steadily again. Each far delta brings the
-    /// velocity and gait blend when they changed since the one before, and is stamped at its
-    /// input, not at its tick (the input's arrival, or the time the sender sampled it): up to
-    /// 90 ms before the 200 ms tick that sends it, so a pair every 0.8 s is under 140 ms apart. Once the cadence shows the far tier, it stays through the
-    /// changes of pace; every state is drawn with a velocity and a blend, the sender's; the delay
+    /// and a run, then steadily again. Each far delta brings the velocity and gait blend when
+    /// they changed since the one before, and is stamped at its input, not at its tick (the
+    /// input's arrival, or the time the sender sampled it): up to 90 ms before the 200 ms tick
+    /// that sends it, so a pair every 0.8 s is as little as 110 ms apart. Once the cadence shows
+    /// the far tier, it stays through the changes of pace; every state is drawn with a velocity
+    /// and a blend, the sender's; the delay
     /// is measured from them, the far tier's wait for its tick included, so the avatar is seldom
     /// drawn past the newest state; and it is never drawn stepping back while the player runs
     /// forward, nor plays the idle gait.

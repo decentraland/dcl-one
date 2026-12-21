@@ -130,8 +130,8 @@ impl CurrentReceiver {
             .add_systems(PreUpdate, deliver)
             .add_systems(PostUpdate, (animate, end_landing).chain());
         add_playback_systems(&mut app);
-        // the rig's server sends the velocity and gait blend in every delta that changes them, at
-        // any tier, as a Pulse that states it does
+        // the rig's server sends the velocity and gait blend in every delta that changes them, as
+        // a Pulse that states it does, so a far tier read from its stamps keeps them
         app.insert_resource(PulseSendsFarTierMotion(true));
         // the ground the source stands on, where the Explorer finds its scenes' colliders
         add_flat_ground(&mut app, START.y);

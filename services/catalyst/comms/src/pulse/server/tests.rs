@@ -906,8 +906,7 @@ async fn handshake_negotiates_features_masking_unknown_bits() {
 }
 
 /// The Explorer keeps far-tier velocity and movement blend only from a server that states this
-/// bit. The accepted handshake's response states it whatever the client offered: the response
-/// takes no offer.
+/// bit, so the accepted handshake's response states it.
 #[test]
 fn the_handshake_states_far_tier_motion() {
     use crate::pulse::server::FEATURE_FAR_TIER_MOTION;

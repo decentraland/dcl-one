@@ -762,7 +762,8 @@ pub(super) mod tests {
         buffer.insert(sample(0.2, SampleKind::Teleport, at_x(12.0)));
         assert_eq!(snaps(&buffer), [false, true, true]);
 
-        // Without velocities, the far tier's, the length decides.
+        // Without velocities, as at the far tier of a server that does not send them, the length
+        // decides.
         let mut far = SampleBuffer::new(Tier::Far);
         let still = |x: f32| Pose {
             position: Vec3::new(x, 0.0, 0.0),
