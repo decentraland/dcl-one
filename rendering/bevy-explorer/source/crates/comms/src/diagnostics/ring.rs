@@ -81,8 +81,10 @@ impl Rings {
         merged.sort_by_key(|e| e.seq);
         merged.dedup_by_key(|e| e.seq);
 
-        let first_kept = merged.first().map_or(self.next_seq, |e| e.seq);
-        let truncated = first_kept > query.since + 1;
+        // Seqs go only to kept events, so with nothing evicted the ones above
+        // `since` are contiguous: fewer than that means some were dropped.
+        let expected = self.next_seq.saturating_sub(query.since);
+        let truncated = (merged.len() as u64) < expected;
 
         let events = merged
             .into_iter()
@@ -231,6 +233,22 @@ mod tests {
         });
         assert!(from_end.events.is_empty());
         assert!(!from_end.truncated);
+    }
+
+    #[test]
+    fn a_read_across_detail_evicted_behind_an_old_lifecycle_event_is_marked_truncated() {
+        let mut rings = Rings::default();
+        rings.push(0, 0, None, lifecycle(), false); // 1
+        for _ in 0..20_005 {
+            rings.push(0, 0, None, detail(), true); // 2..=20_006
+        }
+        let from_start = rings.read(&EventQuery::default());
+        assert!(from_start.truncated);
+        let from_6 = rings.read(&EventQuery {
+            since: 6,
+            ..Default::default()
+        });
+        assert!(!from_6.truncated);
     }
 
     #[test]
