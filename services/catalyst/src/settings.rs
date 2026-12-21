@@ -314,6 +314,8 @@ pub(crate) fn market_settings(
             sales_enabled: config.marketplace.marketplace_sales_index_enabled,
             committee_enabled: config.marketplace.marketplace_committee_index_enabled,
             idle_backoff: config.marketplace.marketplace_index_idle_backoff,
+            adaptive_windows: config.marketplace.marketplace_index_adaptive_windows,
+            share_timestamps: config.marketplace.marketplace_index_share_timestamps,
             third_party_registry_enabled: config
                 .marketplace
                 .marketplace_third_party_registry_index_enabled,
