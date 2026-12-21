@@ -153,6 +153,7 @@ const OptionList = React.forwardRef<HTMLDivElement, Props>((props, ref) => {
           onChange={handleSearchChange}
           onClick={handleSearchClick}
           autoSelect
+          autoFocus
           {...searchInputProps}
         />
       ) : null}

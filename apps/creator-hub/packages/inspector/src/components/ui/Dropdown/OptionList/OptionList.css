@@ -21,8 +21,15 @@
   gap: unset;
 }
 
+/* The search field stays in view while the options scroll under it. It sticks to the list's top
+   edge, over the list's own padding, so no option shows above it. */
 .OptionList.searchable > .OptionListSearch.Text.Field {
-  padding: 0px 7px 6px 7px;
+  position: sticky;
+  top: calc(-1 * var(--uid-space-1));
+  z-index: 1;
+  margin-top: calc(-1 * var(--uid-space-1));
+  padding: var(--uid-space-1) 7px 6px 7px;
+  background: var(--ui-designer-control-bg);
 }
 
 .OptionList.searchable

@@ -105,10 +105,19 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     setActiveSource('pointer');
   }, []);
 
-  const handleSearchChange = useCallback((nextSearch: string) => {
-    setSearch(nextSearch);
-    setActiveIndex(-1);
-  }, []);
+  // Typing makes the first match active, so Enter picks it without an ArrowDown first.
+  const handleSearchChange = useCallback(
+    (nextSearch: string) => {
+      setSearch(nextSearch);
+      setActiveIndex(
+        nextSearch
+          ? options.findIndex(option => isNavigable(option) && matchesSearch(option, nextSearch))
+          : -1,
+      );
+      setActiveSource('keyboard');
+    },
+    [options],
+  );
 
   const containerSize = useContainerSize(containerRef);
   const menuPosition = usePopoverPosition({

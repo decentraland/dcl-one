@@ -239,11 +239,47 @@ describe('when the list has a search field', () => {
     await waitFor(() => expect(within(listbox).queryByText('Alpha')).toBeNull());
 
     fireEvent.keyDown(search, { key: 'ArrowDown' });
-    expect(activeOption(trigger)?.textContent).toBe('Gamma');
+    expect(activeOption(search)?.textContent).toBe('Gamma');
 
     fireEvent.keyDown(search, { key: 'Enter' });
     expect(onChange.mock.calls[0][0].target.value).toBe('c');
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('should focus the search field when the list opens', () => {
+    const { trigger } = renderDropdown({ searchable: true });
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('Search'));
+  });
+
+  it('should make the first match active while typing, so Enter selects it', async () => {
+    const { trigger, onChange } = renderDropdown({ searchable: true });
+    fireEvent.click(trigger);
+    const search = screen.getByPlaceholderText('Search');
+
+    fireEvent.change(search, { target: { value: 'gam' } });
+    await waitFor(() =>
+      expect(
+        document.getElementById(search.getAttribute('aria-activedescendant')!)?.textContent,
+      ).toBe('Gamma'),
+    );
+
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(onChange.mock.calls[0][0].target.value).toBe('c');
+  });
+
+  it('should have no active option when the search matches only disabled options', async () => {
+    const { trigger, onChange } = renderDropdown({ searchable: true });
+    fireEvent.click(trigger);
+    const search = screen.getByPlaceholderText('Search');
+
+    fireEvent.change(search, { target: { value: 'bet' } });
+    const listbox = screen.getByRole('listbox', { hidden: true });
+    await waitFor(() => expect(within(listbox).queryByText('Alpha')).toBeNull());
+
+    expect(search.hasAttribute('aria-activedescendant')).toBe(false);
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('should leave Space to the search field', () => {

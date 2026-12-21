@@ -470,6 +470,7 @@ export default React.memo(
               className="AddComponent"
               aria-label="Add component"
               menuAlign="right"
+              searchable
               options={componentOptions}
               trigger={
                 <div className="AddComponentTrigger">
