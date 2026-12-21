@@ -28,7 +28,8 @@ shared`. It prints the perception measures (M1 to M13, replication_sim/perceptio
 bars: first over the cells (their median, a sum for counts, the largest for maxima, the least for
 minima; a bar that holds up to a network level, over the cells at that level or below) for each
 edges, then a table for each pair of cells. A value past its bar, at a network level the bar holds
-at, is marked ✗. Through the shared edges M5's broken pairs are the ones they clamp.
+at, is marked ✗. M5 holds each column to its own edges' bars, as the rig does: the shipped edges'
+pairs not one cubic and their steps, the shared edges' pairs they clamp (they draw no step).
 """
 import argparse
 import re
@@ -149,11 +150,11 @@ ROWS = (
     ("m4_rms", "M4 perceived Δv (τ 40 ms) RMS, m/s", 3, "med", "comparative", None, None),
     ("m4_max", "M4 perceived Δv (τ 40 ms) max, m/s", 2, "max", "≤ 0.4", _le(0.4), None),
     ("m5_smooth_pairs", "M5 pairs on smooth motion", 0, "sum", "", None, None),
-    ("m5_rejected_pct", "M5 pairs on smooth motion not one cubic, %", 1, "med", "< 5", _le(5), None),
+    ("m5_rejected_pct", "M5 pairs on smooth motion not one cubic, %", 1, "med", "< 5 (two-piece)", _le(5), None),
     ("m5_line_pct", "M5 pairs on smooth motion drawn straight, %", 1, "med", "", None, None),
-    ("m5_step_p95", "M5 step of stepped pairs on smooth motion P95, m/s", 2, "med", "≤ 0.13", _le(0.13), None),
+    ("m5_step_p95", "M5 step of stepped pairs on smooth motion P95, m/s", 2, "med", "≤ 0.13 (two-piece)", _le(0.13), None),
     ("m5_left_p95", "M5 |left|/Δs of stepped pairs P95, m/s", 2, "med", "", None, None),
-    ("m5_shared_break_pct", "M5 pairs on smooth motion the shared edges clamp, %", 1, "med", "", None, None),
+    ("m5_shared_break_pct", "M5 pairs on smooth motion the shared edges clamp, %", 1, "med", "< 5 (shared)", _le(5), None),
     ("m5_jitter_corr", "M5 correlation of not one cubic with |Δs − 100 ms|", 2, "med", "", None, None),
     ("m6_over_cm", "M6 stop overshoot max, cm", 1, "max", "≤ 5", _le(5), None),
     ("m6_return_cm", "M6 stop return max, cm", 1, "max", "≤ 5 (target 2)", _le(5), None),
@@ -184,6 +185,10 @@ ROWS = (
     ("m13_start_h_p95", "M13 E_play horizontal start P95, cm", 1, "med", "", None, None),
 )
 
+# The rows whose bar holds only for a column of these edges, as the rig's cells hold M5: the
+# shipped edges on the pairs not one cubic and their steps, the shared ones on the pairs they clamp.
+EDGES_BAR = {"m5_rejected_pct": "two-piece", "m5_step_p95": "two-piece", "m5_shared_break_pct": "shared"}
+
 
 def joined(cells, key, agg, scope=None):
     """The values of `key` of the cells at network level `scope` or below (every cell for None, and
@@ -203,17 +208,19 @@ def edges_pairs(cells, only=None):
 
 
 def perception_table(columns, level=None):
-    """A row a perception measure with its bar, a column a (label, values) pair. `level` is the
+    """A row a perception measure with its bar, a column a (label, values, edges) triple: `edges`
+    the edges its cells drew their pairs with (None: unknown, every bar holds). `level` is the
     network level of the cells (None: unknown, every bar holds)."""
     def fmt(v, d):
         return "-" if v != v else f"{v:.{d}f}"
-    out = ["| Metric | Bar | " + " | ".join(label for label, _ in columns) + " |",
+    out = ["| Metric | Bar | " + " | ".join(label for label, _, _ in columns) + " |",
            "|" + "---|" * (2 + len(columns))]
     for key, label, dec, _, bar, test, scope in ROWS:
         cells = []
-        for _, values in columns:
+        for _, values, edges in columns:
             v = values.get(key, float("nan"))
-            holds = scope is None or level is None or level <= scope
+            holds = (scope is None or level is None or level <= scope) and (
+                edges is None or EDGES_BAR.get(key, edges) == edges)
             past = test is not None and holds and v == v and not test(v)
             cells.append(fmt(v, dec) + (" ✗" if past else ""))
         out.append(f"| {label} | {bar} | " + " | ".join(cells) + " |")
@@ -225,17 +232,19 @@ def edges_report(cells, only=None):
     pairs = edges_pairs(cells, only)
     if not pairs:
         raise SystemExit("no cell has a `<name>_shared` twin")
-    shipped = pairs[0][1]["edges"] or "shipped"
-    shared = pairs[0][2]["edges"] or "shared"
+    shipped_edges, shared_edges = pairs[0][1]["edges"], pairs[0][2]["edges"]
+    shipped, shared = shipped_edges or "shipped", shared_edges or "shared"
     joined_side = {
         label: {key: joined([p[side] for p in pairs], key, agg, scope) for key, _, _, agg, _, _, scope in ROWS}
         for side, label in ((2, shared), (1, shipped))}
     lines = [f"{len(pairs)} cells ({', '.join(p[0] for p in pairs)}), each the worst of its 3 runs; "
              "over the cells: median, sum for counts, the largest for maxima", "",
-             perception_table([(shared, joined_side[shared]), (shipped, joined_side[shipped])])]
+             perception_table([(shared, joined_side[shared], shared_edges),
+                               (shipped, joined_side[shipped], shipped_edges)])]
     for name, mine, twin in pairs:
         lines += ["", f"{name}", "",
-                  perception_table([(shared, twin["perception"]), (shipped, mine["perception"])],
+                  perception_table([(shared, twin["perception"], twin["edges"]),
+                                    (shipped, mine["perception"], mine["edges"])],
                                    mine["level"])]
     return "\n".join(lines)
 

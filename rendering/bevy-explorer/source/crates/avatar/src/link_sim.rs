@@ -445,7 +445,8 @@ pub struct Net {
     /// sends on every frame.
     pub sender_fps: Option<(f64, f64)>,
     /// The sender's own Pulse hop, up to the server, when it differs from the observer's:
-    /// `pulse` sets the observer's hop then. `None` sets both from `pulse`.
+    /// `pulse` sets the observer's hop then. `None` sets both from `pulse`. The case spec sets it
+    /// for the replication rig's cells and for the self replica's conditions alike.
     pub sender_pulse: Option<LinkSpec>,
 }
 
