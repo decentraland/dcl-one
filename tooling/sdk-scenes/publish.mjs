@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { build, catalogue, chooseVersion, current, home, publishIfNeeded, readJson, receipt, stage, verifyRelease } from './scenes.mjs'
+import { build, catalogue, chooseVersion, current, home, publishIfNeeded, readJson, receipt, snapshotIntegrity, stage, verifyRelease } from './scenes.mjs'
 
 const { GITHUB_OUTPUT, RUNNER_TEMP, REVISION, WORLD, SCENE, VERSION, SDK_REVISION } = process.env
 const output = (key, value) => appendFileSync(GITHUB_OUTPUT, key + '=' + value + '\n')
@@ -35,7 +35,8 @@ if (command === 'check') {
   const version = chooseVersion({ fallback: VERSION })
   const built = readJson(join(RUNNER_TEMP, 'bundle', 'package.json'))
   assert.equal(built.devDependencies['@dcl/sdk'], version, 'Bundle SDK differs from plan')
-  const dir = stage(scene, RUNNER_TEMP, WORLD, REVISION, { version, sdkRevision: SDK_REVISION || undefined })
+  const integrity = snapshotIntegrity(version, SDK_REVISION, JSON.parse(process.env.INTEGRITY || 'null'))
+  const dir = stage(scene, RUNNER_TEMP, WORLD, REVISION, { version, sdkRevision: SDK_REVISION || undefined, integrity })
   // Only the compiled entry crosses from the build job into the trusted project.
   mkdirSync(join(dir, 'bin'))
   copyFileSync(join(RUNNER_TEMP, 'bundle', scene.metadata.main), join(dir, scene.metadata.main))
@@ -48,7 +49,7 @@ if (command === 'check') {
   assert.equal(metadata.sdkVersion, VERSION)
   const verify = async (preflight = false) => {
     const entry = await current(scene, WORLD)
-    const confirmed = receipt(scene, WORLD, entry, REVISION, metadata.sdkVersion)
+    const confirmed = receipt(scene, WORLD, entry, REVISION, metadata.sdkVersion, metadata)
     if (preflight && !confirmed) {
       assert.equal(entry?.entityId ?? '', process.env.PREVIOUS_ENTITY, 'World changed since planning')
     }

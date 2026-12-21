@@ -76,7 +76,10 @@ deploys from a PR. Main pushes select only scene folders with changes.
 
 A changed pin resolves a lockfile before the frozen install. When selecting
 a release artifact, the build checks the lockfile against the five SDK
-tarballs in that artifact. Other dependencies can change during resolution.
+tarballs in that artifact. The deployed entity keeps the five checksums
+alongside its SDK version and release revision. Subsequent edits verify the
+lockfile against those checksums and reject a snapshot without them.
+Other dependencies can change during resolution.
 To reproduce the install, check out the plan revision in a disposable copy,
 use the matching run’s `package.json` from the scene build artifact and
 `pnpm-lock.yaml` from the lock artifact, then run the frozen install above.

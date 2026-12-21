@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdtempSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { candidates, catalogue, chooseVersion, covered, current, home, readJson, releaseIntegrity, schedule } from './scenes.mjs'
+import { candidates, catalogue, chooseVersion, covered, current, home, readJson, releaseIntegrity, schedule, snapshotIntegrity } from './scenes.mjs'
 
 const { GITHUB_REPOSITORY, GITHUB_EVENT_PATH, GITHUB_OUTPUT, RUNNER_TEMP, WORLD } = process.env
 const event = readJson(GITHUB_EVENT_PATH)
@@ -95,11 +95,12 @@ async function plan(scene) {
     const version = chooseVersion({ revision: sdkRevision, releaseFiles: readdirSync(dir) })
     versions.set(sdkRevision, { version, integrity: releaseIntegrity(dir, version) })
   }
-  const snapshot = versions.get(sdkRevision)
+  const snapshot = release && active?.sdkReleaseRevision !== sdkRevision ? versions.get(sdkRevision) : undefined
   const version = snapshot?.version ?? chooseVersion({
     existing, fallback: readJson(join(home, 'package.json')).devDependencies['@dcl/sdk']
   })
-  matrix.push({ scene: scene.id, source, mixed, version, sdkRevision, integrity: snapshot?.integrity, previous: existing?.entityId })
+  const integrity = snapshotIntegrity(version, sdkRevision, snapshot?.integrity ?? active?.sdkReleaseIntegrity)
+  matrix.push({ scene: scene.id, source, mixed, version, sdkRevision, integrity, previous: existing?.entityId })
 }
 for (const scene of selected) {
   try {

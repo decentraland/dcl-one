@@ -110,7 +110,7 @@ jobs:
         if: steps.pin.outputs.resolve == 'true'
         working-directory: tooling/sdk-scenes
         run: corepack pnpm@12.21.0 install --ignore-scripts --lockfile-only --no-frozen-lockfile
-      - name: Compare SDK checksums with the release artifact
+      - name: Compare SDK checksums with the release pin
         if: matrix.integrity
         env:
           INTEGRITY: ${{ toJSON(matrix.integrity) }}
@@ -162,6 +162,8 @@ jobs:
         working-directory: tooling/sdk-scenes
         run: corepack pnpm@12.21.0 install --ignore-scripts --frozen-lockfile
       - run: node tooling/sdk-scenes/publish.mjs prepare
+        env:
+          INTEGRITY: ${{ toJSON(matrix.integrity) }}
       - name: Refuse a stale retry
         env:
           GH_TOKEN: ${{ github.token }}

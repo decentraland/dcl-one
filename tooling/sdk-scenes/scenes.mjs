@@ -106,6 +106,7 @@ export function stage(scene, output, world, revision, pin = {}) {
     worldConfiguration: { name: world },
     sdkVersion: pin.version ?? version,
     sdkReleaseRevision: pin.sdkRevision,
+    sdkReleaseIntegrity: pin.integrity,
     sdkSceneRevision: revision,
     sdkTestScene: scene.id
   })
@@ -133,6 +134,17 @@ export function releaseIntegrity(dir, version) {
     const bytes = readFileSync(join(dir, 'dcl-' + name + '-' + version + '.tgz'))
     return 'sha512-' + createHash('sha512').update(bytes).digest('base64')
   })
+}
+
+// Snapshot checksums travel with the live pin after the release artifact expires.
+export function snapshotIntegrity(version, revision, integrity) {
+  if (!revision && !/-\d+\.commit-/.test(version)) return
+  assert(typeof revision === 'string' && /^[0-9a-f]{40}$/.test(revision), 'Missing SDK release revision')
+  releaseVersion('dcl-sdk-' + version + '.tgz', revision)
+  assert(Array.isArray(integrity) && integrity.length === packages.length &&
+    integrity.every(hash => typeof hash === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(hash)),
+    'Missing or invalid SDK release checksums')
+  return integrity
 }
 
 // Check pnpm 12's generated package records before installing or running the CLI.
@@ -172,9 +184,13 @@ export async function current(scene, world, request = fetch) {
   return entry
 }
 
-export function receipt(scene, world, entry, revision, version) {
+export function receipt(scene, world, entry, revision, version, pin) {
   const metadata = entry?.entity.metadata
   if (!metadata || metadata.sdkSceneRevision !== revision || metadata.sdkVersion !== version) return null
+  if (pin) {
+    assert.equal(metadata.sdkReleaseRevision, pin.sdkReleaseRevision)
+    assert.deepEqual(metadata.sdkReleaseIntegrity, pin.sdkReleaseIntegrity)
+  }
   assert(entry.entityId && entry.status === 'DEPLOYED')
   assert.equal(metadata.worldConfiguration.name, world)
   const url = new URL('https://dcl.dev/play/')

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { candidates, catalogue, chooseVersion, covered, current, home, publishIfNeeded, receipt, releaseIntegrity, releaseVersion, schedule, verifyRelease, worldUrl } from './scenes.mjs'
+import { candidates, catalogue, chooseVersion, covered, current, home, publishIfNeeded, receipt, releaseIntegrity, releaseVersion, schedule, snapshotIntegrity, verifyRelease, worldUrl } from './scenes.mjs'
 
 const scene = { id: '3,-2-example', metadata: { scene: { base: '3,-2', parcels: ['3,-2', '4,-2'] } } }
 const world = 'test.dcl.eth'
@@ -184,12 +184,14 @@ test('pin and prepare keep the frozen signing CLI and reject a mismatched build'
   json(join(project, 'scene.json'), { ...scene.metadata, main: 'bin/index.js' })
   const pkg = join(dir, 'package.json')
   const frozen = read(pkg)
+  const integrity = Array(5).fill('sha512-' + Buffer.alloc(64).toString('base64'))
   const run = command => execFileSync(process.execPath, [join(dir, 'publish.mjs'), command], {
     stdio: 'pipe',
     env: { ...process.env, SCENE: scene.id, WORLD: world, RUNNER_TEMP: out, REVISION: revision,
-      VERSION: version, GITHUB_OUTPUT: join(dir, 'outputs') }
+      VERSION: version, SDK_REVISION: revision, INTEGRITY: JSON.stringify(integrity), GITHUB_OUTPUT: join(dir, 'outputs') }
   })
   run('pin')
+  assert.equal(readFileSync(join(dir, 'outputs'), 'utf8'), 'resolve=true\n')
   assert.equal(read(pkg).devDependencies['@dcl/sdk'], version)
   const bundle = join(out, 'bundle')
   mkdirSync(join(bundle, 'bin'), { recursive: true })
@@ -205,7 +207,15 @@ test('pin and prepare keep the frozen signing CLI and reject a mismatched build'
   }
   run('prepare')
   const staged = join(out, scene.id)
-  assert.equal(read(join(staged, 'scene.json')).sdkVersion, version)
+  const metadata = read(join(staged, 'scene.json'))
+  assert.equal(metadata.sdkVersion, version)
+  assert.deepEqual(snapshotIntegrity(metadata.sdkVersion, metadata.sdkReleaseRevision, metadata.sdkReleaseIntegrity), integrity)
+  assert.throws(() => snapshotIntegrity(version, revision, undefined), /checksums/)
+  assert.throws(() => snapshotIntegrity(version, revision, ['wrong']), /checksums/)
+  assert.throws(() => snapshotIntegrity(version, undefined, integrity), /revision/)
+  assert.equal(snapshotIntegrity('7.35.1'), undefined)
+  assert.throws(() => receipt(scene, world, entry, revision, version, metadata))
+  assert(receipt(scene, world, { ...entry, entity: { metadata } }, revision, version, metadata))
   assert.deepEqual(read(join(staged, 'package.json')), frozen)
   assert.equal(readFileSync(join(staged, 'bin/index.js'), 'utf8'), 'throw new Error("must not run")')
 })
@@ -221,4 +231,23 @@ test('the frozen install must match all five release tarballs', t => {
   verifyRelease(lock, version, hashes)
   writeFileSync(tar('ecs'), 'different')
   assert.throws(() => verifyRelease(lock, version, releaseIntegrity(dir, version)), /@dcl\/ecs/)
+})
+
+test('the verifier accepts the committed pnpm lockfile and rejects a changed checksum', () => {
+  const lock = readFileSync(join(home, 'pnpm-lock.yaml'), 'utf8')
+  const version = JSON.parse(readFileSync(join(home, 'package.json'), 'utf8')).devDependencies['@dcl/sdk']
+  const records = new Map()
+  let name
+  for (const line of lock.split('\n')) {
+    if (/^  \S/.test(line)) name = line.trim().split(':')[0].replaceAll("'", '')
+    const hash = /integrity:\s*(sha512-[A-Za-z0-9+/=]+)/.exec(line)
+    if (hash) records.set(name, hash[1])
+  }
+  const hashes = ['sdk', 'sdk-commands', 'ecs', 'js-runtime', 'react-ecs'].map(name => records.get('@dcl/' + name + '@' + version))
+  verifyRelease(lock, version, hashes)
+  execFileSync(process.execPath, [join(home, 'publish.mjs'), 'verify'], {
+    env: { ...process.env, VERSION: version, INTEGRITY: JSON.stringify(hashes) }
+  })
+  hashes[1] = hashes[0]
+  assert.throws(() => verifyRelease(lock, version, hashes), /@dcl\/sdk-commands/)
 })
