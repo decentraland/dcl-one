@@ -32,13 +32,14 @@ use bevy::{
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{primitives::Aabb, storage::ShaderStorageBuffer},
+    transform::helper::TransformHelper,
 };
 use bevy_console::ConsoleCommand;
 use common::{
     bounds_calc::scene_regions,
     lod::{projected_size, screen_height, Lod, LodGroup, LodState as GroupState, DEFAULT_LOD_BIAS},
     partition::{LoadPriority, Tier},
-    sets::SceneSets,
+    sets::{PostUpdateSets, SceneSets},
     structs::{
         AppConfig, PreviewMode, PrimaryCamera, Rings, SceneMeta, FAR_LOD_MAX_TILE_LEVEL,
         PLAYER_CAMERA_FOV,
@@ -220,6 +221,10 @@ impl Plugin for SceneLodPlugin {
             )
                 .chain()
                 .in_set(SceneSets::Init),
+        )
+        .add_systems(
+            PostUpdate,
+            position_scene_lod_groups.in_set(PostUpdateSets::CameraFit),
         );
     }
 }
@@ -1516,18 +1521,11 @@ fn switch_distance(height: f32, parcels: usize, rings: &Rings) -> f32 {
 fn update_scene_lod_groups(
     mut commands: Commands,
     config: Res<AppConfig>,
-    camera: Query<(Entity, Ref<GlobalTransform>), With<PrimaryCamera>>,
-    lods: Query<(&SceneLod, &Transform), Without<SceneLodPair>>,
-    mut groups: Query<(
-        Entity,
-        &ChildOf,
-        &SceneLodPair,
-        &mut Transform,
-        &mut LodGroup,
-    )>,
+    lods: Query<&SceneLod>,
+    mut groups: Query<(Entity, &ChildOf, &SceneLodPair, &mut LodGroup)>,
 ) {
-    for (entity, parent, pair, mut transform, mut group) in &mut groups {
-        let Ok([(near, root), (far, _)]) = lods.get_many([parent.parent(), pair.far]) else {
+    for (entity, parent, pair, mut group) in &mut groups {
+        let Ok([near, far]) = lods.get_many([parent.parent(), pair.far]) else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -1554,18 +1552,38 @@ fn update_scene_lod_groups(
                 group.levels[0].screen_relative_transition_height = threshold;
             }
         }
-        let Ok((view, camera)) = camera.single() else {
+    }
+}
+
+/// Fit the reference to the camera's final pose before Bevy propagates both
+/// transforms. The camera's stored global still describes the previous pose here.
+fn position_scene_lod_groups(
+    camera: Query<Entity, With<PrimaryCamera>>,
+    lods: Query<(&SceneLod, &Transform), Without<SceneLodPair>>,
+    mut transforms: ParamSet<(
+        TransformHelper,
+        Query<(&ChildOf, &LodGroup, &mut Transform), With<SceneLodPair>>,
+    )>,
+    mut previous: Local<Option<Vec2>>,
+) {
+    let Some(camera) = camera
+        .single()
+        .ok()
+        .and_then(|view| transforms.p0().compute_global_transform(view).ok())
+    else {
+        *previous = None;
+        return;
+    };
+    let position = camera.translation().xz();
+    let moved = previous.replace(position) != Some(position);
+    for (parent, group, mut transform) in &mut transforms.p1() {
+        if group.forced_level.is_some() || (!moved && !transform.is_added()) {
+            continue;
+        }
+        let Ok((near, root)) = lods.get(parent.parent()) else {
             continue;
         };
-        if !camera.is_changed() && group.camera == Some(view) {
-            continue;
-        }
-        if group.camera != Some(view) {
-            group.camera = Some(view);
-        }
-        // Moving the reference, rather than the models, keeps the same projected
-        // distance at either end of a long or non-rectangular scene.
-        let position = camera.translation().xz();
+        // Move only the reference so a long scene is equally close at either end.
         let half = Vec2::splat(PARCEL_SIZE * 0.5);
         if let Some(point) = near
             .parcels
@@ -2311,7 +2329,18 @@ mod tests {
         .init_resource::<LodTint>()
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<SceneMaterial>>()
-        .add_systems(Update, (show_scene_lods, update_scene_lod_groups).chain());
+        // The scene runner normally orders these sets in TransformAndParentPlugin.
+        .configure_sets(
+            PostUpdate,
+            (PostUpdateSets::CameraUpdate, PostUpdateSets::CameraFit)
+                .chain()
+                .before(bevy::transform::TransformSystem::TransformPropagate),
+        )
+        .add_systems(Update, (show_scene_lods, update_scene_lod_groups).chain())
+        .add_systems(
+            PostUpdate,
+            position_scene_lod_groups.in_set(PostUpdateSets::CameraFit),
+        );
         app
     }
 
@@ -2346,6 +2375,71 @@ mod tests {
             instance_id: Some(SceneSpawner::default().spawn(Handle::default())),
             ..default()
         }
+    }
+
+    #[test]
+    fn a_camera_cut_uses_the_new_end_of_the_scene_on_the_first_draw() {
+        let mut app = group_app();
+        let rig = app.world_mut().spawn(Transform::from_xyz(8., 1., -8.)).id();
+        app.world_mut()
+            .spawn((ChildOf(rig), Camera3d::default(), PrimaryCamera::default()));
+        app.update();
+
+        // Both levels finish as the camera jumps 144 m along the same scene.
+        // It is still only one metre above the nearest parcel.
+        app.add_systems(
+            PostUpdate,
+            (move |mut transforms: Query<&mut Transform>| {
+                transforms.get_mut(rig).unwrap().translation.x = 152.;
+            })
+            .in_set(PostUpdateSets::CameraUpdate),
+        );
+        let world = app.world_mut();
+        let (near, near_model, fine) = spawn_visual(world, LodLevel::Near);
+        let (far, far_model, coarse) = spawn_visual(world, LodLevel::Far);
+        for root in [near, far] {
+            world.get_mut::<SceneLod>(root).unwrap().parcels =
+                (0..10).map(|x| IVec2::new(x, 0)).collect();
+        }
+        world.entity_mut(near_model).insert(processed_model());
+        world.entity_mut(far_model).insert(processed_model());
+        app.update();
+
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
+        assert_eq!(
+            app.world().get::<Visibility>(fine),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(coarse),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    #[test]
+    fn a_pair_created_without_a_camera_is_positioned_when_the_camera_returns() {
+        let mut app = group_app();
+        let view = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                PrimaryCamera::default(),
+                Transform::from_xyz(152., 1., -8.),
+            ))
+            .id();
+        app.update();
+        let world = app.world_mut();
+        world.entity_mut(view).remove::<PrimaryCamera>();
+        for level in [LodLevel::Near, LodLevel::Far] {
+            let (_, model, _) = spawn_visual(world, level);
+            world.entity_mut(model).insert(processed_model());
+        }
+        app.update();
+        app.world_mut()
+            .entity_mut(view)
+            .insert(PrimaryCamera::default());
+        app.update();
+        assert_eq!(group_state(&mut app), GroupState::Showing(0));
     }
 
     #[test]
