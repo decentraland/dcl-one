@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Alert from '/@/atoms/Alert';
 import Button from '/@/atoms/Button';
 import { Select, SelectOption } from '/@/atoms/Select';
 import TextField from '/@/atoms/TextField';
@@ -9,7 +10,8 @@ import { fetchLogs, tailLogs, type LogEntry, type LogLevel } from '/@/lib/sceneI
 import { t } from '/@/modules/store/translation/utils';
 
 import { toFailure, type SceneDataState } from '../useSceneData';
-import { DataState, Notice, Section } from './Section';
+import { StatsRow } from '../Analytics/StatsRow';
+import { Card, DataState, Section } from './Section';
 import styles from './sections.module.css';
 
 type Level = LogLevel | 'all';
@@ -109,22 +111,26 @@ export function ServerLogsSection({ place }: { place: Place }) {
       title={t('place.logs.title')}
       description={t('place.logs.description')}
     >
-      <dl className={styles.stats}>
-        <div>
-          <dt>{t('place.logs.status')}</dt>
-          <dd>
-            {live
-              ? t('place.logs.following')
-              : lines[0]
-                ? t('place.logs.last_line', { time: time(lines[0].timestamp) })
-                : t('place.logs.no_lines')}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('place.logs.errors_today')}</dt>
-          <dd>{state.status === 'ready' ? errorsToday : '–'}</dd>
-        </div>
-      </dl>
+      <Card>
+        <StatsRow
+          stats={[
+            {
+              label: t('place.logs.status'),
+              tooltip: t('place.logs.status_tip'),
+              value: live
+                ? t('place.logs.following')
+                : lines[0]
+                  ? t('place.logs.last_line', { time: time(lines[0].timestamp) })
+                  : t('place.logs.no_lines'),
+            },
+            {
+              label: t('place.logs.errors_today'),
+              tooltip: t('place.logs.errors_today_tip'),
+              value: state.status === 'ready' ? errorsToday : '–',
+            },
+          ]}
+        />
+      </Card>
       <div className={styles.toolbar}>
         <Select
           aria-label={t('place.logs.level')}
@@ -156,7 +162,7 @@ export function ServerLogsSection({ place }: { place: Place }) {
           {live ? t('place.logs.stop_live') : t('place.logs.live')}
         </Button>
       </div>
-      {tailError && <Notice tone="error">{tailError}</Notice>}
+      {tailError && <Alert severity="error">{tailError}</Alert>}
       <DataState
         state={state}
         onRetry={load}

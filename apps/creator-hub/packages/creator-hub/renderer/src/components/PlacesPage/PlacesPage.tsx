@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router';
 import Button from '/@/atoms/Button';
-import { Select, SelectOption } from '/@/atoms/Select';
-import { Tab, Tabs } from '/@/atoms/Tabs';
+import IconButton from '/@/atoms/IconButton';
+import { PushPinIcon } from '/@/atoms/icons-material';
 import Text from '/@/atoms/Text';
 
 import { useDispatch, useSelector } from '#store';
 import { useAuth } from '/@/hooks/useAuth';
 import { useFeatureFlags } from '/@/hooks/useFeatureFlags';
-import { cx } from '/@/lib/cx';
 import { placePath } from '/@/lib/places';
 import { FeatureFlag } from '/@/modules/store/featureFlags';
 import {
@@ -21,31 +20,32 @@ import {
 import { t } from '/@/modules/store/translation/utils';
 
 import { Container } from '../Container';
+import { FiltersBar } from '../FiltersBar';
+import { FilterPills, SearchField, SelectField, type FilterOption } from '../FiltersBar/controls';
 import { Loader } from '../Loader';
+import { EmptyState } from '../ManagePage/EmptyState';
 import { SpaceUsed } from '../ManagePage/SpaceUsed';
 import { Navbar, NavbarItem } from '../Navbar';
-import { Search } from '../Search';
+import { StatsRow } from '../PlacePage/Analytics/StatsRow';
 import { SignInCard } from '../SignInCard';
-import {
-  formatCount,
-  formatExportDate,
-  fundLabel,
-  needLabel,
-  placeWhere,
-  roleLabel,
-  trendLabel,
-} from './format';
+import { Title } from '../Title';
+import { formatCount, formatExportDate, needLabel, placeWhere } from './format';
+import { FundStatus, LiveCount, PlaceRoleValue, Trend } from './parts';
 import styles from './PlacesPage.module.css';
 
-const FILTERS: PlaceFilter[] = ['all', 'worlds', 'genesis', 'pinned'];
-const SORTS: PlaceSort[] = ['attention', 'visitors', 'name'];
+type ListFilter = Exclude<PlaceFilter, 'all'>;
 
-function countFor(rows: PlaceRow[], filter: PlaceFilter) {
-  if (filter === 'worlds') return rows.filter(row => row.place.kind === 'world').length;
-  if (filter === 'genesis') return rows.filter(row => row.place.kind === 'land').length;
-  if (filter === 'pinned') return rows.filter(row => row.pinned).length;
-  return rows.length;
-}
+const FILTERS: FilterOption<ListFilter>[] = [
+  { value: 'worlds', label: 'places.filters.worlds' },
+  { value: 'genesis', label: 'places.filters.genesis' },
+  { value: 'pinned', label: 'places.filters.pinned' },
+];
+
+const SORTS: FilterOption<PlaceSort>[] = [
+  { value: 'attention', label: 'places.sort.attention' },
+  { value: 'visitors', label: 'places.sort.visitors' },
+  { value: 'name', label: 'places.sort.name' },
+];
 
 function Totals({ rows, analytics }: { rows: PlaceRow[]; analytics: boolean }) {
   const fund = useSelector(state => state.places.fund.status);
@@ -60,59 +60,67 @@ function Totals({ rows, analytics }: { rows: PlaceRow[]; analytics: boolean }) {
   const inProgram = rows.filter(row => row.fund?.status === 'in_program').length;
   const attention = rows.filter(row => row.needs.length > 0).length;
   return (
-    <dl className={styles.totals}>
-      {analytics && (
-        <div className={styles.total}>
-          <dt>{t('places.totals.visitors')}</dt>
-          <dd>{formatCount(visitors)}</dd>
-        </div>
-      )}
-      <div className={styles.total}>
-        <dt>{t('places.totals.live')}</dt>
-        <dd>
-          {live === null ? '–' : t('places.totals.people', { count: live })}
-          {live !== null && <span className={styles.liveTag}>{t('places.live')}</span>}
-        </dd>
-      </div>
-      <div className={styles.total}>
-        <dt>{t('places.totals.fund')}</dt>
-        <dd>
-          {fund === 'succeeded' ? t('places.totals.fund_places', { count: inProgram }) : '–'}
-          <Link
-            className={styles.totalLink}
-            to="/earn"
-          >
-            {t('places.totals.fund_link')}
-          </Link>
-        </dd>
-      </div>
-      <div className={styles.total}>
-        <dt>{t('places.totals.attention')}</dt>
-        <dd>{attention}</dd>
-      </div>
-    </dl>
+    <div className={styles.totals}>
+      <StatsRow
+        stats={[
+          ...(analytics
+            ? [
+                {
+                  label: t('places.totals.visitors'),
+                  tooltip: t('places.totals.visitors_tip'),
+                  value: formatCount(visitors),
+                },
+              ]
+            : []),
+          {
+            label: t('places.totals.live'),
+            tooltip: t('places.totals.live_tip'),
+            value: live === null ? '–' : t('places.totals.people', { count: live }),
+          },
+          {
+            label: t('places.totals.fund'),
+            tooltip: t('places.totals.fund_tip'),
+            value: (
+              <>
+                {fund === 'succeeded' ? t('places.totals.fund_places', { count: inProgram }) : '–'}{' '}
+                <Link
+                  className={styles.totalLink}
+                  to="/earn"
+                >
+                  {t('places.totals.fund_link')}
+                </Link>
+              </>
+            ),
+          },
+          {
+            label: t('places.totals.attention'),
+            tooltip: t('places.totals.attention_tip'),
+            value: attention,
+          },
+        ]}
+      />
+    </div>
   );
 }
 
 function Row({ row, analytics }: { row: PlaceRow; analytics: boolean }) {
   const dispatch = useDispatch();
-  const fund = fundLabel(row.fund);
-  const trend = trendLabel(row.trend);
   return (
     <tr>
       <td>
         <div className={styles.placeCell}>
-          <button
-            type="button"
-            className={cx(styles.pin, row.pinned && styles.pinned)}
+          <IconButton
+            size="small"
+            className={styles.pin}
+            data-pinned={row.pinned || undefined}
             aria-pressed={row.pinned}
             aria-label={t(row.pinned ? 'places.list.unpin' : 'places.list.pin', {
               name: row.place.name,
             })}
             onClick={() => dispatch(placesActions.togglePin(row.place.key))}
           >
-            ★
-          </button>
+            <PushPinIcon fontSize="small" />
+          </IconButton>
           <div>
             <Link
               className={styles.placeName}
@@ -127,36 +135,20 @@ function Row({ row, analytics }: { row: PlaceRow; analytics: boolean }) {
           </div>
         </div>
       </td>
-      <td>{roleLabel(row.place)}</td>
+      <td>
+        <PlaceRoleValue place={row.place} />
+      </td>
       {analytics && (
         <td>
           <span className={styles.number}>{formatCount(row.visitors)}</span>
-          {trend && (
-            <span
-              className={cx(
-                styles.trend,
-                row.trend !== null && row.trend > 0 && styles.up,
-                row.trend !== null && row.trend < 0 && styles.down,
-              )}
-            >
-              {trend}
-            </span>
-          )}
+          <Trend trend={row.trend} />
         </td>
       )}
       <td>
-        {row.live === null ? (
-          '–'
-        ) : (
-          <span className={cx(styles.number, row.live > 0 && styles.liveCount)}>
-            {row.live > 0 && '● '}
-            {formatCount(row.live)}
-          </span>
-        )}
+        <LiveCount live={row.live} />
       </td>
       <td>
-        <div>{fund.status}</div>
-        {fund.reason && <div className={styles.where}>{fund.reason}</div>}
+        <FundStatus fund={row.fund} />
       </td>
       <td>
         {row.needs.length ? (
@@ -184,7 +176,10 @@ export function PlacesPage() {
   );
   const rows = useSelector(selectors.getRows);
   const visible = useSelector(selectors.getVisibleRows);
-  const sorts = useMemo(() => SORTS.filter(sort => analytics || sort !== 'visitors'), [analytics]);
+  const sorts = useMemo(
+    () => SORTS.filter(sort => analytics || sort.value !== 'visitors'),
+    [analytics],
+  );
 
   useEffect(() => {
     if (isSignedIn && status === 'idle') dispatch(placesActions.fetchPlaces());
@@ -208,13 +203,8 @@ export function PlacesPage() {
       <Container>
         <div className={styles.column}>
           <header className={styles.header}>
-            <div>
-              <Text
-                variant="h4"
-                as="h1"
-              >
-                {t('places.title')}
-              </Text>
+            <div className={styles.heading}>
+              <Title value={t('places.title')} />
               <Text
                 variant="body1"
                 tone="secondary"
@@ -222,15 +212,13 @@ export function PlacesPage() {
                 {t('places.description')}
               </Text>
             </div>
-            <div className={styles.headerActions}>
-              <Button
-                variant="outline"
-                tone="neutral"
-                onClick={() => navigate('/scenes')}
-              >
-                {t('places.actions.publish')}
-              </Button>
-            </div>
+            <Button
+              variant="outline"
+              tone="neutral"
+              onClick={() => navigate('/scenes')}
+            >
+              {t('places.actions.publish')}
+            </Button>
           </header>
           {!isSignedIn && !isSigningIn ? (
             <SignInCard
@@ -240,18 +228,26 @@ export function PlacesPage() {
           ) : status === 'idle' || status === 'loading' ? (
             <Loader size={70} />
           ) : status === 'failed' ? (
-            <div className={styles.empty}>
-              <Text variant="h5">{t('places.error')}</Text>
-              <Text variant="body1">{error}</Text>
-              <Button onClick={() => dispatch(placesActions.fetchPlaces())}>
-                {t('places.actions.retry')}
-              </Button>
-            </div>
+            <EmptyState
+              title={t('places.error')}
+              description={error ?? undefined}
+              action={{
+                label: t('places.actions.retry'),
+                variant: 'primary',
+                onClick: () => dispatch(placesActions.fetchPlaces()),
+              }}
+            />
           ) : rows.length === 0 ? (
-            <div className={styles.empty}>
-              <Text variant="h5">{t('places.empty.title')}</Text>
-              <Text variant="body1">{t('places.empty.description')}</Text>
-            </div>
+            <EmptyState
+              icon="world"
+              title={t('places.empty.title')}
+              description={t('places.empty.description')}
+              action={{
+                label: t('places.actions.publish'),
+                variant: 'primary',
+                onClick: () => navigate('/scenes'),
+              }}
+            />
           ) : (
             <>
               <Totals
@@ -260,42 +256,28 @@ export function PlacesPage() {
               />
               {(filter === 'all' || filter === 'worlds') &&
                 rows.some(row => row.place.kind === 'world') && <SpaceUsed />}
-              <div className={styles.toolbar}>
-                <Tabs
-                  value={filter}
-                  onChange={value => dispatch(placesActions.setFilter(value as PlaceFilter))}
-                >
-                  {FILTERS.map(value => (
-                    <Tab
-                      key={value}
-                      value={value}
-                      label={`${t(`places.filters.${value}`)} ${countFor(rows, value)}`}
-                    />
-                  ))}
-                </Tabs>
-                <div className={styles.toolbarEnd}>
-                  <Search
-                    placeholder={t('places.search')}
-                    defaultValue={searchQuery}
-                    onChange={handleSearch}
-                    inputProps={{ 'aria-label': t('places.search') }}
+              <FiltersBar>
+                <Text variant="h6">{t('places.results', { count: visible.length })}</Text>
+                <>
+                  <FilterPills
+                    label="places.filters.label"
+                    options={FILTERS}
+                    value={filter === 'all' ? undefined : filter}
+                    onChange={value => dispatch(placesActions.setFilter(value ?? 'all'))}
                   />
-                  <Select
-                    aria-label={t('places.sort.label')}
-                    value={sorts.includes(sortBy) ? sortBy : 'attention'}
-                    onChange={value => dispatch(placesActions.setSortBy(value as PlaceSort))}
-                  >
-                    {sorts.map(value => (
-                      <SelectOption
-                        key={value}
-                        value={value}
-                      >
-                        {t(`places.sort.${value}`)}
-                      </SelectOption>
-                    ))}
-                  </Select>
-                </div>
-              </div>
+                  <SearchField
+                    placeholder="places.search"
+                    defaultValue={searchQuery}
+                    onSearch={handleSearch}
+                  />
+                  <SelectField
+                    label="places.sort.label"
+                    value={sorts.some(sort => sort.value === sortBy) ? sortBy : 'attention'}
+                    options={sorts}
+                    onChange={value => dispatch(placesActions.setSortBy(value))}
+                  />
+                </>
+              </FiltersBar>
               <table className={styles.table}>
                 <thead>
                   <tr>
@@ -329,7 +311,6 @@ export function PlacesPage() {
               <Text
                 variant="body2"
                 tone="secondary"
-                className={styles.freshness}
               >
                 {analytics && exportedAt
                   ? t('places.freshness.with_export', { date: formatExportDate(exportedAt) })

@@ -31,18 +31,44 @@ describe('scopedLoginMessage', () => {
 });
 
 describe('createScopedIdentity', () => {
-  it("should add one scoped link to the session's chain, ending within 12 hours", async () => {
-    const session = { ephemeralIdentity: createIdentityKeys(), authChain: [] };
-    const now = Date.parse('2026-12-21T00:00:00.000Z');
+  const now = Date.parse('2026-12-21T00:00:00.000Z');
+  const HOUR = 60 * 60 * 1000;
+  const sessionEnding = (end: number) => ({
+    ephemeralIdentity: createIdentityKeys(),
+    authChain: [],
+    expiration: new Date(end),
+  });
 
-    const scoped = await createScopedIdentity(session, now);
+  describe('when the session lasts longer than the scoped login', () => {
+    it("should add one scoped link to the session's chain, ending 11 hours from now", async () => {
+      const scoped = await createScopedIdentity(sessionEnding(now + 30 * 24 * HOUR), now);
 
-    expect(scoped.authChain).toHaveLength(1);
-    expect(scoped.authChain[0].type).toBe('ECDSA_SCOPED_EPHEMERAL');
-    expect(scoped.authChain[0].payload).toContain(
-      `Ephemeral: ${scoped.ephemeralIdentity.address.toLowerCase()}`,
-    );
-    expect(scoped.expiration.getTime() - now).toBeLessThan(12 * 60 * 60 * 1000);
+      expect(scoped.authChain).toHaveLength(1);
+      expect(scoped.authChain[0].type).toBe('ECDSA_SCOPED_EPHEMERAL');
+      expect(scoped.authChain[0].payload).toContain(
+        `Ephemeral: ${scoped.ephemeralIdentity.address.toLowerCase()}`,
+      );
+      expect(scoped.expiration.getTime()).toBe(now + 11 * HOUR);
+    });
+  });
+
+  describe('when the session ends sooner than 11 hours from now', () => {
+    it('should end the scoped login when the session ends', async () => {
+      const scoped = await createScopedIdentity(sessionEnding(now + 2 * HOUR), now);
+
+      expect(scoped.expiration.getTime()).toBe(now + 2 * HOUR);
+      expect(scoped.authChain[0].payload).toContain(
+        `Expiration: ${new Date(now + 2 * HOUR).toISOString()}`,
+      );
+    });
+  });
+
+  describe('when the session ends within the next few minutes', () => {
+    it('should refuse and ask to sign in again', async () => {
+      await expect(createScopedIdentity(sessionEnding(now + 60 * 1000), now)).rejects.toMatchObject(
+        { status: 401, message: 'Sign in again to read server logs.' },
+      );
+    });
   });
 });
 

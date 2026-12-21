@@ -118,11 +118,11 @@ describe('PlacePage', () => {
   });
 
   describe('when the place is not one of the wallet', () => {
-    it('should say it was not found and link back to Places', () => {
+    it('should say it was not found and offer the way back to Places', () => {
       renderPage('/places/uuid-unknown');
 
-      expect(screen.getByText('Place not found')).toBeTruthy();
-      expect(screen.getByRole('link', { name: 'Places' }).getAttribute('href')).toBe('/places');
+      expect(screen.getByRole('heading', { name: 'Place not found' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Back to Places' })).toBeTruthy();
     });
   });
 

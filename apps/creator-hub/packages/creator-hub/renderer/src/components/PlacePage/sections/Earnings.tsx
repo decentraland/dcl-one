@@ -1,4 +1,4 @@
-import { Link } from 'react-router';
+import { useNavigate } from 'react-router';
 import Button from '/@/atoms/Button';
 
 import { useSelector } from '#store';
@@ -6,6 +6,7 @@ import type { Place } from '/@/lib/places';
 import { t } from '/@/modules/store/translation/utils';
 
 import { fundLabel } from '../../PlacesPage/format';
+import { FundStatus } from '../../PlacesPage/parts';
 import { Card, DataState, Section } from './Section';
 import styles from './sections.module.css';
 
@@ -14,6 +15,7 @@ const day = (iso: string) =>
 
 export function EarningsSection({ place }: { place: Place }) {
   const { fund: part, fundByKey, fundCycle } = useSelector(state => state.places);
+  const navigate = useNavigate();
   const fund = fundByKey[place.key] ?? null;
   const label = fundLabel(fund);
   const state =
@@ -28,15 +30,13 @@ export function EarningsSection({ place }: { place: Place }) {
       title={t('place.earnings.title')}
       description={t('place.earnings.description')}
       actions={
-        <Link to="/earn">
-          <Button
-            variant="outline"
-            tone="neutral"
-            tabIndex={-1}
-          >
-            {t('place.earnings.program')}
-          </Button>
-        </Link>
+        <Button
+          variant="outline"
+          tone="neutral"
+          onClick={() => navigate('/earn')}
+        >
+          {t('place.earnings.program')}
+        </Button>
       }
     >
       <DataState
@@ -58,7 +58,9 @@ export function EarningsSection({ place }: { place: Place }) {
                 </>
               )}
               <dt>{t('place.earnings.status')}</dt>
-              <dd>{label.status}</dd>
+              <dd>
+                <FundStatus fund={fund} />
+              </dd>
               {fund?.payout && (
                 <>
                   <dt>{t('place.earnings.paid')}</dt>

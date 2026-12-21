@@ -292,7 +292,7 @@ describe('WorldDetailPage', () => {
       expect(
         screen.getByRole('heading', { name: 'This World is no longer in your list.' }),
       ).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Back to Manage' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Back to Places' })).toBeTruthy();
     });
   });
 

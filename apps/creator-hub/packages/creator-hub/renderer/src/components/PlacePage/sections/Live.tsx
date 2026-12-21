@@ -1,7 +1,10 @@
 import { useState } from 'react';
+import Alert from '/@/atoms/Alert';
 import Button from '/@/atoms/Button';
 import TextField from '/@/atoms/TextField';
 
+import { misc } from '#preload';
+import { useSnackbar } from '/@/hooks/useSnackbar';
 import type { Place } from '/@/lib/places';
 import {
   presenters,
@@ -13,10 +16,9 @@ import {
 } from '/@/lib/sceneTools';
 import { t } from '/@/modules/store/translation/utils';
 
-import { CopyToClipboard } from '../../CopyToClipboard';
 import { useSceneAction, useSceneData } from '../useSceneData';
 import { AddressList } from './AddressList';
-import { Card, DataState, Notice, Section } from './Section';
+import { Card, DataState, Section } from './Section';
 import styles from './sections.module.css';
 
 type Props = { place: Place; refresh: () => Promise<SceneTarget | null> };
@@ -26,6 +28,11 @@ const formatDate = (ms: number) =>
 
 function CopyField({ label, value, secret }: { label: string; value: string; secret?: boolean }) {
   const [shown, setShown] = useState(!secret);
+  const { pushGeneric } = useSnackbar();
+  const copy = () => {
+    void misc.copyToClipboard(value);
+    pushGeneric('success', t('place.live.copied', { label }));
+  };
   return (
     <div className={styles.field}>
       <span className={styles.fieldLabel}>{label}</span>
@@ -40,14 +47,14 @@ function CopyField({ label, value, secret }: { label: string; value: string; sec
             {shown ? t('place.live.hide') : t('place.live.show')}
           </Button>
         )}
-        <CopyToClipboard
-          className={styles.copy}
-          text={value}
-          label={t('place.live.copy', { label })}
-          showPopup
+        <Button
+          variant="text"
+          size="sm"
+          aria-label={t('place.live.copy', { label })}
+          onClick={copy}
         >
           {t('place.live.copy_short')}
-        </CopyToClipboard>
+        </Button>
       </div>
     </div>
   );
@@ -116,7 +123,7 @@ function StreamKey({ place, refresh }: Props) {
           )
         }
       </DataState>
-      {error && <Notice tone="error">{error}</Notice>}
+      {error && <Alert severity="error">{error}</Alert>}
     </Card>
   );
 }
@@ -140,7 +147,7 @@ function ScreenRow({
           onChange={event => setSrc(event.target.value)}
           fullWidth
         />
-        {error && <Notice tone="error">{error}</Notice>}
+        {error && <Alert severity="error">{error}</Alert>}
       </div>
       <Button
         variant="outline"
@@ -225,7 +232,7 @@ export function LiveSection(props: Props) {
       <StreamKey {...props} />
       <Screens {...props} />
       <Presenters {...props} />
-      <Notice>{t('place.live.in_world')}</Notice>
+      <Alert severity="info">{t('place.live.in_world')}</Alert>
     </Section>
   );
 }

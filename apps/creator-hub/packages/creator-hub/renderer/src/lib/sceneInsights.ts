@@ -15,7 +15,9 @@ import { SceneToolError } from './sceneTools';
  *
  * Scene insights accepts only an `insights` scoped login of at most 12 hours. The Creator Hub
  * makes one per session: new keys, delegated by the signed-in session's key with the three read
- * grants and nothing else, so a leaked scoped key reads logs and nothing more.
+ * grants and nothing else, so a leaked scoped key reads logs and nothing more. The delegation is
+ * only as good as the session that signs it, so the scoped login ends when that session does if
+ * it ends sooner than 11 hours from now, and none is made in a session's last minutes.
  */
 const INSIGHTS_URL = () => config.get('SCENE_INSIGHTS_URL');
 
@@ -55,13 +57,23 @@ export function scopedLoginMessage(ephemeralAddress: string, expiration: Date): 
   ].join('\n');
 }
 
-/** A scoped identity under `session`: its chain plus one scoped link signed by the session key. */
+const SIGN_IN_AGAIN = 'Sign in again to read server logs.';
+
+const sessionEnd = (session: Pick<AuthIdentity, 'expiration'>) =>
+  new Date(session.expiration).getTime();
+
+/**
+ * A scoped identity under `session`: its chain plus one scoped link signed by the session key,
+ * ending 11 hours from `now` or when `session` ends, whichever is sooner.
+ */
 export async function createScopedIdentity(
-  session: Pick<AuthIdentity, 'ephemeralIdentity' | 'authChain'>,
+  session: Pick<AuthIdentity, 'ephemeralIdentity' | 'authChain' | 'expiration'>,
   now = Date.now(),
 ): Promise<AuthIdentity> {
+  const end = Math.min(now + SESSION_MS, sessionEnd(session));
+  if (!(end - now > RENEW_MARGIN_MS)) throw new SceneToolError(401, SIGN_IN_AGAIN);
   const ephemeralIdentity = createIdentityKeys();
-  const expiration = new Date(now + SESSION_MS);
+  const expiration = new Date(end);
   const payload = scopedLoginMessage(ephemeralIdentity.address, expiration);
   const signature = await signWithKeys(session.ephemeralIdentity, payload);
   const authChain: AuthChain = [
@@ -71,19 +83,23 @@ export async function createScopedIdentity(
   return { ephemeralIdentity, expiration, authChain };
 }
 
-let scoped: { address: string; identity: AuthIdentity } | null = null;
+let scoped: { address: string; sessionKey: string; identity: AuthIdentity } | null = null;
 
 async function scopedIdentity(): Promise<AuthIdentity> {
   const address = AuthServerProvider.getAccount()?.toLowerCase();
-  const session = address ? localStorageGetIdentity(address) : null;
-  if (!address || !session) throw new SceneToolError(401, 'Sign in again to read server logs.');
-  const fresh =
+  const session = address ? (localStorageGetIdentity(address) as AuthIdentity | null) : null;
+  if (!address || !session) throw new SceneToolError(401, SIGN_IN_AGAIN);
+  const sessionKey = session.ephemeralIdentity.address.toLowerCase();
+  if (
     scoped?.address === address &&
-    scoped.identity.expiration.getTime() - Date.now() > RENEW_MARGIN_MS;
-  if (!fresh) {
-    scoped = { address, identity: await createScopedIdentity(session as AuthIdentity) };
+    scoped.sessionKey === sessionKey &&
+    scoped.identity.expiration.getTime() - Date.now() > RENEW_MARGIN_MS
+  ) {
+    return scoped.identity;
   }
-  return scoped!.identity;
+  const identity = await createScopedIdentity(session);
+  scoped = { address, sessionKey, identity };
+  return identity;
 }
 
 /** Forgets the scoped login, so the next request makes a new one. */

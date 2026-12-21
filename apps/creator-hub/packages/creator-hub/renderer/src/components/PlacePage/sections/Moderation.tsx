@@ -4,7 +4,7 @@ import { t } from '/@/modules/store/translation/utils';
 
 import { useSceneData } from '../useSceneData';
 import { AddressList } from './AddressList';
-import { DataState, Section } from './Section';
+import { DataState, Section, shortAddress } from './Section';
 
 type Props = { place: Place; refresh: () => Promise<SceneTarget | null> };
 
@@ -32,7 +32,7 @@ export function AdminsSection({ place, refresh }: Props) {
                   admin.canBeRemoved === false
                     ? t('place.admins.permanent')
                     : admin.added_by
-                      ? t('place.admins.added_by', { address: admin.added_by })
+                      ? t('place.admins.added_by', { address: shortAddress(admin.added_by) })
                       : undefined,
               }))}
             empty={t('place.admins.empty')}

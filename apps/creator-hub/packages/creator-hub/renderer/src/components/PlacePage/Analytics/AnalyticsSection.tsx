@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import Alert from '/@/atoms/Alert';
 import { SelectOption } from '/@/atoms/Select';
 import { Tab, Tabs } from '/@/atoms/Tabs';
 import Text from '/@/atoms/Text';
@@ -19,13 +20,15 @@ import { t } from '/@/modules/store/translation/utils';
 
 import { ToolbarSelect } from '../../ToolbarSelect';
 import { formatExportDate } from '../../PlacesPage/format';
-import { Notice, Section } from '../sections/Section';
+import { Loader } from '../../Loader';
+import tabStyles from '../../DetailTabs/DetailTabs.module.css';
+import { Section } from '../sections/Section';
 import { EngagementTab } from './EngagementTab';
 import { OverviewTab } from './OverviewTab';
 import { RetentionTab } from './RetentionTab';
 import { VisitsTab } from './VisitsTab';
 
-import './styles.css';
+import styles from './AnalyticsSection.module.css';
 
 const WINDOW_OPTIONS: Array<{ label: string; value: MetricsWindow }> = [
   { label: t('analytics.detail.window.last_30_days'), value: MetricsWindow.LAST_30_DAYS },
@@ -73,38 +76,32 @@ export function AnalyticsSection({ place }: { place: Place }) {
           : t('place.analytics.description')
       }
     >
-      <div className="PlaceAnalytics">
+      <div>
         {part.status === 'idle' || part.status === 'loading' ? (
-          <Text
-            variant="body2"
-            tone="secondary"
-            role="status"
-          >
-            {t('place.loading')}
-          </Text>
+          <Loader size={40} />
         ) : part.status === 'failed' ? (
-          <Notice tone="error">{t('place.failed', { reason: part.error ?? '' })}</Notice>
+          <Alert severity="error">{t('place.failed', { reason: part.error ?? '' })}</Alert>
         ) : (
-          <div className="Metrics">
-            <div className="TabsBar">
+          <div className={styles.metrics}>
+            <div className={styles.tabsBar}>
               <Tabs
-                className="Tabs"
+                className={`${tabStyles.bar} ${styles.tabs}`}
                 value={tab}
                 onChange={value => setTab(value as TabValue)}
               >
                 {TABS.map(option => (
                   <Tab
-                    className="Tab"
+                    className={tabStyles.tab}
                     key={option.value}
                     value={option.value}
                     label={option.label}
                   />
                 ))}
               </Tabs>
-              <div className="DateRange">
+              <div className={styles.dateRange}>
                 <Text
                   variant="body1"
-                  className="DateRangeLabel"
+                  className={styles.dateRangeLabel}
                   id={WINDOW_LABEL_ID}
                 >
                   {t('analytics.detail.window.title')}
@@ -128,7 +125,7 @@ export function AnalyticsSection({ place }: { place: Place }) {
             {/* An empty bag means "no rows in today's export" or "this wallet may not read it":
                 deliberately indistinguishable, and never an error. */}
             {!projections || projections.isEmpty ? (
-              <div className="EmptyContainer">
+              <div className={styles.empty}>
                 <Text variant="h5">{t('analytics.no_data_yet')}</Text>
                 <Text variant="body1">{t('analytics.no_data_yet_description')}</Text>
               </div>

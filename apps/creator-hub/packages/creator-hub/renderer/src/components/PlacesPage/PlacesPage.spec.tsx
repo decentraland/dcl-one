@@ -167,7 +167,7 @@ describe('PlacesPage', () => {
         within(gate).getByText('plaza.dcl.eth · scene 1 of 2 · Multiplayer Server'),
       ).toBeTruthy();
       expect(within(gate).getByText('Not eligible')).toBeTruthy();
-      expect(within(gate).getAllByText('Accept the updated Program Terms')).toHaveLength(2);
+      expect(within(gate).getByText('Accept the updated Program Terms')).toBeTruthy();
     });
 
     it('should link a place the catalogue lists by its place id', () => {
@@ -178,15 +178,27 @@ describe('PlacesPage', () => {
       );
     });
 
-    it('should count the places in each filter', () => {
+    it('should say how many places the list shows, with no filter picked', () => {
       renderPage();
 
-      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
-        'All 3',
-        'Worlds 2',
-        'Genesis City 1',
-        'Pinned 0',
+      expect(screen.getByText('3 places')).toBeTruthy();
+      expect(
+        within(screen.getByRole('group', { name: 'Filter by' }))
+          .getAllByRole('button')
+          .map(button => [button.textContent, button.getAttribute('aria-pressed')]),
+      ).toEqual([
+        ['Worlds', 'false'],
+        ['Genesis City', 'false'],
+        ['Pinned', 'false'],
       ]);
+    });
+
+    it('should offer to pin each place with a toggle button named after it', () => {
+      renderPage();
+
+      expect(screen.getByRole('button', { name: 'Pin Gate' }).getAttribute('aria-pressed')).toBe(
+        'false',
+      );
     });
 
     it('should total the people in the places right now', () => {
@@ -200,9 +212,19 @@ describe('PlacesPage', () => {
     it('should list only the Genesis City places', () => {
       renderPage();
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Genesis City 1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Genesis City' }));
 
       expect(rowNames()).toEqual(['Farm']);
+      expect(screen.getByText('1 place')).toBeTruthy();
+    });
+
+    it('should show every place again when the filter is pressed a second time', () => {
+      renderPage();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Genesis City' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Genesis City' }));
+
+      expect(rowNames()).toEqual(['Gate', 'Farm', 'Market']);
     });
   });
 
@@ -210,7 +232,7 @@ describe('PlacesPage', () => {
     it('should say no place matches', () => {
       renderPage();
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Pinned 0' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
 
       expect(screen.getByText('No place matches this filter.')).toBeTruthy();
     });

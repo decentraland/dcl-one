@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { Link } from 'react-router';
+import Alert from '/@/atoms/Alert';
 import Button from '/@/atoms/Button';
 
 import { analytics as tracking, misc } from '#preload';
@@ -12,15 +13,10 @@ import { selectors } from '/@/modules/store/places';
 import { t } from '/@/modules/store/translation/utils';
 import { CREATE_EVENT_URL, getSceneJumpInDeeplink, getSceneJumpInUrl } from '/@/modules/utils';
 
-import {
-  formatCount,
-  fundLabel,
-  needLabel,
-  placeWhere,
-  roleLabel,
-  trendLabel,
-} from '../../PlacesPage/format';
-import { Card, Notice, Section } from './Section';
+import { formatCount, needLabel, placeWhere } from '../../PlacesPage/format';
+import { FundStatus, LiveCount, Trend } from '../../PlacesPage/parts';
+import { StatsRow } from '../Analytics/StatsRow';
+import { Card, Section } from './Section';
 import styles from './sections.module.css';
 
 export function OverviewSection({ place }: { place: Place }) {
@@ -29,7 +25,6 @@ export function OverviewSection({ place }: { place: Place }) {
   const row = useSelector(state =>
     selectors.getRows(state).find(candidate => candidate.place.key === place.key),
   );
-  const fund = fundLabel(row?.fund ?? null);
   const { pushGeneric } = useSnackbar();
   const location = place.world ? { world: place.world, ...place.base } : place.base;
 
@@ -49,13 +44,13 @@ export function OverviewSection({ place }: { place: Place }) {
       description={placeWhere(place)}
     >
       {row?.needs.map(need => (
-        <Notice
+        <Alert
           key={need}
-          tone="warning"
+          severity="warning"
         >
           {needLabel(need)}{' '}
           <Link to={placePath(place, 'earnings')}>{t('place.overview.see_earnings')}</Link>
-        </Notice>
+        </Alert>
       ))}
       <div className={styles.actions}>
         <Button onClick={jumpIn}>{t('analytics.detail.actions.jump_in')}</Button>
@@ -76,29 +71,36 @@ export function OverviewSection({ place }: { place: Place }) {
           </Button>
         )}
       </div>
-      <dl className={styles.stats}>
-        {analytics && (
-          <div>
-            <dt>{t('places.columns.visitors')}</dt>
-            <dd>
-              {formatCount(row?.visitors)}{' '}
-              <span className={styles.muted}>{trendLabel(row?.trend ?? null)}</span>
-            </dd>
-          </div>
-        )}
-        <div>
-          <dt>{t('places.columns.now')}</dt>
-          <dd>{formatCount(row?.live)}</dd>
-        </div>
-        <div>
-          <dt>{t('places.columns.fund')}</dt>
-          <dd>{fund.status}</dd>
-        </div>
-        <div>
-          <dt>{t('places.columns.role')}</dt>
-          <dd>{roleLabel(place)}</dd>
-        </div>
-      </dl>
+      <Card>
+        <StatsRow
+          stats={[
+            ...(analytics
+              ? [
+                  {
+                    label: t('places.columns.visitors'),
+                    tooltip: t('places.totals.visitors_tip'),
+                    value: (
+                      <>
+                        {formatCount(row?.visitors)}
+                        <Trend trend={row?.trend ?? null} />
+                      </>
+                    ),
+                  },
+                ]
+              : []),
+            {
+              label: t('places.columns.now'),
+              tooltip: t('places.totals.live_tip'),
+              value: <LiveCount live={row?.live ?? null} />,
+            },
+            {
+              label: t('places.columns.fund'),
+              tooltip: t('places.totals.fund_tip'),
+              value: <FundStatus fund={row?.fund ?? null} />,
+            },
+          ]}
+        />
+      </Card>
       <Card title={t('place.overview.scene')}>
         <dl className={styles.details}>
           <dt>{t('place.overview.where')}</dt>
@@ -119,7 +121,7 @@ export function OverviewSection({ place }: { place: Place }) {
           </dd>
         </dl>
       </Card>
-      <Notice>{t('place.overview.on_demand')}</Notice>
+      <Alert severity="info">{t('place.overview.on_demand')}</Alert>
     </Section>
   );
 }

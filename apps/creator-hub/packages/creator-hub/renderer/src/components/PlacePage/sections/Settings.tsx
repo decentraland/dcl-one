@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Alert from '/@/atoms/Alert';
 import { Link, useNavigate } from 'react-router';
 import Button from '/@/atoms/Button';
 
@@ -9,7 +10,7 @@ import { actions as placesActions } from '/@/modules/store/places';
 import { t } from '/@/modules/store/translation/utils';
 
 import { DefaultModal } from '../../Modals/DefaultModal';
-import { Card, Notice, Section } from './Section';
+import { Card, Section } from './Section';
 import styles from './sections.module.css';
 
 export function SettingsSection({ place }: { place: Place }) {
@@ -74,7 +75,7 @@ export function SettingsSection({ place }: { place: Place }) {
       )}
       <Card title={t('place.settings.unpublish')}>
         <p className={styles.muted}>{t('place.settings.unpublish_description')}</p>
-        {error && <Notice tone="error">{error}</Notice>}
+        {error && <Alert severity="error">{error}</Alert>}
         <div className={styles.buttons}>
           <Button
             variant="outline"

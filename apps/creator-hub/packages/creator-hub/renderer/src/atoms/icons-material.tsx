@@ -51,6 +51,8 @@ export const ArrowBackIosNewRoundedIcon = icon(
 export const ArrowDownwardIcon = icon(
   <path d="m20 12-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8z" />,
 );
+export const ArrowDropDownIcon = icon(<path d="m7 10 5 5 5-5z" />);
+export const ArrowDropUpIcon = icon(<path d="m7 14 5-5 5 5z" />);
 export const ArrowForwardIcon = icon(
   <path d="m12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" />,
 );
@@ -104,6 +106,13 @@ export const EditIcon = icon(
   <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 0 0-1.41 0l-1.83 1.83 3.75 3.75z" />,
 );
 export const ExpandMoreIcon = icon(<path d="M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z" />);
+export const FiberManualRecordIcon = icon(
+  <circle
+    cx="12"
+    cy="12"
+    r="8"
+  />,
+);
 export const FileDownloadOutlinedIcon = icon(
   <path d="M18 15v3H6v-3H4v3c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-3zm-1-4-1.41-1.41L13 12.17V4h-2v8.17L8.41 9.59 7 11l5 5z" />,
 );

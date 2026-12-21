@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import Alert from '/@/atoms/Alert';
 import Button from '/@/atoms/Button';
 import ProgressBar from '/@/atoms/ProgressBar';
 import { Tab, Tabs } from '/@/atoms/Tabs';
@@ -9,7 +10,8 @@ import { sceneStorage, type StorageValue } from '/@/lib/sceneTools';
 import { t } from '/@/modules/store/translation/utils';
 
 import { useSceneAction, useSceneData } from '../useSceneData';
-import { Card, DataState, Notice, Section, shortAddress } from './Section';
+import { Card, DataState, Section, shortAddress } from './Section';
+import tabStyles from '../../DetailTabs/DetailTabs.module.css';
 import styles from './sections.module.css';
 
 type StorageTab = 'scene' | 'players' | 'env';
@@ -45,7 +47,7 @@ function ValueRows({
   if (values.length === 0) return <p className={styles.muted}>{t('place.storage.no_values')}</p>;
   return (
     <>
-      {error && <Notice tone="error">{error}</Notice>}
+      {error && <Alert severity="error">{error}</Alert>}
       <ul className={styles.rows}>
         {values.map(value => (
           <li
@@ -136,23 +138,22 @@ function Players({ place }: { place: Place }) {
           <p className={styles.muted}>{t('place.storage.no_players')}</p>
         ) : (
           <div className={styles.split}>
-            <ul
-              className={styles.rows}
+            <Tabs
+              orientation="vertical"
+              className={styles.players}
+              value={selected ?? ''}
+              onChange={setSelected}
               aria-label={t('place.storage.players')}
             >
               {players.map(address => (
-                <li key={address}>
-                  <button
-                    type="button"
-                    className={styles.pick}
-                    aria-pressed={selected === address}
-                    onClick={() => setSelected(address)}
-                  >
-                    {shortAddress(address)}
-                  </button>
-                </li>
+                <Tab
+                  key={address}
+                  value={address}
+                  label={shortAddress(address)}
+                  className={styles.player}
+                />
               ))}
-            </ul>
+            </Tabs>
             <div>
               {selected ? (
                 <PlayerValues
@@ -189,7 +190,7 @@ function Environment({ place }: { place: Place }) {
 
   return (
     <>
-      <Notice>{t('place.storage.env_hidden')}</Notice>
+      <Alert severity="info">{t('place.storage.env_hidden')}</Alert>
       <form
         className={styles.addForm}
         onSubmit={submit}
@@ -215,7 +216,7 @@ function Environment({ place }: { place: Place }) {
           {t('place.storage.env_set')}
         </Button>
       </form>
-      {error && <Notice tone="error">{error}</Notice>}
+      {error && <Alert severity="error">{error}</Alert>}
       <DataState
         state={state}
         onRetry={reload}
@@ -308,18 +309,22 @@ export function StorageSection({ place }: { place: Place }) {
         <Usage place={place} />
       </Card>
       <Tabs
+        className={tabStyles.bar}
         value={tab}
         onChange={value => setTab(value as StorageTab)}
       >
         <Tab
+          className={tabStyles.tab}
           value="scene"
           label={t('place.storage.tabs.scene')}
         />
         <Tab
+          className={tabStyles.tab}
           value="players"
           label={t('place.storage.tabs.players')}
         />
         <Tab
+          className={tabStyles.tab}
           value="env"
           label={t('place.storage.tabs.env')}
         />

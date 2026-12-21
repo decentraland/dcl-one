@@ -1317,7 +1317,7 @@
       "managers": "管理者"
     },
     "not_found": "此 LAND 已不在你的列表中。",
-    "back_to_manage": "返回管理",
+    "back_to_manage": "返回地点",
     "save": "保存",
     "details": {
       "name": "LAND 名称",
@@ -2143,14 +2143,17 @@
       "fund": "本周期 Creator Fund",
       "fund_places": "{count, plural, other {# 个地点}}",
       "fund_link": "收益",
-      "attention": "需要你处理"
+      "attention": "需要你处理",
+      "visitors_tip": "每日导出中最近一个完整周的独立访客数。",
+      "live_tip": "此刻在你的场景中的人数。",
+      "fund_tip": "本周期加入 Creator Fund 的地点。",
+      "attention_tip": "需要你处理的地点。"
     },
-    "live": "实时",
     "filters": {
-      "all": "全部",
       "worlds": "Worlds",
       "genesis": "Genesis City",
-      "pinned": "已置顶"
+      "pinned": "已置顶",
+      "label": "筛选"
     },
     "search": "搜索地点",
     "sort": {
@@ -2205,16 +2208,17 @@
       "content_policy": "查看内容政策"
     },
     "trend": {
-      "flat": "无变化"
+      "flat": "无变化",
+      "up": "比前一周增加 {value}%",
+      "down": "比前一周减少 {value}%"
     },
     "freshness": {
       "with_export": "访客数据来自每日导出，截至 {date}。“当前”为实时数据。",
       "live_only": "“当前”为实时数据。"
-    }
+    },
+    "results": "{count} 个地点"
   },
   "place": {
-    "back": "地点",
-    "loading": "加载中…",
     "refused": "你可以查看此地点，但无法在这里管理此项：{reason}",
     "unavailable": "此网络上不可用。",
     "failed": "出了点问题：{reason}",
@@ -2311,7 +2315,8 @@
       "no_presenters": "没有演示者。",
       "add_presenter": "添加演示者",
       "remove_presenter": "移除演示者 {name}",
-      "in_world": "公告和智能物品触发器在场景内运行。请在世界中使用 Admin Tools 进行操作。"
+      "in_world": "公告和智能物品触发器在场景内运行。请在世界中使用 Admin Tools 进行操作。",
+      "copied": "已复制{label}"
     },
     "logs": {
       "title": "服务器日志",
@@ -2334,7 +2339,9 @@
       "stop_live": "停止实时",
       "empty": "没有匹配的日志。",
       "older": "显示更早的日志",
-      "truncated": "（已截断）"
+      "truncated": "（已截断）",
+      "status_tip": "页面是否在跟随服务器日志，或最后一行的写入时间。",
+      "errors_today_tip": "已加载的行中，自午夜以来写入的错误行。"
     },
     "storage": {
       "title": "存储",

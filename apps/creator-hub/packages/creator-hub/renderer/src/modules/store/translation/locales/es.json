@@ -1317,7 +1317,7 @@
       "managers": "Gestores"
     },
     "not_found": "Esta LAND ya no está en tu lista.",
-    "back_to_manage": "Volver a Gestionar",
+    "back_to_manage": "Volver a Lugares",
     "save": "Guardar",
     "details": {
       "name": "Nombre de la LAND",
@@ -2143,14 +2143,17 @@
       "fund": "Creator Fund en este ciclo",
       "fund_places": "{count, plural, one {# lugar} other {# lugares}}",
       "fund_link": "Ganar",
-      "attention": "Requieren tu atención"
+      "attention": "Requieren tu atención",
+      "visitors_tip": "Visitantes distintos en la última semana completa de la exportación diaria.",
+      "live_tip": "Personas en tus escenas ahora mismo.",
+      "fund_tip": "Tus lugares en el Creator Fund en este ciclo.",
+      "attention_tip": "Lugares en los que tienes algo que hacer."
     },
-    "live": "En vivo",
     "filters": {
-      "all": "Todos",
       "worlds": "Worlds",
       "genesis": "Genesis City",
-      "pinned": "Fijados"
+      "pinned": "Fijados",
+      "label": "Filtrar por"
     },
     "search": "Buscar lugares",
     "sort": {
@@ -2205,16 +2208,17 @@
       "content_policy": "Revisa la Política de Contenido"
     },
     "trend": {
-      "flat": "Sin cambios"
+      "flat": "Sin cambios",
+      "up": "{value}% más que la semana anterior",
+      "down": "{value}% menos que la semana anterior"
     },
     "freshness": {
       "with_export": "Los visitantes vienen de la exportación diaria, al {date}. \"Ahora\" es en vivo.",
       "live_only": "\"Ahora\" es en vivo."
-    }
+    },
+    "results": "{count, plural, one {# lugar} other {# lugares}}"
   },
   "place": {
-    "back": "Lugares",
-    "loading": "Cargando…",
     "refused": "Puedes ver este lugar, pero no gestionar esto aquí: {reason}",
     "unavailable": "No está disponible en esta red.",
     "failed": "Algo salió mal: {reason}",
@@ -2311,7 +2315,8 @@
       "no_presenters": "No hay presentadores.",
       "add_presenter": "Agregar presentador",
       "remove_presenter": "Quitar a {name} como presentador",
-      "in_world": "Los anuncios y los disparadores de smart items funcionan dentro de la escena. Para eso usa las Admin Tools dentro del mundo."
+      "in_world": "Los anuncios y los disparadores de smart items funcionan dentro de la escena. Para eso usa las Admin Tools dentro del mundo.",
+      "copied": "{label} copiado"
     },
     "logs": {
       "title": "Registros del servidor",
@@ -2334,7 +2339,9 @@
       "stop_live": "Detener en vivo",
       "empty": "Ninguna línea coincide.",
       "older": "Ver líneas anteriores",
-      "truncated": "(cortada)"
+      "truncated": "(cortada)",
+      "status_tip": "Si la página sigue el registro del servidor, o cuándo se escribió su última línea.",
+      "errors_today_tip": "Líneas de error escritas desde la medianoche, entre las cargadas."
     },
     "storage": {
       "title": "Almacenamiento",

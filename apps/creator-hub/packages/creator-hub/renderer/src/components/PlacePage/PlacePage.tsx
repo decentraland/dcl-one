@@ -1,5 +1,5 @@
 import { useCallback, useEffect, type ReactNode } from 'react';
-import { Link, NavLink, Navigate, useParams } from 'react-router';
+import { NavLink, Navigate, useNavigate, useParams } from 'react-router';
 import Text from '/@/atoms/Text';
 
 import { useDispatch, useSelector } from '#store';
@@ -11,11 +11,13 @@ import { FeatureFlag } from '/@/modules/store/featureFlags';
 import { actions as placesActions, selectors } from '/@/modules/store/places';
 import { t } from '/@/modules/store/translation/utils';
 
-import { Container } from '../Container';
+import { DetailMissing, DetailPage } from '../DetailShell';
+import tabStyles from '../DetailTabs/DetailTabs.module.css';
 import { Loader } from '../Loader';
-import { Navbar, NavbarItem } from '../Navbar';
-import { placeWhere, roleLabel } from '../PlacesPage/format';
+import { placeWhere } from '../PlacesPage/format';
+import { PlaceRoleValue } from '../PlacesPage/parts';
 import { SignInCard } from '../SignInCard';
+import { Title } from '../Title';
 import { AnalyticsSection } from './Analytics';
 import { EarningsSection } from './sections/Earnings';
 import { LiveSection } from './sections/Live';
@@ -126,6 +128,7 @@ function SectionBody({
 export function PlacePage() {
   const { placeId = '', section: requested } = useParams<{ placeId: string; section?: string }>();
   const dispatch = useDispatch();
+  const navigate = useNavigate();
   const { isSignedIn, isSigningIn, signIn } = useAuth();
   const { isEnabled } = useFeatureFlags();
   const { status, error } = useSelector(state => state.places);
@@ -162,15 +165,10 @@ export function PlacePage() {
     body = <Loader size={70} />;
   } else if (!place) {
     body = (
-      <div className={styles.missing}>
-        <Text variant="h5">
-          {status === 'failed' ? t('places.error') : t('place.not_found.title')}
-        </Text>
-        <Text variant="body1">
-          {status === 'failed' ? error : t('place.not_found.description')}
-        </Text>
-        <Link to="/places">{t('place.back')}</Link>
-      </div>
+      <DetailMissing
+        message={status === 'failed' ? t('places.error') : t('place.not_found.title')}
+        description={status === 'failed' ? (error ?? undefined) : t('place.not_found.description')}
+      />
     );
   } else if (!sections.includes(section)) {
     return (
@@ -192,17 +190,19 @@ export function PlacePage() {
               className={styles.group}
             >
               <span className={styles.groupLabel}>{group.label}</span>
-              {group.items.map(item => (
-                <NavLink
-                  key={item.value}
-                  to={placePath(place, item.value === 'overview' ? undefined : item.value)}
-                  className={styles.item}
-                  aria-current={item.value === section ? 'page' : undefined}
-                  end
-                >
-                  {item.label}
-                </NavLink>
-              ))}
+              <div className={tabStyles.menu}>
+                {group.items.map(item => (
+                  <NavLink
+                    key={item.value}
+                    to={placePath(place, item.value === 'overview' ? undefined : item.value)}
+                    className={tabStyles.link}
+                    aria-current={item.value === section ? 'page' : undefined}
+                    end
+                  >
+                    {item.label}
+                  </NavLink>
+                ))}
+              </div>
             </div>
           ))}
         </nav>
@@ -219,46 +219,25 @@ export function PlacePage() {
   }
 
   return (
-    <main className={styles.page}>
-      <Navbar active={NavbarItem.PLACES} />
-      <Container>
-        <div className={styles.column}>
-          <header className={styles.header}>
-            <Link
-              to="/places"
-              className={styles.back}
+    <DetailPage>
+      <header className={styles.header}>
+        <Title
+          value={place?.name ?? t('places.title')}
+          onBack={() => navigate('/places')}
+        />
+        {place && (
+          <div className={styles.subline}>
+            <Text
+              variant="body2"
+              tone="secondary"
             >
-              ← {t('place.back')}
-            </Link>
-            {place && (
-              <div className={styles.titleRow}>
-                {place.thumbnail && (
-                  <img
-                    className={styles.thumbnail}
-                    src={place.thumbnail}
-                    alt=""
-                  />
-                )}
-                <div>
-                  <Text
-                    variant="h4"
-                    as="h1"
-                  >
-                    {place.name}
-                  </Text>
-                  <Text
-                    variant="body2"
-                    tone="secondary"
-                  >
-                    {placeWhere(place)} · {roleLabel(place)}
-                  </Text>
-                </div>
-              </div>
-            )}
-          </header>
-          {body}
-        </div>
-      </Container>
-    </main>
+              {placeWhere(place)}
+            </Text>
+            <PlaceRoleValue place={place} />
+          </div>
+        )}
+      </header>
+      {body}
+    </DetailPage>
   );
 }

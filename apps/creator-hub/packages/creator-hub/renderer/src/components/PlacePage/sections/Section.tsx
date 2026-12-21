@@ -1,9 +1,11 @@
 import type { ReactNode } from 'react';
 import Button from '/@/atoms/Button';
+import Alert from '/@/atoms/Alert';
 import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
 
+import { Loader } from '../../Loader';
 import type { SceneDataState } from '../useSceneData';
 import styles from './sections.module.css';
 
@@ -67,26 +69,8 @@ export function Card({ title, children }: { title?: string; children: ReactNode 
   );
 }
 
-export function Notice({
-  tone = 'info',
-  children,
-}: {
-  tone?: 'info' | 'warning' | 'error';
-  children: ReactNode;
-}) {
-  return (
-    <div
-      className={styles.notice}
-      data-tone={tone}
-      role={tone === 'error' ? 'alert' : 'note'}
-    >
-      {children}
-    </div>
-  );
-}
-
 /**
- * What a section shows while its data is not there: a loading line, why the server refused, that
+ * What a section shows while its data is not there: a spinner, why the server refused, that
  * this network has no such service, or the failure with a retry.
  */
 export function DataState<T>({
@@ -100,31 +84,27 @@ export function DataState<T>({
 }) {
   switch (state.status) {
     case 'loading':
-      return (
-        <Text
-          variant="body2"
-          tone="secondary"
-          role="status"
-        >
-          {t('place.loading')}
-        </Text>
-      );
+      return <Loader size={40} />;
     case 'refused':
-      return <Notice tone="warning">{t('place.refused', { reason: state.reason })}</Notice>;
+      return <Alert severity="warning">{t('place.refused', { reason: state.reason })}</Alert>;
     case 'unavailable':
-      return <Notice>{t('place.unavailable')}</Notice>;
+      return <Alert severity="info">{t('place.unavailable')}</Alert>;
     case 'failed':
       return (
-        <Notice tone="error">
-          {t('place.failed', { reason: state.reason })}{' '}
-          <Button
-            variant="text"
-            size="sm"
-            onClick={onRetry}
-          >
-            {t('place.retry')}
-          </Button>
-        </Notice>
+        <Alert
+          severity="error"
+          action={
+            <Button
+              variant="text"
+              size="sm"
+              onClick={onRetry}
+            >
+              {t('place.retry')}
+            </Button>
+          }
+        >
+          {t('place.failed', { reason: state.reason })}
+        </Alert>
       );
     default:
       return <>{children(state.data)}</>;

@@ -1317,7 +1317,7 @@
       "managers": "Managers"
     },
     "not_found": "This LAND is no longer in your list.",
-    "back_to_manage": "Back to Manage",
+    "back_to_manage": "Back to Places",
     "save": "Save",
     "details": {
       "name": "Land Name",
@@ -2143,14 +2143,17 @@
       "fund": "Creator Fund this cycle",
       "fund_places": "{count, plural, one {# place} other {# places}}",
       "fund_link": "Earn",
-      "attention": "Need your attention"
+      "attention": "Need your attention",
+      "visitors_tip": "Distinct visitors in the last complete week of the daily export.",
+      "live_tip": "People in your scenes right now.",
+      "fund_tip": "Your places in the Creator Fund this cycle.",
+      "attention_tip": "Places with something for you to do."
     },
-    "live": "Live",
     "filters": {
-      "all": "All",
       "worlds": "Worlds",
       "genesis": "Genesis City",
-      "pinned": "Pinned"
+      "pinned": "Pinned",
+      "label": "Filter by"
     },
     "search": "Search places",
     "sort": {
@@ -2205,16 +2208,17 @@
       "content_policy": "Review the Content Policy"
     },
     "trend": {
-      "flat": "No change"
+      "flat": "No change",
+      "up": "Up {value}% from the week before",
+      "down": "Down {value}% from the week before"
     },
     "freshness": {
       "with_export": "Visitors come from the daily export, as of {date}. \"Now\" is live.",
       "live_only": "\"Now\" is live."
-    }
+    },
+    "results": "{count, plural, one {# place} other {# places}}"
   },
   "place": {
-    "back": "Places",
-    "loading": "Loading…",
     "refused": "You can see this place, but you can't manage this here: {reason}",
     "unavailable": "This isn't available on this network.",
     "failed": "Something went wrong: {reason}",
@@ -2311,7 +2315,8 @@
       "no_presenters": "No presenters.",
       "add_presenter": "Add presenter",
       "remove_presenter": "Remove {name} as presenter",
-      "in_world": "Announcements and smart item triggers run inside the scene. Use the Admin Tools in-world for those."
+      "in_world": "Announcements and smart item triggers run inside the scene. Use the Admin Tools in-world for those.",
+      "copied": "{label} copied"
     },
     "logs": {
       "title": "Server logs",
@@ -2334,7 +2339,9 @@
       "stop_live": "Stop live",
       "empty": "No log lines match.",
       "older": "Show older lines",
-      "truncated": "(cut)"
+      "truncated": "(cut)",
+      "status_tip": "Whether the page is following the server's log, or when its last line was written.",
+      "errors_today_tip": "Error lines written since midnight, among those loaded."
     },
     "storage": {
       "title": "Storage",

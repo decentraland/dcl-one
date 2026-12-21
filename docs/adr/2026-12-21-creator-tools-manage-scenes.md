@@ -77,10 +77,21 @@ These stay as they are:
 - **Storage.** It calls storage signed by the wallet, with the world as realm and
   the base parcel, and needs no server change. Storage shows only for a scene that
   runs a Multiplayer Server.
+- **Which nodes.** These sections work only against a node whose gatekeeper accepts
+  the creator-tool signer. The Creator Hub names its gatekeeper and scene insights
+  services in `COMMS_GATEKEEPER_URL` and `SCENE_INSIGHTS_URL`, set only for the
+  dcl-one network (`config/env/dcl-one.json`). The production and development
+  configurations (`prd.json`, `dev.json`) leave both empty, so there the Admins,
+  Bans, Live and Server logs sections say they are not available on that network,
+  until those nodes run a gatekeeper with this change and the URLs are set.
 - **Server logs.** Once per session it makes an `insights` scoped login with the
-  three read grants, 11 hours long, under the 12-hour limit. New keys are delegated
-  by the signed-in session's own key, so the wallet is not asked again. A leaked
-  scoped key reads logs and nothing else. The service needs no change.
+  three read grants. New keys are delegated by the signed-in session's own key, so
+  the wallet is not asked again. A leaked scoped key reads logs and nothing else. A
+  delegation is only as good as the session that signs it, so the scoped login ends
+  at the sooner of 11 hours from its making (under the 12-hour limit) and the end of
+  that session. It is made again before it ends, or when the session's key changes.
+  In a session's last five minutes none is made, and the section asks the creator to
+  sign in again. The service needs no change.
 - **What it shows.** The place list holds the scenes the wallet owns, may deploy
   as a World collaborator, or manages as LAND owner or manager. A scene where the
   wallet is only a scene admin is not listed yet, so Storage, which never admits a

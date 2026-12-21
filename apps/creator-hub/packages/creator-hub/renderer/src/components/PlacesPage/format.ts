@@ -51,10 +51,4 @@ export function fundLabel(fund: CreatorFundPlace | null): { status: string; reas
 
 export const needLabel = (need: PlaceNeed) => t(`places.needs.${need}`);
 
-export function trendLabel(trend: number | null): string {
-  if (trend === null) return '';
-  if (trend === 0) return t('places.trend.flat');
-  return trend > 0 ? `▲ ${trend}%` : `▼ ${Math.abs(trend)}%`;
-}
-
 export { formatExportDate } from '../PlacePage/Analytics/utils';

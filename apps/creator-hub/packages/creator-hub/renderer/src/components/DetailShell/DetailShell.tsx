@@ -16,6 +16,7 @@ import { DefaultModal } from '../Modals/DefaultModal';
 import { Navbar, NavbarItem } from '../Navbar';
 import { Title } from '../Title';
 import { DraftContext, type Draft } from './draft';
+import tabStyles from '../DetailTabs/DetailTabs.module.css';
 import styles from './DetailShell.module.css';
 
 const PANEL_ID = 'detail-panel';
@@ -192,7 +193,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
         </div>
       </div>
       <Tabs
-        className={styles.tabBar}
+        className={tabStyles.bar}
         value={activeTab}
         aria-labelledby={titleId}
         onChange={next => leave(`${basePath}/${next}`, true)}
@@ -200,7 +201,7 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
         {tabs.map(tab => (
           <Tab
             key={tab.value}
-            className={styles.tab}
+            className={tabStyles.tab}
             value={tab.value}
             label={tab.label}
             aria-controls={PANEL_ID}
