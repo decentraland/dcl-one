@@ -80,7 +80,7 @@ const noSend: EthereumSend = async () => {
 };
 
 /** Signs `account`'s confirmed offer on a token on Ethereum (`features/shop/market/ethereum/offerSigner.ts`). */
-export type EthereumOfferSign = (account: string, typedData: unknown, intent: BidIntent) => Promise<string>;
+export type EthereumOfferSign = (account: string, typedData: unknown, intent: BidIntent, live: () => boolean) => Promise<string>;
 
 const noOffer: EthereumOfferSign = async () => {
   throw new WalletError("The in-app wallet does not sign offers on Ethereum here.", 4200);
@@ -144,11 +144,11 @@ export function managedShopProvider(
       }
     },
   };
-  registerBoundSigner(provider, async (from, typed, intent) => {
+  registerBoundSigner(provider, async (from, typed, intent, live) => {
     // Checked again here, by the signer: the intent is the screen's, the typed data the builder's.
     checkSigningIntent(intent, typed);
     if (intent.account.toLowerCase() !== self) throw new WalletError("The in-app wallet signs only for its own account.", 4100);
-    if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent);
+    if (intent.kind === "bid" && isEthereumChain(intent.chainId) && from.toLowerCase() === self) return signOffer(self, typed, intent, live);
     return signChecked(from, typed);
   });
   registerBoundSender(

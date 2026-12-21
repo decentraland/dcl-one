@@ -56,6 +56,7 @@ def lean():
              'let mut change = LockChange', 'self.acquire_on_session(change.slot, name).await;',
              'change.finished = true;', 'async fn release_on_session(', 'if !self.forget(name, acquisition)',
              'let mut change = LockChange', 'pg_advisory_unlock', 'change.finished = true;')
+    verified_reads()
     translated = history(fold)
     for term in ("start.epochs() == end.epochs()", "start.revisions() == end.revisions()",
                  "start.late_collections == end.late_collections",
@@ -63,8 +64,9 @@ def lean():
         if fold.count(term) != 1:
             raise ValueError("Review sales guard " + term)
     scheduling()
+    adaptive()
     progress()
-    return translated + generation(fold)
+    return translated + generation(fold) + idle()
 
 
 def generation(fold):
@@ -102,10 +104,58 @@ def scheduling():
              'running.remove(&err.id())', 'Done::Crashed(err.to_string())', 'None => return,',
              'Done::Grouped(ends) =>', 'for &j in &members { slots[j].phase = Phase::Idle;',
              'a shared walk panicked', 'for &j in &members { slots[j].phase = Phase::Idle;', 'tainted: true,')
-    sequence((MARKET / 'chain_jobs/gate.rs').read_text(), 'if now < previous.expires {',
-             'expires: now + previous.idle,', 'let limit = idle * 5;', 'let stop = start + limit;',
+    sequence((RUNTIME / 'admission.rs').read_text(), 'if now < previous.expires {',
+             'expires: (now + previous.idle).min(previous.stop),', 'let limit = idle * 5;', 'let stop = start + limit;',
              'expires.min(stop)', 'biased;', 'result = &mut gate => return result,',
              'sleep_until(wake)', 'if now >= stop', 'if now >= expires')
+
+
+def verified_reads():
+    collection = (MARKET / 'collections_index.rs').read_text()
+    sequence(collection, 'async fn pending_heights(', 'max_heights.saturating_add(1)',
+             'WITH suffix AS (', 'WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE',
+             '> GREATEST($2::bigint, $3::bigint)::numeric ORDER BY height LIMIT $4',
+             'wrap AS (', 'WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE',
+             '> $2::bigint::numeric', '<= $3::bigint::numeric',
+             'LIMIT ($4 - (SELECT count(*) FROM suffix))', 'page ORDER BY part, height',
+             '.bind(walked.unwrap_or(-1).max(-1)) .bind(through.unwrap_or(-1)) .bind(limit)',
+             'let pending = turn.len(); turn.truncate(max_heights);',
+             'turn.truncate(ask.iter().take_while(|n| hashes.contains_key(*n)).count());',
+             'let next_through = (pending > turn.len()) .then(|| turn.last().copied()) .flatten();')
+    sequence((RUNTIME / 'walker.rs').read_text(), 'let prefix = async {', 'window_times(',
+             'let predecessor = async {', 'read.value.number == number',
+             'tokio::try_join!(biased; prefix, predecessor)?;', 'let after = source.header(to).await?;',
+             'before.same_block(&after.value)', 'check_end_evidence(')
+    sequence((RUNTIME.parent / 'logs/timestamps.rs').read_text(),
+             'conflicting log hashes', 'let hash = self.hashes.get(&n)?;',
+             '(n, hash.to_ascii_lowercase())', 'Some(Arc::new((url.to_owned(), blocks)))',
+             'headers.len() != heights.len()', 'h.number != *n', '!h.hash.eq_ignore_ascii_case(hash)',
+             'pins.checked(heights, request.await?)', 'pins.key(url, heights)', 'active.get(&key)',
+             'sender.subscribe()', 'active.insert(key.clone()', 'return Ok((headers, 0));',
+             'let (headers, sends) = request.await?;', '.get(&leader.key)', 'sender.send(headers.clone())')
+
+
+def adaptive():
+    sequence((RUNTIME / 'range.rs').read_text(), 'committed.checked_add(1)?',
+             'from.saturating_add(width.saturating_sub(1)).min(target)',
+             'const FULL_BEFORE_PROBE: u8 = 4;', 'let maximum = maximum.max(1);',
+             'ScanRange::after(committed, target, self.width)',
+             'if !self.adaptive || !(range.from..=range.to).contains(&reached)',
+             'let covered = (reached - range.from).saturating_add(1);',
+             'if reached < range.to', 'if cause == Shortening::Unknown',
+             'if self.previous_short', 'if limit.is_some() && limit == self.previous_limit',
+             'covered.max(requested.div_ceil(2))', '.min(self.maximum)',
+             'if covered == self.width && self.width < self.maximum',
+             'if self.full == Self::FULL_BEFORE_PROBE',
+             'self.width.saturating_mul(2).min(self.maximum)')
+    sequence((MARKET / 'chain_walk.rs').read_text(), 'width.after(expected.0, target)',
+             'receipt.record(&mut out);', 'if window.portal_sends == 0',
+             'width.observe(range, window.reached, window.shortening);',
+             'expected = (out.indexed_to, Some(header.hash));')
+    sequence((MARKET / 'chain_group.rs').read_text(), 'width.after(leader.expected.0, target)',
+             'w.expected.0 = w.out.indexed_to;', 'survivors.push(w);',
+             'if survivors.len() != readers { width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);',
+             'else if window.portal_sends == 0', 'width.observe(range, window.reached, window.shortening);')
 
 
 def progress():
@@ -122,7 +172,29 @@ def progress():
     sequence((RUNTIME.parent / 'observe.rs').read_text(), 'fn enqueue(',
              '.try_send((seq.fetch_add(1, Ordering::Relaxed), event))',
              '.is_err() { DROPS.handle(["queue"]).increment(1); }')
-    sequence((RUNTIME.parent / 'rpc.rs').read_text(), 'crate::observe::begin(self, address, topics)',
+    sequence((RUNTIME.parent / 'rpc.rs').read_text(), 'self.get_logs_with_cause(from, to, address, topics, budget)',
+             '.map(|(logs, end, sends, _)| (logs, end, sends))', 'let mut cause = Shortening::Unknown;',
+             'crate::observe::begin(self, address, topics)',
              'if requests >= budget', 'requests += 1;', 'o.attempt(from, upper, requests)',
-             'attempt.success(logs.len());', 'return Ok((logs, upper, requests));')
+             'attempt.success(logs.len());', 'return Ok((logs, upper, requests, cause));',
+             'return Ok((logs, from, requests, Shortening::Unknown));',
+             'Some(logs) => Ok((logs, from, requests, Shortening::Unknown))')
     sequence((RUNTIME.parent / 'logs.rs').read_text(), 'crate::observe::accepted(&self.rpc, read);')
+
+
+def idle():
+    source = (MARKET / 'collections_index.rs').read_text()
+    sequence(source, 'CASE WHEN c.full_history THEN c.last_block END, w.checked_through',
+             'let token = generation.map(|g| (g, epoch.unwrap_or(0)));', 'walk_row: epoch.is_some()',
+             'async fn apply_revalidation(', 'pg_advisory_xact_lock',
+             'let current = revalidation_state(&mut *tx, net).await?;', 'if current.token != token',
+             'return Ok(0);', 'DECIDE_FACTORY_HINTS', 'let mut undone', 'for (block, hash) in left',
+             'if current.walk_row', 'tx.commit().await?; return Ok(0);',
+             'INSERT INTO shop.collection_walk', 'epoch = shop.collection_walk.epoch + $2',
+             'WHERE EXCLUDED.epoch <> 0', 'OR shop.collection_walk.checked_through IS DISTINCT FROM EXCLUDED.checked_through',
+             '.bind(i64::from(undone > 0)) .bind(next_through)')
+    guard, = re.findall(r'if (current\.walk_row[^{]+)\{', source)
+    atoms = {'current.walk_row': 'present', 'undone == 0': 'clean',
+             'current.checked_through == next_through': 'same'}
+    terms = [atoms[' '.join(x.split())] for x in guard.split('&&')]
+    return 'def skipWalk (present clean same : Bool) := ' + ' && '.join(terms) + '\n'

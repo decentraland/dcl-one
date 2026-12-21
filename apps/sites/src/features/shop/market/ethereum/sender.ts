@@ -2,7 +2,7 @@
 // account's Ethereum purchase, already checked against the confirmed intent, is sent. Holding the account's send lock
 // (`lock.ts`), with a deadline on everything it waits for, it:
 //  1. checks that the confirmation is still live (the account didn't sign out or change) and reads the capability again
-//     (the switch, and this browser's in-app session for the account): waiting for the lock can take a while;
+//     (the switches, and this browser's thirdweb or Magic sign-in for the account): waiting for the lock can take a while;
 //  2. checks the step against the intent again, on this build's chain, with a trade's dates held against the chain's clock;
 //  3. reads the account's records. Under this confirmation, each step needs the one before it mined first (the reset, the
 //     approve) and is sent once; a purchase confirmed again starts its steps anew. A step of the same purchase still on
@@ -28,7 +28,7 @@ import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
-import { withDeadline } from "./deadline";
+import { DeadlineError, withDeadline } from "./deadline";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
@@ -44,7 +44,7 @@ const REACHING_TRIES = 3;
 
 /**
  * Why a step was not sent. `pending`: a step of this purchase is still on its way, or one of the account's may be reaching
- * the network. `behind`: another purchase's step goes first (`nonceFor`). `capability`: the switch or the in-app session. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
+ * the network. `behind`: another purchase's step goes first (`nonceFor`). `capability`: the switches, or the thirdweb or Magic sign-in. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
  * why). `fee`: its gas no longer fits what was confirmed. `pool`: the pool refused it outright. `signer`: the wallet
  * couldn't sign it, or signed something else. `storage`, `lock`: this browser can't keep it sent once.
  */
@@ -71,7 +71,7 @@ export type SenderDeps = {
   lock: SendLock;
   records: RecordStore;
   signer: SignerFactory;
-  /** The switch and this browser's in-app session for `account`, read again at each step. */
+  /** The switches and this browser's sign-in for `account` (thirdweb or Magic), read again at each step. */
   capable: (account: string) => boolean;
 };
 
@@ -187,12 +187,18 @@ export function createEthereumSender(deps: SenderDeps) {
 
       let raw: Hex;
       try {
-        raw = await withDeadline(SIGNER_DEADLINE_MS, async () => {
+        raw = await withDeadline(SIGNER_DEADLINE_MS, async (signal) => {
           const signer = await deps.signer(self, chainId);
           if (signer.address !== self) throw new Error("another account");
-          return signer.signTransaction(signable);
+          // Asked by the wallet right before it signs: once this attempt ran out of time or its review ended, nothing is.
+          return signer.signTransaction(signable, () => {
+            if (signal.aborted) throw new DeadlineError();
+            stillAllowed();
+          });
         });
-      } catch {
+      } catch (e) {
+        // The review ending, or the capability or the step no longer holding, says so; anything else is the wallet's.
+        if (e instanceof ReviewEndedError || e instanceof SendRefusedError) throw e;
         throw new SendRefusedError("signer");
       }
       if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");

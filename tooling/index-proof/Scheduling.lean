@@ -98,13 +98,26 @@ theorem fallback (b fresh : Budget) (n : Nat) (alone : Bool) :
   simp [beginPass, afterSolo, charge, admits]
   grind
 
-def extend (idle expires now : Nat) := if now < expires then now + idle else expires
+def extend (idle stop expires now : Nat) :=
+  if now < expires then min (now + idle) stop else expires
 
-theorem deadline (start idle expires now : Nat) (progress : List Nat) :
-    let final := progress.foldl (extend idle) expires
-    min final (start + idle * 5) ≤ start + idle * 5 ∧
-    (now ≥ final → extend idle final now = final) ∧
-    (now < final → extend idle final now = now + idle) := by
+theorem cappedRenewals (idle stop expires : Nat) (progress : List Nat)
+    (bounded : expires ≤ stop) :
+    progress.foldl (extend idle stop) expires ≤ stop := by
+  induction progress generalizing expires with
+  | nil => exact bounded
+  | cons t ts ih =>
+    apply ih
+    unfold extend
+    split <;> omega
+
+theorem deadline (start idle now : Nat) (progress : List Nat) :
+    let stop := start + idle * 5
+    let final := progress.foldl (extend idle stop) (start + idle)
+    final ≤ stop ∧
+    (now ≥ final → extend idle stop final now = final) ∧
+    (now < final → extend idle stop final now = min (now + idle) stop) := by
+  refine ⟨cappedRenewals _ _ _ _ (by omega), ?_⟩
   simp only [extend]
   grind
 

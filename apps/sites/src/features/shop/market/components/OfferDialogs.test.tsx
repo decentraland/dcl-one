@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -18,7 +19,7 @@ import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
-import { createBidTrade, type Trade } from "../lib/trades";
+import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
 import { WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
@@ -70,6 +71,11 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, more: Rec
   });
 }
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   [relay, posts, approved] = [took, 0, true];
   // The profiles of the dialog are asked through fetch too.
@@ -321,6 +327,20 @@ describe("AcceptOfferDialog", () => {
       expect([posts, wallet.sent.length]).toEqual([1, 0]);
       // No acceptance went out: the page may still accept an offer on the token.
       expect(locked()).toBe(false);
+    });
+
+    it.each(LOST)("should ask again for a permission after %s from the relay, and accept, with no reload", async (_what, answer) => {
+      relay = answer;
+      await review();
+      await accept();
+      await screen.findByTestId("shop-accept-unknown");
+      cleanup();
+      // The dialog is opened again on the same page: the permission is signed again at the same nonce, and goes through.
+      relay = took;
+      const { wallet } = await review();
+      await accept();
+      expect(await screen.findByTestId("shop-accept-done")).toBeInTheDocument();
+      expect([posts, wallet.signed.length, wallet.sent.length]).toEqual([2, 1, 1]);
     });
 
     it("should send no acceptance of an offer that ran out while the permission was confirming", async () => {
