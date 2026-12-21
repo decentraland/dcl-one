@@ -925,6 +925,7 @@ impl SharedMeshes {
         lookup: &mut SceneResourceLookup,
         record: bool,
         meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
         asset_server: &AssetServer,
     ) -> Option<(ProcessedMesh, CachedMeshData, bool)> {
         let source_data = meshes.get(source)?;
@@ -960,7 +961,7 @@ impl SharedMeshes {
         let (mesh, data, converted) = match cached {
             Some((mesh, data)) => (mesh, data, false),
             None => {
-                let mesh = convert_mesh(meshes, source, visuals, is_skinned)?;
+                let mesh = convert_mesh(meshes, images, source, visuals, is_skinned)?;
                 let data = CachedMeshData {
                     mesh: SharedMesh::Processed(ProcessedMesh(mesh.0.clone_weak())),
                     is_skinned,
@@ -1011,6 +1012,7 @@ fn maintain_shared_meshes(
     mut events: EventReader<AssetEvent<Mesh>>,
     mut shared: ResMut<SharedMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     for event in events.read() {
         match *event {
@@ -1060,7 +1062,8 @@ fn maintain_shared_meshes(
                     }
                     let source = Handle::Weak(id);
                     data.mesh = SharedMesh::Unprocessed(source.clone());
-                    if let Some(mesh) = convert_mesh(&mut meshes, &source, visuals, data.is_skinned)
+                    if let Some(mesh) =
+                        convert_mesh(&mut meshes, &mut images, &source, visuals, data.is_skinned)
                     {
                         data.mesh = SharedMesh::Processed(mesh);
                     }
@@ -1073,10 +1076,11 @@ fn maintain_shared_meshes(
 
 /// Converts a loaded glTF mesh in place: joint weights normalized, joints and weights removed
 /// from an unskinned mesh (bevy crashes if an unskinned mesh has them, or a skinned one lacks
-/// them), and uploaded when drawn. A colliders part's meshes never reach the gpu.
+/// them), and uploaded with its morph targets when drawn. A colliders part's meshes never reach the gpu.
 /// `None` when the mesh is not loaded.
 fn convert_mesh(
     meshes: &mut Assets<Mesh>,
+    images: &mut Assets<Image>,
     mesh: &Handle<Mesh>,
     visuals: bool,
     is_skinned: bool,
@@ -1085,6 +1089,7 @@ fn convert_mesh(
     mesh_data.normalize_joint_weights();
     if visuals {
         mesh_data.asset_usage |= RenderAssetUsages::RENDER_WORLD;
+        common::util::upload_morph_targets(mesh_data, images);
     }
     if !is_skinned {
         mesh_data.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
@@ -1222,6 +1227,7 @@ pub(crate) struct NodeProcessing<'w, 's> {
     base_mats: Res<'w, Assets<StandardMaterial>>,
     bound_mats: ResMut<'w, Assets<SceneMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
     shared_meshes: ResMut<'w, SharedMeshes>,
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
@@ -1271,6 +1277,7 @@ impl NodeProcessing<'_, '_> {
             base_mats,
             bound_mats,
             meshes,
+            images,
             shared_meshes,
             asset_server,
             config,
@@ -1418,6 +1425,7 @@ impl NodeProcessing<'_, '_> {
                 resource_lookup,
                 true,
                 meshes,
+                images,
                 asset_server,
             ) else {
                 error!("gltf contained mesh not loaded?!");

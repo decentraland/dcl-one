@@ -1461,6 +1461,27 @@ pub fn watch_send_if_modified<T: PartialEq>(
     })
 }
 
+/// Sends a mesh's morph-target image to the GPU, for a mesh that is drawn: a glTF loaded
+/// cpu-side gives it the meshes' cpu-only usage, and a morph mesh without it is not drawn.
+pub fn upload_morph_targets(
+    mesh: &bevy::prelude::Mesh,
+    images: &mut bevy::prelude::Assets<bevy::prelude::Image>,
+) {
+    use bevy::asset::RenderAssetUsages;
+    let Some(id) = mesh.morph_targets().map(|image| image.id()) else {
+        return;
+    };
+    // a mutable borrow uploads the image again, which panics once its data went to the GPU
+    if images
+        .get(id)
+        .is_some_and(|image| !image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD))
+    {
+        if let Some(image) = images.get_mut(id) {
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
+    }
+}
+
 #[cfg(test)]
 mod join_relative_tests {
     use super::*;

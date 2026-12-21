@@ -26,6 +26,7 @@ fn app() -> App {
         .init_asset::<AnimationGraph>()
         .init_asset::<AnimationClip>()
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_resource::<AppConfig>()
         .init_resource::<GltfNameCache>()
         .init_resource::<SharedMeshes>()
@@ -921,6 +922,54 @@ fn a_shared_mesh_that_loads_again_is_converted_again() {
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }
 
+/// A triangle with one morph target, mesh and target image in main-world memory only, as the
+/// scene loader loads them.
+fn loaded_morph_triangle(app: &mut App) -> (Mesh, AssetId<Image>) {
+    use bevy::{
+        asset::RenderAssetTransferPriority,
+        render::mesh::morph::{MorphAttributes, MorphTargetImage},
+    };
+    let target = MorphTargetImage::new(
+        [(0..3).map(|_| MorphAttributes::new(Vec3::Y, Vec3::ZERO, Vec3::ZERO))].into_iter(),
+        3,
+        RenderAssetUsages::MAIN_WORLD,
+        RenderAssetTransferPriority::default(),
+    )
+    .expect("a morph target image");
+    let target = app.world().resource::<AssetServer>().add(target.0);
+    let mut mesh = triangle();
+    mesh.set_morph_targets(target.clone());
+    mesh.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    (mesh, target.id())
+}
+
+#[test]
+fn a_drawn_morph_mesh_uploads_its_targets_once() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (mesh, target) = loaded_morph_triangle(&mut app);
+    let (_, mesh) = spawn_drawn_mesh(&mut app, root, "morph", mesh);
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "morph"), mesh.id());
+    let image = app.world().resource::<Assets<Image>>().get(target).unwrap();
+    assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+    // morph meshes are converted for each use: another use leaves the uploaded image alone,
+    // whose data the renderer has taken
+    let mut cursor = app
+        .world()
+        .resource::<Events<AssetEvent<Image>>>()
+        .get_cursor_current();
+    let drawn = renderer_mesh(&mut app, root, &mesh).expect("a mesh");
+    assert_eq!(drawn.handle().id(), mesh.id());
+    app.update();
+    let events = app.world().resource::<Events<AssetEvent<Image>>>();
+    assert!(!cursor
+        .read(events)
+        .any(|event| *event == AssetEvent::Modified { id: target }));
+}
+
 /// A triangle with joints and weights, in main-world memory only, as the scene loader loads it.
 fn loaded_jointed_triangle() -> Mesh {
     let mut mesh = triangle()
@@ -1014,21 +1063,24 @@ fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<Pro
     let world = app.world_mut();
     world.resource_scope(|world, mut shared: Mut<SharedMeshes>| {
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
-            let asset_server = world.resource::<AssetServer>().clone();
-            let mut lookup = world
-                .get_mut::<SceneResourceLookup>(root)
-                .expect("a lookup");
-            shared
-                .get_or_convert(
-                    mesh,
-                    false,
-                    true,
-                    &mut lookup,
-                    false,
-                    &mut meshes,
-                    &asset_server,
-                )
-                .map(|(mesh, ..)| mesh)
+            world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                let asset_server = world.resource::<AssetServer>().clone();
+                let mut lookup = world
+                    .get_mut::<SceneResourceLookup>(root)
+                    .expect("a lookup");
+                shared
+                    .get_or_convert(
+                        mesh,
+                        false,
+                        true,
+                        &mut lookup,
+                        false,
+                        &mut meshes,
+                        &mut images,
+                        &asset_server,
+                    )
+                    .map(|(mesh, ..)| mesh)
+            })
         })
     })
 }

@@ -259,7 +259,7 @@ pub(crate) fn update_mesh(
     >,
     mut removed_primitives: RemovedComponents<MeshDefinition>,
     has_definition: Query<(), With<MeshDefinition>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut images): (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>),
     defaults: Res<MeshPrimitiveDefaults>,
     mut default_material: Local<HashMap<Entity, Handle<SceneMaterial>>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
@@ -458,6 +458,7 @@ pub(crate) fn update_mesh(
                     lookup,
                     false,
                     &mut meshes,
+                    &mut images,
                     &asset_server,
                 ) else {
                     warn!("gltf mesh is not loaded");

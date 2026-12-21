@@ -58,6 +58,7 @@ pub(crate) fn test_app() -> (App, Entity) {
 fn app_from(mut app: App) -> (App, Entity) {
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin))
         .init_asset::<Mesh>()
+        .init_asset::<Image>()
         .init_asset::<SceneMaterial>()
         .init_asset::<Gltf>()
         .init_asset::<GltfMesh>()
