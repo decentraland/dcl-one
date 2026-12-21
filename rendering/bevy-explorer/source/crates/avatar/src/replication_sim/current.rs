@@ -29,7 +29,7 @@ use super::{
 use crate::{
     animate::{animate, ActiveEmote},
     foreign_dynamics::{add_flat_ground, add_playback_systems, RemotePlayback, RemoteTimeline},
-    remote_timeline::curve::{fitted, shared_breaks, EdgeMode, Fitted},
+    remote_timeline::curve::{fitted, shared_draw, stepped_left, EdgeMode, Fitted, SharedDraw},
 };
 
 /// What arrived since the last frame, for the transport stand-in to raise as events.
@@ -205,9 +205,7 @@ fn drawn_pair(timeline: &RemoteTimeline) -> Option<DrawnPair> {
         (Some(va), Some(vb)) => {
             let left = match class {
                 Fitted::Stepped { share } => {
-                    let span = (b.s - a.s) as f32;
-                    let travel = span * (share * va + (1.0 - share) * vb);
-                    ((b.position - a.position) - travel).length() / span
+                    stepped_left(a, b, va, vb, share).length() / (b.s - a.s) as f32
                 }
                 _ => 0.0,
             };
@@ -221,7 +219,11 @@ fn drawn_pair(timeline: &RemoteTimeline) -> Option<DrawnPair> {
         fitted: class,
         step,
         left,
-        shared_break: shared_breaks(points, i),
+        // the shared edges draw it straight, or with an end slope across the ground clamped
+        shared_break: match shared_draw(points, i) {
+            SharedDraw::Line => true,
+            SharedDraw::Cubic { clamped, .. } => clamped[0] || clamped[2],
+        },
     })
 }
 

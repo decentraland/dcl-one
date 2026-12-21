@@ -69,6 +69,18 @@
       { "mark": "stop3", "ms": 2000 },
       { "mark": "jog-back", "keys": ["KeyS"], "ms": 3000 },
       { "mark": "end", "ms": 3000 }
+    ],
+    "shuttle": [
+      { "mark": "stand", "ms": 3000 },
+      { "mark": "out1", "keys": ["ShiftLeft", "KeyW"], "ms": 4000 },
+      { "mark": "back1", "keys": ["ShiftLeft", "KeyS"], "ms": 4000 },
+      { "mark": "out2", "keys": ["ShiftLeft", "KeyW"], "ms": 4000 },
+      { "mark": "back2", "keys": ["ShiftLeft", "KeyS"], "ms": 4000 },
+      { "mark": "out3", "keys": ["ShiftLeft", "KeyW"], "ms": 4000 },
+      { "mark": "back3", "keys": ["ShiftLeft", "KeyS"], "ms": 4000 },
+      { "mark": "out4", "keys": ["ShiftLeft", "KeyW"], "ms": 4000 },
+      { "mark": "back4", "keys": ["ShiftLeft", "KeyS"], "ms": 4000 },
+      { "mark": "end", "ms": 3000 }
     ]
   },
   "cases": [
@@ -105,7 +117,7 @@
     },
     {
       "name": "u150-up",
-      "about": "150 ± 30 ms on the sender's uplink alone: the server stamps each state on arrival",
+      "about": "150 ± 30 ms on the sender's uplink alone: the server places each state at the sender's sample time",
       "up": { "delay_ms": 150, "jitter_ms": 30 },
       "down": {},
       "livekit": {},
@@ -347,6 +359,16 @@
       "distance_m": 158,
       "script": "aoi-exit",
       "model_gap": "the models hold the tier fixed for a run and have no area of interest"
+    },
+    {
+      "name": "shuttle",
+      "about": "No impairment, the sender running 24 m back and forth at 6 m/s: eight 4 s legs, seven turns with no stop",
+      "up": {},
+      "down": {},
+      "livekit": {},
+      "tier": "near",
+      "distance_m": 17,
+      "script": "shuttle"
     },
     {
       "name": "real-realm",

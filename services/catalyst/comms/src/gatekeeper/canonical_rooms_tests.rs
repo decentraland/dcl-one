@@ -678,9 +678,16 @@ async fn canonical_mint_preserves_previously_valid_webhook_room_byte_budgets() {
         ("w".to_owned(), "K".repeat(504)),
     ] {
         assert_eq!(format!("scene-{world}-{}", scene.to_lowercase()).len(), 512);
-        let Some((state, jwt)) = mint_boundary_token(&world, &scene).await else {
+        let Some((mut state, jwt)) = mint_boundary_token(&world, &scene).await else {
             return;
         };
+        Arc::get_mut(&mut state).unwrap().policy = Arc::new(StubPolicy {
+            world_owner: Err(crate::AuthorityNotEstablished::store_unavailable(
+                "worlds.worlds",
+                &sqlx::Error::PoolClosed,
+            )),
+            ..Default::default()
+        });
         let room = super::super::livekit::decode_jwt_payload(&jwt)["video"]["room"]
             .as_str()
             .unwrap()
@@ -695,7 +702,7 @@ async fn canonical_mint_preserves_previously_valid_webhook_room_byte_budgets() {
         assert_eq!(
             post_webhook(&app, Some(&bearer), &raw).await,
             StatusCode::SERVICE_UNAVAILABLE,
-            "a valid512-byte scene room reaches unavailable metadata authority; it must not fail name/signature validation"
+            "a valid 512-byte scene room must pass name and signature validation and reach the unavailable owner lookup"
         );
     }
 }

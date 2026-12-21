@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::Instant;
 
+pub use crate::observe::observe_log_reads;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -44,12 +45,14 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
     REFUSALS.descriptor,
     INDEX_SENDS.descriptor,
     INDEX_REFUSALS.descriptor,
+    crate::observe::DROPS.descriptor,
 ];
 
 /// Resolve the phase's handles once, outside the send and retry loops.
 /// A shared source gets one pair for the whole group, regardless of how
 /// many projections consume a response or charge their own budgets for it.
 pub struct RpcCost {
+    labels: [&'static str; 3],
     sends: dcl_metrics::Counter,
     refusals: dcl_metrics::Counter,
 }
@@ -59,6 +62,7 @@ impl RpcCost {
     pub fn new(indexer: &'static str, network: &'static str, phase: &'static str) -> Self {
         let labels = [indexer, network, phase];
         Self {
+            labels,
             sends: INDEX_SENDS.handle(labels),
             refusals: INDEX_REFUSALS.handle(labels),
         }
@@ -73,6 +77,12 @@ impl RpcCost {
 /// response reached the caller, which alone knows the accepted range.
 pub fn invalid_land_log_coverage() {
     REFUSALS.handle(["land_log_coverage"]).increment(1);
+}
+
+/// Count one refusal per window, regardless of the number of conflicting logs.
+pub(crate) fn log_conflict(block: i64, index: i64) -> RpcError {
+    REFUSALS.handle(["log_conflict"]).increment(1);
+    RpcError::Rpc(format!("conflicting logs at block {block}, index {index}"))
 }
 
 /// One supervisor's holds on its configured endpoints. No request sleeps
@@ -199,7 +209,7 @@ pub enum RpcError {
     Provider(#[from] crate::http::jsonrpc::RpcError),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct RpcLog {
     pub address: String,
     pub topics: Vec<String>,
@@ -261,11 +271,23 @@ pub struct BlockHeader {
     pub timestamp: i64,
 }
 
+impl BlockHeader {
+    /// RPC decoding normalizes hashes to lowercase. The Shop schema enforces
+    /// lowercase cursor and checkpoint hashes, so exact equality is safe there.
+    /// This comparison defensively accepts witnesses from other sources that
+    /// preserve a provider's hex casing.
+    pub fn same_block(&self, other: &Self) -> bool {
+        self.number == other.number
+            && self.timestamp == other.timestamp
+            && self.hash.eq_ignore_ascii_case(&other.hash)
+    }
+}
+
 /// Ethereum logs and headers over the shared outbound client.
 #[derive(Clone, Copy)]
 pub struct Rpc<'a> {
     http: &'a crate::http::Outbound,
-    url: &'a str,
+    pub(crate) url: &'a str,
     /// Counts every HTTP request as it is sent, whatever its outcome.
     sent: Option<&'a std::sync::atomic::AtomicUsize>,
     /// One read's own count, kept the same way beside `sent`.
@@ -315,6 +337,10 @@ impl<'a> Rpc<'a> {
         if let Some(holds) = self.cooldowns {
             holds.hold(self.url, Duration::from_secs(seconds));
         }
+    }
+
+    pub(crate) fn observation_labels(&self) -> Option<[&'static str; 3]> {
+        self.cost.map(|cost| cost.labels)
     }
 
     /// The endpoint's address.
@@ -585,6 +611,33 @@ impl<'a> Rpc<'a> {
         }
     }
 
+    /// Read one bounded batch without retrying missing entries. The caller
+    /// validates requested heights and hashes before counting any progress.
+    pub async fn block_header_batch(&self, chunk: &[u64]) -> Result<Vec<BlockHeader>, RpcError> {
+        if chunk.len() > HEADER_BATCH {
+            return Err(RpcError::Transport("header batch exceeds limit".into()));
+        }
+        let body: Vec<Value> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                crate::http::jsonrpc::request(
+                    i as u64,
+                    "eth_getBlockByNumber",
+                    json!([format!("0x{n:x}"), false]),
+                )
+            })
+            .collect();
+        let items = self
+            .batch(&body)
+            .await
+            .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
+        Ok(items
+            .iter()
+            .filter_map(|item| batch_header(item.get("result")?))
+            .collect())
+    }
+
     /// `eth_getBlockByNumber` for many blocks, in JSON-RPC batches of at
     /// most [`HEADER_BATCH`] (one HTTP request each), keyed by number, and
     /// the requests it took. A batch the endpoint answers without an element
@@ -599,32 +652,10 @@ impl<'a> Rpc<'a> {
         let mut out = std::collections::HashMap::new();
         let mut requests = 0usize;
         for chunk in numbers.chunks(HEADER_BATCH) {
-            let body: Vec<Value> = chunk
-                .iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    crate::http::jsonrpc::request(
-                        i as u64,
-                        "eth_getBlockByNumber",
-                        json!([format!("0x{n:x}"), false]),
-                    )
-                })
-                .collect();
-            let items = self
-                .batch(&body)
-                .await
-                .map_err(|e| RpcError::Transport(format!("eth_getBlockByNumber batch: {e}")))?;
-            requests += 1;
-            {
-                for item in items {
-                    let Some(block) = item.get("result").filter(|r| !r.is_null()) else {
-                        continue;
-                    };
-                    if let Some(header) = batch_header(block) {
-                        out.insert(header.number, header);
-                    }
-                }
+            for header in self.block_header_batch(chunk).await? {
+                out.insert(header.number, header);
             }
+            requests += 1;
             for n in chunk {
                 if !out.contains_key(n) {
                     let header = self.block_header(*n).await?;
@@ -665,6 +696,7 @@ impl<'a> Rpc<'a> {
         budget: usize,
     ) -> Result<(Vec<RpcLog>, u64, usize), RpcError> {
         let deadline = Instant::now() + LOG_READ_TIMEOUT;
+        let observation = crate::observe::begin(self, address, topics);
         let mut upper = to;
         let mut opaque = 0;
         let mut resume = None;
@@ -685,6 +717,9 @@ impl<'a> Rpc<'a> {
                 "topics": topics,
             }]);
             use crate::http::jsonrpc::RpcError as HttpError;
+            let mut attempt = observation
+                .as_ref()
+                .map(|o| o.attempt(from, upper, requests));
             let Ok(mut answer) =
                 tokio::time::timeout_at(deadline, self.call("eth_getLogs", params)).await
             else {
@@ -701,6 +736,9 @@ impl<'a> Rpc<'a> {
             {
                 let logs: Vec<RpcLog> = serde_json::from_value(result)
                     .map_err(|e| RpcError::Rpc(format!("cannot read logs: {e}")))?;
+                if let Some(attempt) = &mut attempt {
+                    attempt.success(logs.len());
+                }
                 if let Some(next) = resume.take().filter(|_| requests < budget) {
                     // The endpoint serves one block. Resume narrowing so an
                     // opaque size limit does not turn a backfill into one

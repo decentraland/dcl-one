@@ -11,7 +11,7 @@ import { useProfile } from '../session/profileStore'
 import { CategoryIcon } from '../backpack/categoryIcons'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
 import { useShopLinks } from '../shop/whereShopOpens'
-import type { OpenExternalUrl } from './reelActions'
+import { REEL_MESSAGES, reelToast, type OpenExternalUrl } from './reelActions'
 import arrowDown from '../../assets/events/arrow-down.png'
 import styles from './PhotoDetail.module.css'
 
@@ -34,7 +34,7 @@ export function PhotoPersonRow({
   const color = userColor(person.address, person.name, profile?.hasClaimedName, profile?.nameColor)
   const interactive = person.isGuest !== true
   const [open, setOpen] = useState(false)
-  // undefined: not read yet; null: the read failed. Read once, on first open.
+  // undefined: not read yet; null: the read failed. Read on first open, and again on an open after a failure.
   const [wearables, setWearables] = useState<Wearable[] | null | undefined>(undefined)
   const urns = person.wearables
 
@@ -46,7 +46,9 @@ export function PhotoPersonRow({
     }
     let live = true
     void loadWearables(urns).then((list) => {
-      if (live) setWearables(list)
+      if (!live) return
+      setWearables(list)
+      if (list == null) reelToast(REEL_MESSAGES.wearablesFailed, 'error')
     })
     return () => {
       live = false
@@ -85,7 +87,11 @@ export function PhotoPersonRow({
             aria-label={open ? `Hide ${person.name}'s wearables` : `Show ${person.name}'s wearables`}
             aria-expanded={open}
             aria-controls={listId}
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => {
+              // Collapsing after a failed read clears it, so the next open is the toast's "try again".
+              if (open && wearables === null) setWearables(undefined)
+              setOpen((v) => !v)
+            }}
           >
             <MaskIcon src={arrowDown} width={14} height={9} className={open ? styles.expandOpen : styles.expandIcon} />
           </button>

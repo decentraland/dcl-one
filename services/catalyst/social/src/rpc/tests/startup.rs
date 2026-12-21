@@ -153,6 +153,14 @@ async fn both_upgrades_wait_for_initial_social_subscription_without_slots_or_aut
     let server = spawn_server(None, 5).await;
     let bus = Arc::new(DelayedBus::new(Arc::new(InProcessBus::default()), false));
     server.state.start_fanout(&server.jobs, bus.clone());
+    assert!(!server.state.initial_fanout_ready());
+    assert!(
+        server
+            .jobs
+            .report()
+            .iter()
+            .any(|job| job.name == "social-event-fanout")
+    );
     let source: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("DCL_ONE_ROOT"),
         "/services/catalyst/tests/fixtures/conformance/social/startup-source-cases.json"
@@ -925,6 +933,13 @@ async fn a_disabled_bus_keeps_local_socket_admission_available() {
         .state
         .start_fanout(&server.jobs, Arc::new(DisabledBus));
     assert!(server.state.initial_fanout_ready());
+    assert!(
+        server
+            .jobs
+            .report()
+            .iter()
+            .all(|job| job.name != "social-event-fanout")
+    );
     let (me, _client, _social) = rpc_ready(&server).await;
     let mut json = json_ready(&server).await;
     assert_eq!(server.state.ctx.live_connections(), 2);
@@ -936,7 +951,7 @@ async fn a_disabled_bus_keeps_local_socket_admission_available() {
         status: PrivateVoiceChatStatus::VoiceChatRequested as i32,
         ..Default::default()
     };
-    pubsub.publish_local(&me, SocialEvent::PrivateVoice(requested.clone()));
+    pubsub.publish(&me, SocialEvent::PrivateVoice(requested.clone()));
     assert!(
         matches!(&*stream.recv().await.unwrap(), SocialEvent::PrivateVoice(value) if value == &requested)
     );

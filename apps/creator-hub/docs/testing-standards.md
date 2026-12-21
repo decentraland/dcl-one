@@ -473,3 +473,9 @@ runs ever hit this.
 The app shows a backdrop over a freshly created scene while it installs (`Snackbar/component.tsx`,
 test id `install-backdrop`). It swallows clicks routed to the in-iframe file input. Gate on
 `[data-testid="install-backdrop"]:visible` reaching count 0 instead.
+
+The editor then covers the inspector iframe with `.reload-overlay` while it switches the renderer.
+A locator inside the iframe still resolves as visible under that cover, but a click on it lands on
+the cover or hangs. The cover is also absent before the switch begins, so don't gate on its count:
+`EditorPage.waitReady` waits for `data-ready-renderer="bevy"` on the `editor-page` test id, which the
+editor sets once the inspector has reported ready under that renderer and nothing covers it.

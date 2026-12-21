@@ -663,4 +663,40 @@ mod tests {
         assert_eq!((wifi.pulse.path_ms, wifi.pulse.one_way_ms), (64.0, 20.0));
         assert!(wifi.observer_stall.is_some());
     }
+
+    /// the shuttle runs one 24 m straight back and forth at the 6 m/s run, in legs of 4 s that
+    /// each turn straight into the next with no stop between, and a clean case plays it
+    #[test]
+    fn the_shuttle_turns_straight_round_on_a_24_m_straight() {
+        const RUN_M_S: f64 = 6.0;
+        let steps = &spec().scripts["shuttle"];
+        let legs: Vec<usize> = (0..steps.len())
+            .filter(|&i| !steps[i]._keys.is_empty())
+            .collect();
+        assert!(legs.len() >= 7, "{} turns", legs.len().saturating_sub(1));
+        assert_eq!(
+            legs[legs.len() - 1] - legs[0] + 1,
+            legs.len(),
+            "a stop between two legs"
+        );
+        for (n, &i) in legs.iter().enumerate() {
+            let leg = &steps[i];
+            let way = if n % 2 == 0 { "KeyW" } else { "KeyS" };
+            assert_eq!(leg._keys, ["ShiftLeft", way], "leg {n}");
+            assert!(
+                leg.during.is_empty() && leg.until_farther_m.is_none(),
+                "leg {n}"
+            );
+            assert_eq!(leg.length() / 1000.0 * RUN_M_S, 24.0, "leg {n}");
+        }
+        let case = find("shuttle").unwrap();
+        assert_eq!(case.script, "shuttle");
+        // a case the live tools play: clean but for the live rig's hosts
+        assert!(case.hosts());
+        let net = case.net().unwrap().with_hosts(false);
+        assert_eq!(
+            (net.pulse, net.sender_hop()),
+            (LinkSpec::delay(0.0), LinkSpec::delay(0.0))
+        );
+    }
 }

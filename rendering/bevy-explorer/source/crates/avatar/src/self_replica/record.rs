@@ -164,7 +164,7 @@ pub(super) fn side_json(side: &Side) -> Value {
 }
 
 /// The movement a state of the path shows: what it announces, else falling off the ground, else
-/// the gait of its blend; `None` where the far tier sends no blend.
+/// the gait of its blend; `None` where the state carries no blend.
 fn point_kind(point: &Point) -> Option<&'static str> {
     match point.announced {
         Announced::Jump => Some(move_kind_name(MoveKind::Jump)),
@@ -200,7 +200,8 @@ fn yaw_degrees(radians: f32) -> f32 {
 /// the server model, one uplink delay after the player sent it), `tSent` (`t_sent`: when the
 /// player sent the state the playhead plays, on the recording's clock, so `t - tSent` is how far
 /// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
-/// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `farTier`.
+/// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `interval` (the
+/// measured delta interval, s).
 pub(crate) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
     let server_zero = CLOCK_START_MS / 1000.0;
     json!({
@@ -217,7 +218,7 @@ pub(crate) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value
         "extrapolating": probe.extrapolating,
         "correction": probe.correction.map(|m| round(m as f64, 4)),
         "buffered": probe.buffered,
-        "farTier": probe.far_tier,
+        "interval": probe.interval.map(|s| round(s, 4)),
     })
 }
 
@@ -353,7 +354,7 @@ mod tests {
             extrapolating: Some(false),
             correction: Some(0.01),
             buffered: 4,
-            far_tier: false,
+            interval: None,
             newest_server_secs: Some(CLOCK_START_MS / 1000.0 + 2.6),
         };
         let line: Value = serde_json::from_str(&frame_line(

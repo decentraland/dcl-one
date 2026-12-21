@@ -74,7 +74,7 @@ const VELOCITY_SPAN: f64 = 0.05;
 /// A take-off of the source, a jump or an air jump: its vertical speed grows upward by more than
 /// this from one frame to the next, m/s. Gravity only slows a climb, and the glider's brake and a
 /// landing leave it at zero or below.
-pub(super) const TAKE_OFF: f32 = 2.0;
+const TAKE_OFF: f32 = 2.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Metrics {
@@ -451,6 +451,26 @@ fn source_at(source: &[Sample], t: f64) -> &Sample {
     &source[i.saturating_sub(1)]
 }
 
+/// How fast a path climbs from its frame `a` to its frame `b`, m/s.
+pub(super) fn climb(a: &Sample, b: &Sample) -> f32 {
+    (b.pos.y - a.pos.y) / (b.t - a.t) as f32
+}
+
+/// The source's take-offs, a jump or an air jump, as indices of its frames: its climb from one
+/// frame to the next grows upward by more than [`TAKE_OFF`] into a rise. The apex error and the
+/// perception measures' take-offs both read these.
+pub(super) fn take_offs(source: &[Sample]) -> Vec<usize> {
+    source
+        .windows(3)
+        .enumerate()
+        .filter(|(_, w)| {
+            let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
+            after > 0.0 && after - before > TAKE_OFF
+        })
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
 fn source_speed(source: &[Sample], t: f64) -> f32 {
     let dt = 1.0 / 60.0;
     (source_pos(source, t + dt) - source_pos(source, t)).length() / dt as f32
@@ -668,15 +688,7 @@ pub fn measure_from(recording: &Recording, from: f64) -> Metrics {
     // each rise of the source, from its take-off to the next one's, and the observer's frames over
     // the same stretch at their playheads: the highest points of the two compared, worst first.
     // The frames before the first take-off hold no rise; they count only in a run without one.
-    let climb = |a: &Sample, b: &Sample| (b.pos.y - a.pos.y) / (b.t - a.t) as f32;
-    let rises: Vec<f64> = source
-        .windows(3)
-        .filter(|w| {
-            let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
-            after > 0.0 && after - before > TAKE_OFF
-        })
-        .map(|w| w[1].t)
-        .collect();
+    let rises: Vec<f64> = take_offs(source).into_iter().map(|i| source[i].t).collect();
     let first_rise = usize::from(!rises.is_empty());
     let mut peaks: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
     for o in observer {
@@ -1027,7 +1039,7 @@ mod tests {
                     extrapolating: Some(false),
                     correction: Some(0.0),
                     buffered: 0,
-                    far_tier: false,
+                    interval: None,
                     newest_server_secs: None,
                 }),
                 ..jog_at(t - lag)
