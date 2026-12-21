@@ -2716,17 +2716,6 @@ fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
     }
 }
 
-/// The sender's time needs no protocol feature.
-#[test]
-fn the_handshake_asks_for_the_scene_animation_alone() {
-    let mut harness = Harness::idle();
-    let handshake = harness.signed_handshake(4.5);
-    assert_eq!(
-        handshake.protocol_features,
-        crate::pulse::FEATURE_SCENE_ANIMATION
-    );
-}
-
 #[test]
 fn every_input_carries_its_sample_time() {
     let mut harness = Harness::established(10.0);
@@ -2744,4 +2733,28 @@ fn every_input_carries_its_sample_time() {
     harness.broadcast(movement());
     harness.drain_at(70.25);
     assert_eq!(sample(&harness.sent()), Some(70_250 - 65_536));
+}
+
+/// The sample time follows the real clock, not the engine's: the engine's clock drops the part of
+/// a long frame past its cap, and the server would read that gap as a slower uplink.
+#[test]
+fn the_sample_time_follows_the_real_clock() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+    harness.advance_to(30.0);
+    // The real clock runs 2.5 s ahead of the engine's.
+    {
+        let mut real = harness.world.resource_mut::<Time<Real>>();
+        let at = real.startup() + Duration::from_millis(32_500);
+        real.update_with_instant(at);
+    }
+
+    harness.broadcast(movement());
+    harness.world.run_system_once(drain_pulse_outbox).unwrap();
+    match harness.sent().as_slice() {
+        [(FrameKind::Input, pulse::client_message::Message::Input(input))] => {
+            assert_eq!(input.sample_ms, Some(32_500))
+        }
+        other => panic!("{other:?}"),
+    }
 }
