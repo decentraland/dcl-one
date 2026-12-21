@@ -1,17 +1,19 @@
 import { queryOptions } from "@tanstack/react-query";
 import { z } from "zod";
 
-import { signedFetch } from "../auth/signer";
+import { AuthExpiredError, signedFetch } from "../auth/signer";
 import type { AuthIdentity } from "../auth/types";
 import { worldsContentServerUrl } from "../catalyst/bases";
-import { catalystBase, getJSON, postPublicJSON } from "../catalyst/client";
+import { CatalystError, catalystBase, getJSON, postPublicJSON } from "../catalyst/client";
+import { downloadBlob } from "../creators/navigation";
+import { ETH_ADDRESS_RE } from "../catalyst/format/address";
 import { fetchDestinations } from "../catalyst/places/destinations";
 
 export const limit = 20;
 export type Target = { realmName: string; parcel: string };
 export type Scope = "scene" | "env" | "players";
 export type Selection = Target & { scope: Scope; player?: string };
-export const address = /^0x[0-9a-f]{40}$/i;
+export const address = ETH_ADDRESS_RE;
 export const parcel = /^-?\d{1,10},-?\d{1,10}$/;
 export const world = /^[^\s/?#\\]+\.eth$/i;
 
@@ -36,11 +38,19 @@ async function request(id: AuthIdentity, target: Target | null, path: string, in
     ...init, cache: "no-store", redirect: "error",
     metadata: target ? { realmName: target.realmName, parcel: target.parcel } : {},
   });
+  if (!response.ok || init.method === "PUT" || init.method === "DELETE") {
+    // PUT may echo the entire value. Never buffer stored data in an error or mutation result.
+    await response.body?.cancel().catch(() => {});
+  }
   if (!response.ok) {
-    if ([401, 403].includes(response.status)) throw new Error("Your account cannot perform this action. Check permissions or sign in again.");
-    if (response.status === 429) throw new Error("Too many requests. Try again later.");
-    if (response.status === 413) throw new Error("The data exceeds the storage limit.");
-    throw new Error("Storage request failed (" + response.status + "). Check the scene and try again.");
+    const messages: Record<number, string> = {
+      401: "Sign in again to continue.",
+      403: "Your account cannot perform this action. Check permissions or sign in again.",
+      429: "Too many requests. Try again later.",
+      413: "The data exceeds the storage limit.",
+    };
+    throw new CatalystError(messages[response.status] ??
+      "Storage request failed (" + response.status + "). Check the scene and try again.", response.url, response.status);
   }
   return response;
 }
@@ -102,23 +112,30 @@ export async function save(id: AuthIdentity, selection: Selection, key: string, 
 
 export async function removeKeys(id: AuthIdentity, selection: Selection, keys: string[], signal: AbortSignal) {
   const failed: string[] = [];
-  for (const key of keys) {
+  let reason: string | undefined;
+  for (const [index, key] of keys.entries()) {
     signal.throwIfAborted();
-    try { await request(id, selection, itemPath(selection, key), { method: "DELETE", signal }); }
-    catch { signal.throwIfAborted(); failed.push(key); }
+    try {
+      await request(id, selection, itemPath(selection, key), { method: "DELETE", signal });
+    } catch (error) {
+      signal.throwIfAborted();
+      const message = error instanceof Error ? error.message : "Storage request failed.";
+      if (error instanceof AuthExpiredError || (error instanceof CatalystError && [401, 429].includes(error.status))) {
+        return { failed: failed.concat(keys.slice(index)), reason: message };
+      }
+      reason ??= message;
+      failed.push(key);
+    }
   }
-  return failed;
+  signal.throwIfAborted();
+  return { failed, reason };
 }
 
 export async function exportData(id: AuthIdentity, target: Target, format: "json" | "csv", signal: AbortSignal) {
   const result = await request(id, target, "/exports?format=" + format, { method: "POST", signal });
   const file = await result.blob();
   signal.throwIfAborted();
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(file);
-  link.download = "storage-export." + format;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  downloadBlob(file, "storage-export." + format);
 }
 
 const collaborations = z.object({
@@ -172,10 +189,18 @@ export function directoryQuery(id: AuthIdentity, source: Source, offset: number)
         return { rows: page.worlds.map(w => ({ title: w.name, realm: w.name })), total: page.total };
       }
       if (source === "My scenes") {
-        const page = await fetchDestinations({ owner: id.signer, limit, offset }, { signal });
-        return { rows: page.data.filter(p => !p.world && p.base_position).map(p => ({
-          title: p.title || p.base_position!, realm: "main", position: p.base_position!,
-        })), total: page.total };
+        // Filter before counting and paging. Live activity can reorder rows between page requests.
+        const page = await fetchDestinations({
+          owner: id.signer, only_places: true, order_by: "created_at", limit, offset,
+        }, { signal });
+        if (page.received !== page.data.length) throw new Error("Incomplete scene list.");
+        const rows = page.data.map(place => {
+          if (place.world || !place.base_position || !parcel.test(place.base_position)) {
+            throw new Error("Unexpected scene location.");
+          }
+          return { title: place.title || place.base_position, realm: "main", position: place.base_position };
+        });
+        return { rows, total: page.total };
       }
       const res = await request(id, null, `/collaborator?limit=${limit}&offset=${offset}`, { signal });
       const page = collaborations.parse(await res.json());

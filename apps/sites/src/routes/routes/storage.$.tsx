@@ -24,7 +24,7 @@ export const meta = () => [{ title: "Scene Storage | Decentraland" }, { name: "r
 export default function StorageRoute() {
   const { identity } = useAuth();
   const { pathname, search } = useLocation();
-  return <SitesLayout active="play">
+  return <SitesLayout active="create">
     <Storage key={JSON.stringify([identity?.signer, pathname, search])} identity={identity} />
   </SitesLayout>;
 }

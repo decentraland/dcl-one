@@ -1,10 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { destination } from "../catalyst/places/destination.fixture";
 import { QueryClient } from "@tanstack/react-query";
-import { signedFetch } from "../auth/signer";
+import { AuthExpiredError, signedFetch } from "../auth/signer";
 import type { AuthIdentity } from "../auth/types";
-import { entriesQuery, landLocations, locationFor, removeKeys, save, usageQuery, type Selection } from "./client";
+import { directoryQuery, entriesQuery, landLocations, locationFor, removeKeys, save, usageQuery, type Selection } from "./client";
 
-vi.mock("../auth/signer", () => ({ signedFetch: vi.fn() }));
+vi.mock("../auth/signer", async original => ({ ...await original<typeof import("../auth/signer")>(), signedFetch: vi.fn() }));
 const send = vi.mocked(signedFetch);
 const id = { signer: "0x" + "a".repeat(40) } as AuthIdentity;
 const target: Selection = { scope: "scene", realmName: "test.dcl.eth", parcel: "4,-7" };
@@ -47,7 +48,7 @@ describe("scene storage", () => {
   it("deletes only selected keys and reports partial failure without clearing a namespace", async () => {
     send.mockResolvedValueOnce(new Response(null, { status: 403 })).mockResolvedValueOnce(new Response(null, { status: 204 }));
     const failed = await removeKeys(id, target, ["a", "b"], new AbortController().signal);
-    expect(failed).toEqual(["a"]);
+    expect(failed).toEqual({ failed: ["a"], reason: expect.stringContaining("permissions") });
     expect(send.mock.calls.map(([, url, init]) => [new URL(url).pathname, init?.method])).toEqual([
       ["/world-storage/values/a", "DELETE"], ["/world-storage/values/b", "DELETE"],
     ]);
@@ -79,4 +80,76 @@ it("includes operator and manager parcels and deduplicates overlapping estate gr
   });
   expect(rows.map(r => r.position).sort()).toEqual(["0,9", "7,-5", "8,-5"]);
   expect(rows.every(r => r.realm === "main")).toBe(true);
+});
+
+it("releases discarded PUT, DELETE and error bodies", async () => {
+  const responses = [200, 200, 403].map(status => new Response("not needed", { status }));
+  const cancelled = responses.map(response => vi.spyOn(response.body!, "cancel"));
+  for (const response of responses) send.mockResolvedValueOnce(response);
+  await save(id, target, "a", "1");
+  await removeKeys(id, target, ["a", "b"], new AbortController().signal);
+  for (const cancel of cancelled) expect(cancel).toHaveBeenCalledOnce();
+});
+
+it.each([401, 429, "expired"])("stops a batch on %s and leaves unprocessed keys selected", async status => {
+  send.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  if (typeof status === "number") send.mockResolvedValueOnce(new Response("stop", { status }));
+  else send.mockRejectedValueOnce(new AuthExpiredError());
+  const result = await removeKeys(id, target, ["a", "b", "c"], new AbortController().signal);
+  expect(result.failed).toEqual(["b", "c"]);
+  expect(result.reason).toMatch(/sign in|too many|expired/i);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("cancels the current delete without starting another", async () => {
+  const controller = new AbortController();
+  send.mockImplementationOnce(async (_, __, init) => new Promise((_, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(controller.signal.reason));
+  }));
+  const task = removeKeys(id, target, ["a", "b"], controller.signal);
+  controller.abort();
+  await expect(task).rejects.toMatchObject({ name: "AbortError" });
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it("paginates Shared with its own total and location", async () => {
+  send.mockResolvedValueOnce(Response.json({
+    data: [{ worldName: "shared.eth", title: "Gallery", baseParcel: "1,2", realmKind: "world" }],
+    pagination: { total: 21 },
+  }));
+  const result = await new QueryClient().fetchQuery(directoryQuery(id, "Shared", 20));
+  expect(send.mock.calls[0][1]).toContain("/collaborator?limit=20&offset=20");
+  expect(result).toEqual({ total: 21, rows: [{ realm: "shared.eth", title: "Gallery", position: "1,2" }] });
+});
+
+it("requests only Genesis City scenes in creation order before paging", async () => {
+  const fetcher = vi.fn(async (_url: string) => Response.json({
+    ok: true, total: 21, data: [{
+      ...destination({ title: "Gallery", owner: id.signer }),
+      contact_email: null, content_rating: null, disabled: false, disabled_at: null, dislikes: 0,
+      ranking: null, sdk: null, deployed_at: null, is_private: false, user_like: false,
+      user_dislike: false, like_score: null,
+    }],
+  }));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const result = await new QueryClient().fetchQuery(directoryQuery(id, "My scenes", 20));
+    const query = new URL(fetcher.mock.calls[0][0]).searchParams;
+    expect(Object.fromEntries(query)).toMatchObject({
+      owner: id.signer, only_places: "true", order_by: "created_at", offset: "20", limit: "20",
+    });
+    expect(result).toEqual({ rows: [{ realm: "main", title: "Gallery", position: "1,2" }], total: 21 });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("rejects an incomplete My scenes page instead of showing a misleading count", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ ok: true, total: 1, data: [{}] }));
+  try {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await expect(client.fetchQuery(directoryQuery(id, "My scenes", 0))).rejects.toThrow("Incomplete scene list");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

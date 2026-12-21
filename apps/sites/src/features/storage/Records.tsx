@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Checkbox, InputWebCreatorTools, WebTextarea } from "@dcl/one-ui";
+import { Alert, Button, Checkbox, InputWebCreatorTools, Modal, Pager, TabsBar, type TabsBarLinkProps, WebTextarea } from "@dcl/one-ui";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import {
   address, entriesQuery, exportData, limit, locationFor, removeKeys, save, storageKey, usageQuery,
   type Entry, type Selection,
 } from "@/data/lib/storage/client";
-import { Pager } from "./Pager";
 import styles from "./Storage.module.css";
 
 const labels = { scene: "Scene", players: "Players", env: "Environment" } as const;
+
+function RouteLink({ href, ...props }: TabsBarLinkProps) {
+  return <Link to={href} {...props} />;
+}
+
+type Confirmation = { action: "Delete" | "Save"; description: string; run: () => Promise<void> };
 
 export function Records({ id, selection }: { id: AuthIdentity; selection: Selection }) {
   const { realmName, parcel, scope, player } = selection;
@@ -24,6 +29,9 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
   const [checked, setChecked] = useState<string[]>([]);
   const [editor, setEditor] = useState<Entry | null>(null);
   const [notice, setNotice] = useState("");
+  const [warning, setWarning] = useState("");
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   const [invalid, setInvalid] = useState(false);
   const page = useQuery(entriesQuery(id, selection, offset));
   const quota = useQuery(usageQuery(id, selection));
@@ -36,6 +44,7 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
   });
   function perform(run: () => Promise<void>) {
     setNotice("");
+    setWarning("");
     action.mutate(run, { onSuccess: () => action.reset() });
   }
   const busy = action.isPending;
@@ -44,11 +53,19 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
   const subject = player ? "player " + player : labels[scope];
   return <>
     <h2>{location}</h2>
-    <nav aria-label="Storage sections" className={styles.bar}>
-      {(["scene", "players", "env"] as const).map(tab =>
-        <Link key={tab} aria-current={scope === tab ? "page" : undefined}
-          to={locationFor({ realmName, parcel, scope: tab })}>{labels[tab]}</Link>)}
-    </nav>
+    <TabsBar mode="navigation" page="create" label="Storage sections" activeId={scope} LinkComponent={RouteLink}
+      items={Object.entries(labels).map(([tab, label]) => ({
+        id: tab, label, href: locationFor({ realmName, parcel, scope: tab as Selection["scope"] }),
+      }))} />
+    {confirmation && <Modal title={confirmation.action === "Delete" ? "Delete selected keys?" : "Save value?"}
+      description={confirmation.description} onClose={() => setConfirmation(null)} initialFocusRef={cancel}
+      actions={<>
+        <Button ref={cancel} variant="inverse" onClick={() => setConfirmation(null)}>Cancel</Button>
+        <Button tone={confirmation.action === "Delete" ? "danger" : undefined} onClick={() => {
+          setConfirmation(null);
+          perform(confirmation.run);
+        }}>Confirm {confirmation.action.toLowerCase()}</Button>
+      </>} />}
     {player && <p><Link to={locationFor({ realmName, parcel, scope })}>All players</Link> / {player}</p>}
     {secret && <p>Only variable names are visible. Saving a value replaces the secret.</p>}
     {quota.data && <p>{quota.data.usedBytes.toLocaleString()} of {quota.data.maxTotalSizeBytes.toLocaleString()} bytes used</p>}
@@ -62,35 +79,40 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
       <Button type="submit">Open player</Button>
     </form>}
     {page.isPending && <p role="status">Loading storage…</p>}
-    {page.isError && <p role="alert">{page.error.message} <Button onClick={() => void page.refetch()}>Retry</Button></p>}
+    {page.isError && <Alert tone="error">{page.error.message} <Button onClick={() => void page.refetch()}>Retry</Button></Alert>}
     {page.isSuccess && !players && <div className={styles.bar}>
-      <Button size="sm" disabled={busy} onClick={() => { action.reset(); setNotice(""); setEditor({ key: "" }); }}>
+      <Button size="sm" disabled={busy} onClick={() => { action.reset(); setNotice(""); setWarning(""); setEditor({ key: "" }); }}>
         {secret ? "Set variable" : "Set key"}
       </Button>
-      {!!checked.length && <Button size="sm" tone="danger" disabled={busy} onClick={() => {
-        if (!window.confirm(`Delete ${checked.length} selected keys from ${subject} at ${location}? This cannot be undone.`)) return;
-        const task = new AbortController();
-        controller.current = task;
-        perform(async () => {
-          const failed = await removeKeys(id, selection, checked, task.signal);
+      {!!checked.length && <Button size="sm" tone="danger" disabled={busy} onClick={() => setConfirmation({
+        action: "Delete",
+        description: `Delete ${checked.length} selected keys from ${subject} at ${location}? This cannot be undone.`,
+        run: async () => {
+          const task = new AbortController();
+          controller.current = task;
+          const { failed, reason } = await removeKeys(id, selection, checked, task.signal);
           setChecked(failed);
           setEditor(null);
           const deleted = checked.length - failed.length;
-          setNotice(`Deleted ${deleted} key${deleted === 1 ? "" : "s"}.` + (failed.length ? " Could not delete: " + failed.join(", ") : ""));
+          setNotice(`Deleted ${deleted} key${deleted === 1 ? "" : "s"}.`);
+          if (failed.length) setWarning(`${reason} Could not delete: ${failed.join(", ")}`);
           if (offset && offset >= total - deleted) setOffset(offset - limit);
-        });
-      }}>Delete selected ({checked.length})</Button>}
+        },
+      })}>Delete selected ({checked.length})</Button>}
     </div>}
     {editor && <form key={editor.key} className={styles.panel} onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
       const key = String(data.get("key"));
       const value = String(data.get("value"));
-      if (!window.confirm(`Save “${key}” in ${subject} at ${location}? Any existing value will be replaced.`)) return;
-      perform(async () => {
-        await save(id, selection, key, value);
-        setEditor(null);
-        setNotice("Saved " + key + ".");
+      setConfirmation({
+        action: "Save",
+        description: `Save “${key}” in ${subject} at ${location}? Any existing value will be replaced.`,
+        run: async () => {
+          await save(id, selection, key, value);
+          setEditor(null);
+          setNotice("Saved " + key + ".");
+        },
       });
     }}>
       <InputWebCreatorTools label="Key" name="key" defaultValue={editor.key} readOnly={!!editor.key} required autoComplete="off" />
@@ -101,24 +123,26 @@ export function Records({ id, selection }: { id: AuthIdentity; selection: Select
         <Button size="sm" type="button" variant="outline" disabled={busy} onClick={() => { setEditor(null); action.reset(); }}>Cancel</Button>
       </div>
     </form>}
-    {notice && <p role="status">{notice}</p>}
-    {action.isError && <p role="alert">{action.error.message}</p>}
+    {notice && <Alert tone={warning ? "warning" : "success"}>{notice}</Alert>}
+    {warning && <Alert tone="error">{warning}</Alert>}
+    {action.isError && <Alert tone="error">{action.error.message}</Alert>}
     {page.isSuccess && <>
       <div className={styles.panel}>
         <strong>{total} {players ? "player" : "key"}{total === 1 ? "" : "s"}</strong>
-        {!rows.length && <p>No records on this page.</p>}
+        {!rows.length && <Alert tone="info">No records on this page.</Alert>}
         {rows.map(row => players ?
           <Link key={row.key} to={locationFor({ ...selection, player: row.key })}>{row.key}</Link> :
           <div className={styles.row} key={row.key}>
             <Checkbox aria-label={"Select " + row.key} disabled={busy} checked={checked.includes(row.key)}
               onCheckedChange={on => setChecked(list => on ? [...list, row.key] : list.filter(k => k !== row.key))} />
             <div><strong>{row.key}</strong>{!secret && <pre>{JSON.stringify(row.value)}</pre>}</div>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => { action.reset(); setNotice(""); setEditor(row); }}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => { action.reset(); setNotice(""); setWarning(""); setEditor(row); }}>
               {secret ? "Replace" : "Edit"}
             </Button>
           </div>)}
       </div>
-      <Pager offset={offset} total={total} change={next => { if (!busy) { setChecked([]); setEditor(null); setOffset(next); } }} />
+      <Pager variant="catalogue" label="Storage pages" page={offset / limit} count={Math.ceil(total / limit)}
+        onChange={next => { if (!busy) { setChecked([]); setEditor(null); setOffset(next * limit); } }} />
       {!secret && <div className={styles.bar}>
         <span>Export all scene and player data</span>
         <div className={styles.bar}>{(["json", "csv"] as const).map(format => <Button key={format} variant="outline" size="sm" disabled={busy}

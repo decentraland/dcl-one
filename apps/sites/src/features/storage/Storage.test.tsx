@@ -14,7 +14,7 @@ vi.hoisted(() => {
     $RefreshReg$: () => {},
   });
 });
-vi.mock("@/data/lib/auth/signer", () => ({ signedFetch: vi.fn() }));
+vi.mock("@/data/lib/auth/signer", async original => ({ ...await original<typeof import("@/data/lib/auth/signer")>(), signedFetch: vi.fn() }));
 const id = { signer: "0x" + "b".repeat(40) } as AuthIdentity;
 const send = vi.mocked(signedFetch);
 function open(path: string, identity: AuthIdentity | null = id) {
@@ -38,7 +38,6 @@ it("refuses to treat an invalid realm as LAND", () => {
 });
 
 it("requires confirmation and keeps only failed keys selected", async () => {
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
   send.mockImplementation(async (_, path, options) => {
     if (options?.method === "DELETE") return new Response(null, { status: path.endsWith("/score") ? 403 : 204 });
     return Response.json(path.includes("/usage/") ? { usedBytes: 1, maxTotalSizeBytes: 5 } :
@@ -48,15 +47,16 @@ it("requires confirmation and keeps only failed keys selected", async () => {
   fireEvent.click(await screen.findByLabelText("Select score"));
   fireEvent.click(screen.getByLabelText("Select active"));
   fireEvent.click(screen.getByText("Delete selected (2)"));
-  expect(confirm.mock.calls[0][0]).toContain("Genesis City · -3,2");
+  expect(screen.getByText(/Delete 2 selected keys/).textContent).toContain("Genesis City · -3,2");
+  fireEvent.click(screen.getByText("Cancel"));
   expect(send.mock.calls.some(c => c[2]?.method === "DELETE")).toBe(false);
   fireEvent.click(screen.getByText("Delete selected (2)"));
+  fireEvent.click(screen.getByText("Confirm delete"));
   await screen.findByText(/Could not delete: score/);
   expect(screen.getByText("Delete selected (1)")).toBeTruthy();
 });
 
 it("writes a secret only after confirmation and removes it from the form", async () => {
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   send.mockImplementation(async (_, path, init) => init?.method === "PUT" ? new Response(null, { status: 204 }) :
     Response.json(path.includes("/usage/") ? { usedBytes: 1, maxTotalSizeBytes: 5 } : { data: ["TOKEN"], pagination: { total: 1 } }));
   open("/storage/env?realm=foo.eth&position=1,1");
@@ -65,6 +65,7 @@ it("writes a secret only after confirmation and removes it from the form", async
   expect(field.type).toBe("password");
   fireEvent.change(field, { target: { value: "dummy" } });
   fireEvent.click(screen.getByText("Save"));
+  fireEvent.click(screen.getByText("Confirm save"));
   await waitFor(() => expect(screen.queryByLabelText("New secret")).toBeNull());
   expect(send.mock.calls.find(c => c[2]?.method === "PUT")?.[2]?.body).toBe('{"value":"dummy"}');
 });
@@ -89,4 +90,43 @@ it.each(["json", "csv"])("downloads a signed %s export for the selected scene", 
     expect(download?.[2]).toMatchObject({ method: "POST", metadata: { realmName: "test.eth", parcel: "-2,3" } });
     expect(create).toHaveBeenCalledOnce();
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("moves back after deleting the last key on the last page", async () => {
+  let total = 21;
+  send.mockImplementation(async (_, url, init) => {
+    if (init?.method === "DELETE") {
+      total--;
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes("/usage/")) return Response.json({ usedBytes: 5, maxTotalSizeBytes: 10 });
+    const last = url.includes("offset=20");
+    const data = last ? (total === 21 ? [{ key: "last", value: 1 }] : []) : [{ key: "first", value: 1 }];
+    return Response.json({ data, pagination: { total } });
+  });
+  open("/storage/scene?position=0,0");
+  fireEvent.click(await screen.findByRole("button", { name: "Next page" }));
+  fireEvent.click(await screen.findByLabelText("Select last"));
+  fireEvent.click(screen.getByText("Delete selected (1)"));
+  fireEvent.click(screen.getByText("Confirm delete"));
+  expect(await screen.findByLabelText("Select first")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Next page" })).toBeNull());
+});
+
+it("pages the deduplicated LAND snapshot without fetching it again", async () => {
+  const fetcher = vi.fn(async (url: string) => Response.json(url.includes("/lands-access") ? {
+    ownerParcels: Array.from({ length: 21 }, (_, i) => ({ x: String(i), y: "1" })),
+    updateOperatorParcels: [], approvedParcels: [], grantorParcels: [],
+    ownerEstates: [], updateOperatorEstates: [], approvedEstates: [], grantorEstates: [],
+  } : { worlds: [], total: 0 }));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    open("/storage/select");
+    fireEvent.click(screen.getByRole("tab", { name: "LAND" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Next page" }));
+    expect(await screen.findByText(/Genesis City · 20,1/)).toBeTruthy();
+    expect(fetcher.mock.calls.filter(([url]) => url.includes("/lands-access"))).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

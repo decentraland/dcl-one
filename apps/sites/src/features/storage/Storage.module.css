@@ -18,7 +18,6 @@
 .frame h1 { margin-right: auto; }
 .frame a { color: var(--dcl-text-primary); }
 .frame p, .card span, .frame pre { color: var(--dcl-text-secondary); }
-.frame [role="alert"] { color: var(--dcl-feedback-error); }
 .bar, .row {
   display: flex;
   align-items: center;
@@ -27,13 +26,6 @@
 .bar { flex-wrap: wrap; }
 form.bar { align-items: end; }
 form.bar > :first-child { flex: 1 1 240px; min-width: 0; }
-.frame nav { border-bottom: 1px solid var(--dcl-border-default); }
-.frame nav a {
-  text-decoration: none;
-  padding: var(--dcl-space-12) var(--dcl-space-4);
-  border-bottom: 3px solid transparent;
-}
-.frame nav [aria-current] { border-color: var(--dcl-text-link); }
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
