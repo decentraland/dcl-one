@@ -11351,7 +11351,8 @@ rows. A missing read hash or height sorts at negative infinity so the same
 index can find legacy rows when the full walk is absent. Otherwise a hint
 becomes eligible when the full walk covers its recorded height. A match also
 requires the creation to have happened by that height. The RPC fallback
-uses the same index to list uncovered heights, fetch the sampled hashes
+uses the same proof index to seek and wrap above the walk boundary,
+skipping legacy rows. It also uses that index to check sampled hashes
 and demote the rows whose hashes changed. A matched legacy row
 takes its creation height so a rewind below that block can invalidate it.
 
@@ -11359,9 +11360,9 @@ The missing-objects step of `catalyst schema migrate` installs the slots
 and their triggers on `shop.collection_event` before building the proof-height
 index on `shop.collection_hint`. These operations hold a SHARE ROW EXCLUSIVE
 lock on the event table and a SHARE lock on the hint table through commit.
-The original `(network, read_block)` index remains available to deployed
-walkers while the schema upgrades. A rewind can finish its hint updates
-before the migrator acquires the event lock and seeds the surviving log.
+The raw `(network, read_block)` index remains available to older readers.
+A rewind can finish its hint updates before the migrator
+acquires the event lock and seeds the surviving log.
 
 `shop.collection_factory_slots` holds consecutive groups of 32 creations for
 each network and factory, ordered by block and log index. A group stores the
