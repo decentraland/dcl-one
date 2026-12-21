@@ -185,18 +185,68 @@ const SCORE_BATCH: &str = concat!(
     (CASE WHEN EXISTS (SELECT 1 FROM social.community_thumbnails t WHERE t.community_id=c.id) THEN 1 ELSE 0 END)::int8 AS has_thumbnail,
     (CASE WHEN trim(c.description)<>'' THEN 1 ELSE 0 END)::int8 AS has_description,($2::date-c.created_at::date) AS age_in_days
     FROM social.communities c
-    WHERE c.id=ANY($1))
+    WHERE c.id=ANY($1) AND c.origin='local' AND c.active)
     ",
     include_str!("ranking_score.sql"),
-    "UPDATE social.communities c SET ranking_score=v.score
-    FROM scored v WHERE c.id=v.id AND c.origin='local' AND c.active
-    AND c.ranking_score IS DISTINCT FROM v.score"
+    ", saved AS (
+        UPDATE social.communities c SET ranking_score=v.score
+        FROM scored v WHERE c.id=v.id AND c.origin='local' AND c.active
+        AND c.ranking_score IS DISTINCT FROM v.score RETURNING c.id
+    ), observed AS MATERIALIZED (
+        SELECT community_id,revision FROM social.community_score_updates
+        WHERE community_id=ANY($1)
+    ), aging AS (
+        INSERT INTO social.community_score_updates(community_id)
+        SELECT id FROM metrics m WHERE new_members_count>0
+        AND NOT EXISTS (SELECT 1 FROM observed WHERE community_id=m.id)
+        AND (SELECT count(*) FROM saved) >= 0
+        ORDER BY id ON CONFLICT DO NOTHING
+    ), finished AS MATERIALIZED (
+        SELECT q.community_id, q.revision FROM social.community_score_updates q
+        JOIN observed o USING(community_id,revision)
+        WHERE NOT EXISTS (SELECT 1 FROM metrics m WHERE m.id=o.community_id AND m.new_members_count>0)
+          AND (SELECT count(*) FROM saved) >= 0
+        ORDER BY q.community_id FOR UPDATE OF q SKIP LOCKED
+    )
+    DELETE FROM social.community_score_updates q USING finished f
+    WHERE q.community_id=f.community_id AND q.revision=f.revision"
 );
+
+// All operations above use the same statement snapshot. A matching mark
+// remains until the last member clears the inclusive seven-day window.
+// Both queue changes depend on saved so a score writer takes community
+// locks first. Skip a held mark and check the snapshot revision again so
+// the DELETE cannot acknowledge a newer input. Retire marks for inactive
+// or deleted communities without writing a score. Recheck the
+// existence of a recent member only for older communities with no other
+// reason to score. Membership writes never touch the queue.
+// The previous positive count keeps a mark through the final transition
+// to zero, even if all the qualifying membership rows were deleted.
+const CANDIDATES: &str = "WITH page AS MATERIALIZED (
+    (SELECT community_id AS id FROM social.community_score_updates
+     WHERE community_id >= COALESCE($1::uuid,'00000000-0000-0000-0000-000000000000')
+       AND community_id IS DISTINCT FROM $1 ORDER BY community_id LIMIT 100)
+    UNION
+    (SELECT id FROM social.communities WHERE origin='local' AND active
+     AND id >= COALESCE($1::uuid,'00000000-0000-0000-0000-000000000000')
+       AND id IS DISTINCT FROM $1 ORDER BY id LIMIT 100)
+    ORDER BY id LIMIT 100
+)
+SELECT p.id, CASE WHEN $2::date IS NULL OR dirty.community_id IS NOT NULL
+    OR c.created_at::date > $2::date - 30 THEN true
+    ELSE EXISTS(SELECT 1 FROM social.community_members m
+        WHERE m.community_id=p.id AND m.joined_at >= $3::timestamp - interval '7 days')
+    END AS due
+FROM page p
+LEFT JOIN social.community_score_updates dirty ON dirty.community_id=p.id
+LEFT JOIN social.communities c ON c.id=p.id
+ORDER BY p.id";
 
 #[derive(Default)]
 struct RankingSchedule {
     generation: Option<i64>,
-    next_full: Option<NaiveDateTime>,
+    last_daily: Option<NaiveDateTime>,
+    next_audit: Option<NaiveDateTime>,
     failed: std::collections::BTreeSet<Uuid>,
 }
 
@@ -224,7 +274,10 @@ impl RankingSchedule {
         }
         let mut total = 0;
         let mut first_error = None;
-        if self.next_full.is_some_and(|next| now < next) {
+        if self
+            .last_daily
+            .is_some_and(|last| now >= last && now < last + chrono::Duration::days(1))
+        {
             // A batch failure rolls back every member. Isolate them on retry
             // so one expensive community cannot indefinitely hold its peers.
             for id in self.failed.clone() {
@@ -240,12 +293,31 @@ impl RankingSchedule {
                 }
             }
         } else {
+            // Use the last completed daily cutoff, not today's date. A
+            // missed day must still include the transition out of the boost.
+            let incremental = self.last_daily.filter(|last| {
+                self.failed.is_empty()
+                    && now >= *last
+                    && self.next_audit.is_some_and(|due| now < due)
+            });
             let mut after = None::<Uuid>;
             let mut failed = std::collections::BTreeSet::new();
             loop {
-                let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM social.communities WHERE origin='local' AND active AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 100")
-                    .bind(after).fetch_all(pool).await?;
-                let Some(&last) = ids.last() else { break };
+                let page: Vec<(Uuid, bool)> = sqlx::query_as(CANDIDATES)
+                    .bind(after)
+                    .bind(incremental.map(|last| last.date()))
+                    .bind(now)
+                    .fetch_all(pool)
+                    .await?;
+                let Some(&(last, _)) = page.last() else { break };
+                after = Some(last);
+                let ids: Vec<_> = page
+                    .into_iter()
+                    .filter_map(|(id, due)| due.then_some(id))
+                    .collect();
+                if ids.is_empty() {
+                    continue;
+                }
                 match recalculate_ids(pool, &ids, now, fence).await {
                     Ok(()) => total += ids.len() as u64,
                     Err(error) if lost_score_lease(&error) => return Err(error),
@@ -255,10 +327,12 @@ impl RankingSchedule {
                         first_error.get_or_insert(error);
                     }
                 }
-                after = Some(last);
             }
             self.failed = failed;
-            self.next_full = Some(now + chrono::Duration::days(1));
+            self.last_daily = Some(now);
+            if incremental.is_none() {
+                self.next_audit = Some(now + chrono::Duration::days(7));
+            }
         }
         first_error.map_or(Ok(total), Err)
     }

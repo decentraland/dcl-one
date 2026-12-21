@@ -1723,3 +1723,236 @@ async fn bounded_contributions_match_exact_counts_either_side_of_each_limit() {
         );
     }
 }
+
+#[tokio::test]
+async fn daily_scores_visit_changed_and_aging_communities_then_audit() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let stable = community(&pool, now).await;
+    let recent = community(&pool, now).await;
+    let young = community(&pool, now).await;
+    sqlx::query(
+        "UPDATE social.communities SET created_at=$1::timestamp -
+        CASE WHEN id=$2 THEN interval '29 days' ELSE interval '60 days' END, description='hello'",
+    )
+    .bind(now)
+    .bind(young)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO social.community_members(community_id,member_address,role,joined_at)
+        VALUES ($1,'member','member',$2::timestamp - interval '6 days')",
+    )
+    .bind(recent)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut scan = RankingSchedule::default();
+    assert_eq!(scan.run(&pool, now, None).await.unwrap(), 3);
+    let read = |id: Uuid| {
+        sqlx::query_scalar::<_, f32>("SELECT ranking_score FROM social.communities WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    let initial = read(recent).await.unwrap();
+    let boosted = read(young).await.unwrap();
+    // The membership still counts at exactly seven days. Age 30 loses the boost.
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(1), None)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(read(recent).await.unwrap(), initial);
+    assert!(read(young).await.unwrap() < boosted);
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(2), None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(read(recent).await.unwrap() < initial);
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(3), None)
+            .await
+            .unwrap(),
+        0
+    );
+    let mut rolled = pool.begin().await.unwrap();
+    sqlx::query("UPDATE social.communities SET description='' WHERE id=$1")
+        .bind(stable)
+        .execute(&mut *rolled)
+        .await
+        .unwrap();
+    rolled.rollback().await.unwrap();
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(4), None)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query(
+        "INSERT INTO social.community_posts(community_id,author_address,content)
+       SELECT $1,'member','test' FROM generate_series(1,200)",
+    )
+    .bind(stable)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO social.community_thumbnails(community_id,thumbnail_hash) VALUES ($1,'hash')",
+    )
+    .bind(stable)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let previous = read(stable).await.unwrap();
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(5), None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(read(stable).await.unwrap() > previous);
+    sqlx::query("UPDATE social.community_posts SET community_id=$1 WHERE community_id=$2")
+        .bind(recent)
+        .bind(stable)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(6), None)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(7), None)
+            .await
+            .unwrap(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn scoring_a_snapshot_does_not_consume_a_concurrent_change() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let id = community(&pool, now).await;
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO social.community_places(place_id,community_id,added_by) VALUES ('a',$1,'member')")
+        .bind(id).execute(&mut *writer).await.unwrap();
+    let mut reader = pool.begin().await.unwrap();
+    // The producer has replaced the mark but not committed. Do not wait
+    // for it and never consume its change under our older snapshot.
+    let previous: i64 = sqlx::query_scalar(
+        "SELECT revision FROM social.community_score_updates WHERE community_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *reader)
+    .await
+    .unwrap();
+    sqlx::query("SET LOCAL lock_timeout='250ms'")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    sqlx::query(SCORE_BATCH)
+        .bind(vec![id])
+        .bind(now)
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    reader.commit().await.unwrap();
+    writer.commit().await.unwrap();
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT revision FROM social.community_score_updates WHERE community_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_ne!(revision, previous);
+    recalculate_ids(&pool, &[id], now, None).await.unwrap();
+    let scored: bool = sqlx::query_scalar(
+        "SELECT ranking_score>0 AND NOT EXISTS(
+            SELECT 1 FROM social.community_score_updates WHERE community_id=$1)
+         FROM social.communities WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(scored);
+}
+
+#[tokio::test]
+async fn membership_changes_need_no_trigger_and_a_quiet_page_does_not_end_the_scan() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    sqlx::query(
+        "INSERT INTO social.communities(id,name,owner_address,created_at)
+        SELECT lpad(to_hex(i),32,'0')::uuid,'test','owner',$1::timestamp-interval '90 days'
+        FROM generate_series(1,101) i",
+    )
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let id = Uuid::from_u128(101);
+    let mut scan = RankingSchedule::default();
+    assert_eq!(scan.run(&pool, now, None).await.unwrap(), 101);
+    let read = || {
+        sqlx::query_scalar::<_, f32>("SELECT ranking_score FROM social.communities WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+    };
+    sqlx::query(
+        "INSERT INTO social.community_members(community_id,member_address,role,joined_at)
+        VALUES($1,'a','member',$2)",
+    )
+    .bind(id)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.community_score_updates")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(1), None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(read().await.unwrap() > 0.0);
+    sqlx::query("DELETE FROM social.community_members WHERE community_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(2), None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(read().await.unwrap(), 0.0);
+    assert_eq!(
+        scan.run(&pool, now + Duration::days(3), None)
+            .await
+            .unwrap(),
+        0
+    );
+}

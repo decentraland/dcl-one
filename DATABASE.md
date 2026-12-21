@@ -5582,12 +5582,28 @@ leases. The event collector can progress while a score batch waits for its
 database. The event lease is named `community-ranking-events`. Its
 cursor resets when its replica takes the lease again. Durable receipts
 prevent duplicate credits. The score operation (`community-ranking`) runs
-on each lease acquisition and checks for retries hourly. It scans the full
-local set daily and retries failed batches one community at a time between
-scans. A new acquisition starts a full scan because a previous replica's
-retry list is local to that process. Before committing a score page, the
-transaction checks the current lease generation. A stale generation rolls
-back the page and stops the pass.
+on each lease acquisition and checks for retries hourly. It retries failed
+pages one community at a time. A new acquisition starts a full scan
+because the previous replica's retry list is local to that process.
+A full scan also runs after an unresolved failure, a clock reversal and
+at least once a week. Each score transaction checks its lease generation
+before committing. A stale generation rolls back the page and stops the pass.
+
+The daily scan merges pages of active local IDs with the primary keys of
+`social.community_score_updates`. It scores marked communities and those
+still subject to the age boost at the previous completed scan. It checks
+for a recent member in the remaining communities. A positive count retains
+a mark until a pass sees the final transition to zero. This covers expiry,
+backdating and early departure without adding a membership trigger. Empty
+pages of eligible scores still advance the cursor.
+
+Community edits and lifetime counters, post and place membership changes,
+and thumbnail presence changes queue revisions in the writer's transaction.
+A row moved between communities affects both. The queue can outlive a
+deleted community so the scorer can discard a stale mark. A committed score
+only retires an observed, unlocked revision. Racing edits keep their mark
+and a failed or fenced transaction consumes nothing. The separate occurrence
+collector keeps its own journal and receipts.
 
 Community ranking reads current membership, posts, places and thumbnail facts in
 pages of 100 communities. For each community the scoring query stops at
