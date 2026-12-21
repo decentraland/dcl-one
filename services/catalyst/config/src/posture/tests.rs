@@ -2121,26 +2121,54 @@ fn island_and_journey_refuse_a_worlds_federation_peer_file() {
 }
 
 #[test]
-fn isolated_postures_check_registry_flags_after_cli_overrides() {
+fn isolated_postures_check_explicit_flags_under_their_environment_keys() {
+    let check_flags = |posture: &str, flag: &str| {
+        let (config, args) = Config::parse_with_matches_for_tests(&[
+            "catalyst",
+            "--database-url=postgres://db.example.org/catalyst",
+            "--public-url=https://node.example.org",
+            flag,
+        ])
+        .unwrap();
+        check_argv_hosts(&config, &args, &lookup(&env(&[(ENV, posture)])))
+    };
     for posture in ["island", "journey"] {
-        let pairs = [
-            ("DATABASE_URL", "postgres:///catalyst"),
-            (ENV, posture),
-            ("PUBLIC_URL", "https://node.example.org"),
-        ];
-        let vars = env(&pairs);
-        for flag in [
-            "--explorer-registry-source-url",
-            "--explorer-registry-metadata-source-url",
-            "--explorer-registry-denylist-source-url",
+        for (flag, key) in [
+            (
+                "--explorer-registry-source-url",
+                "EXPLORER_REGISTRY_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-metadata-source-url",
+                "EXPLORER_REGISTRY_METADATA_SOURCE_URL",
+            ),
+            (
+                "--explorer-registry-denylist-source-url",
+                "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL",
+            ),
+            ("--explorer-lists-source-url", "EXPLORER_LISTS_SOURCE_URL"),
         ] {
-            let outside =
-                parsed_with_flags(&pairs, &[&format!("{flag}=https://third.example.org")]);
-            let error = check(&outside, &lookup(&vars)).unwrap_err();
-            assert!(error.to_string().contains("third.example.org"), "{error}");
-            let native = parsed_with_flags(&pairs, &[&format!("{flag}=http://localhost:5147")]);
-            check(&native, &lookup(&vars)).unwrap();
+            let error = check_flags(posture, &format!("{flag}=https://third.example.org/path"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("{key} names third.example.org")),
+                "{error}"
+            );
+            assert!(!error.contains("/path"), "{error}");
+            check_flags(posture, &format!("{flag}=http://localhost:5147")).unwrap();
         }
+        assert!(check_flags(posture, "--livekit-host=third.example.org:7880").is_err());
+        check_flags(posture, "--content-url=https://node.example.org/content").unwrap();
+        check_flags(posture, "--shop-email-assets-url=https://cdn.example.org").unwrap();
+        check_flags(posture, "--explorer-registry-denylist-source-url=").unwrap();
+    }
+    for posture in ["mirror", ""] {
+        check_flags(
+            posture,
+            "--explorer-lists-source-url=https://third.example.org",
+        )
+        .unwrap();
     }
 }
 

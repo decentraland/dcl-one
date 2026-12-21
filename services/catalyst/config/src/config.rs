@@ -1092,17 +1092,28 @@ struct TestCli {
 }
 
 impl Config {
-    /// Every environment variable this configuration reads, from its clap
-    /// arguments (built once, on a wide stack: the command is large).
-    pub fn env_names() -> &'static [String] {
-        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-        NAMES.get_or_init(|| {
+    /// The same setting may have different names in the environment and on
+    /// the command line. Build the mapping once on a wide stack.
+    pub(crate) fn env_arguments() -> &'static [(String, clap::Id)] {
+        static ARGS: std::sync::OnceLock<Vec<(String, clap::Id)>> = std::sync::OnceLock::new();
+        ARGS.get_or_init(|| {
             on_a_wide_stack(|| {
                 <Config as clap::Args>::augment_args(clap::Command::new("catalyst"))
                     .get_arguments()
-                    .filter_map(|a| a.get_env()?.to_str().map(str::to_string))
+                    .filter_map(|a| Some((a.get_env()?.to_str()?.to_owned(), a.get_id().clone())))
                     .collect()
             })
+        })
+    }
+
+    /// Every environment variable this configuration reads.
+    pub fn env_names() -> &'static [String] {
+        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| {
+            Self::env_arguments()
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect()
         })
     }
 }

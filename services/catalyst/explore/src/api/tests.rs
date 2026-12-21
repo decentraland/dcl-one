@@ -6718,6 +6718,8 @@ fn registry_selects_and_validates_each_effective_base_independently() {
         (vec![], "https://old.example.org", "https://old.example.org"),
         (vec![metadata, ""], "", "https://old.example.org"),
         (vec![policy, ""], "https://old.example.org", ""),
+        (vec![policy, "  "], "https://old.example.org", ""),
+        (vec![policy, "", metadata, ""], "", ""),
         (
             vec![
                 metadata,
@@ -6732,10 +6734,25 @@ fn registry_selects_and_validates_each_effective_base_independently() {
         let sources = parse(&args);
         assert_eq!(sources.metadata_source().1, expected_metadata);
         assert_eq!(sources.moderation_source().1, expected_policy);
+        if !expected_metadata.is_empty() && expected_policy.is_empty() {
+            let warning = sources.moderation_warning().unwrap();
+            assert!(warning.contains("EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"));
+            assert!(!warning.contains("old.example.org"));
+        } else {
+            assert!(sources.moderation_warning().is_none());
+        }
         let mut settings = Settings::for_tests(sources);
         settings.allow_private_sources = false;
         settings.validate().unwrap();
     }
+    let mut inherited = parse(&[metadata, "http://localhost:8701"]);
+    inherited.registry.clear();
+    assert!(
+        inherited
+            .moderation_warning()
+            .unwrap()
+            .contains("EXPLORER_REGISTRY_SOURCE_URL")
+    );
     for (key, label) in [
         (metadata, "EXPLORER_REGISTRY_METADATA_SOURCE_URL"),
         (policy, "EXPLORER_REGISTRY_DENYLIST_SOURCE_URL"),
