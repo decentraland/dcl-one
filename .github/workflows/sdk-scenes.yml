@@ -58,6 +58,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      attempt: ${{ github.run_attempt }}
       include: ${{ steps.select.outputs.include }}
       revision: ${{ steps.select.outputs.revision }}
     steps:
@@ -74,10 +75,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WORLD: ${{ vars.SDK_SCENES_WORLD }}
         run: node tooling/sdk-scenes/plan.mjs
+      - name: Report scenes that could not be planned
+        if: steps.select.outputs.failed == 'true'
+        run: exit 1
 
   build:
     needs: plan
-    if: needs.plan.outputs.include != '[]'
+    # Healthy scenes can proceed even if another scene failed selection.
+    if: "!cancelled() && needs.plan.outputs.include && needs.plan.outputs.include != '[]'"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy: &scenes
@@ -108,7 +113,7 @@ jobs:
           node publish.mjs build "$SCENE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sdk-build-${{ matrix.scene }}
+          name: sdk-build-${{ needs.plan.outputs.attempt }}-${{ matrix.scene }}
           path: |
             ${{ runner.temp }}/${{ matrix.scene }}/bin
             ${{ runner.temp }}/${{ matrix.scene }}/package.json
@@ -122,7 +127,7 @@ jobs:
 
   deploy:
     needs: [plan, build]
-    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.include != '[]'"
+    if: "!cancelled() && needs.plan.outputs.include && needs.plan.outputs.include != '[]'"
     environment: sdk-test-scenes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -145,7 +150,7 @@ jobs:
         run: corepack pnpm@12.21.0 install --ignore-scripts --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: sdk-build-${{ matrix.scene }}
+          name: sdk-build-${{ needs.plan.outputs.attempt }}-${{ matrix.scene }}
           path: ${{ runner.temp }}/bundle
       - run: node tooling/sdk-scenes/publish.mjs prepare
       - name: Refuse a stale retry
@@ -158,6 +163,7 @@ jobs:
       - name: Publish and confirm the active scene
         id: publish
         env:
+          PREVIOUS_ENTITY: ${{ matrix.previous }}
           DCL_PRIVATE_KEY: ${{ secrets.DCL_PRIVATE_KEY }}
         run: node tooling/sdk-scenes/publish.mjs publish
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

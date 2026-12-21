@@ -31,6 +31,8 @@ if (command === 'check') {
 } else if (command === 'prepare') {
   assert(scene && REVISION && WORLD && VERSION)
   const version = chooseVersion({ fallback: VERSION })
+  const built = readJson(join(RUNNER_TEMP, 'bundle', 'package.json'))
+  assert.equal(built.devDependencies['@dcl/sdk'], version, 'Bundle SDK differs from plan')
   const dir = stage(scene, RUNNER_TEMP, WORLD, REVISION, { version, sdkRevision: SDK_REVISION || undefined })
   // Only the compiled entry crosses from the build job into the trusted project.
   mkdirSync(join(dir, 'bin'))
@@ -42,7 +44,14 @@ if (command === 'check') {
   assert.equal(metadata.worldConfiguration.name, WORLD)
   assert.equal(metadata.sdkSceneRevision, REVISION)
   assert.equal(metadata.sdkVersion, VERSION)
-  const verify = async () => receipt(scene, WORLD, await current(scene, WORLD), REVISION, metadata.sdkVersion)
+  const verify = async (preflight = false) => {
+    const entry = await current(scene, WORLD)
+    const confirmed = receipt(scene, WORLD, entry, REVISION, metadata.sdkVersion)
+    if (preflight && !confirmed) {
+      assert.equal(entry?.entityId ?? '', process.env.PREVIOUS_ENTITY, 'World changed since planning')
+    }
+    return confirmed
+  }
   const result = await publishIfNeeded(verify, () => {
     execFileSync(process.execPath, [join(home, 'node_modules/@dcl/sdk-commands/dist/index.js'),
       'deploy', '--target-content', 'https://dcl.dev/worlds-content-server', '--multi-scene', '--skip-build'],

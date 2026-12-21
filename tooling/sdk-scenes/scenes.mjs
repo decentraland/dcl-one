@@ -28,43 +28,59 @@ export function catalogue(root = join(home, 'scenes')) {
   })
 }
 
-// Both histories arrive newest first. Only mixed pushes need a release.
-// A cancelled push belongs to the first successful release that includes it.
-export function schedule(scenes, pushes, releases, event, changed) {
-  const callback = event.workflow_run
-  const owners = new Map()
-  let success
+const mixed = files => files.some(file => /^library\/(js-sdk-toolchain|protocol)\//.test(file))
+const touches = (files, scene) => files.some(file => file.startsWith('tooling/sdk-scenes/scenes/' + scene.id + '/'))
+
+// Runs arrive newest first. A successful release also covers preceding failed
+// or cancelled releases, back to the previous success.
+export function* covered(releases, callback) {
+  let found = false
   for (const release of releases) {
-    if (release.conclusion === 'success') success = release
-    owners.set(release.head_sha, success)
+    if (release.id === callback.id) found = true
+    else if (found && release.conclusion === 'success') break
+    if (found) yield release.head_sha
   }
+  assert(found, 'Missing release callback in Actions history')
+}
 
-  const touches = (push, scene) => changed(push).some(file => file.startsWith('tooling/sdk-scenes/scenes/' + scene.id + '/'))
-  if (callback) {
-    // An SDK-only release usually has no work. Avoid fetching unrelated push ranges.
-    const affected = pushes.filter(push => owners.get(push.head_sha)?.id === callback.id)
-    scenes = scenes.filter(scene => affected.some(push => touches(push, scene)))
-  } else {
-    const push = pushes.find(push => push.head_sha === event.after)
-    assert(push, 'Scene push missing from Actions history')
-    if (changed(push).some(file => /^library\/(js-sdk-toolchain|protocol)\//.test(file))) return []
-    scenes = scenes.filter(scene => touches(push, scene))
-  }
+export function candidates(scenes, files, callback) {
+  return mixed(files) === Boolean(callback) ? scenes.filter(scene => touches(files, scene)) : []
+}
 
-  const jobs = []
-  for (const scene of scenes) {
-    const mixed = pushes.find(push => owners.has(push.head_sha) && touches(push, scene))
-    const release = mixed && owners.get(mixed.head_sha)
-    if (mixed && !release) {
-      console.log('Waiting for a successful SDK release for ' + scene.id + ' at ' + mixed.head_sha)
-      continue
+// The live revision already accounts for all earlier SDK changes. Never
+// recompute its pin from the current outcome of a rerun.
+export function schedule(scene, pushes, releases, event, changed, active, introduced) {
+  let source
+  const callback = event.workflow_run
+  for (const push of pushes) {
+    const sha = push.head_sha
+    if (sha === active?.sdkSceneRevision) {
+      source ??= sha
+      break
     }
-    if (callback && release?.id !== callback.id) continue
-    const source = pushes.find(push => touches(push, scene))?.head_sha
-    if (!callback && source !== event.after) continue
-    jobs.push({ scene, source, mixed: mixed?.head_sha, release })
+    const files = changed(push)
+    if (!touches(files, scene)) continue
+    source ??= sha
+    if (!callback && source !== event.after) return
+    if (mixed(files)) {
+      let success
+      for (const release of releases) {
+        if (release.conclusion === 'success') success = release
+        if (release.head_sha !== sha) continue
+        if (!success) {
+          console.log('Waiting for a successful SDK release for ' + scene.id + ' at ' + sha)
+          return
+        }
+        if (callback && success.id !== callback.id) return
+        return { scene, source, mixed: sha, release: success }
+      }
+      throw new Error('No SDK release run found for ' + sha)
+    }
+    if (!active && introduced(push, scene)) break
   }
-  return jobs
+  if (!source || (!callback && source !== event.after)) return
+  if (callback && active?.sdkReleaseRevision !== callback.head_sha) return
+  return { scene, source }
 }
 
 export function stage(scene, output, world, revision, pin = {}) {
@@ -159,7 +175,7 @@ export function chooseVersion({ releaseFiles, revision, existing, fallback }) {
 
 // A retry after upload (for example, after a comment failure) must not create a second entity.
 export async function publishIfNeeded(verify, upload, delay = wait) {
-  const active = await verify()
+  const active = await verify(true)
   if (active) return active
   await upload()
   for (let attempt = 0; attempt < 6; attempt++) {

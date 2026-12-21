@@ -57,14 +57,16 @@ deploys from a PR. Main pushes select only scene folders with changes.
   `SDK / Release` run supplies the exact SDK version from its package artifact.
   If that release fails or a newer run replaces it, the first successful
   main push release that includes the edit supplies the pin. The planner
-  matches retained Actions push ranges and release runs by commit.
+  matches retained Actions push ranges and release runs by commit. It stops
+  at the active source revision so a rerun cannot change an existing pin.
   A newer scene edit waits for that pin and supplies the latest source.
   A later feature change to the same scene takes precedence.
 - A scene-only edit keeps the SDK version on the active entity. A new
   standalone example uses [the checked-in version](package.json).
 - Each selected example builds on a runner without signing credentials.
   A fresh runner stages the project from Git, copies the compiled entry
-  and uses the frozen CLI from the checked-in lockfile. The signer calls
+  and uses the frozen CLI from the checked-in lockfile. The signing job
+  accepts only its plan's artifact and checks the SDK version. It calls
   `sdk-commands deploy --skip-build --multi-scene` against
   `https://dcl.dev/worlds-content-server`. The job looks up the active
   entity by parcel and checks its scene ID, revision and SDK version before
@@ -80,9 +82,10 @@ GitHub environment named `sdk-test-scenes` restricted to `main`, with
 `DCL_PRIVATE_KEY` stored as an environment secret. Set the repository variable
 `SDK_SCENES_ENABLED` to `true` to enable the jobs.
 
-To retry, rerun the failed scene job while the release artifact is available
-(seven days). The planner needs both push histories. Keep the Actions runs
-until publication. The signer refuses a stale build, an
-occupied parcel belonging to another scene or a changed footprint. A confirmed
-revision and SDK need no second upload. A link proves publication.
-Check the behavior in Explorer separately.
+A planning failure identifies the affected scene or push in the log.
+Other selected scenes can still deploy. Rerun failed jobs while the SDK
+release artifact is available (seven days). Keep both Actions histories
+until publication. A full rerun creates a new plan and needs fresh builds.
+The signer refuses a stale build, an occupied parcel belonging to another
+scene or a changed footprint. A confirmed revision and SDK need no second
+upload. A link proves publication. Check behavior in Explorer separately.

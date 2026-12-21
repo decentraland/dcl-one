@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { catalogue, chooseVersion, current, publishIfNeeded, receipt, releaseVersion, schedule, worldUrl } from './scenes.mjs'
+import { candidates, catalogue, chooseVersion, covered, current, publishIfNeeded, receipt, releaseVersion, schedule, worldUrl } from './scenes.mjs'
 
 const scene = { id: '3,-2-example', metadata: { scene: { base: '3,-2', parcels: ['3,-2', '4,-2'] } } }
 const world = 'test.dcl.eth'
@@ -21,33 +21,56 @@ const edit = 'tooling/sdk-scenes/scenes/' + scene.id + '/src/index.ts'
 const a = { head_sha: 'a', id: 1, conclusion: 'success' }
 const b = { head_sha: 'b', id: 2, conclusion: 'success' }
 const changed = push => push === a ? [edit, 'library/protocol/file'] : [edit]
-const candidates = [scene, { id: '8,9-untouched' }]
+const scenes = [scene, { id: '8,9-untouched' }]
+const plan = (pushes, releases, event, active) => schedule(scene, pushes, releases, event, changed, active, () => false)
 
 test('only changed scenes deploy and a mixed push waits for its own release', () => {
-  assert.deepEqual(schedule(candidates, [a], [a], { after: 'a' }, changed), [])
-  assert.deepEqual(schedule(candidates, [a], [a], { workflow_run: a }, changed),
-    [{ scene, source: 'a', mixed: 'a', release: a }])
-  assert.deepEqual(schedule(candidates, [b], [], { after: 'b' }, changed),
-    [{ scene, source: 'b', mixed: undefined, release: undefined }])
-  assert.deepEqual(schedule(candidates, [a], [b, a], { workflow_run: b }, changed), [])
-  assert.deepEqual(schedule(candidates, [b], [], { after: 'b' }, () => ['tooling/sdk-scenes/scenes/1,0-deleted/scene.json']), [])
+  assert.deepEqual(candidates(scenes, changed(a), false), [])
+  assert.deepEqual(candidates(scenes, changed(a), true), [scene])
+  assert.deepEqual(candidates(scenes, changed(b), false), [scene])
+  assert.deepEqual(candidates(scenes, ['tooling/sdk-scenes/scenes/1,0-deleted/scene.json'], false), [])
+  assert.deepEqual(plan([a], [a], { workflow_run: a }), { scene, source: 'a', mixed: 'a', release: a })
+  assert.deepEqual(plan([b], [], { after: 'b' }), { scene, source: 'b' })
+  assert.equal(plan([a], [b, a], { workflow_run: b }), undefined)
 })
 
 test('a replacement SDK-only release recovers a cancelled scene push exactly once', () => {
   const later = { head_sha: 'c', id: 3, conclusion: 'success' }
   const releases = [later, b, { ...a, conclusion: 'cancelled' }]
-  assert.deepEqual(schedule(candidates, [a], releases, { workflow_run: b }, changed),
-    [{ scene, source: 'a', mixed: 'a', release: b }])
-  assert.deepEqual(schedule(candidates, [a], releases, { workflow_run: later }, changed), [])
+  assert.deepEqual([...covered(releases, b)], ['b', 'a'])
+  assert.deepEqual([...covered(releases, later)], ['c'])
+  assert.deepEqual(plan([a], releases, { workflow_run: b }), { scene, source: 'a', mixed: 'a', release: b })
+  assert.equal(plan([a], releases, { workflow_run: later }), undefined)
 })
 
 test('a later scene edit waits for the mixed push, then uses its SDK in either event order', () => {
-  const plan = (event, release) => schedule(candidates, [b, a], [release], event, changed)
-  assert.deepEqual(plan({ after: 'b' }, { ...a, conclusion: null }), [])
-  const expected = [{ scene, source: 'b', mixed: 'a', release: a }]
-  assert.deepEqual(plan({ workflow_run: a }, a), expected)
-  assert.deepEqual(plan({ after: 'b' }, a), expected)
-  assert.deepEqual(schedule(candidates, [b, a], [b, a], { workflow_run: a }, changed), [])
+  assert.equal(plan([b, a], [{ ...a, conclusion: null }], { after: 'b' }), undefined)
+  const expected = { scene, source: 'b', mixed: 'a', release: a }
+  assert.deepEqual(plan([b, a], [a], { workflow_run: a }), expected)
+  assert.deepEqual(plan([b, a], [a], { after: 'b' }), expected)
+  assert.equal(schedule(scene, [b, a], [b, a], { workflow_run: a }, () => changed(a)), undefined)
+})
+
+test('an older successful release rerun never takes back a deployed replacement pin', () => {
+  const active = { sdkSceneRevision: 'a', sdkReleaseRevision: 'b' }
+  assert.equal(plan([a], [b, a], { workflow_run: a }, active), undefined)
+  assert.deepEqual(plan([a], [b, a], { workflow_run: b }, active), { scene, source: 'a' })
+  assert.deepEqual(plan([b, a], [b, a], { after: 'b' }, active), { scene, source: 'b' })
+})
+
+test('history stops at the active scene or its creation without reading older runs', () => {
+  function* pushes() {
+    yield b
+    yield a
+    assert.fail('unexpected page')
+  }
+  const files = push => {
+    assert.equal(push, b)
+    return [edit]
+  }
+  for (const active of [undefined, { sdkSceneRevision: 'a' }]) {
+    assert.deepEqual(schedule(scene, pushes(), [], { after: 'b' }, files, active, () => true), { scene, source: 'b' })
+  }
 })
 
 test('rejects collisions beyond a base parcel', t => {
