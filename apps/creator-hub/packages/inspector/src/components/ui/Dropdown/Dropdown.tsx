@@ -19,8 +19,8 @@ import {
   isMultipleOptionSelected,
   isNavigable,
   isOptionSelected,
-  matchesSearch,
   MIXED_VALUE_LABEL,
+  navigableMatches,
   optionId,
 } from './utils';
 import type { ActiveSource, SearchInputProps } from './OptionList/types';
@@ -109,11 +109,8 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
   const handleSearchChange = useCallback(
     (nextSearch: string) => {
       setSearch(nextSearch);
-      setActiveIndex(
-        nextSearch
-          ? options.findIndex(option => isNavigable(option) && matchesSearch(option, nextSearch))
-          : -1,
-      );
+      setActiveIndex(nextSearch ? (navigableMatches(options, nextSearch)[0] ?? -1) : -1);
+      scrollToActive.current = true;
       setActiveSource('keyboard');
     },
     [options],
@@ -161,13 +158,7 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
     }
   }, [options, value, multiple, isMixed]);
 
-  const navigableIndexes = useMemo(
-    () =>
-      options.flatMap((option, idx) =>
-        isNavigable(option) && matchesSearch(option, search) ? [idx] : [],
-      ),
-    [options, search],
-  );
+  const navigableIndexes = useMemo(() => navigableMatches(options, search), [options, search]);
 
   const moveActive = useCallback(
     (step: 1 | -1) => {
@@ -195,9 +186,11 @@ const Dropdown = React.forwardRef<HTMLInputElement, Props>((props, parentRef) =>
         );
         openList(selectedIndex >= 0 ? selectedIndex : options.findIndex(isNavigable));
       } else if (e.key === 'Tab') {
+        // From the search field, focus goes back to the trigger first, so the browser's own Tab
+        // (never cancelled) moves on from the trigger and not from the portalled list.
         handleCloseDropdown();
-        if (!fromList) return;
-        containerRef.current?.focus();
+        if (fromList) containerRef.current?.focus();
+        return;
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         moveActive(e.key === 'ArrowDown' ? 1 : -1);
       } else if (e.key === 'Enter' || (e.key === ' ' && !fromList)) {

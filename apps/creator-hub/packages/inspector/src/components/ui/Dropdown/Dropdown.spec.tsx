@@ -24,8 +24,9 @@ function renderDropdown(props: Partial<React.ComponentProps<typeof Dropdown>> = 
   return { trigger, onChange };
 }
 
-function activeOption(trigger: HTMLElement) {
-  const id = trigger.getAttribute('aria-activedescendant');
+/** The option `combobox` (the trigger, or the search field while it has focus) points at. */
+function activeOption(combobox: HTMLElement) {
+  const id = combobox.getAttribute('aria-activedescendant');
   return id ? document.getElementById(id) : null;
 }
 
@@ -252,34 +253,54 @@ describe('when the list has a search field', () => {
     expect(document.activeElement).toBe(screen.getByPlaceholderText('Search'));
   });
 
-  it('should make the first match active while typing, so Enter selects it', async () => {
-    const { trigger, onChange } = renderDropdown({ searchable: true });
-    fireEvent.click(trigger);
-    const search = screen.getByPlaceholderText('Search');
+  describe('and a term matching several options is typed', () => {
+    // The first match is disabled, and two enabled ones follow it.
+    const meshOptions = [
+      { value: 'material', label: 'Material' },
+      { value: 'renderer', label: 'Mesh Renderer', disabled: true },
+      { value: 'collider', label: 'Mesh Collider' },
+      { value: 'filter', label: 'Mesh Filter' },
+    ];
 
-    fireEvent.change(search, { target: { value: 'gam' } });
-    await waitFor(() =>
-      expect(
-        document.getElementById(search.getAttribute('aria-activedescendant')!)?.textContent,
-      ).toBe('Gamma'),
-    );
+    async function typeMesh() {
+      const rendered = renderDropdown({ searchable: true, options: meshOptions, value: '' });
+      fireEvent.click(rendered.trigger);
+      const search = screen.getByPlaceholderText('Search');
+      fireEvent.change(search, { target: { value: 'mesh' } });
+      const listbox = screen.getByRole('listbox', { hidden: true });
+      await waitFor(() => expect(within(listbox).queryByText('Material')).toBeNull());
+      return { ...rendered, search, listbox };
+    }
 
-    fireEvent.keyDown(search, { key: 'Enter' });
-    expect(onChange.mock.calls[0][0].target.value).toBe('c');
-  });
+    it('should make the first enabled match active, skipping a disabled one before it', async () => {
+      const { search, listbox } = await typeMesh();
 
-  it('should have no active option when the search matches only disabled options', async () => {
-    const { trigger, onChange } = renderDropdown({ searchable: true });
-    fireEvent.click(trigger);
-    const search = screen.getByPlaceholderText('Search');
+      expect(within(listbox).getByText('Mesh Renderer')).toBeTruthy();
+      expect(activeOption(search)?.textContent).toBe('Mesh Collider');
+    });
 
-    fireEvent.change(search, { target: { value: 'bet' } });
-    const listbox = screen.getByRole('listbox', { hidden: true });
-    await waitFor(() => expect(within(listbox).queryByText('Alpha')).toBeNull());
+    it('should select that match on Enter', async () => {
+      const { search, onChange } = await typeMesh();
 
-    expect(search.hasAttribute('aria-activedescendant')).toBe(false);
-    fireEvent.keyDown(search, { key: 'Enter' });
-    expect(onChange).not.toHaveBeenCalled();
+      fireEvent.keyDown(search, { key: 'Enter' });
+
+      expect(onChange.mock.calls[0][0].target.value).toBe('collider');
+    });
+
+    // Opening the list arms one scroll, which the first term uses; a later term needs its own.
+    it('should scroll the match of each later term into view', async () => {
+      const { search, listbox } = await typeMesh();
+      const scrollIntoView = vi
+        .spyOn(Element.prototype, 'scrollIntoView')
+        .mockImplementation(() => {});
+
+      fireEvent.change(search, { target: { value: 'mesh f' } });
+      await waitFor(() => expect(within(listbox).queryByText('Mesh Collider')).toBeNull());
+
+      expect(activeOption(search)?.textContent).toBe('Mesh Filter');
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(activeOption(search));
+      scrollIntoView.mockRestore();
+    });
   });
 
   it('should leave Space to the search field', () => {
@@ -327,12 +348,14 @@ describe('when the list has a search field', () => {
       expect(activeOption(trigger)?.textContent).toBe('Alpha');
     });
 
-    it('should close on Tab and return focus to the trigger', () => {
+    // Focus is back on the trigger before the browser acts on Tab, so one press reaches the
+    // next control.
+    it('should close on Tab and hand focus to the trigger without cancelling the focus move', () => {
       const { trigger, search } = openWithSearchFocused();
 
       const notCancelled = fireEvent.keyDown(search, { key: 'Tab' });
 
-      expect(notCancelled).toBe(false);
+      expect(notCancelled).toBe(true);
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
       expect(document.activeElement).toBe(trigger);
     });

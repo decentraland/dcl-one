@@ -19,6 +19,9 @@
 
 .OptionList.searchable {
   gap: unset;
+  /* The sticky search field's height (its paddings and a dense input), so an option scrolled
+     into view stops below the field, not under it. */
+  scroll-padding-top: 36px;
 }
 
 /* The search field stays in view while the options scroll under it. It sticks to the list's top
