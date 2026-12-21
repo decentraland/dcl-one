@@ -170,7 +170,7 @@ describe("a transfer on Ethereum", () => {
       expect(record).not.toHaveProperty("token");
       const token = { chainId: TEST_CHAIN, contractAddress: LAND, tokenId: "7" };
       expect(keptPurchase(account, token, { name: "Parcel", kind: "LAND" }, records)).toBeNull();
-      expect(keptTransfer(account, token, records)).toEqual({ to: ANA, others: [] });
+      expect(keptTransfer(account, token, records)).toEqual({ to: ANA, others: [], halfway: false });
     });
 
     it("should name the same purchase from the page's spelling and from what is confirmed", () => {
@@ -279,7 +279,7 @@ describe("a transfer on Ethereum", () => {
       await s.refresh();
       owner = SOMEBODY;
       await s.confirm();
-      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: null, stillOut: [] });
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: null, stillOut: [], stillHeld: null });
       expect(signer.signed).toEqual([]);
     });
 
@@ -459,7 +459,7 @@ describe("a transfer on Ethereum", () => {
       await lose(ANA);
       await lose(BETO);
       await lose(SOMEBODY);
-      expect(keptTransfer(account, token, records)).toEqual({ to: SOMEBODY, others: [BETO, ANA] });
+      expect(keptTransfer(account, token, records)).toEqual({ to: SOMEBODY, others: [BETO, ANA], halfway: false });
       expect(keptTransfer(account, { ...token, tokenId: "8" }, records)).toBeNull();
       const s = store(transfer(`0x${"da".repeat(20)}`));
       await s.refresh();
@@ -560,6 +560,23 @@ describe("a transfer on Ethereum", () => {
   describe("when it is a NAME", () => {
     const name = (to = ANA) => transfer(to, { contractAddress: REGISTRAR, tokenId: "9", item: { name: "pepin.dcl.eth", kind: "NAME" } });
     const RECORD_GAS = 44_000n;
+    const kept = () => keptTransfer(account, { chainId: TEST_CHAIN, contractAddress: REGISTRAR, tokenId: "9" }, records);
+    /** Its record goes, the page sees it go, and closes before the NAME's own step is signed. */
+    const leaveHalfway = async (to = ANA) => {
+      const s = store(name(to));
+      await s.refresh();
+      const sign = signer.signTransaction;
+      signer.signTransaction = async (tx, guard) => {
+        if (!tx.data.startsWith(toFunctionSelector("reclaim(uint256,address)"))) {
+          s.end();
+          throw new Error("the page closed");
+        }
+        return sign(tx, guard);
+      };
+      await s.confirm();
+      signer.signTransaction = sign;
+      expect([controller, owner]).toEqual([to, account]);
+    };
     beforeEach(() => {
       chain.estimate = ({ data }) => (data.startsWith(toFunctionSelector("reclaim(uint256,address)")) ? RECORD_GAS : 130_000n);
     });
@@ -585,8 +602,9 @@ describe("a transfer on Ethereum", () => {
         return broadcast(raw);
       };
       expect(await s.confirm()).toBe(false);
-      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "failed" }] });
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "reverted", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "failed" }] }, stillHeld: true });
       expect(owner).toBe(account);
+      expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
       chain.broadcast = broadcast;
       status = 1;
       await s.refresh();
@@ -594,6 +612,7 @@ describe("a transfer on Ethereum", () => {
       expect(await s.confirm()).toBe(true);
       expect(raws.map(isRecord)).toEqual([true, false, false]);
       expect(owner).toBe(ANA);
+      expect(kept()).toBeNull();
     });
 
     it("should say after a reload that only the record went, and go on from there", async () => {
@@ -611,9 +630,81 @@ describe("a transfer on Ethereum", () => {
       const again = store(name());
       again.start();
       await until(() => again.snapshot().send !== null);
-      expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, wentTo: null });
+      expect(again.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }] }, wentTo: null, stillHeld: true });
       await again.refresh();
       expect(again.snapshot().review?.steps).toEqual(["transfer"]);
+    });
+
+    it("should open the dialog on one left halfway, until the NAME goes or another record does", async () => {
+      await leaveHalfway();
+      expect(records.show(account).map((r) => [r.step, r.outcome])).toEqual([["approve", "success"]]);
+      expect(kept()).toEqual({ to: ANA, others: [], halfway: true });
+      await leaveHalfway(BETO);
+      expect(kept()).toEqual({ to: BETO, others: [], halfway: true });
+      const s = store(name(BETO));
+      await s.refresh();
+      expect(await s.confirm()).toBe(true);
+      expect(kept()).toBeNull();
+    });
+
+    it("should say that it moved when its own step stops for another reason after the NAME left", async () => {
+      const s = store(name());
+      await s.refresh();
+      const sign = signer.signTransaction;
+      signer.signTransaction = async (tx, guard) => {
+        if (tx.data.startsWith(toFunctionSelector("reclaim(uint256,address)"))) return sign(tx, guard);
+        owner = SOMEBODY;
+        throw new Error("the wallet didn't load");
+      };
+      await s.confirm();
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, stillHeld: false });
+    });
+
+    it("should keep no transfer halfway when the record was turned down", async () => {
+      const broadcast = chain.broadcast;
+      chain.broadcast = (raw) => {
+        status = isRecord(raw) ? 0 : 1;
+        return broadcast(raw);
+      };
+      const s = store(name());
+      await s.refresh();
+      await s.confirm();
+      expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted", steps: [{ step: "record", state: "failed" }, { step: "transfer", state: "waiting" }] });
+      expect(records.show(account).map((r) => [r.step, r.outcome])).toEqual([["approve", "reverted"]]);
+      expect(kept()).toBeNull();
+    });
+
+    it("should not say that the NAME is theirs when it left from another device before its own step", async () => {
+      await leaveHalfway();
+      owner = SOMEBODY;
+      const s = store(name());
+      s.start();
+      await until(() => s.snapshot().send !== null);
+      expect(s.snapshot()).toMatchObject({ send: { kind: "failed", reason: "rejected", cause: "moved" }, wentTo: null, stillHeld: false });
+    });
+
+    it("should not say it either when its own step is turned down because it left, or when nobody says whose it is", async () => {
+      const turnedDown = async (then: () => void) => {
+        records = memoryRecords();
+        owner = controller = account;
+        status = 1;
+        const s = store(name());
+        await s.refresh();
+        const broadcast = chain.broadcast;
+        chain.broadcast = (raw) => {
+          if (!isRecord(raw)) {
+            then();
+            status = 0;
+          }
+          return broadcast(raw);
+        };
+        await s.confirm();
+        chain.broadcast = broadcast;
+        expect(s.snapshot().send).toMatchObject({ kind: "failed", reason: "reverted" });
+        return s.snapshot().stillHeld;
+      };
+      expect(await turnedDown(() => void (owner = SOMEBODY))).toBe(false);
+      expect(await turnedDown(() => void chain.calls.delete(`${REGISTRAR}:${toFunctionSelector("ownerOf(uint256)")}`))).toBeNull();
     });
 
     it("should hand the record over again for somebody else, and say that no NAME may arrive at the first", async () => {
@@ -698,6 +789,7 @@ describe("a transfer on Ethereum", () => {
       expect(await s.confirm()).toBe(false);
       chain.broadcast = broadcast;
       expect(s.snapshot().send).toMatchObject({ kind: "fee-moved", steps: [{ step: "record", state: "confirmed" }, { step: "transfer", state: "waiting" }], confirmedMax: 156_000n * 21_000_000_000n });
+      expect(s.snapshot().stillHeld).toBe(true);
       expect(await s.confirmFee()).toBe(true);
       expect(raws.map(isRecord)).toEqual([true, false]);
       expect(owner).toBe(ANA);

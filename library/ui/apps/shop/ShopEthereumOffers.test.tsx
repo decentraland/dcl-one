@@ -233,14 +233,25 @@ describe('ShopEthereumSend for a transfer', () => {
   describe('of a NAME whose record went first', () => {
     const given = { step: 'record', state: 'confirmed', fee: 10n ** 14n } as const
     const LEFT = 'The NAME is still yours, but the other account already decides where it points. Trying again takes one step.'
+    const halfway = (state: object, stillHeld: boolean | null) =>
+      render(<ShopEthereumSend purpose="transfer" stillHeld={stillHeld} state={{ kind: 'failed', reason: 'rejected', steps: [], ...state } as ShopEthereumSendState} onClose={noop} />)
 
     it.each([
       ['turned down', { reason: 'reverted', steps: [given, { step: 'transfer', state: 'failed', fee: 10n ** 14n }] }, "The network turned the transfer down, so it didn't go to that address."],
       ['stopped', { steps: [given, { step: 'transfer', state: 'waiting' }] }, 'The transfer was stopped before it was sent.']
     ] as const)('should say that it is still theirs and what is left when the NAME is %s', (_, state, why) => {
-      failed(state as never)
+      halfway(state, true)
       expect(screen.getByRole('status')).toHaveTextContent(`${why} ${LEFT}`)
       expect(screen.getByText('ENS record handed over')).toBeInTheDocument()
+    })
+
+    it.each([
+      [false, "The NAME isn't in your account anymore."],
+      [null, 'The other account already decides where the NAME points.']
+    ] as const)('should say whose it is only as it was read (%s)', (stillHeld, text) => {
+      halfway({ reason: 'reverted', steps: [given, { step: 'transfer', state: 'failed' }] }, stillHeld)
+      expect(screen.getByRole('status')).toHaveTextContent(text)
+      expect(screen.getByRole('status')).not.toHaveTextContent(/still yours/)
     })
 
     it.each([
@@ -255,12 +266,13 @@ describe('ShopEthereumSend for a transfer', () => {
       render(
         <ShopEthereumSend
           purpose="transfer"
+          stillHeld
           state={{ kind: 'fee-moved', steps: [given, { step: 'transfer', state: 'waiting' }], confirmedMax: 1n, fee: { likely: 2n, max: 3n }, ethBalance: 10n ** 18n }}
           onConfirmFee={noop}
           onClose={noop}
         />
       )
-      expect(screen.getByRole('dialog')).toHaveTextContent('If you cancel: the NAME is still yours, but the other account already decides where it points. Trying again takes one step.')
+      expect(screen.getByRole('dialog')).toHaveTextContent(LEFT)
     })
   })
 })

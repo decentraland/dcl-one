@@ -141,6 +141,11 @@ export type PurchaseView = {
    * still take one, the newest first. This try sent nothing, and they can still go through.
    */
   stillOut: readonly string[];
+  /**
+   * A NAME's transfer that stopped with its record given and the NAME not: whether the account still has the NAME, as read
+   * once it stopped. Null when that couldn't be read, and for anything else.
+   */
+  stillHeld: boolean | null;
   mustStayOpen: boolean;
   busy: boolean;
 };
@@ -163,7 +168,7 @@ export type PurchaseDeps = {
   signedIn: () => boolean;
 };
 
-export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], mustStayOpen: false, busy: false };
+export const IDLE: PurchaseView = { funds: "checking", review: null, send: null, done: null, txUrlHash: null, replaceable: false, historyBlocked: false, waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null, mustStayOpen: false, busy: false };
 
 /** How a purchase that buys nothing ends; the approval of the offers for any other that can be done. */
 const DONE_KIND: Partial<Record<EthereumPurchase["kind"], Done["kind"]>> = { cancel: "cancelled", transfer: "transferred" };
@@ -282,7 +287,7 @@ export class EthereumPurchaseStore {
       if (found) return;
       if (kept) return this.unsure();
     }
-    this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), waitsForAnother: null, wentTo: null, stillOut: [] });
+    this.set({ busy: true, funds: "checking", review: null, done: null, replaceable: false, historyBlocked: !this.readable(), waitsForAnother: null, wentTo: null, stillOut: [], stillHeld: null });
     const result = await this.latestPlan();
     this.plan = result.kind === "plan" ? result.plan : null;
     const wentTo = result.kind === "ended" && result.cause === "moved" ? await this.whereItWent() : null;
@@ -628,9 +633,18 @@ export class EthereumPurchaseStore {
   /** A step wasn't sent. A transfer says where the token went, when that is this account's doing: to its own recipient, it is done. */
   private async refused(cause: ShopEthereumRefusal | null): Promise<void> {
     const wentTo = await this.whereItWent();
-    this.set({ wentTo });
+    const stillHeld = await this.heldHalfway();
+    this.set({ wentTo, stillHeld });
     if (wentTo !== null && wentTo === this.recipient()) return this.set({ send: null, done: { kind: "transferred", steps: [] }, mustStayOpen: false, busy: false });
-    this.fail("rejected", cause);
+    this.fail("rejected", stillHeld === false ? "moved" : cause);
+  }
+
+  /** Whether the account still has a NAME whose record it gave and whose own step didn't go through; null when it isn't known, or isn't so. */
+  private async heldHalfway(): Promise<boolean | null> {
+    const went = (step: SendStep) => this.steps.some((s) => s.step === step && s.state === "confirmed");
+    if (this.purchase.kind !== "transfer" || !went("approve") || went("buy")) return null;
+    const owner = await this.ownerNow();
+    return owner === null ? null : owner === this.deps.account.toLowerCase();
   }
 
   private async send(intent: ConfirmedIntent<EthereumPurchaseIntent>, plan: Plan): Promise<void> {
@@ -643,7 +657,10 @@ export class EthereumPurchaseStore {
       const current = this.steps.find((s) => s.step === step)!;
       if (current.state === "confirmed") continue;
       const tx = await this.stepTransaction(intent, plan, step);
-      if (tx.kind === "moved") return this.feeMoved(intent, tx.plan);
+      if (tx.kind === "moved") {
+        this.set({ stillHeld: await this.heldHalfway() });
+        return this.feeMoved(intent, tx.plan);
+      }
       if (tx.kind === "failed") return this.refused(tx.cause);
       let hash: Hex;
       try {
@@ -653,6 +670,7 @@ export class EthereumPurchaseStore {
         if (e instanceof SendRefusedError && e.reason === "pending") return this.leaveToRecords(mine, () => this.fail("rejected", null));
         if (e instanceof SendRefusedError && e.reason === "fee") {
           const moved = await this.replan(intent, plan, step);
+          this.set({ stillHeld: await this.heldHalfway() });
           return moved ? this.feeMoved(intent, moved) : this.fail("rejected", null);
         }
         if (e instanceof SendRefusedError && e.reason === "storage") this.set({ historyBlocked: true });
@@ -669,7 +687,10 @@ export class EthereumPurchaseStore {
       if (outcome.kind === "records") return this.leaveToRecords(mine, () => this.lostSight());
       current.state = outcome.kind === "success" ? "confirmed" : "failed";
       if (outcome.fee !== null) current.fee = outcome.fee;
-      if (outcome.kind === "reverted") return this.fail("reverted", null);
+      if (outcome.kind === "reverted") {
+        this.set({ stillHeld: await this.heldHalfway() });
+        return this.fail("reverted", null);
+      }
       this.set({ send: { kind: "sending", steps: this.screenSteps() } });
     }
     await this.complete(plan);
@@ -897,10 +918,13 @@ export class EthereumPurchaseStore {
       this.set({ txUrlHash: hash, replaceable: false, send: { kind: "complete", item: this.purchase.item, ...(price !== undefined ? { price } : {}), steps: this.screenSteps().map((s) => ({ ...s, state: "confirmed" as const })) as never } });
       return true;
     }
-    this.set({ txUrlHash: hash, replaceable: false, wentTo });
+    const stillHeld = await this.heldHalfway();
+    if (!mine()) return true;
+    this.set({ txUrlHash: hash, replaceable: false, wentTo, stillHeld });
     const ended = (outcome: SendRecord["outcome"]) => [buy, approve, reset].some((r) => r?.outcome === outcome);
     // Neither: an approve (or its reset) went through and the rest was never sent (the page closed in between).
-    this.fail(ended("reverted") ? "reverted" : ended("dropped") ? "dropped" : "rejected", null);
+    const reason = ended("reverted") ? "reverted" : ended("dropped") ? "dropped" : "rejected";
+    this.fail(reason, reason === "rejected" && stillHeld === false ? "moved" : null);
     return true;
   }
 }
