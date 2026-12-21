@@ -200,7 +200,7 @@ fn mark_may_pass(commands: &mut Commands, scene: Entity, error: &bevy::asset::As
 /// loaded again: the downloader's own window first (a sooner request reads the failure it
 /// remembers, `ipfs::DOWNLOAD_RETRY_AFTER`), then twice as long each time, at most the longest
 /// wait a server may ask for (`platform::http::MAX_RETRY_AFTER`).
-pub fn scene_load_retry_delay(failures: u32) -> Duration {
+pub(crate) fn scene_load_retry_delay(failures: u32) -> Duration {
     let doublings = failures.saturating_sub(1).min(16);
     ipfs::DOWNLOAD_RETRY_AFTER
         .saturating_mul(1 << doublings)
@@ -2499,13 +2499,15 @@ pub fn process_scene_lifecycle(
     }
     drop(keep_entities);
     // a scene out of the keep range starts its count of failures again when it comes back
-    let kept_hashes: HashSet<&str> = keep_scene_ids
-        .iter()
-        .map(|(hash, _)| hash.as_str())
-        .collect();
-    load_failures
-        .0
-        .retain(|hash, _| kept_hashes.contains(hash.as_str()));
+    if !load_failures.0.is_empty() {
+        let kept_hashes: HashSet<&str> = keep_scene_ids
+            .iter()
+            .map(|(hash, _)| hash.as_str())
+            .collect();
+        load_failures
+            .0
+            .retain(|hash, _| kept_hashes.contains(hash.as_str()));
+    }
 
     for removed_hash in removed_hashes {
         live_scenes.scenes.remove(removed_hash);
