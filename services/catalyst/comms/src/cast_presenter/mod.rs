@@ -46,7 +46,7 @@
 //!   track, the commands `navigate`, `get-state`, `stop`,
 //!   `overlay:update` and video controls from the room's presenters,
 //!   the state broadcast and
-//!   bot metadata ([`wire`]), and the idle reaper ([`session`]).
+//!   bot metadata ([`wire`]), and the idle deadline ([`session`]).
 //! - Client composition, with `CAST_PRESENTER_PUBLIC_URL` only: the state
 //!   names the current slide as a picture (`slide`) and the presenter
 //!   (`presenterIdentity`: the request's, then a presenter's
@@ -99,7 +99,6 @@ pub fn presenter(
         max_concurrent,
         public_url,
     );
-    presenter.spawn_reaper();
     presenter.set_room_service(rooms);
     Some(presenter)
 }

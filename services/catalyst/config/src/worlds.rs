@@ -343,7 +343,8 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub scene_host_enabled: bool,
 
-    /// A local `game.js` served as `localScene` (development).
+    /// A local `game.js` loaded once alongside HTTP startup as `localScene`
+    /// (development). A load error is logged and the server keeps running.
     #[arg(long, env = "SCENE_HOST_LOCAL_SCENE_PATH")]
     pub scene_host_local_scene_path: Option<String>,
 
@@ -468,7 +469,8 @@ pub struct WorldsConfig {
     #[arg(long, env = "SCENE_HOST_AUTOLOAD", default_value_t = true, action = clap::ArgAction::Set)]
     pub scene_host_autoload: bool,
 
-    /// The re-admission and redeploy sweep interval; 0 disables it.
+    /// Seconds between redeploy and idle unload checks. Set to 0 to disable
+    /// these checks. Admission recovery remains active.
     #[arg(long, env = "SCENE_HOST_SWEEP_INTERVAL_SECS", default_value_t = 30)]
     pub scene_host_sweep_interval_secs: u64,
 
@@ -562,6 +564,10 @@ pub struct WorldsConfig {
 
     #[arg(long, env = "CLUSTER_DRAIN_TIMEOUT_MS", default_value_t = 5_000)]
     pub cluster_drain_timeout_ms: u64,
+
+    /// Time to tolerate lost broker readiness before yielding the connector lease.
+    #[arg(long, env = "CLUSTER_BROKER_GRACE_MS", default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(3_000..=300_000))]
+    pub cluster_broker_grace_ms: u64,
 
     /// Island JWT lifetime, capped at 60 s (the takeover quarantine waits it out).
     #[arg(long, env = "CLUSTER_ISLAND_TOKEN_TTL_SECONDS", default_value_t = 60)]
@@ -723,6 +729,24 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn cluster_broker_grace_has_a_bounded_positive_window() {
+        let with = |value: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///c",
+                "--cluster-broker-grace-ms",
+                value,
+            ])
+        };
+        let defaults = parse(&["x", "--database-url", "postgres:///c"]).unwrap();
+        assert_eq!(defaults.worlds.cluster_broker_grace_ms, 10_000);
+        assert_eq!(with("3000").unwrap().worlds.cluster_broker_grace_ms, 3_000);
+        assert!(with("2999").is_err());
+        assert!(with("300001").is_err());
     }
 
     #[test]

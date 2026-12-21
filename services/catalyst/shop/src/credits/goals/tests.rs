@@ -156,17 +156,20 @@ async fn writers_share_a_dispatcher_for_timed_notices_without_a_flag_source() {
     );
     assert_eq!(
         jobs.delivery_names(),
-        ["credits-reminders", "credits-daily-summary"]
+        [
+            "credits-reminders",
+            "credits-photo-goals",
+            "credits-daily-summary"
+        ]
     );
     jobs.start_notification_dispatcher();
-    let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
-    names.sort();
-    assert_eq!(names, ["credits-photo-goals", "notification-dispatch"]);
+    let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    assert_eq!(names, ["notification-dispatch"]);
     jobs.shutdown(Duration::from_secs(2)).await;
 }
 
 #[tokio::test]
-async fn reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
+async fn photo_goals_and_reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
     use crate::credits::daily_summary::{self, DailySummary, NoChain};
     use crate::jobs::LeaseSettings;
 
@@ -188,7 +191,7 @@ async fn reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
         .unwrap();
     let jobs = Jobs::with_leases(db.pool.clone(), settings).with_first_pass_now(true);
     let state = fixture_state(db.pool.clone(), false);
-    reminders::spawn(&state, &jobs);
+    spawn_job(&state, &jobs);
     daily_summary::spawn(
         &jobs,
         state.credits.clone(),
@@ -217,6 +220,7 @@ async fn reminders_run_while_the_old_server_holds_the_daily_summary_lease() {
         .unwrap();
     };
     wait_for_pass("credits-reminders").await;
+    wait_for_pass("credits-photo-goals").await;
     let queued = "SELECT count(*) FROM credits.alerts WHERE kind = 'daily_summary'";
     assert_eq!(count(&db.pool, queued).await, 0);
     legacy.release().await;
@@ -440,12 +444,7 @@ async fn completion_rolls_back_without_signer_and_late_commits_are_not_skipped()
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 1);
     late.commit().await.unwrap();
     assert!(older < newer);
-    // The late commit sits behind the cursor; the next reconcile round, five
-    // minutes after the last one, picks it up.
-    assert_eq!(process_batch(&signed, 100).await.unwrap(), 0);
-    signed
-        .goal_scan_reconcile_at_ms
-        .store(0, std::sync::atomic::Ordering::Relaxed);
+    // A late receipt inside the overlapping tail is visible on the next pass.
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 1);
     assert_eq!(process_batch(&signed, 100).await.unwrap(), 0);
     assert_eq!(
@@ -582,17 +581,15 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
 }
 
 #[tokio::test]
-async fn a_trial_writer_registers_only_the_photo_goal_job() {
+async fn a_trial_writer_registers_only_the_photo_goal_handler() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://localhost/credits_flags_test")
         .unwrap();
     let state = trial_state(pool);
     let jobs = Jobs::new();
     spawn_job(&state, &jobs);
-    // Check both registration paths so a reminder cannot move to the shared dispatcher.
-    let mut names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
-    names.extend(jobs.delivery_names());
-    assert_eq!(names, ["credits-photo-goals"]);
+    assert!(jobs.report().is_empty());
+    assert_eq!(jobs.delivery_names(), ["credits-photo-goals"]);
     jobs.shutdown(Duration::from_secs(2)).await;
 }
 
@@ -1630,6 +1627,44 @@ async fn captcha_get_without_an_active_season_keeps_the_source_error() {
 }
 
 #[tokio::test]
+async fn tail_scans_do_not_postpone_reconciliation_of_older_photos() {
+    use std::sync::atomic::Ordering;
+    let Some(db) = OwnDatabase::create("photo_goal_old_gap").await else {
+        return;
+    };
+    seed(&db.pool, 1, "1000000000000000000", "1000000000000000000000").await;
+    let state = fixture_state(db.pool.clone(), true);
+    let mut late = db.pool.begin().await.unwrap();
+    photo(&mut *late, OWNER).await;
+    // Sequence values survive abandoned transactions. Move the next
+    // committed upload beyond the overlapping 100-ID scan.
+    sqlx::query(
+        "SELECT nextval(pg_get_serial_sequence('camera_reel.photo_events','id'))
+         FROM generate_series(1, 100)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    photo(&db.pool, OTHER).await;
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 1);
+    late.commit().await.unwrap();
+
+    let previous = chrono::Utc::now().timestamp_millis() - 60_000;
+    state
+        .goal_scan_reconcile_at_ms
+        .store(previous, Ordering::Relaxed);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 0);
+    assert_eq!(
+        state.goal_scan_reconcile_at_ms.load(Ordering::Relaxed),
+        previous
+    );
+    state.goal_scan_reconcile_at_ms.store(0, Ordering::Relaxed);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 1);
+    assert_eq!(process_batch(&state, 100).await.unwrap(), 0);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_every_tick() {
     let Some(db) = OwnDatabase::create("photo_goal_diagnostic_failure").await else {
         return;
@@ -1643,11 +1678,10 @@ async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_
         1
     );
 
-    // With nothing new to process the pass leaves the receipts alone; the
-    // oldest-age query needs them and times out behind this lock.
-    let mut blocker = db.pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE credits.photo_goal_receipts IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *blocker)
+    // With the tail drained only the diagnostic needs the event timestamp.
+    // Hide it for one pass without blocking the receipt anti-join.
+    sqlx::query("ALTER TABLE camera_reel.photo_events RENAME created_at TO hidden_created_at")
+        .execute(&db.pool)
         .await
         .unwrap();
     let timer = parking_lot::Mutex::new(None);
@@ -1657,7 +1691,10 @@ async fn backlog_diagnostic_failure_does_not_fail_committed_processing_or_retry_
         sample.is_none(),
         "a failed query cannot invent an oldest age"
     );
-    blocker.rollback().await.unwrap();
+    sqlx::query("ALTER TABLE camera_reel.photo_events RENAME hidden_created_at TO created_at")
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
     photo(&db.pool, OTHER).await;
     let (processed, sample) = process_pass(&state, &timer).await.unwrap();
@@ -1705,3 +1742,51 @@ async fn backlog_diagnostic_timeout_is_bounded_and_keeps_the_pool_usable() {
 }
 
 mod room_goals;
+
+async fn assert_early_goal_pass(
+    jobs: &Jobs,
+    publish_and_verify: impl std::future::Future<Output = ()>,
+) {
+    assert_eq!(jobs.delivery_names().len(), 1);
+    // Let the initial reconnect signal arrive before starting the dispatcher.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !jobs
+            .report()
+            .iter()
+            .any(|job| job.progress.as_deref() == Some("listening"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    jobs.start_notification_dispatcher();
+    tokio::time::timeout_at(deadline, async {
+        while jobs.delivery_reports()[0].passes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        publish_and_verify.await;
+    })
+    .await
+    .expect("the normal five-second timer cannot process this event in time");
+}
+
+#[tokio::test]
+async fn photo_hint_advances_a_pass_before_the_recovery_deadline() {
+    let Some(db) = OwnDatabase::create("photo_goal_hint").await else {
+        return;
+    };
+    let state = trial_state(db.pool.clone());
+    let jobs = Jobs::new().with_wake_pool(db.pool.clone());
+    spawn_job(&state, &jobs);
+    assert_early_goal_pass(&jobs, async {
+        photo(&db.pool, OWNER).await;
+        crate::jobs::hint(&db.pool, crate::shared::notifications::wake::PHOTO_GOALS);
+        while count(&db.pool, "SELECT count(*) FROM credits.photo_goal_receipts").await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+}

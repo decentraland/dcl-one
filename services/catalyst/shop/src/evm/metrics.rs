@@ -34,6 +34,20 @@ const DISPATCH: CounterFamily<2> = CounterFamily::new(
     Some(Unit::Count),
     &["provider", "result"],
 );
+const RECOVERY_CHECKS: CounterFamily<1> = CounterFamily::new(
+    "catalyst_relay_recovery_checks_total",
+    "Relay queue probes, claims and sweeps attempted, including calls finding no rows.",
+    Some(Unit::Count),
+    &["query"],
+);
+const RECOVERY_AGE: HistogramFamily<1> = HistogramFamily::new(
+    "catalyst_relay_recovery_claim_age_seconds",
+    "Age of each relay reservation or approval when claimed for recovery, including retries.",
+    Some(Unit::Seconds),
+    &["queue"],
+    &[15., 30., 60., 120., 300., 600., 3600., 86400.],
+);
+
 pub const FAMILIES: &[Descriptor] = &[
     REQUESTS.descriptor,
     DURATION.descriptor,
@@ -42,6 +56,8 @@ pub const FAMILIES: &[Descriptor] = &[
     DISPATCH.descriptor,
     DISPATCH_DURATION.descriptor,
     PROVIDER_EVENTS.descriptor,
+    RECOVERY_CHECKS.descriptor,
+    RECOVERY_AGE.descriptor,
 ];
 
 const DISPATCH_DURATION: HistogramFamily<2> = HistogramFamily::new(
@@ -97,4 +113,15 @@ pub(crate) fn provider_event(provider: &'static str, event: &str) {
         _ => return,
     };
     PROVIDER_EVENTS.handle([provider, event]).increment(1);
+}
+
+pub(crate) fn recovery_check(query: &'static str) {
+    RECOVERY_CHECKS.handle([query]).increment(1);
+}
+
+pub(crate) fn recovery_claim(queue: &'static str, created_at: chrono::NaiveDateTime) {
+    let age = (chrono::Utc::now().naive_utc() - created_at)
+        .to_std()
+        .unwrap_or_default();
+    RECOVERY_AGE.handle([queue]).record(age.as_secs_f64());
 }

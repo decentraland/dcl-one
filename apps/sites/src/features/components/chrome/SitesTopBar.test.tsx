@@ -1294,7 +1294,7 @@ describe("the Sites banner logo", () => {
 });
 
 describe("when the header shows the signed-in wallet's balances", () => {
-  beforeEach(async () => {
+  async function show(polygonWei: bigint) {
     const wallet = walletEvents();
     const request = vi.fn(async ({ method }: { method: string }) => {
       if (method === "eth_accounts") return [checksummedAccount];
@@ -1303,14 +1303,16 @@ describe("when the header shows the signed-in wallet's balances", () => {
     });
     vi.stubGlobal("ethereum", { ...wallet, request });
     recordSignIn(shopAccount, "web3");
-    callBalance.mockImplementation(async (chain: number) => toHex(chain === 1 ? 12_500_000_000_000_000_000n : 3_000_000_000_000_000_000n, { size: 32 }));
+    callBalance.mockImplementation(async (chain: number) => toHex(chain === 1 ? 12_500_000_000_000_000_000n : polygonWei, { size: 32 }));
     render(
       <Host auth={{ ...baseAuth, signedIn: true, account: shopAccount, name: "Ada" }}>
         <SitesTopBar active="shop" balances={<a href="/shop/credits" data-testid="credits-chip">30</a>} />
       </Host>,
     );
     await screen.findByTestId("navbar-mana-polygon");
-  });
+  }
+
+  beforeEach(() => show(1_778_000_000_000_000_000n));
 
   it("should order them Credits, Ethereum MANA, Polygon MANA", () => {
     const order = ["credits-chip", "navbar-mana-ethereum", "navbar-mana-polygon"].map((id) => screen.getByTestId(id));
@@ -1320,7 +1322,22 @@ describe("when the header shows the signed-in wallet's balances", () => {
 
   it("should name each MANA balance with its network and link it to the wallets page", () => {
     expect(screen.getByRole("link", { name: "12.5 MANA on Ethereum" }).getAttribute("href")).toBe("/account/wallets");
-    expect(screen.getByRole("link", { name: "3 MANA on Polygon" }).getAttribute("href")).toBe("/account/wallets");
+    expect(screen.getByRole("link", { name: "1.77 MANA on Polygon" }).getAttribute("href")).toBe("/account/wallets");
+  });
+
+  it("should cut a balance to two decimals without rounding it up, as the wallets page does", () => {
+    expect(screen.getByTestId("navbar-mana-polygon").textContent).toBe("1.77");
+  });
+
+  describe("and a balance is under a hundredth of a MANA", () => {
+    beforeEach(async () => {
+      cleanup();
+      await show(9_000_000_000_000_000n);
+    });
+
+    it("should say so instead of showing zero, as the wallets page does", () => {
+      expect(screen.getByTestId("navbar-mana-polygon").textContent).toBe("< 0.01");
+    });
   });
 });
 

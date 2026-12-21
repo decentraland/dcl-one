@@ -343,9 +343,15 @@
     gap: var(--dcl-space-32);
   }
 
+  /* The members column grows with the window: 480px on a 900px-tall one, where the footer just shows below it, and
+     as much more or less as the window's height differs (never under 400px); the events beside it can make its row
+     taller. Its list never makes it taller than that, and stays in view as the page scrolls (CommunityLists'
+     members section). */
   .members {
+    contain: size;
     flex: 0 0 320px;
     max-width: 320px;
+    min-height: max(400px, calc(100dvh - 420px));
   }
 
   .events {
