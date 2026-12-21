@@ -1447,6 +1447,8 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "RPC_UPSTREAM_MAINNET",
         "ABGEN_UPSTREAM_AB_CDN",
         "SATELLITE_MAPS_UPSTREAM_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
         "BVIMPOSTERS_UPSTREAM_URL",
         "EXPLORER_REGISTRY_SOURCE_URL",
         "OPENSEA_FALLBACK_URL",
@@ -1492,6 +1494,50 @@ fn satellite_maps_use_the_dcl_dev_prefix_in_mirror() {
             value
         );
     }
+}
+
+/// Mirror reads the community repository's base chunks at one commit; island and journey read none.
+#[test]
+fn satellite_base_chunks_are_pinned_to_a_commit_in_mirror() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let mirror = (ENV, "mirror");
+    let (url, version) = (
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+    );
+    let c = parsed(&[db, mirror]).ab_cdn;
+    for place in ["{version}", "{col}", "{row}"] {
+        assert!(c.satellite_maps_base_source_url.contains(place), "{place}");
+    }
+    assert!(
+        c.satellite_maps_base_source_url.starts_with(
+            "https://media.githubusercontent.com/media/genesis-city/parcels/{version}/"
+        ),
+        "{}",
+        c.satellite_maps_base_source_url
+    );
+    // a commit, not a branch: nothing the repository gets later reaches a client
+    let commit = &c.satellite_maps_base_source_version;
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{commit}"
+    );
+    for pairs in [
+        vec![db],
+        vec![db, (ENV, "island")],
+        vec![db, (ENV, "journey")],
+    ] {
+        let c = parsed(&pairs).ab_cdn;
+        assert!(c.satellite_maps_base_source_url.is_empty());
+        assert!(c.satellite_maps_base_source_version.is_empty());
+    }
+    // either is the operator's to change, or to blank
+    let c = parsed(&[db, mirror, (url, ""), (version, "")]).ab_cdn;
+    assert!(c.satellite_maps_base_source_url.is_empty());
+    assert!(c.satellite_maps_base_source_version.is_empty());
+    let c = parsed(&[db, mirror, (version, "next")]).ab_cdn;
+    assert_eq!(c.satellite_maps_base_source_version, "next");
+    assert!(!c.satellite_maps_base_source_url.is_empty());
 }
 
 /// The asset-bundle function is invoked only where an operator names it, under every posture.

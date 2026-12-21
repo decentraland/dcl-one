@@ -87,6 +87,9 @@ across workers:
   2D material changed in the same frame as its image binds the new texture.
 - A re-prepared `GpuImage` reuses the previous texture view only when it reuses the texture;
   a texture without `COPY_DST` is re-created even at an unchanged size.
+- Bloom shares one texture view per mip between its bind groups and render passes.
+  Each camera reserves its texture from the pool every frame. It rebuilds the
+  views when the texture ID changes.
 - `immediate_upload` on `Image`, `Mesh` and font atlases, and as a glTF loader setting, to
   bypass the byte budget.
 - **Fallback materials**: `ExtendedMaterial` renders its base while the extension's assets

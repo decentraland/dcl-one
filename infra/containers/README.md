@@ -112,9 +112,12 @@ are external. Explorer images: pipeline.
   [node volume layout](../../docs/adr/2026-11-24-node-volume-layout.md)), so a worker on any node stores what `serve`
   on another reads. Its entrypoint is `tini`, which runs
   `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
-  otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
-  image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
-  `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
+  otherwise leave a zombie under `catalyst`. The worker and one-shot children use `HOME=/data` by default.
+  Only a persistent Bevy child uses the engine cache directory as `HOME`. This keeps
+  its state local across jobs while preserving the existing configuration and cache lookup
+  paths when reuse is disabled.
+  The image sets `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep the shader cache
+  off `serve`'s volume. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
@@ -153,6 +156,15 @@ are external. Explorer images: pipeline.
   node in that list, without them it would ask itself and draw nothing).
   On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
   a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
+  The worker starts a fresh process per job by default. With that batch size, set
+  `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS` to 2 through 8 to opt into Bevy reuse.
+  Higher values use eight. A retry starts with a fresh process.
+  It starts on demand and ends when the queue drains, a render fails, the worker stops or the
+  limit is reached. Each job has its own deadline. The worker still records
+  `profile_images_render_run_seconds` for every run, including startup when it occurs.
+  To disable reuse or run an older renderer, set `PROFILE_IMAGES_RENDER_JOBS_PER_PROCESS=1`
+  (the binary default, also used for zero). Godot and batch sizes above one always start
+  a process per run.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
   allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
   leases, the renderer's time limit plus a minute.
@@ -293,7 +305,13 @@ the grace period, the connector can remain unowned and upgrades return 503.
    with session-affine connections. Even the default primary now takes the lease.
    If job leases are disabled, set `CONNECTOR_ENABLED=false`. Start a second candidate. Verify both APIs are ready,
    exactly one connector is ready and the other refuses upgrades with 503.
-4. Probe each process directly. Use `/health/live` for liveness, `/health/ready`
+4. Probe each process directly. Before admitting a replacement, wait for
+   `/health/rollout` to return 200. It uses the one-second health snapshot,
+   requires all HTTP checks plus PostgreSQL and configured NATS connectivity,
+   and rechecks listener shutdown. A standby can pass without owning the
+   connector. Use this gate at startup. Health responses carry
+   `X-Catalyst-Revision` when the build reports a full Git SHA.
+   Use `/health/live` for liveness, `/health/ready`
    for HTTP selection and `/health/connector` for connector selection. Inspect
    `/health` for dependency diagnostics. Keep connector selection independent
    of HTTP readiness. A failed required storage check withdraws the replica
@@ -303,6 +321,9 @@ the grace period, the connector can remain unowned and upgrades return 503.
    the old one.
    When using individual process addresses, the full gateway can
    [probe API and connector readiness independently](../gateway/README.md#active-readiness).
+   With dynamic pod addresses, configure
+   [headless discovery](../gateway/README.md#rolling-pods-with-a-headless-service)
+   and check all serving revisions before declaring the rollout complete.
    Include [cross-replica publication and failover](../../services/catalyst/docs/storage.md)
    in the rollout checks.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
@@ -341,6 +362,12 @@ Set `FLEET_API_SURGE` to the maximum extra processes during a rolling replacemen
 checks without changing the denominator for client limits. Declare the same
 surge on maintenance commands. If the peak exceeds one, every API must use
 `NATS_URL`, even with `SERVE_STANDALONE=true`.
+
+Include draining processes that can still hold database connections. For
+example, when replacing two replicas one at a time, both old processes may
+still be shutting down as the second replacement starts. In that case use
+`FLEET_API_PROCESSES=2` and `FLEET_API_SURGE=2`. Budget separately for a
+dedicated Cast presenter outside the ordinary API pool.
 
 Set `FLEET_JOBS_PROCESSES` to the peak count of general job contenders among
 these processes, including standbys. Set `FLEET_SYNC_PROCESSES` to the peak
@@ -1206,6 +1233,22 @@ systemctl --user status satellite-map-publisher.service
 ```
 
 On an unattended host, run `loginctl enable-linger "$SERVICE_ACCOUNT"` as an administrator so its user manager starts at boot. The unit runs `watch` across all sections and waits 60 seconds between passes. Set `--interval` when invoking the publisher directly to choose another interval. To serve a previous retained capture, run `python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" rollback 3,3 "$OLD_VERSION"`. Run `resume 3,3` on that root to follow deployments again.
+
+#### Base chunks
+
+The map draws the 8 by 8 grid of 512 px base chunks under the satellite tiles. A tile source publishes them at `base/<version>/<col>,<row>.jpg` beside `sections/` and names the set in its `manifest.json` as `"base": "<version>"`. Catalyst reads them through at `/satellite-maps/base/<version>/<col>,<row>.jpg`, with no conversion, only at the version its manifest names. A node whose manifest has no `"base"` (island and journey, which have no pin, and a tile source with no set yet) leaves the HUD and the Shop drawing the chunks from the community repository, so a tile source can add the set whenever it is ready.
+
+The node also holds a set of its own until the tile source names one. `SATELLITE_MAPS_BASE_SOURCE_URL` is a URL with `{version}`, `{col}` and `{row}` in it, and `SATELLITE_MAPS_BASE_SOURCE_VERSION` is the set's version. While the tile source's manifest has no `"base"`, the node's `manifest.json` advertises that version and the same route reads each chunk at that URL into the file cache. The mirror posture sets both to the community repository's chunks at one commit, and island and journey set neither. The version is a commit, never a branch: change it to move to a newer set, and blank `SATELLITE_MAPS_BASE_SOURCE_URL` to read none. While a tile source names a set in its manifest, the pin is not read, and it serves again whenever the held manifest names none (a restart while the tile source is down); nothing else changes on the node or the clients. Do not name a set with the pin's version string: both are kept under it. With the tile source down and nothing published on the node, the manifest answers 502 and clients keep the community's chunks.
+
+To move the chunks onto a tile source, stage them, upload the folder and name the set:
+
+```sh
+python3 tooling/satellite-base-chunks.py stage --out "$STAGING" --ref "$COMMUNITY_COMMIT"
+# upload "$STAGING/base/<version>/" to <tile source>/base/<version>/, then add "base": "<version>" to its manifest.json
+python3 tooling/satellite-base-chunks.py verify --url https://<node>/satellite-maps --staged "$STAGING/base/<version>"
+```
+
+`stage` checks that every chunk is a 512 px JPEG and names the version after their content; `verify` reads the manifest and all 64 chunks through the node and compares them with the staged set. Catalyst re-reads the manifest every five minutes, or after 30 seconds when a request names a version it lacks. A new set is a new version, and `"base"` is switched last, so the old set stays served until then.
 
 ### Marketplace execution tracking
 
