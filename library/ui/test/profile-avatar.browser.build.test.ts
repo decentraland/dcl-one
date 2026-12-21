@@ -5,7 +5,7 @@ import { waitForFixture } from './fixture-state.helpers'
 
 const browser = productionBrowser('test/consumer/profile-avatar.tsx')
 
-it('should show the snapshot and keep the mounted Profile preview transparent and out of the pointer\'s way while loading', async () => {
+it("should show the snapshot and keep the mounted Profile preview transparent and out of the pointer's way while loading", async () => {
   const { session, evaluate } = browser
   await session.navigate(`${browser.origin}?loading`)
   await session.send('Page.bringToFront')

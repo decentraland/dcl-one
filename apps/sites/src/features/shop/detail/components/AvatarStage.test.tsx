@@ -7,7 +7,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import AvatarStage from "./AvatarStage";
+import AvatarStage, { BevyStage } from "./AvatarStage";
 import type { PreviewFrameOptions } from "@dcl/one-ui/apps/shop/preview";
 
 const PREVIEW = "https://wearable-preview.decentraland.org";
@@ -601,5 +601,23 @@ describe("Bevy's engine started (`started`), then an error before the first draw
     mountsUnity();
     change({ ...OUTFIT, urns: [HOODIE, HAT] });
     mountsUnity();
+  });
+});
+
+describe("a Bevy-only stage", () => {
+  test("on a full device with the Unity flag on, a failed Bevy start gives the unavailable picture, never Unity", () => {
+    render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
+    mountsBevy();
+    bevyFails();
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+
+  test("without WebGL nothing mounts and the unavailable picture shows", () => {
+    env.device = "lite";
+    env.reason = "no-webgl";
+    render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
   });
 });
