@@ -107,15 +107,15 @@ fn projection_costs() {
     use std::io::Read;
     let runs = 7;
     let mut land = LandSnapshot {
-        lands: universe::parcels()
-            .enumerate()
+        lands: (0_i64..)
+            .zip(universe::parcels())
             .map(|(n, (x, y))| LandRow {
                 token_id: n.to_string(),
                 x,
                 y,
                 owner: Some(format!("0x{n:040x}")),
                 estate_id: None,
-                updated_at: Some(1_700_000_000 + n as i64),
+                updated_at: Some(1_700_000_000 + n),
             })
             .collect(),
         ..Default::default()
