@@ -316,6 +316,9 @@ async fn cancel_batch(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if written > 0 {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+    }
     Ok(Some((written, full)))
 }
 
@@ -452,7 +455,7 @@ pub async fn sync_listing(
             && n.membership_block >= row.get::<i64, _>("membership_block")
             && n.membership_checked_at.is_some_and(|at| at > created_at)
     });
-    if let Some(reason) = cancel_reason(
+    let written = if let Some(reason) = cancel_reason(
         row.get("expired"),
         dissolved,
         owner,
@@ -466,9 +469,14 @@ pub async fn sync_listing(
             nft.and_then(|n| Some((n.membership_block, n.membership_checked_at?))),
             now.naive_utc(),
         )
-        .await?;
-    }
+        .await?
+    } else {
+        0
+    };
     tx.commit().await?;
+    if written > 0 {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+    }
     Ok(SyncOutcome::Applied)
 }
 

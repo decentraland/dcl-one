@@ -6,7 +6,7 @@
 //! routes and the probes ([`meta`]), and `/satellite/{z}/{x}/{y}` painted
 //! over this grid (`super::satellite`). The grid is ~92k tiles, 38 MB of
 //! JSON: the leased `explorer-map-grid` job rebuilds it when the marks of its
-//! inputs move ([`Watcher`], read every 5 s; [`run_pass`]), reading every
+//! inputs move ([`Watcher`], checked on hints and deadlines; [`run_pass`]), reading every
 //! input in one snapshot of the database, and
 //! stores it, gzipped, as the one row of `explore_api.map_grid`, the grid's
 //! revision, only when its body differs from the stored one, with a new
@@ -77,7 +77,7 @@ pub const MIRROR: &str = "map-grid";
 pub const JOB: &str = "explorer-map-grid";
 /// The shared cache topic for grid rows and the builder's pass marker.
 const RELOAD_TOPIC: &str = "explorer-map-grid-reload";
-/// How often the build job reads the marks of its inputs ([`Watcher`]).
+/// Minimum spacing between checks and the fallback for uncertain inputs.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 /// A build even when the marks did not move, for any change they miss.
 pub const SAFETY_INTERVAL: Duration = Duration::from_secs(600);
@@ -1509,6 +1509,7 @@ fn waiting(state: &Shared, source: Source, why: String) -> anyhow::Result<mirror
 /// What [`watch_marks`] read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Watched {
+    pub can_idle: bool,
     /// Every source a build needs is ready.
     pub ready: bool,
     /// Moves whenever an input of a build changes; compared for equality.
@@ -1609,6 +1610,7 @@ async fn read_marks(
         })?;
     Ok(Watched {
         ready: land_ready && shop.ready,
+        can_idle: shop.can_idle,
         marks: format!(
             "{land_ready}|{}|{}",
             land_marks.as_deref().unwrap_or("-"),
@@ -1675,6 +1677,7 @@ pub struct Watcher {
     /// marks are `seen`; `None` after a failed, held-back or overtaken pass.
     current: Option<Current>,
     last_checked: Option<Instant>,
+    can_idle: bool,
 }
 
 impl Default for Watcher {
@@ -1689,11 +1692,46 @@ impl Default for Watcher {
             held_until: None,
             current: None,
             last_checked: None,
+            can_idle: false,
         }
     }
 }
 
 impl Watcher {
+    // Nothing can be published while the floor holds. The pass at its
+    // deadline re-reads every input, including changes during the hold.
+    pub(super) fn hold_wait(&self, now: Instant) -> Option<Duration> {
+        if self.failing || self.unmarked {
+            return None;
+        }
+        let remaining = self
+            .held_until?
+            .min(self.due?)
+            .saturating_duration_since(now);
+        Some(remaining.clamp(WATCH_INTERVAL, CHECK_RECORD_INTERVAL))
+    }
+
+    // A build reads a separate snapshot. Recheck at the original cadence
+    // before trusting a clock bound. Never postpone a retry or a held revision.
+    pub(super) fn next_check(&self, tick: Tick, now: Instant) -> Duration {
+        if !self.can_idle
+            || self.current.is_none()
+            || self.failing
+            || self.unmarked
+            || self.held_until.is_some()
+            || matches!(tick, Tick::Built | Tick::Failed)
+        {
+            return WATCH_INTERVAL;
+        }
+        match (self.last_checked, self.due) {
+            (Some(checked), Some(due)) => (checked + CHECK_RECORD_INTERVAL)
+                .min(due)
+                .saturating_duration_since(now)
+                .max(WATCH_INTERVAL),
+            _ => WATCH_INTERVAL,
+        }
+    }
+
     /// One decision at `now`.
     pub async fn tick(&mut self, state: &Shared, ctx: &JobContext, now: Instant) -> Tick {
         let watched = match watch_marks(state).await {
@@ -1705,6 +1743,7 @@ impl Watcher {
         };
         let marks = watched.as_ref().map(|w| w.marks.clone());
         let ready = watched.as_ref().is_some_and(|w| w.ready);
+        self.can_idle = watched.as_ref().is_some_and(|w| w.ready && w.can_idle);
         // Unreadable marks move nothing: `due` decides.
         let moved = marks.is_some() && marks != self.seen;
         let due = self.due.is_none_or(|d| now >= d);
@@ -1807,15 +1846,23 @@ impl Watcher {
     }
 }
 
-/// The leased build job's body: a [`Watcher`] ticking every
-/// [`WATCH_INTERVAL`] until cancelled.
-pub async fn watch(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
+/// Check immediately on takeover and on coalesced input changes. The
+/// independent confirmation and full-build deadlines survive lost hints.
+pub async fn watch(
+    state: &Shared,
+    ctx: &JobContext,
+    signal: Option<&tokio::sync::Notify>,
+) -> anyhow::Result<()> {
     let mut watcher = Watcher::default();
     loop {
-        watcher.tick(state, ctx, Instant::now()).await;
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(WATCH_INTERVAL) => {}
+        let tick = watcher.tick(state, ctx, Instant::now()).await;
+        let now = Instant::now();
+        let (delay, wake) = match watcher.hold_wait(now) {
+            Some(delay) => (delay, None),
+            None => (watcher.next_check(tick, now), signal),
+        };
+        if !crate::jobs::wait_for_wake(&ctx.cancel, delay, wake, WATCH_INTERVAL).await {
+            return Ok(());
         }
     }
 }

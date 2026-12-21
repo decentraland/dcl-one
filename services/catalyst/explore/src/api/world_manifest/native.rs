@@ -10,7 +10,7 @@
 //! list is sorted, which the places server does not do, so equal sets give
 //! equal bytes and one blob id.
 //!
-//! Native publication ([`watch`]) checks every [`WATCH_INTERVAL`]. A node
+//! Native publication ([`watch`]) checks on scene changes and deadlines. A node
 //! actively copying a manifest compares on publication and periodically,
 //! with the same independent `explorer-world-manifest` lease. A pass
 //! first reads an [`InputDigest`]: a digest, taken in the database, of exactly the
@@ -76,8 +76,7 @@ use crate::jobs::JobContext;
 pub const MIRROR: &str = "world-manifest-native";
 /// The leased job that computes the manifest.
 pub const JOB: &str = "explorer-world-manifest";
-/// How often the job passes (a pass over unchanged inputs repeats the last
-/// one; see [`RECOMPUTE_INTERVAL`]).
+/// Minimum spacing between passes and the interval while non-steady.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(15);
 /// The least age of the held manifest before a different one replaces it
 /// (`Settings::world_manifest_min_publish_interval`): each one is a ~1.2 MB
@@ -119,9 +118,17 @@ impl Sets {
     /// and the occupied parcels; `occupied` is left as given, roads and
     /// parcels outside the city included.
     pub fn compose(occupied: BTreeSet<Parcel>, roads: BTreeSet<Parcel>) -> Self {
-        let empty = universe::parcels()
-            .filter(|parcel| !roads.contains(parcel) && !occupied.contains(parcel))
-            .collect();
+        // All three inputs are ordered. Walk the union once, skipping any
+        // out-of-city entries without removing them from the output lists.
+        let empty = {
+            let mut taken = roads.union(&occupied).copied().peekable();
+            universe::parcels()
+                .filter(|parcel| {
+                    while taken.next_if(|p| p < parcel).is_some() {}
+                    taken.peek() != Some(parcel)
+                })
+                .collect()
+        };
         Self {
             occupied,
             roads,
@@ -452,6 +459,17 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    // A hold or a failed record must be revisited at the original cadence.
+    pub(in crate::api) fn next_check(&self, now: Instant) -> Duration {
+        match (&self.steady, &self.recorded) {
+            (Some((_, _, computed)), Some((recorded, _))) => (*recorded + RECORD_INTERVAL)
+                .min(*computed + RECOMPUTE_INTERVAL)
+                .saturating_duration_since(now)
+                .max(WATCH_INTERVAL),
+            _ => WATCH_INTERVAL,
+        }
+    }
+
     /// The mirror and comparer can run on different replicas. Record a
     /// failed copy reload on the same marker as a failed comparison.
     pub(in crate::api) async fn compare_latest(
@@ -887,7 +905,10 @@ impl Watcher {
         .await;
         match stored {
             Ok(()) => self.recorded = Some((now, json)),
-            Err(e) => tracing::warn!(error = %e, "recording the world manifest pass failed"),
+            Err(e) => {
+                self.recorded = None;
+                tracing::warn!(error = %e, "recording the world manifest pass failed");
+            }
         }
     }
 }
@@ -915,16 +936,19 @@ pub fn recorded_report(cursor: Option<&str>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The leased job's body: a [`Watcher`] ticking every [`WATCH_INTERVAL`]
-/// until cancelled, a failed pass doubling the wait up to [`RETRY_MAX`].
-pub async fn watch(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
+/// Native publishers wake for scene changes. Failure backoff is uninterruptible by hints.
+pub async fn watch(
+    state: &Shared,
+    ctx: &JobContext,
+    signal: Option<&tokio::sync::Notify>,
+) -> anyhow::Result<()> {
     let mut watcher = Watcher::default();
     let mut failures = 0u32;
     loop {
         let wait = match watcher.tick(state, ctx, Instant::now()).await {
             Ok(_) => {
                 failures = 0;
-                WATCH_INTERVAL
+                watcher.next_check(Instant::now())
             }
             Err(e) => {
                 failures = failures.saturating_add(1);
@@ -935,9 +959,9 @@ pub async fn watch(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
                     .min(RETRY_MAX)
             }
         };
-        tokio::select! {
-            _ = ctx.cancel.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(wait) => {}
+        let wake = if failures == 0 { signal } else { None };
+        if !crate::jobs::wait_for_wake(&ctx.cancel, wait, wake, WATCH_INTERVAL).await {
+            return Ok(());
         }
     }
 }

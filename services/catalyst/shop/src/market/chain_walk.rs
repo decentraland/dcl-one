@@ -1387,6 +1387,11 @@ pub async fn mark_folded(
 async fn wake_publication(pool: &PgPool, owner: &Owner) {
     // An empty range can advance evidence another projection was waiting
     // for, or the published clock used by rentals and tip expiry.
+    // Ethereum NFT only feeds a best-effort map wake. Keep this off the
+    // chain walk's critical path.
+    if owner.indexer == INDEXER_NFT && owner.net == ChainNet::Ethereum {
+        crate::jobs::hint(pool, crate::shared::notifications::wake::MAP_INPUTS);
+    }
     if let Some(topic) = publication_topic(owner.indexer, owner.net) {
         crate::jobs::notify(pool, topic).await;
     }

@@ -94,3 +94,129 @@ fn parcel_lookups_over_a_viewport() {
         assert_eq!(black_box(viewport(&grid, 160, 160)), 0);
     });
 }
+
+/// Upper bound on savings from one isolated, non-estate update. Measure
+/// encoding and replica reload separately: a patch does not remove either.
+#[test]
+#[ignore = "release benchmark, synthetic Genesis City"]
+fn projection_costs() {
+    use super::build::{self, LandMarketSnapshot, LandRow, LandSnapshot};
+    use crate::api::world_manifest::{native::Sets, universe};
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeSet;
+    use std::io::Read;
+    let runs = 7;
+    let mut land = LandSnapshot {
+        lands: universe::parcels()
+            .enumerate()
+            .map(|(n, (x, y))| LandRow {
+                token_id: n.to_string(),
+                x,
+                y,
+                owner: Some(format!("0x{n:040x}")),
+                estate_id: None,
+                updated_at: Some(1_700_000_000 + n as i64),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let market = LandMarketSnapshot::default();
+    let compose = |snapshot: &LandSnapshot| {
+        build::compose("land", "estate", snapshot, &market, 1_800_000_000_000)
+    };
+    let original = compose(&land);
+    let row = land
+        .lands
+        .iter_mut()
+        .find(|r| original[&coords_to_id(r.x, r.y)].tile_type == TileType::Owned)
+        .unwrap();
+    row.owner = Some(format!("0x{:040x}", 999999));
+    row.updated_at = Some(1_800_000_000);
+    let id = coords_to_id(row.x, row.y);
+    let isolated = LandSnapshot {
+        lands: vec![row.clone()],
+        ..Default::default()
+    };
+    let tiles = compose(&land);
+    let body = build::canonical_body(&tiles);
+    let compressed = super::gzip(&body).unwrap();
+    let etag = hex::encode(Sha256::digest(&body));
+    let patched = || {
+        let mut next = original.clone();
+        let mut delta = compose(&isolated);
+        next.insert(id.clone(), delta.remove(&id).unwrap());
+        next
+    };
+    assert_eq!(build::canonical_body(&patched()), body);
+    println!(
+        "bench tiles={} json={} gzip={} one_tile={}",
+        tiles.len(),
+        body.len(),
+        compressed.len(),
+        serde_json::to_vec(&tiles[&id]).unwrap().len()
+    );
+    report("grid-full-compose", runs, || {
+        black_box(compose(&land));
+    });
+    report("grid-clone-patch", runs, || {
+        black_box(patched());
+    });
+    report("grid-canonical-and-hash", runs, || {
+        let data = build::canonical_body(&tiles);
+        black_box(Sha256::digest(&data));
+    });
+    report("grid-gzip", runs, || {
+        black_box(super::gzip(&body).unwrap());
+    });
+    report("replica-inflate-parse-index", runs, || {
+        let mut data = Vec::new();
+        flate2::read::GzDecoder::new(compressed.as_slice())
+            .read_to_end(&mut data)
+            .unwrap();
+        black_box(
+            Grid::from_json(
+                &data,
+                2,
+                chrono::DateTime::UNIX_EPOCH.naive_utc(),
+                Some(&etag),
+            )
+            .unwrap(),
+        );
+    });
+    let roads: BTreeSet<_> = universe::parcels().step_by(8).collect();
+    let mut occupied: BTreeSet<_> = universe::parcels().step_by(3).collect();
+    occupied.insert((-222, 222));
+    let previous = Sets::compose(occupied.clone(), roads.clone());
+    let changed = *previous.empty.first().unwrap();
+    occupied.insert(changed);
+    let baseline = || Sets {
+        empty: universe::parcels()
+            .filter(|p| !roads.contains(p) && !occupied.contains(p))
+            .collect(),
+        occupied: occupied.clone(),
+        roads: roads.clone(),
+    };
+    let merged = || Sets::compose(occupied.clone(), roads.clone());
+    let patch = || {
+        let mut updated = previous.clone();
+        updated.empty.remove(&changed);
+        updated.occupied.insert(changed);
+        updated
+    };
+    let manifest = baseline().body();
+    assert_eq!(manifest, merged().body());
+    assert_eq!(manifest, patch().body());
+    println!("bench manifest_bytes={}", manifest.len());
+    report("manifest-contains", runs, || {
+        black_box(baseline());
+    });
+    report("manifest-merge", runs, || {
+        black_box(merged());
+    });
+    report("manifest-clone-patch", runs, || {
+        black_box(patch());
+    });
+    report("manifest-body", runs, || {
+        black_box(previous.body());
+    });
+}

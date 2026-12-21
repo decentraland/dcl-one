@@ -13844,8 +13844,18 @@ builds it from its own indexes.
   listing legs").
 - **Job:** `explorer-map-grid` (`explore/src/api/map/mod.rs`, `watch`),
   leased, started once the land-authz index and Shop's reader are attached,
-  whatever `EXPLORER_MIRRORS_ENABLED` says. It builds when its inputs
-  change, not on a timer: every 5 s it reads their marks (`Watcher`), with
+  whatever `EXPLORER_MIRRORS_ENABLED` says. The shared job listener wakes
+  the lease holder for LAND folds, trades, rentals and `explorer-map-inputs`
+  (Ethereum NFT publications, changed LAND listings and rental writes).
+  Signals coalesce with a 5 s minimum gap. Steady marks are checked by the
+  next one-minute `checked_at` deadline even after a dropped hint or a
+  write from an older binary. The 5 s cadence remains during recovery,
+  after builds, on live trade reads and while a USD rate affects prices.
+  It also applies within a minute of a listing activation, expiry or
+  moving mirror cutoff. During a publication hold the watcher can wait
+  for the floor (up to one minute), then read all inputs together. The marks query reuses its indexed boundaries and
+  computes the next rental expiry with the rental digest. The lease holder
+  reads the marks (`Watcher`) on takeover and on each check, with
   the land-authz readiness and the clock, in one REPEATABLE READ, READ ONLY
   transaction, so an observation that found the index published never
   carries a clock from after it stopped being. A pass (`run_pass`) runs
@@ -14361,16 +14371,19 @@ document and two stamps
   `roads` and `occupied`, and an occupied parcel outside the city is listed.
   Each list is ascending by `x`, then `y`, so equal sets give equal bytes
   and one blob id.
-- **Job:** native publication checks every 15 s, so an unpublish or a
-  pointer repair is seen like a deployment. A failed pass doubles the wait
+- **Job:** native publication checks on takeover and on `scene:` events
+  from `new_deployment` via the shared job listener. A burst triggers at
+  most one pass per 15 s. A steady publisher rechecks the digest by the
+  next one-minute report deadline, covering missed hints, direct pointer
+  repairs and road edits. Holds keep the 15 s cadence. A failed pass doubles the wait
   up to 5 minutes. When the copy mirror runs, comparison keeps its
   independent lease in `explorer-mirrors`. The copy mirror sends
   `explorer-manifest-reload` after committing a new copy. The comparer
   reloads that copy before checking its inputs and records a failed read
   on the native marker. To pick up missed hints and local scene changes,
   it also runs at the shorter of the copy interval and 5 minutes. This
-  leaves the copy schedule unchanged. Without active mirroring the
-  standalone watcher continues to run every 15 s.
+  leaves the copy schedule unchanged. Input hints are separate from the
+  post-publication reload signals that each API process consumes.
   - Each pass first reads its input digest in the same snapshot: the count
     and an md5 of the sorted scene pointers (the predicate above) and of the
     road positions, computed in the database, with the row's `blob_cid` and

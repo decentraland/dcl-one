@@ -832,10 +832,9 @@ impl State {
     /// Failed passes back off up to an hour for upstream requests and
     /// five minutes for the grouped comparison of a copied manifest.
     /// The comparer wakes on a copy reload hint and checks at least every
-    /// five minutes. The standalone manifest watcher checks every 15 seconds.
-    /// `explorer-map-grid` checks local inputs every 5 seconds regardless of
-    /// mirroring and backs off up to five minutes. Each process reloads
-    /// its local projections.
+    /// five minutes. Native publishers check on input hints, with a
+    /// minute recovery deadline while idle. Each process independently
+    /// reloads its local projections after publication.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::register_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
@@ -853,18 +852,24 @@ impl State {
                 }
             },
         );
+        use crate::shared::notifications::wake;
+        let inputs = |topics: &[&'static str]| jobs.fleet_jobs().then(|| jobs.lazy_signals(topics));
+        let map_inputs = inputs(&[wake::LAND, wake::TRADES, wake::RENTALS, wake::MAP_INPUTS]);
         let s = self.clone();
         jobs.spawn_leased(map::JOB, move |ctx| {
             let s = s.clone();
-            async move { map::watch(&s, &ctx).await }
+            let signal = map_inputs.clone();
+            async move { map::watch(&s, &ctx, signal.as_deref()).await }
         });
         // Computed from this node's own rows, like the grid: above the
         // mirrors gate, so a node with no upstream serves one.
         if !self.settings.world_manifest_copied() || !self.settings.mirrors_enabled {
             let s = self.clone();
+            let scenes = inputs(&[wake::SCENE]);
             jobs.spawn_leased(world_manifest::native::JOB, move |ctx| {
                 let s = s.clone();
-                async move { world_manifest::native::watch(&s, &ctx).await }
+                let signal = scenes.clone();
+                async move { world_manifest::native::watch(&s, &ctx, signal.as_deref()).await }
             });
         }
         ab_cdn::spawn_jobs(self, jobs);

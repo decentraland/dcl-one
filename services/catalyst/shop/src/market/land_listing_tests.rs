@@ -2875,6 +2875,25 @@ async fn the_map_marks_move_at_the_instant_the_clock_or_floor_changes_the_rows()
     let expiry = fx.now + 5 * MINUTE;
     let effective = fx.now + 3 * MINUTE;
     let floor = |ms: i64| Some(clock(ms));
+    {
+        let mut tx = fx.snapshot().await;
+        for (at, since, quiet) in [
+            (fx.now, None, true),
+            (effective - MINUTE, None, false),
+            (effective, None, true),
+            (expiry - MINUTE, None, false),
+            (expiry, None, true),
+            (fx.now, floor(mirrored - MINUTE), false),
+            (fx.now, floor(mirrored), false),
+            (fx.now, floor(mirrored + 1), true),
+        ] {
+            assert_eq!(
+                land_map::for_tests::quiet_minute(&mut tx, utc(at), since).await,
+                quiet,
+                "at {at}, floor {since:?}"
+            );
+        }
+    }
     for (what, points) in [
         (
             "expiry",
