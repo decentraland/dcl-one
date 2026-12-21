@@ -18,7 +18,7 @@ import type { Bid } from "@shop/market/lib/api";
 import { ensureManaAllowance } from "../lib/mana";
 import { acceptTrade, cancelTrade, createBidTrade, ensureApproval, fetchTrade, postTrade, TRADE_ASSET, TradeNotFoundError, type CancelMode, type Trade } from "../lib/trades";
 import { readContract } from "../lib/rpc";
-import { bounded, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
+import { bounded, isTxPending, READ_TIMEOUT_MS, sendCall, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { guardStep } from "./outcome";
 import { approvingOnly, offerTotal, OfferTermsChangedError, oneOfferAtATime, readOpenOffers, type OfferTerms } from "./offerAllowance";
 
@@ -291,13 +291,20 @@ export async function acceptBid(opts: {
     let permissionAnswered = false;
     const expired = () => new OfferClosedError(permissionAnswered);
     const { review, closing } = whileOpen(opts.review, closed, expired);
+    let askedForPermission = false;
     const ask = () => {
       if (closed()) throw expired();
+      askedForPermission = true;
       opts.onStep?.("approve");
+    };
+    // A permission still confirming is the permission's step, whether this attempt asked for it or an earlier one did.
+    const pendingIsThePermission = (e: unknown): never => {
+      if (isTxPending(e) && !askedForPermission) opts.onStep?.("approve");
+      throw e;
     };
     await guardStep(
       opts.provider,
-      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask })),
+      (to) => closing(ensureApproval({ ...to, review, contractAddress: bid.contractAddress, chainId: bid.chainId, operator: marketplace, wait: opts.wait, account: opts.account, shown: opts.approvalShown, onAsk: ask }).catch(pendingIsThePermission)),
       () => void (permissionAnswered = true),
     );
     if (closed()) throw expired();

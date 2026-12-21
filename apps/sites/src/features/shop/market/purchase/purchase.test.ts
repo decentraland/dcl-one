@@ -12,7 +12,7 @@ import { WrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { createBidTrade, createManaListing, createUsdPeggedListing, type Trade } from "../lib/trades";
+import { createBidTrade, createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
@@ -42,6 +42,7 @@ beforeEach(() => {
   const locks = createFakeLocks();
   withLocks(() => locks);
   resetUnconfirmedApprovalsForTests();
+  resetPendingPermissionsForTests();
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const u = String(url);
@@ -519,7 +520,7 @@ describe("bids are MANA only", () => {
      */
     async function accept(
       over: (trade: Trade) => unknown,
-      { market = NEWEST, approved = [NEWEST], fingerprint, steps, onRead, onWallet }: { market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void } = {},
+      { market = NEWEST, approved = [NEWEST], fingerprint, steps, onRead, onWallet, pending }: { market?: string; approved?: string[]; fingerprint?: string; steps?: AcceptStep[]; onRead?: () => void; onWallet?: (method: string) => void; pending?: Set<string> } = {},
     ) {
       const asked: string[] = [];
       relayed = [];
@@ -539,6 +540,7 @@ describe("bids are MANA only", () => {
             },
           },
         },
+        pending,
       });
       const signed = await createBidTrade({ provider: bidder, review: reviewAttempt(), asset: target, priceWei: PRICE, expiresAtMs: Date.now() + 86_400_000, fingerprint });
       const offer = bid({ id: "b9", fingerprint: fingerprint ?? "", tradeId: "t-9", bidder: bidder.address, seller: owner.address, price: PRICE.toString(), tradeContractAddress: market });
@@ -624,6 +626,21 @@ describe("bids are MANA only", () => {
       const refused = await accept(over, { approved: [] });
       expect((refused as { error?: unknown }).error).toBeInstanceOf(OfferConditionsError);
       expect([refused.sends, refused.signs, refused.asked]).toEqual([0, 0, []]);
+    });
+
+    it("asks for no second permission while the first is still confirming, and says it is the permission that is", async () => {
+      // The relay's hash for the permission never gets a receipt in this test.
+      const pending = new Set([`0x${"e".repeat(64)}`]);
+      const first: AcceptStep[] = [];
+      const ran = await accept((t) => t, { approved: [], steps: first, pending });
+      expect((ran as { error?: unknown }).error).toMatchObject({ name: "TxPendingError", txHash: `0x${"e".repeat(64)}` });
+      expect([ran.signs, ran.approvals, ran.acceptedOn, first]).toEqual([1, [[NEWEST, true]], [], ["approve"]]);
+
+      const again: AcceptStep[] = [];
+      const second = await accept((t) => t, { approved: [], steps: again, pending });
+      expect((second as { error?: unknown }).error).toMatchObject({ name: "TxPendingError", txHash: `0x${"e".repeat(64)}` });
+      // Nothing signed or relayed this time, and the dialog is told the permission's step, not the acceptance's.
+      expect([second.sends, second.signs, second.acceptedOn, again]).toEqual([0, 0, [], ["approve"]]);
     });
 
     it("sends no acceptance of an offer that ran out while its approval was confirming", async () => {

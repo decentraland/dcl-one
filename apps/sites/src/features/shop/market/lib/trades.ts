@@ -19,9 +19,10 @@ import {
   marketplaceForTrade,
   type ContractData,
 } from "@shop/market/lib/contracts";
-import { MetaTransactionError, sendMetaTransaction } from "./metaTx";
-import { readContract } from "./rpc";
-import { bounded, chainSalt, declined, READ_TIMEOUT_MS, sendCall, signTypedData, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
+import { nonceUsed } from "@shop/market/lib/sent";
+import { MetaTransactionError, readNonce, sendMetaTransaction } from "./metaTx";
+import { readContract, rpc } from "./rpc";
+import { bounded, chainSalt, declined, isTxPending, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
 import { shopClient } from "@play/shop/api";
 
 export const TRADE_ASSET = { ERC20: 1, USD_PEGGED_MANA: 2, ERC721: 3, COLLECTION_ITEM: 4 } as const;
@@ -431,6 +432,37 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
   })) as boolean;
 }
 
+/**
+ * A marketplace permission this page asked for whose end it hasn't seen, per chain, owner, contract and operator: its hash,
+ * and on Polygon the meta-transaction nonce it signed. While it may still confirm, the same permission isn't asked for again:
+ * on Ethereum that would cost a second fee, and on Polygon it would be a second signature at the same nonce. It is over once
+ * its receipt says it mined or reverted, once the owner's nonce is past it, or once the permission shows, whatever hash gave
+ * it. It lives in this page's memory.
+ */
+type PendingPermission = { hash: string; nonce?: bigint };
+const pendingPermissions = new Map<string, PendingPermission>();
+const permissionKey = (chainId: ChainId, owner: string, contractAddress: string, operator: string) => [chainId, owner, contractAddress, operator].join(":").toLowerCase();
+
+export function resetPendingPermissionsForTests(): void {
+  pendingPermissions.clear();
+}
+
+/** Whether an earlier permission has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with. */
+async function permissionEnded(chainId: ChainId, owner: string, contract: ContractData, record: PendingPermission, ms: number): Promise<boolean> {
+  try {
+    const receipt = await bounded(rpc<{ status?: string } | null>(chainId, "eth_getTransactionReceipt", [record.hash]), ms);
+    if (receipt?.status === "0x1" || receipt?.status === "0x0") return true;
+  } catch {
+    // No answer in time: the nonce may still settle it.
+  }
+  try {
+    if (record.nonce === undefined) return await bounded(nonceUsed((method, params) => rpc(chainId, method, params), record.hash), ms);
+    return (await bounded(readNonce(contract, owner), ms)) > record.nonce;
+  } catch {
+    return false;
+  }
+}
+
 /** The marketplace's permission is missing and its owner wasn't shown what it covers, so it wasn't asked for: nothing was sent. */
 export class ApprovalNotShownError extends Error {
   constructor() {
@@ -446,6 +478,8 @@ export class ApprovalNotShownError extends Error {
  * is never posted. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
  * `ApprovalNotShownError` instead of being asked for. `onAsk`: the permission is missing, and the wallet is about to be asked
  * for it. Each read is bounded (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent.
+ * While a permission this page asked for earlier may still confirm (`pendingPermissions`), it throws `TxPendingError` with
+ * that one's hash and asks for nothing, unless the permission already shows.
  */
 export async function ensureApproval(opts: {
   provider: Eip1193Provider;
@@ -464,21 +498,53 @@ export async function ensureApproval(opts: {
   if (opts.account !== undefined && owner !== opts.account.toLowerCase()) throw new WalletAccountChangedError();
   const bound = opts.account !== undefined ? { account: owner, readTimeoutMs } : {};
   const operator = (opts.operator ?? latestOffChainMarketplace(opts.chainId)).address;
-  if (await bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs)) return null;
+  const granted = () => bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs);
+  const key = permissionKey(opts.chainId, owner, opts.contractAddress, operator);
+  const collection = collectionV2(opts.chainId, opts.contractAddress);
+  const earlier = pendingPermissions.get(key);
+  if (earlier) {
+    if (!(await permissionEnded(opts.chainId, owner, collection, earlier, readTimeoutMs))) {
+      // Over once the permission shows, whatever hash gave it.
+      if (await granted().catch(() => false)) {
+        if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
+        return null;
+      }
+      throw new TxPendingError(earlier.hash, "The approval");
+    }
+    // Ended: it no longer holds another permission back.
+    if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
+  }
+  if (await granted()) return null;
   if (opts.shown === false) throw new ApprovalNotShownError();
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
-  const hash = isPolygon(opts.chainId)
-    ? await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collectionV2(opts.chainId, opts.contractAddress), kind: "collection", functionData: data, fetchImpl: postingWith(opts.onPosted), ...bound })
-    : await sendCall(opts.provider, { review: opts.review,
-        chainId: opts.chainId,
-        to: opts.contractAddress,
-        abi: ERC721_ABI,
-        functionName: "setApprovalForAll",
-        args: [operator, true],
-        ...bound,
-      });
-  return waitForReceipt(opts.chainId, hash, "The approval", opts.wait);
+  let record: PendingPermission;
+  if (isPolygon(opts.chainId)) {
+    // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
+    const nonce = await bounded(readNonce(collection, owner), readTimeoutMs);
+    const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: postingWith(opts.onPosted), ...bound });
+    record = { hash, nonce };
+  } else {
+    const hash = await sendCall(opts.provider, { review: opts.review,
+      chainId: opts.chainId,
+      to: opts.contractAddress,
+      abi: ERC721_ABI,
+      functionName: "setApprovalForAll",
+      args: [operator, true],
+      ...bound,
+    });
+    record = { hash };
+  }
+  pendingPermissions.set(key, record);
+  try {
+    const confirmed = await waitForReceipt(opts.chainId, record.hash, "The approval", opts.wait);
+    if (pendingPermissions.get(key) === record) pendingPermissions.delete(key);
+    return confirmed;
+  } catch (e) {
+    // Reverted: ended. Still pending (an unanswered read included): kept for the next decision to reconcile.
+    if (!isTxPending(e) && pendingPermissions.get(key) === record) pendingPermissions.delete(key);
+    throw e;
+  }
 }
 
 export async function isMarketplaceMinter(opts: { contractAddress: string; chainId: ChainId }): Promise<boolean> {
