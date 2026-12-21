@@ -423,6 +423,7 @@ async fn node_on_pool(mut settings: Settings, pool: PgPool) -> Node {
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
         auth_sockets: Default::default(),
+        receipt_limits: Default::default(),
         land_authz: std::sync::OnceLock::new(),
         land_market: std::sync::OnceLock::new(),
         world_layouts: std::sync::OnceLock::new(),
@@ -603,6 +604,129 @@ async fn every_replica_reloads_the_shared_denylist() {
     .await
     .expect("and its removal");
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn unchanged_wallets_keep_their_version_and_the_first_spelling_wins() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let entry = |wallet: &str| denylist::UserEntry {
+        wallet: wallet.into(),
+    };
+    let version = || {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT wallet_raw, xmin::text FROM explore_api.denylist_users WHERE wallet = '0xabc'",
+        )
+        .fetch_one(&db.pool)
+    };
+    let rows = [entry(" 0xAbC "), entry("0xABC"), entry("0xOld")];
+    denylist::replace(&db.pool, &rows).await.unwrap();
+    let baseline = version().await.unwrap();
+    assert_eq!(baseline.0, "0xAbC");
+    denylist::replace(&db.pool, &rows[..2]).await.unwrap();
+    assert_eq!(version().await.unwrap(), baseline);
+    assert!(
+        !denylist::contains_authoritative(&db.pool, "0xOld")
+            .await
+            .unwrap()
+    );
+    let mut listener = sqlx::postgres::PgListener::connect_with(&db.pool)
+        .await
+        .unwrap();
+    listener.listen("catalyst_jobs").await.unwrap();
+    denylist::replace(&db.pool, &rows[..2]).await.unwrap();
+    crate::jobs::assert_no_hint(&db.pool, &mut listener, "explorer-denylist-reload").await;
+    denylist::replace(&db.pool, &[entry("0xABC")])
+        .await
+        .unwrap();
+    assert_eq!(version().await.unwrap().0, "0xABC");
+    let wake = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wake.payload(), "explorer-denylist-reload");
+    drop(listener);
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn superseded_mirror_cannot_publish_a_late_response_or_replace_the_pass_marker() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let upstream = Router::new().route(
+        "/banned-names",
+        post(move || {
+            let pool = pool.clone();
+            async move {
+                // The successor claims the generation and finishes its pass
+                // while the original owner is awaiting this response.
+                sqlx::query(
+                    "UPDATE ops.job_lease_fence SET generation = generation + 1
+                         WHERE name = 'explorer-lists-mirror'",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                lists::replace(&pool, "banned-names", &["current".to_string()])
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "UPDATE explore_api.mirror_passes SET passes = 7, last_error = NULL
+                         WHERE mirror = 'lists'",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                Json(json!({"data": ["stale"]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
+    let jobs = Jobs::with_leases(db.pool.clone(), crate::jobs::LeaseSettings::default());
+    let (done, result) = tokio::sync::oneshot::channel();
+    let mut done = Some(done);
+    jobs.spawn_leased_group("explorer-mirrors", |group| {
+        group.register(
+            "explorer-lists-mirror",
+            PeriodicCfg::every(Duration::from_secs(3600)),
+            move |ctx| {
+                let (state, done) = (node.state.clone(), done.take());
+                async move {
+                    let outcome = lists::run_pass(&state, &ctx).await;
+                    if let Some(tx) = done {
+                        let _ = tx.send(outcome);
+                    }
+                    Ok(())
+                }
+            },
+        );
+    });
+    let failure = tokio::time::timeout(Duration::from_secs(10), result)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(crate::mirror_state::fenced(&failure), "{failure:#}");
+    assert_eq!(
+        lists::values(&db.pool, "banned-names").await.unwrap(),
+        ["current"]
+    );
+    let marker: (i64, Option<String>) = sqlx::query_as(
+        "SELECT passes,last_error FROM explore_api.mirror_passes WHERE mirror = 'lists'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(marker, (7, None));
+    server.abort();
+    jobs.shutdown(Duration::from_secs(3)).await;
     db.teardown().await;
 }
 
@@ -2114,6 +2238,15 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
             .contains(" 0xABC0000000000000000000000000000000000001 ")
     );
 
+    *mock.denylist.lock() = vec![json!({"wallet": "  "})];
+    let error = denylist::run_pass(&node.state, &ctx).await.unwrap_err();
+    assert!(format!("{error:#}").contains("empty denylist"));
+    assert!(
+        denylist::contains_authoritative(&db.pool, "0xabc0000000000000000000000000000000000001")
+            .await
+            .unwrap()
+    );
+
     denylist::set_local(
         &db.pool,
         "0xAbC0000000000000000000000000000000000001",
@@ -2153,7 +2286,7 @@ async fn denylist_mirror_keeps_upstream_casing_and_the_overlay_wins() {
     );
     assert_eq!(
         mock.hits("denylist"),
-        2,
+        3,
         "loading at startup costs no upstream call"
     );
 
@@ -3059,6 +3192,160 @@ fn estate_order(settings: &crate::land_authz::Settings, mana: u64) -> map::build
         created_at: 1_700_000_100,
         updated_at: 1_700_000_100,
     }
+}
+
+#[tokio::test]
+async fn map_grid_observers_follow_a_failed_build_before_recovery() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (jobs, ctx) = job_ctx().await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    let mut readers = Vec::new();
+    for _ in 0..2 {
+        let pool = db.second_pool().await;
+        let follower = node_with_db(Settings::for_tests(Sources::defaults()), pool.clone()).await;
+        let observer = Jobs::new().with_fleet_jobs(false).with_wake_pool(pool);
+        follower
+            .state
+            .spawn_projection_reload(&observer, Duration::from_secs(600));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !observer
+                .report()
+                .iter()
+                .any(|r| r.progress.as_deref() == Some("listening"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        readers.push((observer, follower));
+    }
+    assert!(map::run_pass(&builder.state, &ctx).await.is_err());
+    for (observer, follower) in readers {
+        let app = router(follower.state.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, body) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
+                if body["source"] == "land-authz-index" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        observer.shutdown(Duration::from_secs(2)).await;
+        follower.state.pool.close().await;
+    }
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_grid_observer_retries_bad_bytes_and_follows_an_unchanged_revision() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let follower = node_with_db(
+        Settings::for_tests(Sources::defaults()),
+        db.second_pool().await,
+    )
+    .await;
+    let (jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    publish_land(&db.pool, &settings).await;
+    let builder = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    builder.state.attach_land_authz(land_authz_on(&db.pool));
+    builder
+        .state
+        .attach_land_market(Arc::new(FixedLandMarket(Mutex::new(
+            Ok(Default::default()),
+        ))));
+    map::run_pass(&builder.state, &ctx).await.unwrap();
+    let bytes: Vec<u8> = sqlx::query_scalar("SELECT body_gzip FROM explore_api.map_grid")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip='bad'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let observer = Jobs::new().with_fleet_jobs(false);
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_millis(100));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .cache_reports()
+            .iter()
+            .any(|r| r.name == "explorer-map-grid-reload" && r.last_error.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!follower.state.map.is_ready());
+    sqlx::query("UPDATE explore_api.map_grid SET body_gzip=$1")
+        .bind(bytes)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !follower.state.map.is_ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    observer.shutdown(Duration::from_secs(2)).await;
+    let observer = Jobs::new()
+        .with_fleet_jobs(false)
+        .with_wake_pool(follower.state.pool.clone());
+    follower
+        .state
+        .spawn_projection_reload(&observer, Duration::from_secs(600));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !observer
+            .report()
+            .iter()
+            .any(|r| r.progress.as_deref() == Some("listening"))
+            || observer.cache_reports().iter().any(|r| r.passes == 0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stored = map::stored_revision(&db.pool).await.unwrap().unwrap();
+    let current = map::Current {
+        stamp: stored.stamp,
+        etag: stored.etag,
+    };
+    let checked = chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1);
+    assert!(
+        map::confirm_current(&builder.state, &ctx, &current, checked)
+            .await
+            .unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while follower.state.map.checked_at() != checked.and_utc().timestamp_millis() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        follower.state.map.last_updated_at(),
+        builder.state.map.last_updated_at()
+    );
+    observer.shutdown(Duration::from_secs(2)).await;
+    jobs.shutdown(Duration::from_secs(2)).await;
+    follower.state.pool.close().await;
+    db.teardown().await;
 }
 
 async fn stored_grid(pool: &PgPool) -> Option<(i64, i32, chrono::NaiveDateTime)> {
@@ -5689,6 +5976,43 @@ async fn opensea_expiry_runs_on_start_then_hourly() {
 }
 
 #[tokio::test]
+async fn registers_a_file_sweep_instead_of_a_standalone_job() {
+    let jobs = crate::jobs::Jobs::new();
+    let mut node = node_without_db(Settings::for_tests(sources_at(
+        "127.0.0.1:1".parse().unwrap(),
+    )))
+    .await;
+    std::fs::create_dir_all(node._tmp.0.join("published")).unwrap();
+    Arc::get_mut(&mut node.state).unwrap().ab_cdn = Arc::new(
+        ab_cdn::Cache::new(
+            node._tmp.0.join("cache"),
+            u64::MAX,
+            Some(node._tmp.0.join("published")),
+            crate::publication::MemoryLedger::shared(),
+        )
+        .unwrap(),
+    );
+    ab_cdn::spawn_jobs(&node.state, &jobs);
+    crate::jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+    assert!(
+        jobs.file_maintenance_reports()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep" && report.fleet_wide)
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|report| report.name == "ab-cdn-holding-sweep")
+    );
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(5))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     // The satellite mirror is optional (no upstream, no job); this node configures it so the
     // registry lists every job the explorer API can run.
@@ -5703,29 +6027,40 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
     node.state.register_file_maintenance(&mut files);
     files.spawn(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
-    assert_eq!(jobs.expiry_names(), ["opensea-cache-expiry"]);
+    assert_eq!(
+        jobs.expiry_names(),
+        ["auth-api-identity-sweep", "opensea-cache-expiry"]
+    );
     jobs.start_expiry_dispatcher();
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
         [
             "file-maintenance",
-            "auth-api-identity-sweep",
-            "auth-api-socket-push",
             "feature-flags-publish",
-            "explorer-denylist-mirror",
             "job-wakes",
-            "explorer-lists-mirror",
+            "explorer-mirrors",
             "explorer-map-grid",
-            "explorer-map-grid-reload",
-            "explorer-satellite-mirror",
-            "explorer-world-manifest",
-            "explorer-world-manifest-mirror",
             "expiry-dispatch",
         ]
         .into_iter()
         .map(String::from)
         .collect()
+    );
+    let handlers = jobs.group_reports();
+    assert!(handlers.iter().all(|r| r.fleet_wide));
+    assert_eq!(
+        handlers
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "explorer-denylist-mirror",
+            "explorer-lists-mirror",
+            "explorer-satellite-mirror",
+            "explorer-world-manifest",
+            "explorer-world-manifest-mirror",
+        ])
     );
     assert!(
         jobs.shutdown(Duration::from_secs(5)).await.is_empty(),
@@ -5786,6 +6121,9 @@ async fn blank_sources_spawn_no_mirror_and_read_no_builtin_upstream() {
     node.state.spawn_jobs(&jobs);
     flag_plan(&node.state).spawn(&node.state, &jobs);
     let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
+    assert!(jobs.group_reports().is_empty());
+    assert!(!names.contains("explorer-mirrors"));
+    assert!(names.contains(world_manifest::native::JOB));
     assert!(names.iter().all(|n| !n.ends_with("-mirror")), "{names:?}");
     assert!(!names.contains(flag_publisher::JOB), "{names:?}");
     jobs.shutdown(Duration::from_secs(5)).await;
@@ -5823,6 +6161,9 @@ async fn the_events_flags_job_follows_its_url_not_the_mirror_switch() {
         flag_plan(&node.state).spawn(&node.state, &jobs);
         let names: BTreeSet<String> = jobs.report().into_iter().map(|r| r.name).collect();
         assert_eq!(names.contains(flag_publisher::JOB), runs, "{url:?}");
+        assert!(jobs.group_reports().is_empty());
+        assert!(!names.contains("explorer-mirrors"));
+        assert!(names.contains(world_manifest::native::JOB));
         assert!(names.iter().all(|n| !n.ends_with("-mirror")), "{names:?}");
         jobs.shutdown(Duration::from_secs(5)).await;
     }

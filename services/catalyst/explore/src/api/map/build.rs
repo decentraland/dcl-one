@@ -46,8 +46,8 @@
 //! USD-pegged trade shows the MANA equivalent at Shop's display rate when
 //! available; a bid does not move `updatedAt`; rental listings are this node's
 //! own (`signatures.*`), not another signatures server's, and are not
-//! checked against the token's current owner (Shop's `rental-listing-status`
-//! job cancels a listing whose asset left its lessor).
+//! checked against the token's current owner (Shop reconciles ownership
+//! after LAND publication).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
