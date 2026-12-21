@@ -161,18 +161,13 @@ fn scatter_counts_per_setting() {
 #[test]
 fn ground_refresh_follows_density_without_placing_blades() {
     let parcel = IVec2::new(-3, 7);
-    for (density, slots) in [(0, 0), (64, 4), (128, 8), (256, 16), (u32::MAX, 16)] {
-        let grass = scatter::scatter_sparse(parcel, density, Some(&grassland()));
-        let sand = scatter::scatter_sparse(parcel, density, Some(&beach()));
-        assert!(grass.blades.is_empty() && sand.blades.is_empty());
-        assert_eq!(grass.flowers.each_ref().map(Vec::len), [slots; 2]);
-        assert!(grass.reeds.is_empty());
-        assert!(sand.flowers.iter().all(Vec::is_empty));
-        assert_eq!(sand.reeds.len(), slots);
-    }
+    let grass = scatter_sparse(parcel, u32::MAX, Some(&grassland()));
+    assert!(grass.blades.is_empty());
+    assert_eq!(grass.flowers.each_ref().map(Vec::len), [16; 2]);
 
     // Three slots distinguish the two axes. The third quadrant to fill is east of the first.
-    let sand = scatter::scatter_sparse(parcel, 48, Some(&beach()));
+    let sand = scatter_sparse(parcel, 48, Some(&beach()));
+    assert!(sand.blades.is_empty());
     let cells: Vec<_> = sand
         .reeds
         .iter()

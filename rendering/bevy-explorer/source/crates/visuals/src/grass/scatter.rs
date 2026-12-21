@@ -9,14 +9,15 @@ use crate::landscape_textures::GroundGreen;
 /// Metres along a parcel side.
 const PARCEL_METRES: i32 = 16;
 /// Instances per parcel at full density: the blade grid has one cell per metre.
-pub(crate) const FULL_DENSITY: u32 = 256;
+pub(crate) const FULL_DENSITY: u32 = (PARCEL_METRES * PARCEL_METRES) as u32;
 /// Width and height multipliers before the per-tuft jitter of 1–2×.
 pub(super) const PATCH_SCALE_MIN: Vec3 = Vec3::new(0.78, 0.76, 0.78);
 pub(super) const PATCH_SCALE_MAX: Vec3 = Vec3::new(1.22, 1.44, 1.22);
-/// Flower and reed slots per parcel, on a 4 by 4 grid of 4 m cells.
-const SPARSE_SLOTS: u32 = 16;
+/// Flower and reed slots form a square grid of 4 m cells.
 const SPARSE_AXIS: i32 = 4;
+const SPARSE_SLOTS: u32 = (SPARSE_AXIS * SPARSE_AXIS) as u32;
 const SPARSE_CELL: i32 = PARCEL_METRES / SPARSE_AXIS;
+const _: () = assert!(FULL_DENSITY.is_power_of_two() && SPARSE_SLOTS.is_power_of_two());
 /// Flowers grow where the ground's scatter green is below this.
 const FLOWER_GREEN_BELOW: f32 = 0.08;
 /// Reeds grow in the cells whose scatter green is above this, when at least two cells are.
@@ -63,25 +64,13 @@ pub(crate) fn hash(p: IVec2) -> f32 {
 
 /// The rank of a cell in an ordered dither over a `size` square grid (a power of two): the
 /// cells ranked below any count are spread evenly over the grid.
-const fn dither_rank(x: usize, y: usize, size: usize) -> u32 {
+fn dither_rank(cell: IVec2, size: i32) -> u32 {
     if size == 1 {
         return 0;
     }
     let half = size / 2;
-    let quadrant = [[0, 2], [3, 1]][y / half][x / half];
-    4 * dither_rank(x % half, y % half, half) + quadrant
-}
-
-/// Ranks follow the same row order as the parcel cells at every density.
-const fn dither_ranks<const N: usize>(side: usize) -> [u32; N] {
-    assert!(side.is_power_of_two() && side * side == N);
-    let mut ranks = [0; N];
-    let mut i = 0;
-    while i < N {
-        ranks[i] = dither_rank(i % side, i / side, side);
-        i += 1;
-    }
-    ranks
+    let quadrant = [[0, 2], [3, 1]][(cell.y / half) as usize][(cell.x / half) as usize];
+    4 * dither_rank(cell % half, half) + quadrant
 }
 
 /// Overlap waves of different lengths and directions across parcel boundaries.
@@ -101,15 +90,12 @@ pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGree
     let per_parcel = per_parcel.min(FULL_DENSITY);
     let corner = parcel * PARCEL_METRES;
     let mut set = scatter_sparse(parcel, per_parcel, ground);
-    set.blades.reserve_exact(per_parcel as usize);
 
-    const RANKS: [u32; FULL_DENSITY as usize] = dither_ranks(PARCEL_METRES as usize);
-    for (index, &rank) in RANKS.iter().enumerate() {
-        if rank >= per_parcel {
+    for index in 0..FULL_DENSITY as i32 {
+        let cell = IVec2::new(index % PARCEL_METRES, index / PARCEL_METRES);
+        if dither_rank(cell, PARCEL_METRES) >= per_parcel {
             continue;
         }
-        let index = index as i32;
-        let cell = IVec2::new(index % PARCEL_METRES, index / PARCEL_METRES);
         let jitter = hash(corner + cell);
         let offset = Vec2::new(jitter, hash(-corner + cell)) + cell.as_vec2();
         let world = corner.as_vec2() + offset;
@@ -126,8 +112,7 @@ pub(crate) fn scatter(parcel: IVec2, per_parcel: u32, ground: Option<&GroundGree
     set
 }
 
-/// A ground texture change only moves flowers and reeds. Their density still follows
-/// the blade setting, but they need none of the blade placements.
+/// The parcel's flowers and reeds without blades. Their density follows the blade setting.
 pub(super) fn scatter_sparse(
     parcel: IVec2,
     per_parcel: u32,
@@ -139,11 +124,10 @@ pub(super) fn scatter_sparse(
     };
     let corner = parcel * PARCEL_METRES;
     let sparse = SPARSE_SLOTS * per_parcel.min(FULL_DENSITY) / FULL_DENSITY;
-    const RANKS: [u32; SPARSE_SLOTS as usize] = dither_ranks(SPARSE_AXIS as usize);
     let slots = || {
         (0..SPARSE_SLOTS as i32)
             .map(|slot| (slot, IVec2::new(slot % SPARSE_AXIS, slot / SPARSE_AXIS)))
-            .filter(move |(slot, _)| RANKS[*slot as usize] < sparse)
+            .filter(move |(_, cell)| dither_rank(*cell, SPARSE_AXIS) < sparse)
     };
     let green = |cell: IVec2| ground.at(corner + cell * SPARSE_CELL);
 

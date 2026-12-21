@@ -43,7 +43,7 @@ use crate::{
 };
 use geometry::{blade_mesh, cattail_mesh, flower_mesh, Shape};
 use mask::BLADE_MASK;
-use scatter::{scatter, Placement};
+use scatter::{scatter, scatter_sparse, Placement};
 
 pub(crate) mod geometry;
 pub(crate) mod mask;
@@ -471,7 +471,7 @@ fn build_parcels(
         let set = if blades {
             scatter(grass.parcel, config.per_parcel, ground.0.as_deref())
         } else {
-            scatter::scatter_sparse(grass.parcel, config.per_parcel, ground.0.as_deref())
+            scatter_sparse(grass.parcel, config.per_parcel, ground.0.as_deref())
         };
         let mut rebuild = Vec::new();
         if blades {
