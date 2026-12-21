@@ -279,7 +279,10 @@ pub struct MarketplaceConfig {
     pub marketplace_index_interval_secs: u64,
 
     /// Allow eligible projections to poll less often while both heads stall.
-    /// Currently only Committee participates, with a 15 second ceiling.
+    /// A solo Committee pass can extend the interval up to 15 seconds only
+    /// if its final hint says no further solo walk is needed.
+    /// This has no effect when MARKETPLACE_INDEX_INTERVAL_SECS is 15 or more,
+    /// including the mirror default of 30 seconds.
     #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_index_idle_backoff: bool,
 
@@ -353,6 +356,15 @@ pub struct MarketplaceConfig {
     /// (the other logs, headers, heads) from the RPC.
     #[arg(long, env = "CHAIN_LOGS_SOURCE", default_value = "rpc", value_parser = ["rpc", "shadow", "portal"])]
     pub chain_logs_source: String,
+
+    /// Opaque deployment and source policy label for temporary RPC measurements.
+    /// Includes LAND and Shop. Leave both observation labels empty to disable collection.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_SCOPE", default_value = "")]
+    pub chain_rpc_observe_scope: String,
+
+    /// Unique opaque label for this index process during a measurement.
+    #[arg(long, env = "CHAIN_RPC_OBSERVE_REPLICA", default_value = "")]
+    pub chain_rpc_observe_replica: String,
 
     /// In portal mode, how long one window's coverage read and portal pages
     /// (limiter waits included) may take before it is read from the RPC

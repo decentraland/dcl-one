@@ -55,13 +55,13 @@ pub async fn build_state(
     build_state_for_role(settings, gatekeeper, Some(logins), true, jobs).await
 }
 
-/// Wires the connector to the gatekeeper's bus. Every process receives the
-/// feed through `archipelago-feed`, which stops with the other jobs. The
-/// primary starts the gatekeeper's island subscriber with the returned state
-/// and keeps its socket jobs across connector lease loss and reacquisition.
+/// Wires the connector to the gatekeeper's bus. Every configured replica
+/// receives the feed. Connector candidates keep the outbound job across
+/// lease terms and run the island subscriber while holding the lease.
 ///
-/// Pass no recorder when Social writes are disabled. Only a primary records
-/// successful challenge handshakes. Replicas ignore any supplied recorder.
+/// Pass no recorder when Social writes are disabled. Connector candidates
+/// (`primary`) use it for successful handshakes while holding the lease.
+/// Non-candidates ignore any supplied recorder.
 pub async fn build_state_for_role(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
@@ -128,6 +128,7 @@ pub async fn build_state_for_role(
         ws_ping_gate: Default::default(),
         statistics,
         _statistics_subscription: statistics_subscription,
+        diagnostic_subscriptions: Default::default(),
         started_at: std::time::Instant::now(),
         started_unix_secs: crate::casts::unix_secs(),
         started: std::sync::atomic::AtomicBool::new(false),
@@ -172,6 +173,7 @@ pub async fn build_state_for_role(
 
 /// Watch connected-wallet bans on the primary.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
+    // During state construction, `feed::start` launches the publisher only on connector candidates.
     if state.primary {
         state.enforcement.spawn_jobs(jobs);
     }
@@ -243,6 +245,18 @@ pub(crate) mod test_support {
     /// `settings` over `bus`, with the feed job running on a registry nobody shuts down.
     pub(crate) async fn state_over(settings: Settings, bus: Arc<dyn NatsBus>) -> AppState {
         state_on(settings, bus, &Jobs::new()).await
+    }
+
+    /// Build the configured connector role without Social writes.
+    pub(super) async fn state_for_role(
+        bus: Arc<dyn NatsBus>,
+        primary: bool,
+        jobs: &Jobs,
+    ) -> AppState {
+        let gatekeeper = Arc::new(comms_state(lazy_pool()).with_bus(bus));
+        super::build_state_for_role(Settings::for_tests(), gatekeeper, None, primary, jobs)
+            .await
+            .expect("state")
     }
 
     /// `settings` over `bus`, with the feed job on `jobs`. The pool never connects: an
@@ -391,7 +405,13 @@ mod tests {
             super::spawn_jobs(&state, &jobs);
             let report = jobs.report();
             let registered = |name: &str| report.iter().any(|job| job.name == name);
-            assert!(registered("archipelago-feed"));
+            assert_eq!(
+                report
+                    .iter()
+                    .filter(|job| job.name == "archipelago-feed")
+                    .count(),
+                usize::from(primary)
+            );
             assert!(!registered("archipelago-metrics"));
             assert!(!registered("archipelago-ban-sweep"));
             assert_eq!(
@@ -575,6 +595,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_while_waiting_for_sockets_keeps_the_lease_fence_unpublished() {
+        use crate::gatekeeper::admission::cluster::ConnectorTerm;
+        use crate::jobs::{Jobs, LeaseSettings, Leases};
+        use tokio_util::sync::CancellationToken;
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let settings =
+            LeaseSettings::from_millis(uuid::Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), settings));
+        let lease = leases
+            .try_acquire(super::CONNECTOR_ROLE_JOB)
+            .await
+            .unwrap()
+            .unwrap();
+        let jobs = Jobs::new();
+        let gatekeeper = Arc::new(
+            super::test_support::comms_state(pool).with_bus(Arc::new(InProcessBus::new())),
+        );
+        let state =
+            super::build_state_for_role(Settings::for_tests(), gatekeeper, None, true, &jobs)
+                .await
+                .unwrap();
+        let role = state
+            .gatekeeper
+            .connector_term
+            .get_or_init(Default::default);
+        state.restart.close_term();
+
+        // Check the job token and permanent shutdown independently. Resume
+        // the pending open even though the job normally drops it on cancel.
+        for shutdown in [false, true] {
+            let cancel = CancellationToken::new();
+            let socket = state.sockets.clone().acquire_owned().await.unwrap();
+            let mut opening = state.clone().open(lease.fence().clone(), &cancel);
+            assert!(futures::poll!(&mut opening).is_pending());
+            if shutdown {
+                state.restart.cancel();
+            } else {
+                cancel.cancel();
+            }
+            drop(socket);
+            assert!(!opening.await);
+            assert!(role.lock().is_none());
+            assert!(state.restart.is_cancelled());
+            assert!(!state.can_upgrade().await);
+            assert!(matches!(
+                state.lock_registration().await,
+                Err(super::state::RegistrationError::TermClosed)
+            ));
+            if !shutdown {
+                let fresh = CancellationToken::new();
+                assert!(state.clone().open(lease.fence().clone(), &fresh).await);
+                assert!(state.can_upgrade().await);
+                state.clone().close().await;
+                assert!(role.lock().is_none());
+            }
+        }
+        lease.release().await;
+        jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
     async fn registration_rejects_the_previous_generation_before_local_cancellation() {
         use crate::gatekeeper::admission::cluster::ConnectorTerm;
         use crate::jobs::{Jobs, LeaseSettings, Leases};
@@ -628,7 +712,8 @@ mod tests {
             .unwrap()
             .unwrap();
         state.restart.close_term();
-        state.clone().open(old.fence().clone()).await;
+        let cancel = jobs.root_token();
+        assert!(state.clone().open(old.fence().clone(), &cancel).await);
         assert!(state.lock_registration().await.unwrap().is_some());
         assert!(state.connector_ready().await);
         // Begin the real handshake on the owner. Move ownership after the
@@ -706,7 +791,7 @@ mod tests {
         assert!(state.listener_ready());
         state.clone().close().await;
         assert!(role.lock().is_none());
-        state.clone().open(current.fence().clone()).await;
+        assert!(state.clone().open(current.fence().clone(), &cancel).await);
         // A fresh term ignores the stale generation even when no idle connection
         // is available. Neither probes nor pre-auth upgrades queue for a slot.
         let mut held = Vec::new();
@@ -794,7 +879,29 @@ mod tests {
     async fn every_replica_serves_remote_pulse_statistics_without_local_sockets() {
         use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let bus = Arc::new(InProcessBus::new());
-        let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
+        let jobs = crate::jobs::Jobs::new();
+        let state = super::test_support::state_for_role(bus.clone(), false, &jobs).await;
+        let mounts = mounts(
+            state,
+            false,
+            Default::default(),
+            Arc::new(crate::content::Denylist::default()),
+        );
+        for router in [&mounts.root, &mounts.stats, &mounts.connector] {
+            let upgrade = Request::get("/ws")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(upgrade).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            status(&mounts.root, Method::GET, "/peers").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
         let snapshot = Snapshot {
             members: vec![Member {
                 wallet: "0x00000000000000000000000000000000000000cc".into(),
@@ -808,12 +915,6 @@ mod tests {
         for frame in frames(&snapshot, uuid::Uuid::new_v4(), 1, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        let mounts = mounts(
-            state,
-            false,
-            Default::default(),
-            Arc::new(crate::content::Denylist::default()),
-        );
         let response = mounts
             .root
             .oneshot(
@@ -1209,15 +1310,25 @@ pub async fn end_term(state: &AppState) {
 
 #[async_trait::async_trait]
 impl crate::gatekeeper::admission::cluster::ConnectorTerm for AppStateInner {
-    async fn open(self: Arc<Self>, fence: crate::jobs::Fence) {
+    async fn open(
+        self: Arc<Self>,
+        fence: crate::jobs::Fence,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> bool {
         sockets_gone(&self).await;
-        *self
+        let mut role = self
             .gatekeeper
             .connector_term
             .get()
             .expect("leased subscriber")
-            .lock() = Some(fence);
-        self.restart.open_term();
+            .lock();
+        self.restart.try_open_term(|| {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            *role = Some(fence);
+            true
+        })
     }
 
     async fn close(self: Arc<Self>) {
@@ -1244,4 +1355,7 @@ pub async fn shutdown(state: &AppState) {
         let remaining = cap as usize - state.handlers.available_permits();
         tracing::warn!(remaining, "socket teardown exceeded shutdown budget");
     }
+    // Non-candidates release diagnostics after socket drain. Candidates keep them
+    // until job shutdown cancels `archipelago-feed`.
+    state.diagnostic_subscriptions.lock().clear();
 }

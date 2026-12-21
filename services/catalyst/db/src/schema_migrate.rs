@@ -2962,12 +2962,14 @@ pub const CONCURRENT_INDEXES: &[&str] = &[
     "economy.relay_requests_expiry_idx",
     "shop.broker_activity_released_idx",
     "shop.broker_activity_buy_idx",
+    "shop.legacy_order_polygon_item_expiry_idx",
     "shop.nft_owner_items_idx",
     "shop.nft_named_owner_idx",
     "shop.trade_listing_legs_offer_item",
     "explore.place_source_fetched_idx",
     "explore.place_visit_base_idx",
     "explore.place_local_upstream_idx",
+    "social.livekit_webhook_events_recovery_idx",
     "social.livekit_webhook_events_room_sid_idx",
 ];
 
@@ -5948,6 +5950,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             "economy.relay_recovery_due_idx",
             "economy.relay_requests_call_idx",
             "economy.relay_requests_expiry_idx",
+            "social.livekit_webhook_events_recovery_idx",
         ] {
             assert!(
                 CONCURRENT_INDEXES.contains(&name),

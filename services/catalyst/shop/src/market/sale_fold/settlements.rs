@@ -10,13 +10,13 @@ use anyhow::{Context, ensure};
 use futures::StreamExt;
 use futures::stream::FuturesOrdered;
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, PgPool};
 
 use super::{ChainNet, chain_walk, ethereum_sales, nft_index, sales_index, trade_events};
 use crate::chain_index::rpc::{BlockHeader, RpcLog, hex_to_i64};
 use crate::market::casts;
 
-#[derive(FromRow)]
+#[derive(FromRow, PartialEq, Eq)]
 struct Execution {
     block: i64,
     index: i32,
@@ -424,19 +424,14 @@ pub(crate) fn venue_event(net: ChainNet, log: &RpcLog) -> Option<&'static str> {
     }
 }
 
-// Optional Issue logs can come from any contract called during the fill.
-fn traded_issue(
-    l: &RpcLog,
-    venue: &str,
-    contracts: &BTreeSet<&str>,
-) -> Option<(String, String, String, String)> {
+type Issue = (String, String, String, String);
+
+// Decode only the fields needed to match against the assets on publication.
+fn traded_issue(l: &RpcLog, venue: &str) -> Option<Issue> {
     if l.topics.len() != 4 || !l.topics[0].eq_ignore_ascii_case(sales_index::TOPIC_ISSUE) {
         return None;
     }
     let contract = l.address.to_ascii_lowercase();
-    if !contracts.contains(contract.as_str()) {
-        return None;
-    }
     let data = hex::decode(l.data.strip_prefix("0x")?).ok()?;
     let (_, caller) = <(sol_data::Uint<256>, sol_data::Address)>::abi_decode_params(&data).ok()?;
     if format!("{caller:#x}") != venue {
@@ -457,7 +452,7 @@ async fn issued_tokens(
     c: &mut PgConnection,
     net: ChainNet,
     p: &Execution,
-    logs: &[&RpcLog],
+    mut issues: Vec<Issue>,
 ) -> anyhow::Result<bool> {
     let assets: Vec<(i32, String, String, String)> = sqlx::query_as(
         "SELECT ordinal,contract_address,item_id::text,buyer FROM shop.sale_asset
@@ -471,14 +466,12 @@ async fn issued_tokens(
     if assets.is_empty() {
         return Ok(false);
     }
-    let contracts = assets
+    // Optional Issue logs can come from any contract called during the fill.
+    let contracts: BTreeSet<_> = assets
         .iter()
         .map(|(_, contract, _, _)| contract.as_str())
         .collect();
-    let issues: Vec<_> = logs
-        .iter()
-        .filter_map(|l| traded_issue(l, &p.venue, &contracts))
-        .collect();
+    issues.retain(|(issuer, ..)| contracts.contains(issuer.as_str()));
     if assets.len() != issues.len() {
         return Ok(false);
     }
@@ -601,22 +594,235 @@ async fn read_receipts<'a>(
     })
 }
 
-/// Writes the receipts' payments of `(from, to]` and of the executions it
-/// retries below it. Returns the touched UTC days, whether a payment below
-/// `from` changed, and the executions with a newly identified or priced asset.
+/// Only the matched venue's payment and mint evidence survives the batch.
+/// Never hold full receipts or their JSON envelopes across the window.
+struct Evidence {
+    moves: Vec<Transfer>,
+    issues: Vec<Issue>,
+    prices: Option<Vec<String>>,
+}
+
+pub(super) struct Prepared {
+    retry: Vec<String>,
+    executions: Vec<Execution>,
+    evidence: BTreeMap<(i64, i32), Evidence>,
+}
+
+pub(super) async fn prepare(
+    pool: &PgPool,
+    fold: &super::FoldReads<'_>,
+    net: ChainNet,
+    from: i64,
+    to: i64,
+) -> anyhow::Result<Prepared> {
+    let retry: Vec<String> = sqlx::query_scalar(
+       "SELECT tx_hash FROM shop.sale_execution WHERE network=$1 AND block_number <= $2 AND NOT receipt_read
+          AND (receipt_attempted_at IS NULL OR receipt_attempted_at<timezone('UTC',now()) - interval '5 minutes')
+        ORDER BY receipt_attempted_at NULLS FIRST,block_number LIMIT 48")
+       .bind(net.db_name()).bind(from).fetch_all(pool).await?;
+    // The retained prefix contributes the whole transaction for each retry.
+    // Read new executions from the same indexed sources as the INSERT. The
+    // locked publication validates both inputs and the resulting execution list.
+    let executions = if from == to && retry.is_empty() {
+        Vec::new()
+    } else {
+        super::execution_query(
+            net,
+            from,
+            to,
+            concat!(
+                "WITH fresh(network,block_number,log_index,tx_hash,venue,kind,block_time) AS (",
+                include_str!("executions.sql"),
+                "), candidates AS (
+                SELECT network,block_number,log_index,tx_hash,venue,kind FROM fresh
+                UNION ALL
+                SELECT network,block_number,log_index,tx_hash,venue,kind FROM shop.sale_execution
+                WHERE network=$1 AND block_number<=$2 AND NOT receipt_read AND tx_hash=ANY($10)
+             )
+             SELECT block_number AS block,log_index AS index,tx_hash,venue,kind FROM candidates e
+             WHERE e.kind<>'trade' OR NOT EXISTS (
+                SELECT FROM shop.trade_event t
+                WHERE (t.network,t.block_number,t.log_index)=(e.network,e.block_number,e.log_index)
+                  AND (SELECT bool_and((leg->>'assetType') IS NOT DISTINCT FROM '3')
+                       FROM jsonb_array_elements((t.assets->'sent') || (t.assets->'received')) leg))
+             ORDER BY block_number,tx_hash,log_index",
+            ),
+        )
+        .bind(&retry)
+        .try_map(|row| Execution::from_row(&row))
+        .fetch_all(pool)
+        .await?
+    };
+    let evidence = read_evidence(fold, net, &executions).await?;
+    Ok(Prepared {
+        retry,
+        executions,
+        evidence,
+    })
+}
+
+async fn read_evidence(
+    fold: &super::FoldReads<'_>,
+    net: ChainNet,
+    executions: &[Execution],
+) -> anyhow::Result<BTreeMap<(i64, i32), Evidence>> {
+    let txs: BTreeMap<_, _> = executions
+        .chunk_by(|a, b| a.tx_hash == b.tx_hash)
+        .map(|tx| (tx[0].tx_hash.as_str(), tx))
+        .collect();
+    let hashes: Vec<_> = txs.keys().copied().collect();
+    let mut evidence = BTreeMap::new();
+    // Up to `RPC_READS_IN_FLIGHT` receipt reads are in flight at once, so at
+    // most that many response bodies are held. Decode in queue order.
+    // Split an unreadable batch into individual envelopes, each
+    // subject to the same transport limit, behind the batches.
+    let mut pending: std::collections::VecDeque<_> =
+        hashes.chunks(24).map(|batch| (batch, false)).collect();
+    let mut reads = FuturesOrdered::new();
+    loop {
+        while reads.len() < super::RPC_READS_IN_FLIGHT
+            && let Some((batch, individual)) = pending.pop_front()
+        {
+            if individual && std::time::Instant::now() >= fold.retry_until {
+                // Only individual calls remain. Every hash was already tried in
+                // a batch and stays eligible for the usual deferred retry.
+                super::sale_history::DEFERRED_RECEIPTS
+                    .handle([net.db_name()])
+                    .increment(1);
+                continue;
+            }
+            reads.push_back(read_receipts(fold, &txs, batch, individual));
+        }
+        let Some(read) = reads.next().await else {
+            break;
+        };
+        let ReceiptRead {
+            receipts,
+            headers,
+            unanswered,
+        } = read?;
+        pending.extend(unanswered.into_iter().map(|one| (one, true)));
+        for (expected, mut receipt) in receipts {
+            if receipt["status"] != "0x1" {
+                continue;
+            }
+            let tx = txs[expected];
+            let first = &tx[0];
+            ensure!(
+                receipt["transactionHash"]
+                    .as_str()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(expected))
+                    && receipt["blockNumber"].as_str().and_then(hex_to_i64) == Some(first.block),
+                "receipt position mismatch"
+            );
+            let height = casts::to_u64(first.block)?;
+            let hash = &fold
+                .headers
+                .get(&height)
+                .or_else(|| headers.get(&height))
+                .context("missing sales receipt header")?
+                .hash;
+            ensure!(
+                receipt["blockHash"]
+                    .as_str()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(hash)),
+                "sale receipt on another branch"
+            );
+            let logs: Vec<RpcLog> = serde_json::from_value(receipt["logs"].take())?;
+            let mut seen = BTreeSet::new();
+            let mut previous = -1;
+            let mut moves = Vec::new();
+            let mut issue_logs: Vec<&RpcLog> = Vec::new();
+            for log in &logs {
+                let index =
+                    i32::try_from(hex_to_i64(&log.log_index).context("receipt log index")?)?;
+                ensure!(
+                    index > previous
+                        && hex_to_i64(&log.block_number) == Some(first.block)
+                        && log
+                            .transaction_hash
+                            .as_deref()
+                            .is_some_and(|h| h.eq_ignore_ascii_case(&first.tx_hash))
+                        && log
+                            .block_hash
+                            .as_deref()
+                            .is_some_and(|h| h.eq_ignore_ascii_case(hash)),
+                    "inconsistent sale receipt log"
+                );
+                previous = index;
+                if let Some(kind) = venue_event(net, log) {
+                    if let Ok(i) = tx.binary_search_by_key(&index, |e| e.index) {
+                        let execution = &tx[i];
+                        ensure!(
+                            execution.kind == kind
+                                && log.address.eq_ignore_ascii_case(&execution.venue),
+                            "receipt venue mismatch"
+                        );
+                        seen.insert(index);
+                        let issues = if kind == "trade" {
+                            issue_logs
+                                .iter()
+                                .filter_map(|l| traded_issue(l, &execution.venue))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let prices = if kind == "store" {
+                            sales_index::decode_bought(log)
+                                .ok()
+                                .flatten()
+                                .map(|(_, lines)| lines.into_iter().map(|line| line.3).collect())
+                        } else {
+                            None
+                        };
+                        evidence.insert(
+                            (first.block, index),
+                            Evidence {
+                                moves: std::mem::take(&mut moves),
+                                issues,
+                                prices,
+                            },
+                        );
+                    }
+                    moves.clear();
+                    issue_logs.clear();
+                } else if log
+                    .topics
+                    .first()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(sales_index::TOPIC_ISSUE))
+                {
+                    issue_logs.push(log);
+                } else if let Some(m) = transfer(log) {
+                    moves.push(m);
+                }
+            }
+            ensure!(
+                tx.iter().all(|p| seen.contains(&p.index)),
+                "receipt missing expected venue execution"
+            );
+        }
+    }
+    Ok(evidence)
+}
+
+/// Recheck every staged execution, then classify evidence using the actual
+/// asset and payment rows of this transaction.
 pub(super) async fn write(
     conn: &mut PgConnection,
-    fold: &super::FoldReads<'_>,
+    prepared: Prepared,
     net: ChainNet,
     from: i64,
     to: i64,
     mana: &str,
 ) -> anyhow::Result<(Vec<i64>, bool, Vec<(i64, i32)>)> {
-    let retry:Vec<String>=sqlx::query_scalar(
-       "SELECT tx_hash FROM shop.sale_execution WHERE network=$1 AND block_number <= $2 AND NOT receipt_read
-          AND (receipt_attempted_at IS NULL OR receipt_attempted_at<timezone('UTC',now()) - interval '5 minutes')
-        ORDER BY receipt_attempted_at NULLS FIRST,block_number LIMIT 48")
-       .bind(net.db_name()).bind(from).fetch_all(&mut *conn).await?;
+    let Prepared {
+        retry,
+        executions: expected,
+        mut evidence,
+    } = prepared;
+    if from == to && retry.is_empty() {
+        return Ok((Vec::new(), false, Vec::new()));
+    }
     // An exchange of existing ERC-721s supplies every token ID in Traded.
     // Complete its receipt work in the inserting transaction, or on its
     // first eligible retry if an earlier version left the execution pending.
@@ -662,161 +868,58 @@ pub(super) async fn write(
     .bind(&retry)
     .fetch_all(&mut *conn)
     .await?;
-    let txs: BTreeMap<_, _> = executions
-        .chunk_by(|a, b| a.tx_hash == b.tx_hash)
-        .map(|tx| (tx[0].tx_hash.as_str(), tx))
-        .collect();
-    let hashes: Vec<_> = txs.keys().copied().collect();
+    ensure!(executions == expected, "sales receipt inputs changed");
+    let hashes: BTreeSet<_> = executions.iter().map(|e| e.tx_hash.as_str()).collect();
+    let hashes: Vec<_> = hashes.into_iter().collect();
     sqlx::query("UPDATE shop.sale_execution SET receipt_attempted_at=timezone('UTC',now()) WHERE network=$1 AND tx_hash=ANY($2) AND NOT receipt_read")
         .bind(net.db_name()).bind(&hashes).execute(&mut *conn).await?;
-    let mut updated = Vec::new();
+    let mut updated = BTreeSet::new();
     let mut corrected_prefix = false;
     let mut asset_changes = Vec::new();
     let mut settled_trades = Vec::new();
-    // Up to `RPC_READS_IN_FLIGHT` receipt reads are in flight at once, so at
-    // most that many response bodies are held; each is applied in queue
-    // order. Split an unreadable batch into individual envelopes, each
-    // subject to the same transport limit, behind the batches.
-    let mut pending: std::collections::VecDeque<_> =
-        hashes.chunks(24).map(|batch| (batch, false)).collect();
-    let mut reads = FuturesOrdered::new();
-    loop {
-        while reads.len() < super::RPC_READS_IN_FLIGHT
-            && let Some((batch, individual)) = pending.pop_front()
-        {
-            if individual && std::time::Instant::now() >= fold.retry_until {
-                // Only individual calls remain. Every hash was already tried in
-                // a batch and stays eligible for the usual deferred retry.
-                super::sale_history::DEFERRED_RECEIPTS
-                    .handle([net.db_name()])
-                    .increment(1);
-                continue;
-            }
-            reads.push_back(read_receipts(fold, &txs, batch, individual));
-        }
-        // Only next() polls the queued reads. Applying this result can wait
-        // on SQL locks while the next response's 60 s deadline keeps running.
-        let Some(read) = reads.next().await else {
-            break;
+    for execution in &executions {
+        let position = (execution.block, execution.index);
+        let Some(Evidence {
+            moves,
+            issues,
+            prices,
+        }) = evidence.remove(&position)
+        else {
+            continue;
         };
-        let ReceiptRead {
-            receipts,
-            headers,
-            unanswered,
-        } = read?;
-        pending.extend(unanswered.into_iter().map(|one| (one, true)));
-        for (expected, mut receipt) in receipts {
-            if receipt["status"] != "0x1" {
-                continue;
-            }
-            let tx = txs[expected];
-            let first = &tx[0];
-            ensure!(
-                receipt["transactionHash"]
-                    .as_str()
-                    .is_some_and(|h| h.eq_ignore_ascii_case(expected))
-                    && receipt["blockNumber"].as_str().and_then(hex_to_i64) == Some(first.block),
-                "receipt position mismatch"
-            );
-            let height = casts::to_u64(first.block)?;
-            let hash = &fold
-                .headers
-                .get(&height)
-                .or_else(|| headers.get(&height))
-                .context("missing sales receipt header")?
-                .hash;
-            ensure!(
-                receipt["blockHash"]
-                    .as_str()
-                    .is_some_and(|h| h.eq_ignore_ascii_case(hash)),
-                "sale receipt on another branch"
-            );
-            let logs: Vec<RpcLog> = serde_json::from_value(receipt["logs"].take())?;
-            let mut seen = BTreeSet::new();
-            let mut previous = -1;
-            let mut moves = Vec::new();
-            let mut issue_logs = Vec::new();
-            for log in &logs {
-                let index =
-                    i32::try_from(hex_to_i64(&log.log_index).context("receipt log index")?)?;
-                ensure!(
-                    index > previous
-                        && hex_to_i64(&log.block_number) == Some(first.block)
-                        && log
-                            .transaction_hash
-                            .as_deref()
-                            .is_some_and(|h| h.eq_ignore_ascii_case(&first.tx_hash))
-                        && log
-                            .block_hash
-                            .as_deref()
-                            .is_some_and(|h| h.eq_ignore_ascii_case(hash)),
-                    "inconsistent sale receipt log"
-                );
-                previous = index;
-                if let Some(kind) = venue_event(net, log) {
-                    if let Ok(i) = tx.binary_search_by_key(&index, |e| e.index) {
-                        let execution = &tx[i];
-                        ensure!(
-                            execution.kind == kind
-                                && log.address.eq_ignore_ascii_case(&execution.venue),
-                            "receipt venue mismatch"
-                        );
-                        seen.insert(index);
-                        if kind == "trade"
-                            && issued_tokens(conn, net, execution, &issue_logs).await?
-                        {
-                            asset_changes.push((execution.block, execution.index));
-                        }
-                        if let Some(slice) = payments.get(&(execution.block, index))
-                            && let Some(splits) = if kind == "store" {
-                                sales_index::decode_bought(log).ok().flatten().and_then(
-                                    |(_, lines)| {
-                                        store(
-                                            slice,
-                                            &moves,
-                                            lines.iter().map(|line| line.3.as_str()),
-                                        )
-                                    },
-                                )
-                            } else {
-                                classify(net, slice, &moves)
-                            }
-                        {
-                            ensure!(slice.len() == splits.len(), "incomplete payment allocation");
-                            for (p, split) in slice.iter().zip(splits) {
-                                save(conn, net, p, split).await?;
-                            }
-                            if kind == "trade" {
-                                settled_trades.push((execution.block, execution.index));
-                            }
-                        }
-                    }
-                    moves.clear();
-                    issue_logs.clear();
-                } else if log
-                    .topics
-                    .first()
-                    .is_some_and(|t| t.eq_ignore_ascii_case(sales_index::TOPIC_ISSUE))
-                {
-                    issue_logs.push(log);
-                } else if let Some(m) = transfer(log) {
-                    moves.push(m);
-                }
-            }
-            ensure!(
-                tx.iter().all(|p| seen.contains(&p.index)),
-                "receipt missing expected venue execution"
-            );
-            sqlx::query(
-                "UPDATE shop.sale_execution SET receipt_read=true WHERE network=$1 AND tx_hash=$2",
-            )
-            .bind(net.db_name())
-            .bind(&first.tx_hash)
-            .execute(&mut *conn)
-            .await?;
-            updated.push(expected);
-            corrected_prefix |= first.block <= from;
+        let trade = execution.kind == "trade";
+        if trade && issued_tokens(conn, net, execution, issues).await? {
+            asset_changes.push(position);
         }
+        if let Some(slice) = payments.get(&position)
+            && let Some(splits) = if execution.kind == "store" {
+                prices
+                    .as_ref()
+                    .and_then(|values| store(slice, &moves, values.iter().map(String::as_str)))
+            } else {
+                classify(net, slice, &moves)
+            }
+        {
+            ensure!(slice.len() == splits.len(), "incomplete payment allocation");
+            for (p, split) in slice.iter().zip(splits) {
+                save(conn, net, p, split).await?;
+            }
+            if trade {
+                settled_trades.push(position);
+            }
+        }
+        updated.insert(execution.tx_hash.as_str());
+        corrected_prefix |= execution.block <= from;
+    }
+    let updated: Vec<_> = updated.into_iter().collect();
+    if !updated.is_empty() {
+        sqlx::query(
+            "UPDATE shop.sale_execution SET receipt_read=true WHERE network=$1 AND tx_hash=ANY($2) AND NOT receipt_read",
+        )
+        .bind(net.db_name())
+        .bind(&updated)
+        .execute(&mut *conn)
+        .await?;
     }
     let days=sqlx::query_scalar(
         "SELECT DISTINCT block_time/86400*86400 FROM shop.sale_execution WHERE network=$1 AND (tx_hash=ANY($2) OR (block_number>$3 AND block_number<=$4))")
@@ -837,16 +940,15 @@ mod tests {
         let collection = "0x1111111111111111111111111111111111111111";
         let buyer = "0x2222222222222222222222222222222222222222";
         let venue = "0x3333333333333333333333333333333333333333";
-        let contracts = BTreeSet::from([collection]);
         let mut log =
             sales_index::tests::issue_log(collection, buyer, U256::from(21), 3, venue, 100, 1);
         assert_eq!(
-            traded_issue(&log, venue, &contracts),
+            traded_issue(&log, venue),
             Some((collection.into(), "3".into(), buyer.into(), "21".into()))
         );
-        assert!(traded_issue(&log, venue, &BTreeSet::from([buyer])).is_none());
+        assert!(traded_issue(&log, buyer).is_none());
         log.data = "0x01".into();
-        assert!(traded_issue(&log, venue, &contracts).is_none());
+        assert!(traded_issue(&log, venue).is_none());
     }
 
     fn payment(kind: &str) -> Payment {
