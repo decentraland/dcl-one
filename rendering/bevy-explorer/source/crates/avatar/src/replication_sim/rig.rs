@@ -141,9 +141,14 @@ fn play(
     );
     // a weak sender's client runs its sender only on the frames it renders
     let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
-    // the sender's frame clock strays around the source's frames, as a live client's does: its
-    // pace then spaces the sends six or seven frames apart, where on the exact frames every send
-    // falls on the sixth
+    // on a live client's frame clock the sender's frames stray around the source's: its pace then
+    // spaces the sends six or seven frames apart, where on the exact frames every send falls on
+    // the sixth
+    let jitter = if scenario.live_frame_clock {
+        SENDER_CLOCK_JITTER
+    } else {
+        0.0
+    };
     let mut sender_clock = SeededDraws::mixed(seed, SENDER_CLOCK_STREAM);
     let mut loopback = Loopback::new(net, scenario.tier, seed, SOURCE_WALLET, Instant::now());
     if lose_stops {
@@ -167,7 +172,7 @@ fn play(
         if now == source_t {
             // past its script the source stands as it ended
             let mut frame = scenario.frames[source_i.min(scenario.frames.len() - 1)].clone();
-            frame.t = source_t + SENDER_CLOCK_JITTER * (2.0 * sender_clock.draw() - 1.0);
+            frame.t = source_t + jitter * (2.0 * sender_clock.draw() - 1.0);
             if sender_frames.frame(now_ms) {
                 if let Some(sent) = sender.frame(&frame) {
                     for registration in sent.registrations {

@@ -254,6 +254,10 @@ pub struct Scenario {
     /// The source's client is on a Pulse server that carries the scene-driven animation: its
     /// scene clips go in its Pulse inputs, and none in the animation packet.
     pub clips_over_pulse: bool,
+    /// The source's client runs its sender on a live client's frame clock, which strays around
+    /// the display's refresh, so its 0.1 s pace sends six or seven frames apart: a key script's
+    /// does ([`Self::keys`]); the cells' own scenarios send on exact frames, every sixth.
+    pub live_frame_clock: bool,
     /// How often the Pulse server sends the observer the source, which it picks by their distance.
     pub tier: Tier,
     /// How long from the start the measures leave out, seconds: a first play that warms the
@@ -580,6 +584,7 @@ impl Scenario {
     pub fn repeated(&self, times: usize) -> Self {
         let played = Self {
             clips_over_pulse: self.clips_over_pulse,
+            live_frame_clock: self.live_frame_clock,
             tier: self.tier,
             warm_up: self.warm_up,
             ..Self::play(self.name, self.period, times, self.script.clone())
@@ -665,6 +670,7 @@ impl Scenario {
             script,
             period,
             clips_over_pulse: false,
+            live_frame_clock: false,
             tier: Tier::Near,
             warm_up: 0.0,
             track: None,
@@ -691,10 +697,11 @@ impl Scenario {
     /// its keys change, as the live clients' players move. It plays under the movement scene, on
     /// a Pulse server that carries the scene's clips, as the live clients do: the scene's
     /// locomotion clip and its speed follow its movement blend ([`Locomotion`]), so its state
-    /// keeps changing for a while after a stop.
+    /// keeps changing for a while after a stop. Its sender runs on a live client's frame clock
+    /// ([`Self::live_frame_clock`]).
     pub fn keys(name: &'static str, held: Vec<Held>) -> Self {
         let duration = held.last().map_or(0.0, |h| h.to);
-        Self::record(name, duration, move |t| {
+        let scenario = Self::record(name, duration, move |t| {
             let Some(h) = held.iter().find(|h| (h.from..h.to).contains(&t)) else {
                 return Input {
                     keyed: true,
@@ -736,7 +743,11 @@ impl Scenario {
                 ..Default::default()
             }
         })
-        .over_pulse()
+        .over_pulse();
+        Self {
+            live_frame_clock: true,
+            ..scenario
+        }
     }
 
     /// S1: stand 1 s, walk north 3 s, stop and stand 1.5 s.
