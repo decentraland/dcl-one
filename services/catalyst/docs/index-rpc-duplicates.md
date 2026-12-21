@@ -106,3 +106,45 @@ A request match is an opportunity to investigate. It can include simultaneous
 work, divergent branches, uncommitted results or responses that cannot be
 reused safely. The label does not prove endpoint equivalence. Neither
 observed overlap nor accepted coverage measures avoidable provider charges.
+
+## Estimate sharing while a request is in flight
+
+A five-second repeat can arrive long after the original response. To
+estimate opportunities without storing completed results, replay the same
+export with a maximum wait and an explicit upper bound on the **relative**
+clock error between replicas. Both arguments are required for this mode.
+These example values model a 250 ms wait and 5 ms relative error.
+
+```sh
+python3 tooling/index-rpc-duplicates.py --wait-ms 250 --clock-skew-ms 5 capture.log
+python3 tooling/tests/test_index_rpc_inflight.py
+```
+
+Compare `peer_candidates` with `successful_first_attempts` for each scope
+and network that has at least two `replica_labels`. Skip empty denominators.
+For example, suppose A starts at 0 ms and finishes at 100 ms. B starts at
+50 ms and finishes at 200 ms. C starts at 150 ms. The usual five-second
+report can flag both B and C. The replay can flag only B because A already
+finished when C started. A follower cannot extend the original read.
+
+The replay considers only successful first attempts. Failed calls, retries
+and accepted windows cannot supply a result. It chooses one leader per
+exact filter and inclusive range, ordered by observed start time, then
+process and sequence. A request starting at or after the recorded finish
+becomes the next leader. Each other request counts once in the first
+applicable category.
+
+| Field | Interpretation |
+| --- | --- |
+| `same_replica` | Same replica label, even across a restart |
+| `uncertain_timing` | Start is within the skew bound plus 1 ms of either end of the active read, including ties |
+| `differing_log_counts` | Decoded row counts differ, which warrants checking the providers and chain history |
+| `over_wait_limit` | Remaining time plus the skew bound and 2 ms for rounded timestamps and duration exceeds the wait |
+| `peer_candidates` | A different replica could have waited for the leader under these assumptions |
+
+Check sequence gaps, observation drops and clock synchronization first.
+Rerun across plausible wait and skew bounds. The model uses observed leader
+ordering and elapsed time through decoding. It excludes coordination overhead
+and failed leaders. Equal log counts cannot establish identical contents,
+a common branch or a safe cursor update. Validate those independently before
+considering sharing. No payload is reused by this tool.
