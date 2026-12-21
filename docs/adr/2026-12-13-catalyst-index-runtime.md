@@ -114,6 +114,10 @@ flowchart TB
   over a peer's cursor.
 - The [shared window reader](../../services/catalyst/chain-index/src/runtime/walker.rs)
   checks the requested range, timestamps and branch evidence. The
+  checkpoint header must match the requested height. At the end of the
+  returned prefix, even if shortened, every supplied log hash and
+  timestamp and the resolved block time must agree with the end header.
+  A contradiction stops the read before routing or publication. The
   [router](../../services/catalyst/chain-index/src/runtime/routing.rs)
   combines compatible filters and returns an ordered log batch per member.
   Neither component writes a cursor.

@@ -130,10 +130,10 @@ pub async fn read_window(
         Some(read.value)
     };
     let diverged = if let Some((number, hash)) = checkpoint {
-        let read = source
-            .header(u64::try_from(number).context("negative checkpoint height")?)
-            .await?;
+        let number = u64::try_from(number).context("negative checkpoint height")?;
+        let read = source.header(number).await?;
         requests += read.requests;
+        anyhow::ensure!(read.value.number == number, "checkpoint height mismatch");
         !read.value.hash.eq_ignore_ascii_case(hash)
     } else {
         false
@@ -149,6 +149,7 @@ pub async fn read_window(
         header.number == window.reached,
         "window end header mismatch"
     );
+    check_end_evidence(&window.logs, &times.value, &header)?;
     Ok(VerifiedWindow {
         window,
         times: times.value,
@@ -156,6 +157,38 @@ pub async fn read_window(
         requests,
         diverged,
     })
+}
+
+fn check_end_evidence(
+    logs: &[RpcLog],
+    times: &HashMap<i64, i64>,
+    header: &BlockHeader,
+) -> anyhow::Result<()> {
+    // Positions are ordered. Only the trailing logs can name the end
+    // block. Check all supplied evidence before a caller can advance.
+    let end = i64::try_from(header.number)?;
+    for log in logs
+        .iter()
+        .rev()
+        .take_while(|log| hex_to_i64(&log.block_number) == Some(end))
+    {
+        if let Some(hash) = &log.block_hash {
+            anyhow::ensure!(
+                hash.eq_ignore_ascii_case(&header.hash),
+                "end log hash mismatch"
+            );
+        }
+        if let Some(timestamp) = &log.block_timestamp {
+            anyhow::ensure!(
+                hex_to_i64(timestamp) == Some(header.timestamp),
+                "end log timestamp mismatch"
+            );
+        }
+    }
+    if let Some(time) = times.get(&end) {
+        anyhow::ensure!(*time == header.timestamp, "end time mismatch");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -405,6 +438,50 @@ mod tests {
         assert_eq!(read.requests, 7);
         assert!(read.diverged);
         assert_eq!(finalized, Some(header(10, "later")));
+    }
+
+    #[test]
+    fn every_end_log_and_the_resolved_time_must_agree_with_the_header() {
+        let end = header(6, "0xab");
+        let mut times = HashMap::from([(6, 42)]);
+        let last = RpcLog {
+            address: String::new(),
+            topics: vec![],
+            data: String::new(),
+            block_number: "0x6".into(),
+            log_index: "0x1".into(),
+            block_hash: Some("0xAB".into()),
+            block_timestamp: None,
+            transaction_hash: None,
+        };
+        let mut first = last.clone();
+        first.log_index = "0x0".into();
+        first.block_timestamp = Some("0x2a".into());
+        first.block_hash = Some("0xcd".into());
+        assert!(check_end_evidence(&[first.clone(), last.clone()], &times, &end).is_err());
+        first.block_number = "0x5".into();
+        let logs = [first, last];
+        check_end_evidence(&logs, &times, &end).unwrap();
+        times.insert(6, 99);
+        assert_eq!(
+            check_end_evidence(&logs, &times, &end)
+                .unwrap_err()
+                .to_string(),
+            "end time mismatch"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_checkpoint_at_the_wrong_height_even_if_the_hash_matches() {
+        let source = Source {
+            reached: 9,
+            headers: Mutex::new([at(9, "tip"), (1, header(2, "parent")), at(9, "tip")].into()),
+        };
+        let result = read_window(&source, 2, 9, &[], &mut 1, &mut None, Some((1, "parent"))).await;
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "checkpoint height mismatch"
+        );
     }
 
     #[tokio::test]

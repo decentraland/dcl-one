@@ -1124,6 +1124,78 @@ async fn status_of(pool: &PgPool, id: &str) -> Option<String> {
 }
 
 #[tokio::test]
+async fn a_conflicting_end_log_cannot_be_published() {
+    for mode in ["consistent", "hash", "timestamp", "missing_hash"] {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let index = TradeEventsIndex::mainnet(ChainNet::Matic);
+        let end = index.start_block() + 20;
+        let market = trade_events::marketplaces(ChainNet::Matic)[1].0;
+        let chain = FakeChain::new(
+            end + 64,
+            vec![signer_index(end, market, ALICE, 1)],
+            1000,
+            100,
+        );
+        chain.strip_block_hash.store(true, Ordering::SeqCst);
+        if mode != "missing_hash" {
+            let h = if mode == "hash" {
+                format!("0x{:064x}", 123)
+            } else {
+                chain.hash_of(end)
+            };
+            chain.logs.lock()[0]["blockHash"] = json!(h);
+        }
+        if mode == "timestamp" {
+            chain.logs.lock()[0]["blockTimestamp"] = json!("0x2a");
+        }
+        let url = serve(chain.clone()).await;
+        let state = state_over(db.pool.clone(), &url, index_settings(100, 1000), false);
+        let outcome = try_pass(&state, &url, &index).await;
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM shop.trade_event WHERE block_number=$1")
+                .bind(end as i64)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let cursor: Option<(i64, Option<String>)> = sqlx::query_as(
+            "SELECT last_block, last_block_hash FROM shop.chain_cursor
+             WHERE network = 'matic' AND indexer = $1",
+        )
+        .bind(index.indexer())
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap();
+        let persisted: Option<i64> =
+            sqlx::query_scalar("SELECT block_time FROM shop.trade_event WHERE block_number=$1")
+                .bind(end as i64)
+                .fetch_optional(&db.pool)
+                .await
+                .unwrap();
+        let expected = time_of(end);
+        if mode == "hash" || mode == "timestamp" {
+            let error = outcome
+                .err()
+                .expect("contradictory end evidence")
+                .to_string();
+            assert!(
+                error.contains(&format!("end log {mode} mismatch")),
+                "{error}"
+            );
+            assert_eq!(rows, 0);
+            assert!(cursor.is_none_or(|(height, _)| height < end as i64));
+        } else {
+            assert!(outcome.unwrap().published);
+            assert_eq!(rows, 1);
+            assert_eq!(persisted, Some(expected));
+            assert_eq!(cursor, Some((end as i64, Some(chain.hash_of(end)))));
+        }
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
 async fn the_trade_events_walk_refuses_an_endpoint_of_another_chain() {
     let url = serve(FakeChain::new(1_000, vec![], 10_000, 1_000)).await;
     let http = crate::http::Outbound::for_tests();
