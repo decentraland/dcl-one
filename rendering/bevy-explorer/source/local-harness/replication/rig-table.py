@@ -173,7 +173,6 @@ ROWS = (
     ("m9_turn_over", "M9 turn_over yaw max, deg", 1, "max", "≤ 5", _le(5), None),
     ("m9_turn_lag_ms", "M9 turn lag max size, ms", 0, "max", "≤ 30", _le(30), None),
     ("m9_e_perp_p95", "M9 E⊥ on path turns P95, cm", 1, "med", "not tightened", None, None),
-    ("m10_rate_step", "M10 rate change per frame max", 3, "max", "", None, None),
     ("m10_c3_p1", "M10 C3 playhead rate over 1 s, P1", 3, "min", "≥ 0.90", _ge(0.90), None),
     ("m10_c3_p99", "M10 C3 playhead rate over 1 s, P99", 3, "max", "≤ 1.06", _le(1.06), None),
     ("m11_lat_obs_p95", "M11 sideways speed P95, replica, m/s", 2, "med", "comparative", None, None),
@@ -230,6 +229,9 @@ def perception_table(columns, level=None):
 def edges_report(cells, only=None):
     """The --edges tables: the cells' joined values for each edges, then each pair of cells."""
     pairs = edges_pairs(cells, only)
+    missing = sorted(set(only or ()) - {name for name, _, _ in pairs})
+    if missing:
+        raise SystemExit(f"no cell with a `<name>_shared` twin is named {', '.join(missing)}")
     if not pairs:
         raise SystemExit("no cell has a `<name>_shared` twin")
     shipped_edges, shared_edges = pairs[0][1]["edges"], pairs[0][2]["edges"]
@@ -258,6 +260,10 @@ def main():
                     help="the perception measures, each cell against its `<name>_shared` twin")
     ap.add_argument("--cells", help="with --edges, only these cells, comma-separated")
     a = ap.parse_args()
+    if a.edges and a.before:
+        ap.error("--edges compares the edges of one log: leave out --before")
+    if a.cells and not a.edges:
+        ap.error("--cells chooses the cells of --edges: give --edges too")
     after = parse(a.after)
     if a.edges:
         print(edges_report(after, set(a.cells.split(",")) if a.cells else None))
@@ -265,6 +271,8 @@ def main():
     before = parse(a.before) if a.before else None
     names = sorted(set(after) & set(before)) if before else sorted(after)
     names = [n for n in names if not n.endswith(SHARED)]
+    if not names:
+        raise SystemExit("no cell to summarise: the `<name>_shared` twins are left out of the summary")
     fmt = lambda v: "-" if v != v else f"{v:.1f}".removesuffix(".0")
     moving = sum(1 for n in names if after[n]["past"] == after[n]["past"])
     print(f"| {len(names)} cells ({moving} with movement), worst of 3 runs | " + ("Before | After |" if before else "Value |"))

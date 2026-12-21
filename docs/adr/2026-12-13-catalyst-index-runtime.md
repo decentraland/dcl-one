@@ -114,9 +114,18 @@ flowchart TB
   over a peer's cursor.
 - The [shared window reader](../../services/catalyst/chain-index/src/runtime/walker.rs)
   checks the requested range, timestamps and branch evidence. The
+  checkpoint header must match the requested height. At the end of the
+  returned prefix, even if shortened, every supplied log hash and
+  timestamp and the resolved block time must agree with the end header.
+  A contradiction stops the read before routing or publication. The
   [router](../../services/catalyst/chain-index/src/runtime/routing.rs)
   combines compatible filters and returns an ordered log batch per member.
   Neither component writes a cursor.
+- [Historical backfill](../../services/catalyst/shop/src/market/chain_walk.rs)
+  checks log ordering and agreement between logs at each height. When a
+  cursor witness is available, it checks the cursor header before and
+  after the read. It does not fetch a separate header for each backfill
+  window end, so the end-header check above applies only to forward walks.
 - The [solo](../../services/catalyst/shop/src/market/chain_walk.rs) and
   [grouped](../../services/catalyst/shop/src/market/chain_group.rs) Shop
   passes choose the target, verify chain identity, recover from branch
@@ -168,8 +177,10 @@ process runs all its configured projections and still checks cursor ownership.
 - In-flight lease requests can finish during shutdown so the driver
   can release any lock they acquire.
 - Even at the tip, a pass can check freshness or perform time-dependent
-  work. Only independent Committee passes can slow their polling when
-  idle backoff is enabled. See the [cadence and reset rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
+  work. With idle backoff enabled, only a solo Committee pass whose
+  final hint permits a shared walk can slow polling. The 15-second
+  cap leaves longer intervals unchanged, including the 30-second mirror
+  default. See the [cadence and reset rules](2026-12-12-catalyst-chain-indexers.md#scheduling-and-publication).
 - A lagging projection resumes from its own durable progress. A pass can
   exhaust its budget before catching up. A later pass continues the scan.
 
@@ -237,7 +248,9 @@ backoff. Each member gets a fresh budget on its next attempt.
 | Network supervisor | `supervisor::run` | Observe shutdown, drain completions and release leases. Release builds also assert that expiry clears the acquisition and dispatch starts work, acquires a lease or defers the slot. A violation panics the network supervisor to prevent a busy loop. The jobs harness marks the job failed and does not restart it. Check lease handoff to another eligible replica and restart the affected process to restore its supervisor. A single replica stops indexing that network until restart. |
 | Scheduling | [`Slot` and `IdleCadence`](../../services/catalyst/chain-index/src/runtime/schedule.rs) | A fallback spends its remaining budget. Losing a lease clears the in-memory checkpoint and fallback state. |
 | Read admission | [`Budget` and `ScanRange`](../../services/catalyst/chain-index/src/runtime/scan.rs) | Shop allows a first paid read for progress. LAND applies a strict remaining allowance. A returned prefix must end inside the requested inclusive range. |
-| Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The chain walker validates headers, timestamps and coverage before offering a window to a writer. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
+| Source | [`LogSource`](../../services/catalyst/chain-index/src/logs.rs) | The source supplies headers, logs and block times. A network label such as `matic` alone cannot distinguish Polygon from Amoy. |
+| Window verification | [`runtime::walker`](../../services/catalyst/chain-index/src/runtime/walker.rs) | `read_window` checks the covered range and header witnesses, fills block times and reports predecessor divergence. The caller must recover from divergence before committing. |
+| Shared log routing | [`runtime::routing`](../../services/catalyst/chain-index/src/runtime/routing.rs) | `filter_of` identifies filters that need a solo walk. `union` combines compatible filters and `route` delivers each log once to each matching member. |
 | Projection | [`ChainIndex`](../../services/catalyst/shop/src/market/chain_walk.rs) | The writer defines filters, capture, extra coverage, rewind, fold, publication and repair. `walks_alone` controls sharing. `holds_fold` can defer folding while an existing publication is within `READY_WINDOW`. |
 | Commit | [`commit_window` and `CommitReceipt`](../../services/catalyst/shop/src/market/chain_walk.rs) | A receipt reports committed height, input logs and written rows only after commit. The durable cursor and hash remain the source of truth after restart. |
 
@@ -466,8 +479,11 @@ a committed prefix before handing over a live writer.
 
 Shop shares a reader for solo and grouped passes. Historical bid repair,
 NFT estate repair and third-party registry repair each check their own
-block anchors around historical reads. Before a
-second domain adopts it, replay its history through its current reader and
-the shared reader. Compare checkpoints, persisted rows and consumer answers. LAND keeps
-its periodic job and authorization evidence. It uses `Budget` and
-`ScanRange` independently of the network supervisor.
+block anchors around historical reads. The [source comparison tool](../../services/catalyst/shop/src/market/compare_sources.rs)
+also uses its own `rpc_read` to check the opening and closing headers
+and the previous window’s end hash. It shares `window_times` with the walker.
+Before another domain adopts the shared reader, replay its history through
+its current reader and the shared reader. Compare checkpoints, persisted
+rows and consumer answers. LAND keeps its periodic job and authorization
+evidence. It uses `Budget` and `ScanRange` independently of the network
+supervisor.

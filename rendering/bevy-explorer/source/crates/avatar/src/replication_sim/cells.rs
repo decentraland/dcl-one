@@ -1216,7 +1216,7 @@ impl Receiver for ExactCopy {
                 extrapolating: Some(false),
                 correction: Some(0.0),
                 buffered: 0,
-                far_tier: false,
+                interval: None,
                 newest_server_secs: None,
             }),
             pair: None,

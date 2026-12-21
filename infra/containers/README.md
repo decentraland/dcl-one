@@ -46,8 +46,13 @@ are external. Explorer images: pipeline.
   with `--features livekit`, from the same patched SDK and libwebrtc as `cast-bot`, its notices
   at `share/doc/catalyst-message-router/libwebrtc-LICENSE.md`). `serve` does not start it: run
   one container of the same digest with the entrypoint `/bin/catalyst-message-router` and no
-  command, one replica, restarted whenever it exits (it exits non-zero when it cannot stay in the
-  room). It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
+  command, one replica, restarted whenever it exits. During token or signaling outages the
+  router retries with backoff. Use `/health/live` for liveness and `/health/ready` for room
+  membership. Alert on sustained `livekit_connection_status == 0` and inspect
+  `connect_failures_total{stage,status}` to locate the failure. A 401 or 403 at
+  `livekit_handshake` triggers a retry. At `token_request` or `livekit_validation` it
+  confirms a denial. Terminal failures exit non-zero.
+  It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
   (`<serve>/internal/message-router/token/v1` at serve's private address: https, or http to a
   private IP or loopback), `MESSAGE_ROUTER_KEY` or `MESSAGE_ROUTER_KEY_FILE`,
   `MESSAGE_ROUTER_REPLICA=0`, and `MESSAGE_ROUTER_LIVEKIT_URL` when the SFU has a private
@@ -328,13 +333,17 @@ the grace period, the connector can remain unowned and upgrades return 503.
    in the rollout checks.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
-   convergence. During that delay the listener still serves requests. Allow additional
+   convergence. During that delay the listener still serves ordinary HTTP requests.
+   A leased connector starts handing off its role as soon as readiness withdraws.
+   A retiring standby stops competing for the lease. Allow additional
    termination time for socket shutdown (18 seconds), workers (30 seconds) and
    outstanding HTTP responses. Set the orchestrator grace period above the configured
    delay plus 48 seconds and the longest outstanding request. Observe the last new assignment at every gateway.
 6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
-   connector lease. When the owner exits, clients reconnect after close code 1012.
-   The holder releases its lease during worker shutdown after the socket drain.
+   connector lease. Verify a healthy standby before stopping the owner. The owner
+   closes sockets with code 1012, waits up to 18 seconds for socket teardown and
+   stops its island subscriber before releasing the lease. The next candidate can
+   admit clients while the retiring process still serves HTTP.
    A client that retries immediately can receive 503 while the old owner drains
    or the next candidate waits to poll. Honor `Retry-After` and retry with jitter.
    By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
@@ -737,6 +746,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - Sites' `/shop/cart` can send one document that a shared cache (a CDN) may keep: with `SHOP_CART_SHARED_CACHE=true` (off when unset) and `PUBLIC_CATALYST_URL` set (the document's links must not come from a request), a top-level navigation gets `Cache-Control: public, max-age=0, s-maxage=60`, `CDN-Cache-Control: max-age=60, stale-while-revalidate=300` and `Vary: Sec-Fetch-Dest`, without the visitor's session, wallet or language (`apps/sites/src/routes/shop/shared-cart.ts`). Browsers keep no copy. Turn it on only behind a cache that keys on `Sec-Fetch-Dest` and that a deploy purges.
 - Behind the gateway, `/play` dials Pulse on the page's host. Pulse is UDP, which an HTTP-only front (a CDN proxy, a load balancer) cannot carry, so a deployment whose Pulse sits elsewhere sets `PUBLIC_PULSE_SERVER` (`host[:port]`, port 7743 when omitted) on Sites, which hands it to `/play` as `window.__DCL_PUBLIC__.pulseServer`. Where `/play` composes services from a base domain instead (a `decentraland.*` subdomain, or a `?baseDomain=` other than the page host), it ignores it. The engine writes the Pulse host into every link it syncs, so changing or removing `PUBLIC_PULSE_SERVER` later sends links that still carry the old host through the untrusted-link gate.
 - Behind the gateway, `/play` reads the asset-bundle generator's output (Bevy variants, near and far LODs) from `https://abgen-cdn.decentraland.org`, where the production pipeline publishes. A deployment whose own converter publishes elsewhere, such as a sub-path of that bucket, sets `PUBLIC_ABGEN_CDN` on Sites to that base (a full `http(s)` URL, no query), which Sites hands to `/play` as `window.__DCL_PUBLIC__.abgenCdn`. As with `PUBLIC_PULSE_SERVER`, `/play` ignores it where it composes services from a base domain, an entry `?abgenCdn=` wins over it, and an invalid value is ignored with a console warning. Native launches against that deployment pass `--abgen-cdn`.
+- Sites serves the Decentraland mobile app associations at `/.well-known/assetlinks.json` and `/.well-known/apple-app-site-association` on `decentraland.org`. Set `MOBILE_APP_LINKS_HOST` to replace that default with the exact hostname authorized to publish the same app IDs and signing certificates. Other hosts receive 404. The mobile build must also recognize that domain.
 - Sites' blog (`/blog`) reads cms-server, the Contentful cache decentraland/sites reads: `BLOG_CMS_URL` is its full `<origin>/spaces/<space>/environments/<environment>` base. Unset, or with the CMS unreachable, the blog pages answer 503. TODO(cms-migration): point `BLOG_CMS_URL` at the in-tree catalyst CMS area once cms-server is migrated into dcl-one; today it is the external cms-server.
 - Sites' sign-in (`/auth/login`) offers each option only when its public identifier is set, the same ones decentraland.org ships: `THIRDWEB_CLIENT_ID` (email codes), `MAGIC_API_KEY` (Magic's publishable key: Google, Apple, Discord, X) and `WALLETCONNECT_PROJECT_ID`. A different identifier signs the same account into a different wallet. Magic must allow the site's origin and `<origin>/auth/callback`. `FEATURE_FLAGS_ORIGIN` names the site whose `dapps-sign-in-primary-option` rollout lays it out (decentraland.org when unset). Locally, `tooling/dev.py` takes the three identifiers, and nothing else of the shell's, from the environment it is started in.
 - `/play`'s PLAY AS GUEST uses a thirdweb guest wallet on `decentraland.*` hosts. Elsewhere the browser makes the guest's key and keeps only the sign-in it signs, so the guest gets a new wallet once that sign-in is within a day of expiring. On a deployment whose origin the thirdweb project allows, `/play?guestWallet=thirdweb` asks for the thirdweb guest instead; the browser keeps that guest's session, so later visits use it without the parameter. That choice stays with the browser until its site data is cleared, so an origin later dropped from the thirdweb project's allowlist needs that to go back to a local guest.
