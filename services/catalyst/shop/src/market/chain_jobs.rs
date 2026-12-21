@@ -1823,8 +1823,8 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         let shadow = portal
             .filter(|p| p.mode == PortalMode::Shadow)
             .and_then(|p| spawn_shadow(jobs, p, net));
-        let admission = portal.and_then(|p| match p.mode {
-            PortalMode::Source { deadline } => admission(p, net, deadline),
+        let portal_source = portal.and_then(|p| match p.mode {
+            PortalMode::Source { deadline } => build_portal_source(p, net, deadline),
             PortalMode::Shadow => None,
         });
         spawn(
@@ -1840,7 +1840,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 post_fold_wait: Duration::from_millis(1),
                 stats: Arc::default(),
                 shadow,
-                portal: admission,
+                portal: portal_source,
             },
         );
     }
@@ -1848,7 +1848,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
 
 /// `net`'s portal as a source; `None` when its reader cannot be built
 /// (startup already checked it).
-fn admission(
+fn build_portal_source(
     settings: &PortalSettings,
     net: ChainNet,
     deadline: Duration,
