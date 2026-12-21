@@ -101,7 +101,7 @@ pub struct Loopback {
     decoder: PulseDecoder,
     clock: Instant,
     /// The time the server placed each state it took at (seconds on its clock) and when the
-    /// sender sent it (milliseconds), oldest first.
+    /// sender sent it (milliseconds, whole as its sample time reads them), oldest first.
     published: VecDeque<(f64, f64)>,
     /// Whether the sender sends the time it sampled each input, as every client does; an older
     /// one sends none, and the server stamps its states on their arrival.
@@ -290,7 +290,8 @@ impl Loopback {
                 if self.published.len() == PUBLISHED_KEPT {
                     self.published.pop_front();
                 }
-                self.published.push_back((server_secs, sent_ms));
+                // the whole millisecond its sample time reads, which the server places from
+                self.published.push_back((server_secs, sent_ms.round()));
             }
         }
         for (_, request) in self.resyncs.deliver(now_ms) {
@@ -387,9 +388,9 @@ impl Loopback {
         arrivals
     }
 
-    /// When the sender sent what the server places at `server_secs`, milliseconds: between two
-    /// states the server took, in proportion; before the first or past the last it remembers, at
-    /// that one's offset. `None` before the server took any.
+    /// When the sender sent what the server places at `server_secs`, whole milliseconds at each
+    /// state the server took and in proportion between two; before the first or past the last it
+    /// remembers, at that one's offset. `None` before the server took any.
     pub fn sent_ms_at(&self, server_secs: f64) -> Option<f64> {
         let after = self
             .published
