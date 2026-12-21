@@ -1792,6 +1792,7 @@ fn drain_inbound(
             ),
             Err(err) => {
                 warn!("pulse: failed to decode ServerMessage: {err}");
+                session.decoder.count_undecodable();
                 continue;
             }
         };

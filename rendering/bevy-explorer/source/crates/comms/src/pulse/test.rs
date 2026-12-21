@@ -3054,3 +3054,311 @@ fn a_reset_starts_a_new_clock_epoch() {
     assert_ne!(rejoined.clock_epoch, before.clock_epoch);
     assert_eq!(next.clock_epoch, rejoined.clock_epoch);
 }
+
+/// A peer's counters follow what the decoder made of its messages: its join, a delta whose
+/// baseline was never held, the resync that asked for it, the full state that answered, and its
+/// leave. A departed peer is still described, as no longer present.
+#[test]
+fn a_join_a_gap_its_reply_and_a_leave_are_counted() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    decoder.handle_at(delta(SUBJECT, 7, 8, 1500, 5.0), now);
+    decoder.handle_at(player_state_full(8, 1600, 5.0), now);
+    decoder.handle_at(left(SUBJECT), now);
+
+    let peer = decoder
+        .peer(wallet(), now)
+        .expect("a departed peer keeps its counters");
+    assert!(!peer.present);
+    assert_eq!(peer.subject_id, None);
+    assert_eq!(
+        peer.counters,
+        PeerCounters {
+            joins: 1,
+            sequence_gaps: 1,
+            resyncs_requested: 1,
+            full_states: 1,
+            leaves: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        decoder.connection_counters(),
+        ConnectionCounters {
+            messages_received: 4,
+            sequence_gaps: 1,
+            ..Default::default()
+        }
+    );
+}
+
+/// A held peer is described from its subject: where it is, how far its state lags the newest
+/// tick, when it was last heard, the probe out for it, and the emote it plays.
+#[test]
+fn a_held_peer_is_described_from_its_subject() {
+    let t = Instant::now();
+    let at = |millis: u64| t + Duration::from_millis(millis);
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_home(SUBJECT, WALLET), t);
+    decoder.handle_at(emote_started(2, 1100, "wave", 1.0), at(100));
+    assert!(send_probe(&mut decoder, 2, at(2000)).is_some());
+
+    let peer = decoder.peer(wallet(), at(2500)).expect("held");
+    assert!(peer.present);
+    assert_eq!(peer.subject_id, Some(SUBJECT));
+    assert_eq!(peer.realm.as_deref(), Some("home"));
+    assert_eq!(peer.parcel, Some([10, 20]));
+    assert_eq!(peer.profile_version, Some(3));
+    assert_eq!(peer.sequence, Some(2));
+    assert_eq!(peer.tick_age_ms, Some(0));
+    assert_eq!(peer.heard_ago_ms, Some(2400));
+    assert_eq!(peer.pending_resync, None);
+    assert_eq!(peer.probe_out_ms, Some(500));
+    assert_eq!(peer.emote.as_deref(), Some("wave"));
+    assert_eq!(
+        peer.counters,
+        PeerCounters {
+            joins: 1,
+            full_states: 1,
+            emote_starts: 1,
+            probes_sent: 1,
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn a_pending_resync_reports_its_wait_and_attempts() {
+    let t0 = Instant::now();
+    let mut decoder = decoder_with_retry_gap(t0);
+    assert_eq!(
+        decoder.peer(wallet(), t0).unwrap().pending_resync,
+        Some(PendingResync {
+            waited_ms: 0,
+            attempts: 1
+        })
+    );
+
+    let retried = t0 + Duration::from_secs(1);
+    assert!(is_one_resync(&decoder.retry_resyncs(retried), SUBJECT, 5));
+    let peer = decoder.peer(wallet(), retried).unwrap();
+    assert_eq!(
+        peer.pending_resync,
+        Some(PendingResync {
+            waited_ms: 1000,
+            attempts: 2
+        })
+    );
+    assert_eq!(peer.counters.resyncs_requested, 2);
+}
+
+/// The server hands a freed subject id to another wallet, after the first one's leave or without
+/// it: what comes for the id afterwards counts against the new wallet.
+#[test]
+fn a_reused_subject_id_counts_against_the_new_wallet() {
+    for with_leave in [true, false] {
+        let now = Instant::now();
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        decoder.handle_at(joined_home(SUBJECT, WALLET), now);
+        if with_leave {
+            decoder.handle_at(left(SUBJECT), now);
+        }
+        decoder.handle_at(joined_home(SUBJECT, OTHER), now);
+        decoder.handle_at(delta(SUBJECT, 1, 2, 1500, 5.0), now);
+
+        let first = decoder.peer(wallet(), now).unwrap();
+        assert!(!first.present, "with_leave {with_leave}");
+        assert_eq!(
+            first.counters,
+            PeerCounters {
+                joins: 1,
+                leaves: 1,
+                ..Default::default()
+            },
+            "with_leave {with_leave}"
+        );
+        let second = decoder.peer(other(), now).unwrap();
+        assert!(second.present, "with_leave {with_leave}");
+        assert_eq!(second.subject_id, Some(SUBJECT));
+        assert_eq!(
+            second.counters,
+            PeerCounters {
+                joins: 1,
+                deltas: 1,
+                ..Default::default()
+            },
+            "with_leave {with_leave}"
+        );
+    }
+}
+
+/// A newer session of a wallet replaces its subject under another id, in the realm it was in or
+/// in another one. The wallet is listed once, under the newest id, with both joins; it never
+/// stopped being held, so no leave is counted, even where the decoder takes the wallet out of the
+/// realm it left.
+#[test]
+fn a_replaced_session_lists_the_wallet_once() {
+    for realm in ["home", "away"] {
+        let now = Instant::now();
+        let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+        decoder.handle_at(joined_home(1, WALLET), now);
+        decoder.handle_at(
+            server_msg(joined_in_realm(2, WALLET, realm, (1.0, 2.0, 3.0))),
+            now,
+        );
+
+        let peers = decoder.peers(now);
+        assert_eq!(peers.len(), 1, "{realm}");
+        assert_eq!(peers[0].wallet, wallet());
+        assert!(peers[0].present);
+        assert_eq!(peers[0].subject_id, Some(2));
+        assert_eq!(peers[0].realm.as_deref(), Some(realm));
+        assert_eq!(peers[0].counters.joins, 2, "{realm}");
+        assert_eq!(peers[0].counters.leaves, 0, "{realm}");
+    }
+}
+
+/// A teleport into another realm is announced downstream like a join, but it is the held
+/// subject's teleport, and counts as one.
+#[test]
+fn a_teleport_into_another_realm_counts_as_a_teleport() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_home(SUBJECT, WALLET), now);
+    decoder.handle_at(teleported(2, 1500, "away"), now);
+
+    let peer = decoder.peer(wallet(), now).unwrap();
+    assert_eq!(peer.realm.as_deref(), Some("away"));
+    assert_eq!(
+        peer.counters,
+        PeerCounters {
+            joins: 1,
+            teleports: 1,
+            ..Default::default()
+        }
+    );
+}
+
+/// The 0x-prefixed wallet of number `n`.
+fn numbered_wallet(n: u32) -> String {
+    format!("0x{n:040x}")
+}
+
+/// Heavy churn in a crowd: the counters of departed wallets stay bounded, the oldest departure
+/// going first.
+#[test]
+fn departed_counters_are_bounded() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    let wallets: Vec<String> = (1..=1100).map(numbered_wallet).collect();
+    for (n, wallet) in wallets.iter().enumerate() {
+        let subject_id = 100 + n as u32;
+        decoder.handle_at(joined_home(subject_id, wallet), now);
+        decoder.handle_at(left(subject_id), now);
+    }
+
+    assert_eq!(decoder.peers(now).len(), 1024);
+    let peer = |wallet: &String| decoder.peer(wallet.parse().unwrap(), now);
+    assert!(wallets[..76].iter().all(|wallet| peer(wallet).is_none()));
+    assert!(wallets[76..]
+        .iter()
+        .all(|wallet| peer(wallet).is_some_and(|peer| !peer.present && peer.counters.joins == 1)));
+}
+
+/// A departed wallet's counters are kept for ten minutes; one that joins again after that starts
+/// afresh.
+#[test]
+fn departed_counters_expire_after_ten_minutes() {
+    let t = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_home(SUBJECT, WALLET), t);
+    decoder.handle_at(left(SUBJECT), t);
+
+    assert_eq!(decoder.peers(t + Duration::from_secs(599)).len(), 1);
+    let expired = t + Duration::from_secs(601);
+    assert!(decoder.peers(expired).is_empty());
+    assert!(decoder.peer(wallet(), expired).is_none());
+
+    decoder.handle_at(joined_home(SUBJECT, WALLET), expired);
+    assert_eq!(decoder.peer(wallet(), expired).unwrap().counters.joins, 1);
+}
+
+/// A new connection forgets every subject, not the wallets' counters: a wallet the new server
+/// announces again resumes them. The connection's own counters start again.
+#[test]
+fn a_reset_keeps_counters_and_clears_connection_counters() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    decoder.handle_at(delta(99, 0, 1, 1500, 1.0), now);
+    decoder.handle_at(
+        server_msg(pulse::server_message::Message::PlayerStateFull(
+            pulse::PlayerStateFull {
+                subject_id: 99,
+                sequence: 1,
+                server_tick: 1500,
+                state: Some(player_state((1.0, 2.0, 3.0), 0)),
+            },
+        )),
+        now,
+    );
+    decoder.count_undecodable();
+    assert_eq!(
+        decoder.connection_counters(),
+        ConnectionCounters {
+            messages_received: 3,
+            unknown_subject_messages: 2,
+            undecodable: 1,
+            sequence_gaps: 0,
+        }
+    );
+
+    decoder.reset();
+
+    assert_eq!(decoder.connection_counters(), ConnectionCounters::default());
+    let peer = decoder.peer(wallet(), now).unwrap();
+    assert!(!peer.present);
+    assert_eq!(peer.counters.joins, 1);
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    let peer = decoder.peer(wallet(), now).unwrap();
+    assert!(peer.present);
+    assert_eq!(peer.counters.joins, 2);
+}
+
+/// A subject's tick age is how far its newest state lags the newest tick on the connection,
+/// unwrapped: one subject heard just before the server clock rolled over and another just after
+/// are a few milliseconds apart, not 49 days.
+#[test]
+fn tick_age_survives_the_tick_rollover() {
+    const TICKS: [u32; 4] = [u32::MAX - 50, u32::MAX - 10, 30, 70];
+
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    for (subject_id, wallet) in [(SUBJECT, WALLET), (OTHER_SUBJECT, OTHER)] {
+        let pulse::server_message::Message::PlayerJoined(mut join) =
+            joined_in_realm(subject_id, wallet, "home", (1.0, 2.0, 3.0))
+        else {
+            unreachable!()
+        };
+        let full = join.state.as_mut().unwrap();
+        full.sequence = 5;
+        full.server_tick = u32::MAX - 100;
+        decoder.handle_at(
+            server_msg(pulse::server_message::Message::PlayerJoined(join)),
+            now,
+        );
+    }
+    // `wallet()` is last heard before the rollover, the other subject after it.
+    for (i, tick) in TICKS.iter().enumerate() {
+        let seq = 5 + i as u32;
+        if i < 2 {
+            decoder.handle_at(delta(SUBJECT, seq, seq + 1, *tick, 1.0), now);
+        }
+        decoder.handle_at(delta(OTHER_SUBJECT, seq, seq + 1, *tick, 4.0), now);
+    }
+
+    // (2^32 + 70) - (2^32 - 11)
+    assert_eq!(decoder.peer(wallet(), now).unwrap().tick_age_ms, Some(81));
+    assert_eq!(decoder.peer(other(), now).unwrap().tick_age_ms, Some(0));
+}
