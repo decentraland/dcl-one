@@ -266,6 +266,8 @@ pub struct EventPage {
     pub latest_seq: u64,
     /// Events after `since` were already dropped, so the history is partial.
     pub truncated: bool,
+    /// More events match the query after the last one returned: read on from its seq.
+    pub more: bool,
     pub events: Vec<DiagnosticEvent>,
 }
 

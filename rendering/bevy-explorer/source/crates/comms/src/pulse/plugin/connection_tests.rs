@@ -329,12 +329,12 @@ impl Harness {
         self.world.resource_mut::<PulseSession>()
     }
 
-    /// The session dials again and comes up in `state` on a fresh link, whose driver end replaces
-    /// the harness's.
+    /// The session dials again, starting a connection as `drive_connection` does, and comes up in
+    /// `state` on a fresh link, whose driver end replaces the harness's.
     fn redial(&mut self, state: Connection) {
         let (link, driver) = transport::pulse_channels(16);
         let mut session = self.world.resource_mut::<PulseSession>();
-        session.link = Some(link);
+        session.start_connection(link, None);
         session.state = state;
         self.driver = driver;
     }
@@ -2862,6 +2862,113 @@ fn events_of(harness: &Harness, kind: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// A refused grant that a new one replaces does not stop the listener, so no stop is recorded;
+/// without a required grant the refusal is terminal, and the stop is recorded once.
+#[test]
+fn a_refused_grant_records_a_stop_only_when_the_listener_stops() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut grants = PulseListenerGrants::required();
+    grants.set("scene", granted(3600));
+    harness.world.insert_resource(grants);
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(3600)));
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::SceneListenerGrantRejected,
+    ));
+    harness.pump_at(2.0);
+    assert!(matches!(harness.session().state, Connection::Down { .. }));
+    assert_eq!(events_of(&harness, "pulseGrantRefused").len(), 1);
+    assert!(events_of(&harness, "pulseStopped").is_empty());
+
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::SceneListenerGrantRejected,
+    ));
+    harness.pump_at(2.0);
+    assert!(matches!(harness.session().state, Connection::Dead));
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseGrantRefused"}),
+            serde_json::json!({"kind": "pulseStopped"}),
+        ],
+    );
+    assert_eq!(events_of(&harness, "pulseStopped").len(), 1);
+}
+
+/// A listener whose required grant went while the link came up closes to wait for one, and dials
+/// as soon as one lands: the reconnect recorded is the one that applies, at once.
+#[test]
+fn a_listener_closed_for_want_of_a_grant_records_no_backoff() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut wallet = Wallet::default();
+    wallet.finalize_as_guest();
+    harness.world.insert_resource(wallet);
+    harness
+        .world
+        .insert_resource(PulseListenerGrants::required());
+    harness.session_mut().state = Connection::Connecting;
+    harness.session_mut().accepted = false;
+
+    harness.report(PulseStatus::Connected);
+    harness.pump_at(1.0);
+
+    assert_eq!(respawn_at(harness.session()), Some(1.0));
+    let scheduled = events_of(&harness, "pulseReconnectScheduled");
+    let [scheduled] = scheduled.as_slice() else {
+        panic!("{scheduled:#?}")
+    };
+    assert_eq!(scheduled["waitSecs"], 0.0);
+}
+
+/// The handshake's realm is announced once the handshake goes out: while it is signed, and if
+/// signing fails, nothing was announced.
+#[test]
+fn the_handshake_realm_is_announced_when_the_handshake_is_sent() {
+    let mut harness = Harness::idle();
+    harness.session_mut().last_state = Some(pose());
+
+    harness.pump_at(4.5);
+    assert!(matches!(harness.session().state, Connection::Signing(_)));
+    assert!(events_of(&harness, "pulseRealmAnnounced").is_empty());
+
+    harness.signed_handshake(4.5);
+    assert_events(
+        &harness.events(),
+        &[
+            serde_json::json!({"kind": "pulseHandshakeSent", "role": "player"}),
+            serde_json::json!({"kind": "pulseRealmAnnounced", "realm": HOME, "by": "handshake"}),
+        ],
+    );
+    assert_eq!(events_of(&harness, "pulseRealmAnnounced").len(), 1);
+}
+
+/// A scene can reposition the player every frame: a teleport announces a realm only when it
+/// moves the player into another one, so the black box keeps its history.
+#[test]
+fn only_a_teleport_into_another_realm_announces_it() {
+    let mut harness = Harness::player(Connection::Established);
+
+    harness.teleport_to(standing_in(1));
+    harness.teleport_to(standing_in(2));
+    let announced = events_of(&harness, "pulseRealmAnnounced");
+    let [first] = announced.as_slice() else {
+        panic!("{announced:#?}")
+    };
+    assert_eq!(first["realm"], HOME);
+    assert_eq!(first["by"], "teleport");
+
+    harness.world.insert_resource(realm("away"));
+    harness.teleport_to(standing_in(3));
+    let announced = events_of(&harness, "pulseRealmAnnounced");
+    let [_, second] = announced.as_slice() else {
+        panic!("{announced:#?}")
+    };
+    assert_eq!(second["realm"], "away");
+    assert_eq!(second["by"], "teleport");
+}
+
 #[test]
 fn a_join_reaches_the_sink_only_while_detail_is_on() {
     let mut harness = Harness::established(1.0);
@@ -2964,6 +3071,42 @@ fn an_overrun_is_recorded_even_with_detail_off() {
     assert_eq!(events[1]["overruns"], 1);
 }
 
+/// A new connection's driver counts from zero: its first report is not compared with the last
+/// connection's, which a pause dropped without a failure.
+#[test]
+fn an_overrun_after_a_pause_is_compared_with_the_new_connection_alone() {
+    let mut harness = Harness::established(1.0);
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            input_budget_overruns: 2,
+            ..default()
+        },
+    );
+    harness.pump_at(2.0);
+    assert_eq!(events_of(&harness, "pulseServerBudgetOverrun").len(), 1);
+
+    harness.set_connection_enabled(false);
+    harness.set_connection_enabled(true);
+    harness.redial(Connection::AwaitingResponse { timeout_at: 20.0 });
+    harness.receive(handshake_response(true));
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            input_budget_overruns: 1,
+            ..default()
+        },
+    );
+    harness.pump_at(10.0);
+
+    let events = events_of(&harness, "pulseServerBudgetOverrun");
+    let [_, event] = events.as_slice() else {
+        panic!("{events:#?}")
+    };
+    assert_eq!(event["budget"], "input");
+    assert_eq!(event["overruns"], 1);
+}
+
 #[test]
 fn a_stall_and_its_end_are_recorded_with_its_length() {
     let mut harness = Harness::established(1.0);
@@ -2997,21 +3140,20 @@ fn a_stall_and_its_end_are_recorded_with_its_length() {
     assert_eq!(resumed["stalledMs"], 2500);
 }
 
+/// The native driver counts a hold from its start, so its length is timed on the plugin's clock,
+/// from the report that shows the input held to the one that shows it let go, and recorded then.
 #[test]
 fn held_changes_and_input_holds_are_recorded() {
     let mut harness = Harness::established(1.0);
     harness.session().diagnostics.set_detail(true);
+    let holding = UplinkSnapshot {
+        held_input: true,
+        input_holds: 1,
+        ..default()
+    };
 
-    report_uplink(
-        &mut harness,
-        UplinkSnapshot {
-            held_input: true,
-            input_holds: 2,
-            input_held_for: Duration::from_millis(450),
-            ..default()
-        },
-    );
-    harness.pump_at(2.0);
+    report_uplink(&mut harness, holding);
+    harness.pump_at(10.0);
     let held = events_of(&harness, "uplinkHeld");
     let [held] = held.as_slice() else {
         panic!("{held:#?}")
@@ -3019,17 +3161,61 @@ fn held_changes_and_input_holds_are_recorded() {
     assert_eq!(held["input"], true);
     assert_eq!(held["teleport"], false);
     assert_eq!(held["emote"], false);
+    assert!(events_of(&harness, "uplinkInputHeld").is_empty());
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            input_held_for: Duration::from_millis(200),
+            ..holding
+        },
+    );
+    harness.pump_at(10.2);
+    assert!(events_of(&harness, "uplinkInputHeld").is_empty());
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            input_holds: 1,
+            input_held_for: Duration::from_millis(450),
+            ..default()
+        },
+    );
+    harness.pump_at(10.45);
+    assert_eq!(events_of(&harness, "uplinkHeld").len(), 2);
     let holds = events_of(&harness, "uplinkInputHeld");
     let [holds] = holds.as_slice() else {
         panic!("{holds:#?}")
     };
-    assert_eq!(holds["holds"], 2);
+    assert_eq!(holds["holds"], 1);
     assert_eq!(holds["heldMs"], 450);
 
     // The same report again is no change.
-    harness.pump_at(3.0);
-    assert_eq!(events_of(&harness, "uplinkHeld").len(), 1);
+    harness.pump_at(11.0);
+    assert_eq!(events_of(&harness, "uplinkHeld").len(), 2);
     assert_eq!(events_of(&harness, "uplinkInputHeld").len(), 1);
+}
+
+/// The web driver reports a waiting input but counts no holds: its holds are shown as held
+/// changes alone.
+#[test]
+fn a_hold_the_driver_does_not_count_records_no_input_hold() {
+    let mut harness = Harness::established(1.0);
+    harness.session().diagnostics.set_detail(true);
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            held_input: true,
+            ..default()
+        },
+    );
+    harness.pump_at(10.0);
+    report_uplink(&mut harness, UplinkSnapshot::default());
+    harness.pump_at(10.45);
+
+    assert_eq!(events_of(&harness, "uplinkHeld").len(), 2);
+    assert!(events_of(&harness, "uplinkInputHeld").is_empty());
 }
 
 #[test]

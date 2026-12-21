@@ -63,6 +63,10 @@ fn multiplayer_diagnostics(
     let Some(Ok(command)) = input.take() else {
         return;
     };
+    if !matches!(command.action, Action::Mark) && !command.note.is_empty() {
+        input.reply_failed("Only mark takes a note");
+        return;
+    }
     match command.action {
         Action::On => {
             sink.set_detail(true);
@@ -180,6 +184,15 @@ mod tests {
         let status = json(&mut app, "/multiplayer_diagnostics", &["status"]);
         assert_eq!(status["enabled"], true);
         assert_eq!(status["latestSeq"], 1);
+    }
+
+    /// Only `mark` takes words: anything after another action is refused, and nothing is done.
+    #[test]
+    fn words_after_on_are_refused() {
+        let mut app = app();
+        let error = console(&mut app, "/multiplayer_diagnostics", &["on", "now"]).unwrap_err();
+        assert!(error.contains("Only mark takes a note"), "{error}");
+        assert!(!app.world().resource::<DiagnosticsSink>().detail_enabled());
     }
 
     #[test]

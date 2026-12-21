@@ -3079,7 +3079,7 @@ fn a_join_a_gap_its_reply_and_a_leave_are_counted() {
             joins: 1,
             sequence_gaps: 1,
             resyncs_requested: 1,
-            full_states: 1,
+            full_states_applied: 1,
             leaves: 1,
             ..Default::default()
         }
@@ -3121,7 +3121,7 @@ fn a_held_peer_is_described_from_its_subject() {
         peer.counters,
         PeerCounters {
             joins: 1,
-            full_states: 1,
+            full_states_applied: 1,
             emote_starts: 1,
             probes_sent: 1,
             ..Default::default()
@@ -3186,7 +3186,7 @@ fn a_reused_subject_id_counts_against_the_new_wallet() {
             second.counters,
             PeerCounters {
                 joins: 1,
-                deltas: 1,
+                deltas_applied: 1,
                 ..Default::default()
             },
             "with_leave {with_leave}"
@@ -3309,7 +3309,7 @@ fn a_reset_keeps_counters_and_clears_connection_counters() {
         decoder.connection_counters(),
         ConnectionCounters {
             messages_received: 3,
-            unknown_subject_messages: 2,
+            unknown_subject_states: 2,
             undecodable: 1,
             sequence_gaps: 0,
         }
@@ -3362,6 +3362,29 @@ fn tick_age_survives_the_tick_rollover() {
     // (2^32 + 70) - (2^32 - 11)
     assert_eq!(decoder.peer(wallet(), now).unwrap().tick_age_ms, Some(81));
     assert_eq!(decoder.peer(other(), now).unwrap().tick_age_ms, Some(0));
+}
+
+/// A new connection may reach a server whose ticks are behind the last one's: tick ages compare
+/// only ticks of the connection they came on.
+#[test]
+fn tick_age_starts_again_with_a_new_connection() {
+    let now = Instant::now();
+    let joined_at_tick = |tick: u32| {
+        let pulse::server_message::Message::PlayerJoined(mut join) =
+            joined_in_realm(SUBJECT, WALLET, "home", (1.0, 2.0, 3.0))
+        else {
+            unreachable!()
+        };
+        join.state.as_mut().unwrap().server_tick = tick;
+        server_msg(pulse::server_message::Message::PlayerJoined(join))
+    };
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(joined_at_tick(50_000_000), now);
+
+    decoder.reset();
+    decoder.handle_at(joined_at_tick(5_000), now);
+
+    assert_eq!(decoder.peer(wallet(), now).unwrap().tick_age_ms, Some(0));
 }
 
 /// The announcement of `version` for [`SUBJECT`].
@@ -3544,6 +3567,39 @@ fn a_probe_and_its_reliable_reply_are_observed() {
             ),
         ]
     );
+}
+
+/// A silent subject has nothing newer, and the server answers its probe with the current full
+/// state, at the sequence held: that answers the probe, and nothing else.
+#[test]
+fn a_full_state_at_the_held_sequence_answers_the_probe() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+    decoder.observe(true);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 5, probed).is_some());
+    decoder.take_observations();
+    let events = decoder.handle_at(
+        player_state_full(5, 1000, 1.0),
+        probed + Duration::from_millis(120),
+    );
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(
+        decoder.take_observations(),
+        [(
+            wallet(),
+            EventKind::ProbeAnswered {
+                subject_id: SUBJECT,
+                sequence: 5,
+                waited_ms: 120,
+            }
+        )]
+    );
+    let peer = decoder.peer(wallet(), probed).unwrap();
+    assert_eq!(peer.probe_out_ms, None);
+    assert_eq!(peer.counters.full_states_applied, 0);
 }
 
 /// A teleport into another realm is announced downstream like a join, and observed as the

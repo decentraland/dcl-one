@@ -335,25 +335,58 @@ layer is doing, in every build.
 - `/multiplayer_diagnostics mark <note>` records a note (cut to 200 characters), to line up
   what you saw with the stream.
 - `/multiplayer_events [--since N] [--wallet 0x...] [--layer pulse|diagnostics] [--limit N]`
-  replies with JSON: `{latestSeq, truncated, events}`. Events come oldest first, each with
+  replies with JSON: `{latestSeq, truncated, more, events}`. Events come oldest first, each with
   `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional lowercase `wallet`, and `kind` with
-  that kind's fields. The default limit is 500 and the most is 5 000. Pass the `latestSeq` of
-  one read as `--since` to get only newer events. `truncated: true` means events after
-  `--since` have already been dropped, so the history is partial.
+  that kind's fields. The default limit is 500 and the most is 5 000. A read returns the oldest
+  matching events after `--since`, so `more: true` means more match after the last one
+  returned: pass the `seq` of the last event received as the next `--since`, and stop once
+  `more` is false. `truncated: true` means events after `--since` have already been dropped,
+  so the history is partial.
 - `/pulse_peers` replies with `{clockEpoch, connection, peers}`. `connection` holds the counters
-  of the current connection: `messagesReceived`, `unknownSubjectMessages`, `undecodable`,
-  `sequenceGaps`. `peers` lists every peer held, then every peer that left within the last 10
-  minutes (at most 1 024 of them are kept), each group ordered by wallet.
+  of the current connection (see [Counters](#counters)). `peers` lists every peer held, then
+  every peer that left within the last 10 minutes (at most 1 024 of them are kept), each group
+  ordered by wallet.
 - `/pulse_peer <wallet>` replies with one entry of that list, or fails with `peer not known`. An
   entry has `wallet` (lowercase `0x` hex), `present`, `counters`, and, for a peer still held:
   `subjectId`, `realm`, `parcel` (`[x, z]`), `profileVersion`, `sequence`, `tickAgeMs`,
   `heardAgoMs`, `pendingResync` (`{waitedMs, attempts}`), `probeOutMs` and `emote`. A departed
-  peer has those fields null. `counters` holds `joins`, `leaves`, `teleports`, `emoteStarts`,
-  `emoteStops`, `fullStates`, `deltas`, `resyncReplies`, `replays`, `sequenceGaps`,
-  `resyncsRequested`, `probesSent` and `profileAnnouncements`. A peer that rejoins within the
-  keeping time resumes its counters.
+  peer has those fields null. `counters` holds the peer's counters (see [Counters](#counters)).
+  A peer that rejoins within the keeping time resumes its counters.
 - `/pulse_state` also replies with `peers` (the number held), `connection` (the counters above)
   and, in `uplink`, `inputBudgetOverruns` and `discreteBudgetOverruns`.
+
+#### Counters
+
+Counters named as in comms-e2e's `PulseView` count the same thing there. `deltasApplied`,
+`fullStatesApplied` and `unknownSubjectStates` count what the decoder made of messages, not the
+messages themselves, so they have names of their own.
+
+The connection's counters, in `connection`, start again with every connection:
+
+| Counter | Counts |
+| --- | --- |
+| `messagesReceived` | every server message the decoder was handed |
+| `unknownSubjectStates` | states, full or delta, for a subject not held; no other message |
+| `undecodable` | frames that did not decode as a server message |
+| `sequenceGaps` | deltas whose baseline was ahead of the sequence held |
+
+A peer's counters, in `counters`, follow its wallet across subject ids and connections:
+
+| Counter | Counts |
+| --- | --- |
+| `joins` | joins announced, a newer session's included; not a teleport into another realm |
+| `leaves` | times the wallet stopped being held: its leave, or its id handed to another wallet |
+| `teleports` | teleports, into another realm or within one |
+| `emoteStarts` | emotes started |
+| `emoteStops` | emotes stopped |
+| `fullStatesApplied` | full states that replaced the held state, emote events' included; not stale ones |
+| `deltasApplied` | regular deltas applied; not resync replies, replays, duplicates or deltas held behind a gap |
+| `resyncReplies` | deltas that answered a resync or a probe |
+| `replays` | held deltas that landed once their baseline came |
+| `sequenceGaps` | deltas whose baseline was ahead of the sequence held |
+| `resyncsRequested` | resync requests, retries included |
+| `probesSent` | probes sent to ask a silent peer for a newer state |
+| `profileAnnouncements` | profile versions announced |
 
 #### Events
 
@@ -404,7 +437,10 @@ Detail events (layer `pulse`), with the peer's `wallet` where one is known:
 | `uplinkStalled` | `unacknowledged`, `roundTripMs` |
 | `uplinkResumed` | `stalledMs` |
 | `uplinkHeld` | `teleport`, `emote`, `input` |
-| `uplinkInputHeld` | `holds`, `heldMs` |
+| `uplinkInputHeld` | `holds`, `heldMs`: recorded when a held input goes; `heldMs` is how long it was held, `holds` the holds the driver counted in that time |
+
+The web build produces no `uplinkStalled`, `uplinkResumed` or `uplinkInputHeld`: WebTransport
+exposes no acknowledgements, so its uplink report measures no stall and counts no input holds.
 
 #### Cost
 
@@ -418,9 +454,10 @@ cargo test --release -p comms --lib diagnostics::cost_tests -- --ignored --nocap
 
 It feeds the Pulse decoder 100 peers for 60 simulated seconds at 60 frames a second: deltas
 at 20 Hz from each peer (about 34 messages a frame) and a skipped sequence every 5 s per peer,
-answered by a full state a few frames later. Each frame does what the Pulse system does:
-turn observation on or off, decode, retry resyncs and record what was observed. Once a
-simulated second it lists the peers, as a panel refresh would. Only that work is timed.
+answered by a full state a few frames later. Each frame does the decoder and sink part of what
+the Pulse system does each frame: turn observation on or off, decode, retry resyncs and record
+what was observed. Once a simulated second it lists the peers, as a panel refresh would. Only
+that work is timed.
 
 Measured on an AMD Ryzen 9 9955HX with nothing else compiling, three runs each (median per
 frame, three runs):

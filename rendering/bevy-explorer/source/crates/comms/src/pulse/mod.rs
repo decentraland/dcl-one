@@ -935,6 +935,10 @@ pub struct PulseDecoder {
     /// add to it (a multiple of 2^32) to keep the emitted timestamps monotonic across rollovers.
     newest_tick: Option<u32>,
     tick_epoch_ms: u64,
+    /// The newest tick of the current connection, in seconds as [`Self::tick_secs`] unwraps it:
+    /// what a held state's tick age is measured against. Cleared by [`Self::reset`], unlike
+    /// `newest_tick`: the next connection's server may be behind this one.
+    connection_newest_secs: Option<f64>,
     /// The scene and content hash of each scene file the server has named by id
     /// (`SceneContentKey`). An id names one file for the whole connection.
     scene_content: HashMap<u32, (String, String)>,
@@ -963,6 +967,7 @@ impl PulseDecoder {
             next_resync_order: 0,
             newest_tick: None,
             tick_epoch_ms: 0,
+            connection_newest_secs: None,
             scene_content: HashMap::new(),
             scene_content_told: VecDeque::new(),
             scene_content_kept: Vec::new(),
@@ -1211,18 +1216,23 @@ impl PulseDecoder {
             return Vec::new();
         };
         let Some(subject) = self.subjects.get_mut(&subject_id) else {
-            self.ledger.connection.unknown_subject_messages += 1;
+            self.ledger.connection.unknown_subject_states += 1;
             return Vec::new();
         };
 
         // A silent subject's server answers a probe with its current state, at the sequence held.
-        subject.probed_at = None;
+        let probed_at = subject.probed_at.take();
         let previous_seq = subject.last_seq;
         let newer = match kind {
             FullKind::Refresh | FullKind::Teleport(_) => sequence > subject.last_seq,
             FullKind::Emote => sequence >= subject.last_seq,
         };
         if !newer {
+            // Nothing newer to apply: it answers the probe, and is neither a full state applied
+            // nor a resync's answer.
+            if let Some(sent_at) = probed_at {
+                self.probe_answered(subject_id, previous_seq, sent_at);
+            }
             return Vec::new();
         }
 
@@ -1329,7 +1339,7 @@ impl PulseDecoder {
             // arrived after that (the two channels keep no order between them), and the server
             // answers nothing for a subject out of our view. A resync is no use either way, so the
             // delta is dropped.
-            self.ledger.connection.unknown_subject_messages += 1;
+            self.ledger.connection.unknown_subject_states += 1;
             return Vec::new();
         };
 
@@ -1599,6 +1609,7 @@ impl PulseDecoder {
         self.scene_content_told.clear();
         self.scene_content_kept.clear();
         self.clock_epoch = self.clock_epoch.wrapping_add(1);
+        self.connection_newest_secs = None;
         let mut wallets: Vec<Address> = self.wallets.drain().map(|(wallet, _)| wallet).collect();
         wallets.sort_unstable();
         let now = Instant::now();
@@ -1840,8 +1851,18 @@ impl PulseDecoder {
     }
 
     /// A server tick (absolute milliseconds) as seconds, unwrapped across the `u32` rollover. `f64`
-    /// throughout — see [`PulseEvent::Movement`]'s `timestamp`.
+    /// throughout — see [`PulseEvent::Movement`]'s `timestamp`. The newest of the connection is
+    /// kept for tick ages.
     fn tick_secs(&mut self, server_tick: u32) -> f64 {
+        let secs = self.unwrapped_tick_secs(server_tick);
+        self.connection_newest_secs = Some(
+            self.connection_newest_secs
+                .map_or(secs, |newest| newest.max(secs)),
+        );
+        secs
+    }
+
+    fn unwrapped_tick_secs(&mut self, server_tick: u32) -> f64 {
         let Some(newest) = self.newest_tick else {
             self.newest_tick = Some(server_tick);
             return server_tick as f64 / 1000.0;

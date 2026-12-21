@@ -86,16 +86,20 @@ impl Rings {
         let expected = self.next_seq.saturating_sub(query.since);
         let truncated = (merged.len() as u64) < expected;
 
-        let events = merged
+        // One past the limit tells whether more match.
+        let mut events: Vec<DiagnosticEvent> = merged
             .into_iter()
             .filter(|e| query.wallet.is_none_or(|w| e.wallet == Some(w)))
             .filter(|e| query.layer.is_none_or(|l| e.layer == l))
-            .take(limit)
+            .take(limit + 1)
             .cloned()
             .collect();
+        let more = events.len() > limit;
+        events.truncate(limit);
         EventPage {
             latest_seq: self.next_seq,
             truncated,
+            more,
             events,
         }
     }
@@ -217,6 +221,37 @@ mod tests {
         });
         assert_eq!(diag.events.len(), 1);
         assert_eq!(diag.events[0].seq, 4);
+    }
+
+    /// A read returns the oldest matching events first, so a page that stops at its limit says so;
+    /// the reader pages on from the seq of the last event it received.
+    #[test]
+    fn a_page_cut_at_its_limit_says_more_events_match() {
+        let mut rings = Rings::default();
+        rings.push(0, 0, Some(wallet(1)), detail(), true); // 1
+        rings.push(0, 0, Some(wallet(2)), detail(), true); // 2
+        rings.push(0, 0, Some(wallet(1)), detail(), true); // 3
+        rings.push(0, 0, Some(wallet(1)), detail(), true); // 4
+
+        let first = rings.read(&EventQuery {
+            wallet: Some(wallet(1)),
+            limit: 2,
+            ..Default::default()
+        });
+        let seqs: Vec<u64> = first.events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![1, 3]);
+        assert!(first.more);
+        assert_eq!(serde_json::to_value(&first).unwrap()["more"], true);
+
+        let next = rings.read(&EventQuery {
+            since: 3,
+            wallet: Some(wallet(1)),
+            limit: 2,
+            ..Default::default()
+        });
+        let seqs: Vec<u64> = next.events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, vec![4]);
+        assert!(!next.more);
     }
 
     #[test]

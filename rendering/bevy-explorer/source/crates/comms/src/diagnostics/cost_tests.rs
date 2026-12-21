@@ -230,6 +230,10 @@ fn a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame() {
             milliseconds(with.longest),
             with.main_events,
         );
+        // The main ring holds only what was recorded with detail on: the off run must leave it
+        // empty, and the on run must have recorded what it observed, or nothing was measured.
+        assert_eq!(without.main_events, 0, "the off run recorded detail events");
+        assert!(with.main_events > 0, "the on run recorded no events");
         off.push(without.median);
         on.push(with.median);
         main_events = main_events.max(with.main_events);

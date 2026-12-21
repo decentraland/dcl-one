@@ -781,7 +781,7 @@ fn the_driver_probes_the_uplink_and_releases_held_frames_on_its_own_wake() {
 fn the_driver_reports_inputs_beyond_the_server_budget() {
     let mut server = loopback_host();
     let port = server.socket().local_addr().unwrap().port();
-    let (mut link, channels) = pulse_channels(64);
+    let (mut link, channels) = pulse_channels(128);
     let stop = Arc::new(AtomicBool::new(false));
     let driver = spawn(
         PulseTransportConfig {
@@ -799,8 +799,9 @@ fn the_driver_reports_inputs_beyond_the_server_budget() {
         thread::sleep(Duration::from_millis(1));
     }
 
-    // A control frame between two inputs keeps them from collapsing into one.
-    for tag in 0..20 {
+    // Forty inputs, far past the budget's burst of 16 however slowly the driver takes them. A
+    // control frame between two inputs keeps them from collapsing into one.
+    for tag in 0..40 {
         assert!(link.send(frame(FrameKind::Input, tag)));
         assert!(link.send(frame(FrameKind::Control, tag)));
     }

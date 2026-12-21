@@ -226,9 +226,22 @@ pub(crate) struct PulseSession {
     held_until: f64,
     /// Where the connection's lifecycle is recorded, for the multiplayer diagnostics console.
     diagnostics: DiagnosticsSink,
-    /// The driver's last uplink report [`observe_uplink`] saw, and the time the uplink stalled
-    /// (as of that report, when it is stalled). `None` until the connection's first report.
-    last_uplink: Option<(UplinkSnapshot, f64)>,
+    /// The driver's last uplink report [`observe_uplink`] saw, with when what it shows began.
+    /// `None` until the connection's first report.
+    last_uplink: Option<UplinkSeen>,
+}
+
+/// An uplink report as [`observe_uplink`] saw it, and the plugin-clock times of the stall and the
+/// input hold it shows going on.
+#[derive(Clone, Copy, Default)]
+struct UplinkSeen {
+    report: UplinkSnapshot,
+    /// When the uplink stalled, while the report shows it stalled.
+    stalled_since: f64,
+    /// When an input began to wait for the uplink, while the report shows one held.
+    input_held_since: f64,
+    /// The driver's count of input holds before that one began.
+    input_holds_before: u64,
 }
 
 /// Where the LSD realm key for the realm we're on is at — see `resolve_lsd_realm`.
@@ -548,6 +561,20 @@ impl PulseSession {
             Connection::Paused => Ok(false),
             _ => Ok(true),
         }
+    }
+
+    /// A new connection starts on `link`, its driver just spawned.
+    fn start_connection(&mut self, link: PulseLink, driver: Option<PulseDriverHandle>) {
+        self.link = Some(link);
+        self._driver = driver;
+        self.accepted = false;
+        // A new peer to the servers, with a full budget of its own; nothing waiting was meant
+        // for it.
+        self.pacer = DiscreteEventPacer::default();
+        // Its driver counts from zero, whatever ended the last connection: a pause or a grant
+        // renewal drops a link without `lost_connection`.
+        self.last_uplink = None;
+        self.enter(Connection::Connecting);
     }
 
     /// Move to `next`, recording the change of state when it is one.
@@ -1268,6 +1295,7 @@ fn follow_grant(
     if !grants.is_required() {
         if refused {
             warn!("pulse: terminal disconnect — not reconnecting until restart");
+            session.diagnostics.record(None, EventKind::PulseStopped);
         }
         return false;
     }
@@ -1644,13 +1672,7 @@ fn drive_connection(
                 return;
             }
             let (link, driver) = spawn_driver(&session.transport_config);
-            session.link = Some(link);
-            session._driver = Some(driver);
-            session.accepted = false;
-            // A new peer to the servers, with a full budget of its own; nothing waiting was meant
-            // for it.
-            session.pacer = DiscreteEventPacer::default();
-            session.enter(Connection::Connecting);
+            session.start_connection(link, Some(driver));
         }
         Connection::Idle => {
             // Hold off until we have an identity to sign with.
@@ -1674,7 +1696,12 @@ fn drive_connection(
                 && required.is_some_and(|grants| grants.listened().is_none())
             {
                 info!("pulse: no listener grant to sign with — closing until one arrives");
-                lost_connection(session, sinks, Failure::Unreached, now);
+                // No backoff: the dial waits for a grant alone.
+                if close_connection(session, sinks) {
+                    session
+                        .diagnostics
+                        .record(None, EventKind::PulseReconnectScheduled { wait_secs: 0.0 });
+                }
                 session.policy.reset();
                 session.enter(Connection::Down { respawn_at: now });
                 return;
@@ -1703,15 +1730,6 @@ fn drive_connection(
                 // An initial state places the player afresh.
                 session.teleport_owed &= initial_state.is_none();
                 session.placed_realm = session.initial_realm.clone();
-                if let Some(realm) = &session.initial_realm {
-                    session.diagnostics.record(
-                        None,
-                        EventKind::PulseRealmAnnounced {
-                            realm: realm.clone(),
-                            by: "handshake",
-                        },
-                    );
-                }
             }
             let wallet = wallet.clone();
             let server_id = session.server_id.clone();
@@ -1746,6 +1764,17 @@ fn drive_connection(
                                 },
                             },
                         );
+                        // The realm the handshake's initial state carries is announced now that
+                        // it went out, not when signing started: a failed signing sends none.
+                        if let Some(realm) = &session.initial_realm {
+                            session.diagnostics.record(
+                                None,
+                                EventKind::PulseRealmAnnounced {
+                                    realm: realm.clone(),
+                                    by: "handshake",
+                                },
+                            );
+                        }
                         session.enter(Connection::AwaitingResponse {
                             timeout_at: now + HANDSHAKE_RESPONSE_TIMEOUT_SECS,
                         });
@@ -1971,8 +2000,11 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
     let Some(latest) = session.link.as_ref().and_then(|link| link.uplink()) else {
         return;
     };
-    let (previous, stalled_since) = session.last_uplink.unwrap_or_default();
-    let mut stalled_since = stalled_since;
+    let seen = session.last_uplink.unwrap_or_default();
+    let previous = seen.report;
+    let mut stalled_since = seen.stalled_since;
+    let mut input_held_since = seen.input_held_since;
+    let mut input_holds_before = seen.input_holds_before;
     let sink = &session.diagnostics;
     for (budget, before, after) in [
         (
@@ -1996,9 +2028,15 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
             );
         }
     }
-    // The stall's start is noted whether or not detail is on, so its end is timed from it.
+    // A stall's or an input hold's start is noted whether or not detail is on, so its end is
+    // timed from it. The native driver counts a hold from its start, so the hold is recorded at
+    // its end, with the holds the driver counted meanwhile.
     if !previous.stalled && latest.stalled {
         stalled_since = now;
+    }
+    if !previous.held_input && latest.held_input {
+        input_held_since = now;
+        input_holds_before = previous.input_holds;
     }
     if sink.detail_enabled() {
         match (previous.stalled, latest.stalled) {
@@ -2037,20 +2075,24 @@ fn observe_uplink(session: &mut PulseSession, now: f64) {
                 },
             );
         }
-        if latest.input_holds > previous.input_holds {
+        // A driver that counts no holds (the web's) records none.
+        let holds = latest.input_holds.saturating_sub(input_holds_before);
+        if previous.held_input && !latest.held_input && holds > 0 {
             sink.record(
                 None,
                 EventKind::UplinkInputHeld {
-                    holds: latest.input_holds - previous.input_holds,
-                    held_ms: latest
-                        .input_held_for
-                        .saturating_sub(previous.input_held_for)
-                        .as_millis() as u64,
+                    holds,
+                    held_ms: ((now - input_held_since).max(0.0) * 1000.0).round() as u64,
                 },
             );
         }
     }
-    session.last_uplink = Some((latest, stalled_since));
+    session.last_uplink = Some(UplinkSeen {
+        report: latest,
+        stalled_since,
+        input_held_since,
+        input_holds_before,
+    });
 }
 
 /// Drop the link (the driver closes with GRACEFUL), report every held peer as left, reset the
@@ -2062,29 +2104,9 @@ fn lost_connection(
     failure: Failure,
     now: f64,
 ) {
-    if session.link.is_none() {
+    if !close_connection(session, sinks) {
         return;
     }
-    // The link goes first: its drop is what ends the driver, even mid DNS lookup, so the handle's
-    // drop that follows joins the thread promptly.
-    session.link = None;
-    session._driver = None;
-    session.last_uplink = None;
-
-    // Whatever the next connection announces is the whole truth; nothing held from this one is. The
-    // peers go now rather than freeze until it does, and anyone who left meanwhile stays gone.
-    for wallet in session.decoder.reset() {
-        session.forget(sinks, wallet);
-    }
-    // The next connection holds none of this one's registrations, so the state its handshake
-    // carries names no clip by an index of this one.
-    session.scene_content = SceneContentIndices::default();
-    if let Some(state) = &mut session.last_state {
-        state.scene_animation = None;
-    }
-    // a renewal that did not come back up: the peers it held go too
-    release_held_peers(session, sinks);
-    session.accepted = false;
     let state = match session.policy.next(failure, now) {
         Next::RetryAt(respawn_at) => {
             info!(
@@ -2108,12 +2130,41 @@ fn lost_connection(
             // a refused grant is `follow_grant`'s to report: it may revive the session
             if !session.grant_refused {
                 warn!("pulse: terminal disconnect — not reconnecting until {until}");
+                session.diagnostics.record(None, EventKind::PulseStopped);
             }
-            session.diagnostics.record(None, EventKind::PulseStopped);
             Connection::Dead
         }
     };
     session.enter(state);
+}
+
+/// [`lost_connection`]'s teardown, without choosing what comes next: drop the link, report every
+/// held peer as left and reset the decoder. Whether there was a live link to drop.
+fn close_connection(session: &mut PulseSession, sinks: &Query<&PulseSink>) -> bool {
+    if session.link.is_none() {
+        return false;
+    }
+    // The link goes first: its drop is what ends the driver, even mid DNS lookup, so the handle's
+    // drop that follows joins the thread promptly.
+    session.link = None;
+    session._driver = None;
+    session.last_uplink = None;
+
+    // Whatever the next connection announces is the whole truth; nothing held from this one is. The
+    // peers go now rather than freeze until it does, and anyone who left meanwhile stays gone.
+    for wallet in session.decoder.reset() {
+        session.forget(sinks, wallet);
+    }
+    // The next connection holds none of this one's registrations, so the state its handshake
+    // carries names no clip by an index of this one.
+    session.scene_content = SceneContentIndices::default();
+    if let Some(state) = &mut session.last_state {
+        state.scene_animation = None;
+    }
+    // a renewal that did not come back up: the peers it held go too
+    release_held_peers(session, sinks);
+    session.accepted = false;
+    true
 }
 
 /// Close the link to dial again with a renewed grant, holding the peers instead of dropping them.
@@ -2793,6 +2844,9 @@ fn send_teleport_at(session: &mut PulseSession, realm: &CurrentRealm, world: Vec
         }
     };
     let (parcel_index, local) = encoded;
+    // A teleport within the realm placed announces nothing: a scene may reposition the player
+    // every frame.
+    let another_realm = session.placed_realm.as_deref() != Some(realm_name.as_str());
     session.placed_realm = Some(realm_name.clone());
 
     let teleport = pulse::TeleportRequest {
@@ -2810,13 +2864,15 @@ fn send_teleport_at(session: &mut PulseSession, realm: &CurrentRealm, world: Vec
         reliability: PulseReliability::Reliable,
         kind: FrameKind::Teleport,
     });
-    session.diagnostics.record(
-        None,
-        EventKind::PulseRealmAnnounced {
-            realm: realm_name.clone(),
-            by: "teleport",
-        },
-    );
+    if another_realm {
+        session.diagnostics.record(
+            None,
+            EventKind::PulseRealmAnnounced {
+                realm: realm_name.clone(),
+                by: "teleport",
+            },
+        );
+    }
     debug!("pulse: teleport queued (realm {realm_name}, parcel {parcel_index})");
 }
 

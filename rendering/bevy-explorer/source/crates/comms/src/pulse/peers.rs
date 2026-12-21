@@ -46,9 +46,11 @@ pub struct PeerCounters {
     pub emote_starts: u32,
     pub emote_stops: u32,
     /// Full states that replaced the baseline: refreshes, recoveries and emote events' states.
-    pub full_states: u32,
-    /// Deltas in the regular stream.
-    pub deltas: u32,
+    /// Stale ones are left out, unlike comms-e2e's `fullStates`, which counts messages.
+    pub full_states_applied: u32,
+    /// Deltas applied in the regular stream: no resync replies, replays, duplicates or deltas
+    /// held behind a gap, unlike comms-e2e's `deltas`, which counts messages.
+    pub deltas_applied: u32,
     /// Deltas that answered a resync or a probe.
     pub resync_replies: u32,
     /// Held deltas that landed once their baseline came.
@@ -68,8 +70,8 @@ pub struct PeerCounters {
 pub struct ConnectionCounters {
     /// Every server message the decoder was handed.
     pub messages_received: u64,
-    /// States, full or delta, for a subject not held.
-    pub unknown_subject_messages: u64,
+    /// States, full or delta, for a subject not held; other messages for one are not counted.
+    pub unknown_subject_states: u64,
     /// Frames that did not decode as a server message.
     pub undecodable: u64,
     pub sequence_gaps: u64,
@@ -302,9 +304,9 @@ impl PulseDecoder {
             self.grid
                 .decode_to_world(state.parcel_index, state.position),
         );
-        let newest_ms = self
-            .newest_tick
-            .map(|tick| self.tick_epoch_ms + u64::from(tick));
+        // Whole milliseconds, exact in an `f64` at any tick a server reaches.
+        let whole_ms = |secs: f64| (secs * 1000.0).round().max(0.0) as u64;
+        let newest_ms = self.connection_newest_secs.map(whole_ms);
         PeerSnapshot {
             wallet: subject.wallet,
             present: true,
@@ -313,11 +315,7 @@ impl PulseDecoder {
             parcel: Some([parcel.x, parcel.y]),
             profile_version: Some(subject.profile_version),
             sequence: Some(subject.last_seq),
-            tick_age_ms: newest_ms.map(|newest| {
-                // Whole milliseconds, exact in an `f64` at any tick a server reaches.
-                let subject_ms = (subject.tick_secs * 1000.0).round().max(0.0) as u64;
-                newest.saturating_sub(subject_ms)
-            }),
+            tick_age_ms: newest_ms.map(|newest| newest.saturating_sub(whole_ms(subject.tick_secs))),
             heard_ago_ms: Some(millis(now.saturating_duration_since(subject.heard_at))),
             pending_resync: self
                 .pending_resync
@@ -384,8 +382,9 @@ impl PulseDecoder {
             });
     }
 
-    /// A delta that came in took `subject_id` to `seq`, answering the probe sent at `sent_at`
-    /// while no resync waited. The wait runs to when the transport read the delta.
+    /// A state that came in answered the probe sent at `sent_at`, with `subject_id` at `seq`: a
+    /// delta while no resync waited, or a full state with nothing newer. The wait runs to when the
+    /// transport read the state.
     pub(super) fn probe_answered(&mut self, subject_id: u32, seq: u32, sent_at: Instant) {
         let Some(subject) = self.subjects.get(&subject_id) else {
             return;
@@ -428,9 +427,9 @@ impl PulseDecoder {
             };
             let counter = match event {
                 PulseEvent::Movement { receipt, .. } => match receipt.kind {
-                    PulseSampleKind::Delta => &mut counters.deltas,
+                    PulseSampleKind::Delta => &mut counters.deltas_applied,
                     PulseSampleKind::ResyncReply => &mut counters.resync_replies,
-                    PulseSampleKind::Full => &mut counters.full_states,
+                    PulseSampleKind::Full => &mut counters.full_states_applied,
                     PulseSampleKind::Teleport => &mut counters.teleports,
                     PulseSampleKind::Join => &mut counters.joins,
                     PulseSampleKind::Replay => &mut counters.replays,
