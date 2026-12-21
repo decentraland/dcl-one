@@ -1841,9 +1841,9 @@ async fn pending_heights(
     through: Option<i64>,
     max_heights: usize,
 ) -> sqlx::Result<Vec<i64>> {
-    // Seek on collection_hint_pending_idx. Above a nonnegative height
+    // Seek on collection_hint_pending_idx. Above the walk boundary
     // (or -1), a non-null hash and a greater block are exactly the
-    // proof-height predicate. Legacy rows are still decided under lock.
+    // collection_hint_proof_height predicate. DECIDE_FACTORY_HINTS handles legacy rows under lock.
     // Both halves use one snapshot. A full suffix leaves a zero limit
     // for the wrap, so we never need to sort the full set of heights.
     let limit = i64::try_from(max_heights.saturating_add(1)).unwrap_or(i64::MAX);
@@ -1872,15 +1872,15 @@ async fn pending_heights(
     .await
 }
 
-async fn revalidation_state(
-    pool: &PgPool,
+async fn revalidation_state<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     net: ChainNet,
-) -> sqlx::Result<(ReadsToken, Option<i64>, Option<i64>)> {
+) -> sqlx::Result<(ReadsToken, Option<i64>, Option<i64>, bool)> {
     // Always return one row. Rotation can exist before the first cursor,
     // while a partial walk carries a token but cannot decide old hints.
-    let (generation, epoch, walked, through): (Option<i64>, i64, Option<i64>, Option<i64>) =
+    let (generation, epoch, walked, through): (Option<i64>, Option<i64>, Option<i64>, Option<i64>) =
         sqlx::query_as(
-            "SELECT c.owner_generation, COALESCE(w.epoch, 0),
+            "SELECT c.owner_generation, w.epoch,
                     CASE WHEN c.full_history THEN c.last_block END, w.checked_through
              FROM (VALUES ($2::text)) AS n(network)
              LEFT JOIN shop.chain_cursor c ON c.network = n.network AND c.indexer = $1
@@ -1888,10 +1888,10 @@ async fn revalidation_state(
         )
         .bind(INDEXER_COLLECTIONS)
         .bind(net.db_name())
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await?;
-    let token = generation.map(|g| (g, epoch));
-    Ok((token, walked, through))
+    let token = generation.map(|g| (g, epoch.unwrap_or(0)));
+    Ok((token, walked, through, epoch.is_some()))
 }
 
 async fn revalidate_with_retry(
@@ -1901,7 +1901,7 @@ async fn revalidate_with_retry(
     single_first: &AtomicBool,
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
-    let (token, walked, through) = revalidation_state(pool, net).await?;
+    let (token, walked, through, _) = revalidation_state(pool, net).await?;
     let mut turn = pending_heights(pool, walked, through, max_heights).await?;
     let pending = turn.len();
     turn.truncate(max_heights);
@@ -1940,7 +1940,8 @@ async fn revalidate_with_retry(
         .bind(net.chain_id_i32())
         .execute(&mut *tx)
         .await?;
-    if reads_token(&mut *tx, net).await? != token {
+    let (current, _, rotation, exists) = revalidation_state(&mut *tx, net).await?;
+    if current != token {
         tracing::info!(
             network = net.db_name(),
             "collections: the walk moved while the lists were checked; the next attempt checks them again"
@@ -1965,6 +1966,12 @@ async fn revalidate_with_retry(
         .execute(&mut *tx)
         .await?
         .rows_usize();
+    }
+    // The rotation can move without changing the token. Compare under
+    // the advisory lock, and still create the first empty checkpoint.
+    if exists && undone == 0 && rotation == next_through {
+        tx.commit().await?;
+        return Ok(0);
     }
     sqlx::query(
         "INSERT INTO shop.collection_walk (network, epoch, checked_through) VALUES ($1, $2, $3) \
@@ -4785,7 +4792,7 @@ mod tests {
             .execute(&pool).await.unwrap();
         assert_eq!(
             revalidation_state(&pool, net).await.unwrap(),
-            (None, None, Some(42))
+            (None, None, Some(42), true)
         );
         for full in [false, true] {
             sqlx::query(
@@ -4801,7 +4808,7 @@ mod tests {
             assert_eq!(token.unwrap().1, 7);
             assert_eq!(
                 revalidation_state(&pool, net).await.unwrap(),
-                (token, full.then_some(100), Some(42))
+                (token, full.then_some(100), Some(42), true)
             );
         }
     }
@@ -4824,6 +4831,12 @@ mod tests {
         assert_eq!((first.1, first.2), (0, None));
         assert_eq!(revalidate_reads(&pool, &rpc, 1).await.unwrap(), 0);
         assert_eq!(first, checkpoint().await);
+        let xmax: String =
+            sqlx::query_scalar("SELECT xmax::text FROM shop.collection_walk WHERE network='matic'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(xmax, "0");
         sqlx::query("UPDATE shop.collection_walk SET checked_through=42 WHERE network='matic'")
             .execute(&pool)
             .await
