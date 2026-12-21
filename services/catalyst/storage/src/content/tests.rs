@@ -2796,6 +2796,14 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
     }
     let storage = Storage::open_layout(layout, true).await.unwrap();
     let data = Bytes::from_static(b"kept");
+    #[cfg(unix)]
+    {
+        let error = storage
+            .sync_parent(&root.join("missing/name"))
+            .await
+            .unwrap_err();
+        assert!(error.retryable_write() && error.publication_incomplete());
+    }
     storage.store(HASH, data.clone()).await.unwrap();
     let displaced = root.join("displaced");
     std::fs::rename(storage.root(), &displaced).unwrap();
@@ -2809,8 +2817,8 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
     assert!(!storage.root().exists());
     std::fs::rename(displaced, storage.root()).unwrap();
 
-    // A hold that outlives the probe cache must not probe again. Only the
-    // next hold is refused when an unrelated tree has disappeared.
+    // No blocking probe under the lock. A failure detected elsewhere
+    // revokes even an already admitted hold.
     let storage = Storage::open_layout(storage.layout().clone(), true)
         .await
         .unwrap();
@@ -2818,20 +2826,30 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
     storage.store(OTHER, data.clone()).await.unwrap();
     let pins = crate::gc::Pins::new(&storage, &[]);
     let batch = pins.admit_unlink().await.unwrap();
+    let stale = pins.admit_unlink().await.unwrap();
     std::fs::remove_dir(&evidence).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(pins.admit_unlink().await.is_err());
-    batch.delete(OTHER).await.unwrap();
-    assert!(!storage.exist(OTHER).await.unwrap());
+    assert!(matches!(
+        batch.delete(OTHER).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(storage.exist(OTHER).await.unwrap());
     assert!(storage.set_aside(HASH).await.is_err());
-    let aside = batch.set_aside(HASH).await.unwrap().unwrap();
-    assert!(!storage.exist(HASH).await.unwrap());
-    assert_eq!(aside.restore().await.unwrap(), Restored::PutBack);
+    assert!(matches!(
+        batch.set_aside(HASH).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(storage.exist(HASH).await.unwrap());
     assert!(items.store(HASH, data.clone()).await.is_err());
     assert!(storage.touch(HASH).await.is_err());
     assert!(storage.delete_strict(HASH).await.is_err());
     let pool = sqlx::PgPool::connect_lazy("postgres:///unused").unwrap();
     pool.close().await;
+    assert!(matches!(
+        crate::gc::begin_for_rows(&pool, &storage, &[(HASH, data.clone())]).await,
+        Err(crate::gc::GcError::Store(StorageError::Unavailable))
+    ));
     let options = crate::gc::GcOptions {
         dry_run: false,
         min_age: std::time::Duration::ZERO,
@@ -2844,7 +2862,23 @@ async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover
     std::fs::create_dir(&evidence).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(storage.require_available().await.is_ok());
+    assert!(matches!(
+        stale.delete(OTHER).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(storage.exist(OTHER).await.unwrap());
     assert_eq!(storage.retrieve(HASH).await.unwrap(), Some(data.clone()));
-    items.store(HASH, data).await.unwrap();
+    items.store(HASH, data.clone()).await.unwrap();
+    let lose_mount: crate::StagingHook = std::sync::Arc::new(move |step| {
+        if step == crate::StagingStep::Synced {
+            std::fs::remove_dir(&evidence).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    });
+    assert!(matches!(
+        items.store_with(OTHER, data, lose_mount).await,
+        Err(StorageError::Unavailable)
+    ));
+    assert!(!items.exist(OTHER).await.unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }

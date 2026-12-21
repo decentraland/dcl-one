@@ -393,6 +393,26 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     upstreams += ("upstream apis_by_client { zone apis_by_client 64k; hash $binary_remote_addr; "
                   + servers("apis") + " }\n")
 
+    # Select only reviewed file-independent paths when every full API
+    # is unavailable. The private hop makes this decision again after
+    # buffering a request, including bodies received by draining workers.
+    api_target = "apis"
+    auth_socket = "apis_by_client"
+    if active and not members["apis"] and members.get("independent"):
+        api_target = "$api_target"
+        auth_socket = "independent_by_client"
+        upstreams += f"""
+    upstream independent {{ zone independent 64k; {servers("independent")} keepalive 32; }}
+    upstream independent_by_client {{ zone independent_by_client 64k; hash $binary_remote_addr;
+        {servers("independent")} }}
+    map "$request_method:$uri" $api_target {{
+        default apis;
+        ~^(GET|HEAD|OPTIONS):/(content/)?(status|deployments)/?$ independent;
+        ~^(GET|HEAD|OPTIONS):/places/api/(places(/[^/]+(/categories)?)?|categories|destinations|map(/places)?)/?$ independent;
+        ~^(POST|OPTIONS):/places/api/places(/status)?/?$ independent;
+        ~^(GET|HEAD|POST|OPTIONS):/auth-api/(v2/)?requests(/[-a-zA-Z0-9]+(/(outcome|resume|acknowledge|validation))?)?/?$ independent;
+    }}
+"""
     primary = "primary" if cfg.get("primary") else "apis"
     connector = primary
     socket_options = ""
@@ -425,7 +445,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
     # must opt into ordinary dispatch or name a pinned upstream.
     api = "$api_dispatch" if active else "apis"
     buffered = {"apis": api, "content_root": "$content_root"}
-    pinned = {"primary", "connector", "apis_by_client"}
+    pinned = {"primary", "connector", "apis_by_client", "independent_by_client"}
 
     def proxy(route, extra="", *, stream=False, suffix=""):
         target = route
@@ -480,7 +500,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         # the trusted values instead of deriving them again from a Unix peer.
         upstreams += f"""
     map $request_method $api_dispatch {{
-        default apis;
+        default {api_target};
         POST buffered_apis;
         PUT buffered_apis;
         PATCH buffered_apis;
@@ -502,7 +522,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         # this internal revision and handles file redirects itself.
         add_header X-Gateway-Revision {revision} always;
         location / {{
-            proxy_pass http://apis;
+            proxy_pass http://{api_target};
             proxy_next_upstream off;
             proxy_request_buffering off;
             proxy_buffer_size 8k;
@@ -662,7 +682,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         f"client_max_body_size {BUILDER_VIDEO_CAP}; "
         f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}", stream=True))
     locations += location('~ "^/explorer/0x[0-9a-fA-F]{40}/(wearables|emotes)$"', proxy("apis"))
-    locations += pair("/auth-api/socket.io", "apis_by_client", True)
+    locations += pair("/auth-api/socket.io", auth_socket, True)
     # One client address reaches one API process for the Social sockets (the RPC socket and
     # /social-rpc/v1/stream), so that process's cap of sockets per account, its displacement
     # of the oldest and its subscription budget are that client's, as with one process.

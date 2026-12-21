@@ -234,6 +234,33 @@ class ReadinessTest(unittest.TestCase):
         del addresses["b:1"]
         self.assertEqual(sample()["apis"], [])
 
+    def test_only_explicit_partial_admission_preserves_core_traffic_during_recovery(self):
+        membership = health.Membership(config())
+        def sample(a, b=False):
+            return membership.select({"a:1": A, "b:1": B},
+                                     {(A, health.READY): a, (B, health.READY): b})
+
+        partial = health.CORE_ONLY
+        self.assertNotIn("independent", sample(partial))
+        self.assertEqual(sample(partial)["independent"], [A])
+        self.assertNotIn("independent", sample(None))
+        self.assertNotIn("independent", sample(False))
+        sample(True, True)
+        self.assertEqual(sample(True, True)["apis"], [A, B])
+        one = sample(partial, True)
+        self.assertEqual(one["apis"], [B])
+        self.assertNotIn("independent", one)
+        self.assertEqual(one["primary"], [])
+        failed = sample(partial, partial)
+        self.assertEqual(failed["apis"], [])
+        self.assertEqual(failed["independent"], [A, B])
+        self.assertEqual(sample(True, partial)["independent"], [A, B])
+        healthy = sample(True, partial)
+        self.assertEqual(healthy["apis"], [A])
+        self.assertNotIn("independent", healthy)
+        self.assertEqual(health.reload_interval(failed, healthy), health.MIN_RELOAD_INTERVAL)
+        self.assertEqual(health.reload_interval(healthy, failed), health.MIN_RELOAD_INTERVAL)
+
     def test_two_timeouts_withdraw_one_role_and_recovery_needs_two_passes(self):
         membership = health.Membership(config())
 

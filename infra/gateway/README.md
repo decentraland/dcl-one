@@ -238,7 +238,7 @@ GATEWAY_PRIMARY_UPSTREAMS=cast-presenter:5210
 Give `api-peers` a selector for the API pods, `clusterIP: None` and
 `publishNotReadyAddresses: true`. Use the pod port. Keep the ordinary
 Service for clients that need HTTP-ready peers only. The gateway probes
-each address directly, so a storage failure can withdraw a pod from HTTP
+each address directly, so a storage failure can withdraw a pod from the full API pool
 while it still owns the connector. Give Cast its own single-process name
 and keep it outside the selector. A virtual IP can send the probe and
 the subsequent request to different pods.
@@ -248,6 +248,18 @@ Use one common address family throughout the fleet. It withdraws a missing
 name or an answer with more than 31 pod addresses. A temporary resolver
 failure allows up to ten seconds of continued probing of the previous
 addresses. New addresses need two passing samples for each role.
+
+If the full API pool is empty, a 503 from `/health/ready` with
+`X-Catalyst-Core-Ready: 1` can keep selected requests on previously ready
+processes. This includes Places queries, content status and deployment
+listings, auth requests and auth Socket.IO. The same method and path
+rules apply after request buffering. File downloads, uploads and
+unclassified routes stay on the full pool and receive 503 when it is
+empty. A plain 503, a timeout or withdrawal of the listener cannot grant
+fallback. Keep `/_gateway/healthz` for the running gateway's own readiness
+and `/_gateway/ready` for startup. A restored peer needs two full passes
+to resume ordinary traffic. See the
+[storage fault isolation decision](../../docs/adr/2026-12-20-storage-fault-isolation.md).
 
 Check `GET /_gateway/rollout` separately from gateway readiness. It returns
 503 during a mixed release, a surge or an incomplete pool. A 200 response

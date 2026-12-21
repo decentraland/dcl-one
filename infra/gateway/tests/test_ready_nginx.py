@@ -56,6 +56,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if self.path == "/health":
             self.send_header("X-Catalyst-Revision", self.server.revision)
+        if self.path == "/health/ready" and getattr(self.server, "core_only", False):
+            self.send_header("X-Catalyst-Core-Ready", "1")
         self.end_headers()
         self.wfile.write(body)
 
@@ -427,6 +429,29 @@ class ReadyNginxTest(GatewayFixture):
         self.assertEqual(self.request("/contents/legacy-missing")[0], 503)
         self.assertEqual(self.headers.get_all("Cache-Control"), [policy, "no-store"])
         self.assertEqual(self.request("/__protected_storage/missing")[0], 404)
+
+    def test_storage_outage_preserves_only_reviewed_routes_through_both_hops(self):
+        self.expect_pool("/ping", b"A", b"B")
+        self.a.core_only = self.b.core_only = True
+        self.a.ready = self.b.ready = False
+        self.expect_pool("/ping")
+        self.assertEqual(self.request("/_gateway/ready")[0], 503)
+        for path in ["/places/api/places?limit=1", "/content/deployments?limit=1", "/content/status",
+                     "/auth-api/socket.io", "/ws"]:
+            self.assertEqual(self.request(path)[0], 200, path)
+        for path in ["/auth-api/requests", "/auth-api/v2/requests/123-456/resume"]:
+            self.assertEqual(self.request(path, b"auth")[0], 200, path)
+        self.assertEqual((self.a.writes + self.b.writes).count(b"auth"), 2)
+        for path in ["/camera-reel-service/api/images", "/content/entities", "/gc",
+                     "/places/api/places/asset", "/private", "/content/status"]:
+            self.assertEqual(self.request(path, b"blocked")[0], 503, path)
+        self.assertNotIn(b"blocked", self.a.writes + self.b.writes)
+        self.assertEqual(self.request("/contents/file")[0], 503)
+        self.a.core_only = self.b.core_only = False
+        self.expect_pool("/content/status")
+        self.a.ready = True
+        self.expect_pool("/ping", b"A")
+        self.assertEqual(self.request("/write", b"restored"), (200, b"A"))
 
     def test_routing_across_readiness_changes(self):
         a, b = self.a, self.b

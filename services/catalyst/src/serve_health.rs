@@ -2,7 +2,8 @@
 //! dependency state without withdrawing every replica from service: the
 //! database, the blob store's volume and the NATS link are shared by the
 //! node's processes, so losing one would fail every replica at once.
-//! In a declared fleet, blob failure withdraws a replica from the HTTP pool.
+//! A guarded storage failure withdraws full readiness. Only a replica that
+//! has already passed readiness can advertise file-independent traffic.
 //! Socket upgrades do not use blobs, and that replica can still own the
 //! connector lease. Keep the connector route available until withdrawal.
 use std::collections::BTreeMap;
@@ -129,6 +130,15 @@ impl Checks {
         }
     }
 
+    async fn storage_pass(&self) -> bool {
+        match self.0.get("storage") {
+            Some((_, check)) => tokio::time::timeout(CHECK_TIMEOUT, check())
+                .await
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+
     fn router<F: Future<Output = bool> + Send + 'static>(
         self,
         listener: impl Fn() -> bool + Clone + Send + Sync + 'static,
@@ -137,10 +147,28 @@ impl Checks {
         let checks = Arc::new(self);
         // All callers share the same bounded fetch, including during database outages.
         let snapshots = Arc::new(TtlMap::new(SNAPSHOT_TTL));
-        let mut app = Router::new().route(
-            "/health/live",
-            get(|| async { ([(header::CACHE_CONTROL, "no-store")], "alive") }),
-        );
+        let admitted = Arc::new(AtomicBool::new(false));
+        let storage = checks.clone();
+        let mut app = Router::new()
+            .route(
+                "/health/live",
+                get(|| async { ([(header::CACHE_CONTROL, "no-store")], "alive") }),
+            )
+            .route(
+                "/health/storage",
+                get(move || {
+                    let checks = storage.clone();
+                    async move {
+                        let ok = checks.storage_pass().await;
+                        let status = if ok {
+                            StatusCode::OK
+                        } else {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        };
+                        (status, [(header::CACHE_CONTROL, "no-store")])
+                    }
+                }),
+            );
         // The required server check reads listener readiness. Recheck it
         // after asynchronous work so withdrawal takes effect immediately.
         for (path, probe) in [
@@ -150,22 +178,46 @@ impl Checks {
             let checks = checks.clone();
             let connector = connector.clone();
             let listener = listener.clone();
+            let admitted = admitted.clone();
             app = app.route(
                 path,
                 get(move || {
                     let checks = checks.clone();
                     let connector = connector.clone();
                     let listener = listener.clone();
+                    let admitted = admitted.clone();
                     async move {
-                        let ok = checks.report(probe).await.status == Status::Pass
-                            && (probe != Probe::Connector || connector().await)
+                        let report = checks.report(probe).await;
+                        let serving = (probe != Probe::Connector
+                            || (report.status == Status::Pass && connector().await))
                             && listener();
+                        let ok = report.status == Status::Pass && serving;
+                        // Keep the HTTP status strict for Kubernetes and older
+                        // gateways. No extra poll or inferred grace on a timeout.
+                        if probe == Probe::Api && ok {
+                            admitted.store(true, Ordering::Release);
+                        }
+                        let independent = probe == Probe::Api
+                            && serving
+                            && admitted.load(Ordering::Acquire)
+                            && report.details.iter().all(|(&name, check)| {
+                                name == "storage" || check.status == Status::Pass
+                            });
                         let status = if ok {
                             StatusCode::OK
                         } else {
                             StatusCode::SERVICE_UNAVAILABLE
                         };
-                        (status, [(header::CACHE_CONTROL, "no-store")])
+                        (
+                            status,
+                            [
+                                (header::CACHE_CONTROL, "no-store"),
+                                (
+                                    header::HeaderName::from_static("x-catalyst-core-ready"),
+                                    if independent { "1" } else { "0" },
+                                ),
+                            ],
+                        )
                     }
                 }),
             );
@@ -182,6 +234,16 @@ impl Checks {
                         Ok::<_, Infallible>(checks.report(Probe::Snapshot).await)
                     })
                     .await;
+                // A diagnostic snapshot may predate a guarded failure. The
+                // required storage check reads memory and never starts I/O.
+                if let Some(storage) = report.details.get_mut("storage")
+                    && storage.required
+                    && storage.status == Status::Pass
+                    && !checks.storage_pass().await
+                {
+                    storage.status = Status::Fail;
+                    report.status = Status::Fail;
+                }
                 // A cached pass must never outlive the listener.
                 if !listener() {
                     report.status = Status::Fail;
@@ -280,9 +342,9 @@ pub(super) fn router(config: &Config, routes: &Routes<'_>) -> Router {
     });
     if config.node.storage.requires_availability(config.node.fleet) {
         let storage = routes.content.storage.clone();
+        storage.monitor_availability();
         checks.register("storage", ApiRequired, move || {
-            let storage = storage.clone();
-            async move { storage.require_available().await.is_ok() }
+            ready(storage.storage_ready())
         });
     } else {
         let trees = store_trees(&routes.content.storage);
@@ -399,6 +461,57 @@ mod tests {
             .unwrap();
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         response.status()
+    }
+
+    #[tokio::test]
+    async fn only_a_storage_outage_after_admission_permits_independent_requests() {
+        let healthy = Arc::new(AtomicBool::new(false));
+        let listener = Arc::new(AtomicBool::new(true));
+        let rpc = Arc::new(AtomicBool::new(true));
+        let mut checks = Checks::default();
+        for (name, mode, signal) in [
+            ("storage", ApiRequired, healthy.clone()),
+            ("social-rpc", Required, rpc.clone()),
+        ] {
+            checks.register(name, mode, move || ready(signal.load(Ordering::Acquire)));
+        }
+        let app = checks.router(
+            {
+                let listener = listener.clone();
+                move || listener.load(Ordering::Acquire)
+            },
+            || ready(true),
+        );
+        let probe = || {
+            app.clone()
+                .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap())
+        };
+        let cold = probe().await.unwrap();
+        assert_eq!(cold.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(cold.headers()["x-catalyst-core-ready"], "0");
+        healthy.store(true, Ordering::Release);
+        assert_eq!(probe().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(status(&app, "/health/storage").await, StatusCode::OK);
+        assert_eq!(status(&app, "/health/rollout").await, StatusCode::OK);
+        healthy.store(false, Ordering::Release);
+        let degraded = probe().await.unwrap();
+        assert_eq!(degraded.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(degraded.headers()["x-catalyst-core-ready"], "1");
+        for path in ["/health/rollout", "/health/storage"] {
+            assert_eq!(status(&app, path).await, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        assert_eq!(status(&app, "/health/connector").await, StatusCode::OK);
+        rpc.store(false, Ordering::Release);
+        assert_eq!(
+            probe().await.unwrap().headers()["x-catalyst-core-ready"],
+            "0"
+        );
+        rpc.store(true, Ordering::Release);
+        listener.store(false, Ordering::Release);
+        assert_eq!(
+            probe().await.unwrap().headers()["x-catalyst-core-ready"],
+            "0"
+        );
     }
 
     #[tokio::test(start_paused = true)]

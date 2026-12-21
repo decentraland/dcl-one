@@ -20,6 +20,9 @@ RECOVERY_INTERVAL = 10
 # including a peer that sends headers too slowly for a socket idle timeout.
 SAMPLE_TIMEOUT = 2.5
 READY = "/health/ready"
+# Positive confirmation from Catalyst that storage is the only failed
+# required check. An ordinary 503 never grants access to any API route.
+CORE_ONLY = object()
 REPORT = "/health"
 CONNECTOR = "/health/connector"
 # Reserve one of the 32 destinations for the separate presenter.
@@ -74,6 +77,8 @@ def probe(peer, path):
     try:
         conn.request("GET", path, headers={"Connection": "close"})
         response = conn.getresponse()
+        if path == READY and response.status == 503 and response.getheader("X-Catalyst-Core-Ready") == "1":
+            return CORE_ONLY
         if path != REPORT or response.status != 200:
             return response.status == 200
         report = json.loads(response.read(65537))
@@ -192,6 +197,15 @@ class Membership:
 
     def select(self, addresses, results, *, primary_fresh=True):
         admitted = set()
+        # Preserve the two-sample admission rule when a full peer loses
+        # storage. A timeout, transport error or drain is never a pass here.
+        independent = []
+        for peer in peers(self.apis, addresses):
+            key = (peer, READY)
+            now, before = results.get(key), self.previous.get(key)
+            if ((now is CORE_ONLY and (before in (True, CORE_ONLY) or key in self.admitted))
+                    or (now is True and before is CORE_ONLY)):
+                independent.append(peer)
 
         def eligible(names, path):
             selected = []
@@ -199,12 +213,14 @@ class Membership:
                 key = (peer, path)
                 result = results.get(key)
                 previous = self.previous.get(key)
+                if result is CORE_ONLY:
+                    continue
                 # An admitted role tolerates one timeout. A refusal always
                 # withdraws it, and admission requires two consecutive passes.
                 if key in self.admitted:
                     if result is False or (result is None and previous is None):
                         continue
-                elif not (result and previous):
+                elif not (result and previous and previous is not CORE_ONLY):
                     continue
                 admitted.add(key)
                 selected.append(peer)
@@ -223,6 +239,8 @@ class Membership:
                 else:
                     self.degraded.add(peer)
         members = {"primary": primary, "connector": connectors}
+        if not apis and independent:
+            members["independent"] = independent
         if self.headless:
             # A single successful /content/status request can hit the first new
             # pod while another is still on the previous release. Require two
@@ -276,8 +294,10 @@ def reload_interval(current, members):
     # Keep sampling during the cooldown. Restore an empty pool and withdraw
     # failed peers promptly, but batch additions when traffic can still flow.
     for role, peers in current.items():
-        if (not peers and members[role]) or set(peers).difference(members[role]):
+        if (not peers and members.get(role)) or set(peers).difference(members.get(role, ())):
             return MIN_RELOAD_INTERVAL
+    if members.get("independent") and not current.get("independent"):
+        return MIN_RELOAD_INTERVAL
     return RECOVERY_INTERVAL
 
 

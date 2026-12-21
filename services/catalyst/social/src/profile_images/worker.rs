@@ -528,7 +528,9 @@ impl Worker {
                 )
                 .await;
             }
-            Some(StorageError::Io(_)) if !self.storage_available().await => {
+            Some(
+                StorageError::Unavailable | StorageError::Io(_) | StorageError::PublicationSync(_),
+            ) if !self.storage_available().await => {
                 self.give_back(
                     ids,
                     claim,

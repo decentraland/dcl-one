@@ -158,6 +158,7 @@ pub async fn begin_for_rows(
     storage: &Storage,
     entries: &[(&str, bytes::Bytes)],
 ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, Vec<bool>), GcError> {
+    storage.require_available().await?;
     if !storage.has_read_views() {
         let mut tx = pool.begin().await.map_err(GcError::Begin)?;
         let flags = store_for_rows_outcome(&mut tx, storage, entries)
@@ -183,6 +184,7 @@ pub async fn lock_and_recheck(
     if keys.iter().any(|key| present.get(*key) != Some(&true)) {
         return Err(StorageError::NotVisible(std::io::ErrorKind::NotFound.into()).into());
     }
+    storage.require_available().await?;
     Ok(())
 }
 
@@ -222,6 +224,9 @@ pub async fn store_for_rows_outcome(
 ) -> StoreOutcome {
     let mut wrote = false;
     let result = async {
+        // Reusing existing bytes is also a publication. Check before
+        // taking the shared lock, including when no new file is written.
+        storage.require_available().await?;
         let views = storage.has_read_views();
         if !views {
             lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
@@ -230,6 +235,8 @@ pub async fn store_for_rows_outcome(
             store_entries(storage, entries, RowVerification::start(), &mut wrote).await?;
         if views {
             lock_and_recheck(conn, storage, &keys).await?;
+        } else {
+            storage.require_available().await?;
         }
         Ok(flags)
     }
@@ -1367,31 +1374,51 @@ pub fn hold_spent(started: Instant, settled: usize) -> bool {
 
 /// One batch admitted before waiting for the exclusive store lock. Obtain a
 /// fresh batch for each hold so a slow probe never blocks waiting writers.
-pub struct UnlinkBatch<'a>(Pins<'a>);
+pub struct UnlinkBatch<'a> {
+    pins: Pins<'a>,
+    failures: Option<u64>,
+}
 
 impl UnlinkBatch<'_> {
+    /// A later failure revokes this hold even if the mount recovers.
+    /// Never start a blocking filesystem probe under the exclusive lock.
+    fn validate(&self) -> Result<(), StorageError> {
+        if !self.storage().storage_ready() || self.storage().probe_failures() != self.failures {
+            return Err(StorageError::Unavailable);
+        }
+        Ok(())
+    }
+
     /// Use this same tree for the authority and metadata checks under the lock.
     pub fn storage(&self) -> &Storage {
-        self.0.storage
+        self.pins.storage
     }
 
     /// Delete a key checked for references under this hold, without probing
     /// the store again. A missing file counts as success.
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
+        self.validate()?;
         self.storage().delete_after_probe(key).await
     }
 
     /// A single-file eviction may need to re-verify the contents before
     /// discarding them. Like [`Storage::set_aside`], under this hold.
     pub async fn set_aside(self, key: &str) -> Result<Option<super::SetAside>, StorageError> {
+        self.validate()?;
         self.storage().set_aside_after_probe(key).await
     }
 }
 
 impl<'a> Pins<'a> {
     pub async fn admit_unlink(self) -> Result<UnlinkBatch<'a>, GcError> {
+        let failures = self.storage.probe_failures();
         self.storage.require_available().await?;
-        Ok(UnlinkBatch(self))
+        let batch = UnlinkBatch {
+            pins: self,
+            failures,
+        };
+        batch.validate()?;
+        Ok(batch)
     }
 }
 
@@ -1420,7 +1447,7 @@ pub async fn unlink_orphans_on(
     scan: &SceneScan,
 ) -> Result<Unlinked, GcError> {
     let started = Instant::now();
-    let pins = batch.0;
+    let pins = batch.pins;
     let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
@@ -1440,6 +1467,9 @@ pub async fn unlink_orphans_on(
             continue;
         }
         if let Err(error) = batch.delete(key).await {
+            if batch.failures.is_some() {
+                return Err(error.into());
+            }
             tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
             unlinked.failed.insert(key.clone());
         }
@@ -1495,8 +1525,10 @@ pub async fn collect(
                         }
                     }
                     Ok(None) => {}
-                    // A file fault is this candidate's: it is kept and counted, the pass goes on.
-                    Err(e @ (GcError::Io(..) | GcError::Store(StorageError::Io(_)))) => {
+                    // Only unguarded stores treat an I/O fault as local to one candidate.
+                    Err(e @ (GcError::Io(..) | GcError::Store(StorageError::Io(_))))
+                        if tree.probe_failures().is_none() =>
+                    {
                         report.failed += 1;
                         tracing::warn!(key = %id, error = %e, "blob store collector: could not read a candidate's age");
                     }
@@ -1588,9 +1620,11 @@ async fn unlink_held(
         }
         // A blob stored again since the walk is young again: keep it.
         // From an opened descriptor: a stat may answer from a stale attribute cache.
+        batch.validate()?;
         let meta = match storage.stored_metadata(id).await {
             Ok(Some(meta)) => meta,
             Ok(None) => continue,
+            Err(e) if batch.failures.is_some() => return Err(e.into()),
             Err(e) => {
                 // Kept, but counted: a pass during an outage is not a clean run.
                 report.failed += 1;
@@ -1613,6 +1647,7 @@ async fn unlink_held(
                 report.removed += 1;
                 report.removed_bytes += size;
             }
+            Err(e) if batch.failures.is_some() => return Err(e.into()),
             Err(e) => {
                 report.failed += 1;
                 tracing::warn!(key = %id, error = %e, "blob store collector: could not remove an unreferenced file");
@@ -2267,10 +2302,14 @@ mod tests {
                 }
                 let scan = scan_scenes(&pool, &left).await.unwrap();
                 let mut lock = lock_store_exclusive(&pool).await.unwrap();
-                let failed =
-                    unlink_orphans_on(&mut lock, UnlinkBatch(Pins::new(tree, &[])), &left, &scan)
-                        .await
-                        .unwrap();
+                let failed = unlink_orphans_on(
+                    &mut lock,
+                    Pins::new(tree, &[]).admit_unlink().await.unwrap(),
+                    &left,
+                    &scan,
+                )
+                .await
+                .unwrap();
                 assert!(failed.failed.is_empty());
                 lock.commit().await.unwrap();
                 left = failed.unsettled;
@@ -2323,7 +2362,7 @@ mod tests {
         assert!(
             unlink_orphans_on(
                 &mut lock,
-                UnlinkBatch(Pins::new(items, &[])),
+                Pins::new(items, &[]).admit_unlink().await.unwrap(),
                 std::slice::from_ref(&item_orphan),
                 &scan
             )
