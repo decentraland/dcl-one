@@ -40,7 +40,7 @@ pub fn completed(step: &'static str) {
         let previous = state.get();
         if now < previous.expires {
             state.set(Progress {
-                expires: now + previous.idle,
+                expires: (now + previous.idle).min(previous.stop),
                 last: step,
                 ..previous
             });
@@ -147,6 +147,29 @@ mod tests {
     use tokio::time::sleep;
 
     const IDLE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_keeps_the_total_deadline_for_flush_and_split_children() {
+        let start = Instant::now();
+        solo(IDLE, async {
+            for _ in 0..5 {
+                sleep(Duration::from_secs(50)).await;
+                completed("factory chunk commit");
+            }
+            let stop = start + IDLE * 5;
+            assert_eq!(flush_deadline(stop), stop - Duration::from_secs(1));
+            sleep(Duration::from_millis(49_500)).await;
+            completed("factory chunk commit");
+            assert!(
+                splittable(true, async { panic!("late child send") })
+                    .await
+                    .is_none()
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_child_with_less_than_one_second_never_sends() {
