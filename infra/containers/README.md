@@ -333,13 +333,17 @@ the grace period, the connector can remain unowned and upgrades return 503.
    in the rollout checks.
 5. On SIGTERM, readiness withdraws immediately. Set `SERVE_DRAIN_DELAY_MS`
    (default 0, maximum 300000) to cover measured probe, discovery and gateway
-   convergence. During that delay the listener still serves requests. Allow additional
+   convergence. During that delay the listener still serves ordinary HTTP requests.
+   A leased connector starts handing off its role as soon as readiness withdraws.
+   A retiring standby stops competing for the lease. Allow additional
    termination time for socket shutdown (18 seconds), workers (30 seconds) and
    outstanding HTTP responses. Set the orchestrator grace period above the configured
    delay plus 48 seconds and the longest outstanding request. Observe the last new assignment at every gateway.
 6. Replace one replica at a time. A standby remains HTTP-ready while waiting for the
-   connector lease. When the owner exits, clients reconnect after close code 1012.
-   The holder releases its lease during worker shutdown after the socket drain.
+   connector lease. Verify a healthy standby before stopping the owner. The owner
+   closes sockets with code 1012, waits up to 18 seconds for socket teardown and
+   stops its island subscriber before releasing the lease. The next candidate can
+   admit clients while the retiring process still serves HTTP.
    A client that retries immediately can receive 503 while the old owner drains
    or the next candidate waits to poll. Honor `Retry-After` and retry with jitter.
    By default, polling adds up to 18.75 seconds (15 seconds plus jitter).
