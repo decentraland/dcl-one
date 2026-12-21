@@ -2025,10 +2025,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [catalogTotal, setCatalogTotal] = useState(0)
   const [catalogLoading, setCatalogLoading] = useState(false)
   const [catalogFailed, setCatalogFailed] = useState(false)
+  const catalogTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
+  const lookTimer = useFallbackTimer(BRIDGE_CALL_TIMEOUT_MS)
   const catalogReqId = useRef(0)
   const lastCatalogQuery = useRef<CatalogQuery | null>(null)
   // Equip and unequip send the entire look. Keep both the grid and category slots waiting
-  // for the first equipped set, even when the catalog page has already arrived.
+  // for the equipped set on open and after Revert, even when the catalog page arrived first.
   const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
   const [equippedWearables, setEquippedWearables] = useState<Wearable[]>([])
   const [bodyShape, setBodyShape] = useState<string | undefined>(undefined)
@@ -2821,7 +2823,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           fetchedRef.current.delete(msg.request)
           console.error(`[bridge] ${msg.request} failed:`, msg.error)
           if (msg.request === 'getCommunities') setCommunitiesFailed(true)
-          if (msg.request === 'getWearables') setLookRequest('failed')
+          if (msg.request === 'getWearables') {
+            lookTimer.clear()
+            setLookRequest('failed')
+          }
           if (msg.request === 'saveProfile' && profileSubmit.current) settleProfileSave({ ok: false, requestId: msg.profileSaveId })
           if (msg.request === 'getUserProfile' && msg.profileRead != null) {
             profileReadFailed(msg.profileRead.address, msg.profileRead.requestId)
@@ -2837,6 +2842,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           track('avatar_changed', { source: msg.source })
           break
         case 'wearables':
+          lookTimer.clear()
           setLookRequest(null)
           setEquippedWearables(msg.equipped)
           if (msg.bodyShape) setBodyShape(msg.bodyShape)
@@ -2863,6 +2869,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'catalogPage':
           // Only the newest request's page wins — drop stale responses (fast page/filter changes).
           if (msg.catalog === 'wearables' && msg.requestId === catalogReqId.current) {
+            catalogTimer.clear()
             setCatalogItems(msg.items)
             setCatalogTotal(msg.total)
             setCatalogFailed(msg.failed)
@@ -3900,7 +3907,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     []
   )
   const send = useCallback(
-    (kind: 'getSettings' | 'getProfile' | 'getNotifications' | 'getEmotes' | 'getWearables' | 'getCommunities' | 'getMap') => {
+    (kind: 'getSettings' | 'getProfile' | 'getNotifications' | 'getEmotes' | 'getCommunities' | 'getMap') => {
       driverRef.current?.send({ kind })
     },
     []
@@ -3912,11 +3919,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
       fetchedRef.current.add(kind)
-      if (kind === 'getWearables') setLookRequest('loading')
+      if (kind === 'getWearables') {
+        setLookRequest('loading')
+        lookTimer.start(() => {
+          fetchedRef.current.delete(kind)
+          setLookRequest('failed')
+        })
+      }
       if (kind === 'getCommunities') requestCommunities()
       else driverRef.current?.send({ kind })
     },
-    [requestCommunities]
+    [lookTimer, requestCommunities]
   )
   const loadLobbyEvents = eventsData.loadLobby
   const warmLobby = useCallback(() => {
@@ -5038,9 +5051,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const revertSave = useCallback(() => {
     setSaveError(null)
     driverRef.current?.send({ kind: 'revertAvatar' })
-    send('getWearables')
+    setEquippedWearables([])
+    fetchedRef.current.delete('getWearables')
+    ensure('getWearables')
     send('getEmotes')
-  }, [send])
+  }, [ensure, send])
   // Closing the Backpack (its own toggle, or another page opening) deploys its look in one go, as
   // Unity does; the bridge skips it when nothing changed.
   // The randomize history only covers one Backpack session. It resets first, so a roll still loading
@@ -5107,8 +5122,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     catalogReqId.current += 1
     lastCatalogQuery.current = q
     setCatalogLoading(true)
+    // A bridge reload can lose both replies. Neither wait should hide Retry indefinitely.
+    catalogTimer.start(() => {
+      catalogReqId.current += 1
+      setCatalogLoading(false)
+      setCatalogFailed(true)
+    })
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
-  }, [])
+  }, [catalogTimer])
   const retryCatalog = useCallback(() => {
     if (lookRequest === 'failed') {
       ensure('getWearables')
@@ -5607,6 +5628,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setProfileSaving(false)
     setProfileSaveError(null)
     setSaveError(null)
+    lookTimer.clear()
+    catalogTimer.clear()
+    catalogReqId.current += 1
+    lastCatalogQuery.current = null
+    setCatalogLoading(false)
+    setCatalogFailed(false)
+    setCatalogItems([])
+    setCatalogTotal(0)
     setLookRequest(null)
     setEquippedWearables([])
     setBodyShape(undefined)
@@ -5669,7 +5698,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     travelSeq.current++
     setPendingTeleport(null)
     setTravellingTo(null)
-  }, [closeAllPanels, resetEvents, setUiHidden])
+  }, [catalogTimer, closeAllPanels, lookTimer, resetEvents, setUiHidden])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.

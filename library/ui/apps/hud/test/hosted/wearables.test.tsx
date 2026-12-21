@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
+import { BRIDGE_CALL_TIMEOUT_MS } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
@@ -56,7 +57,7 @@ describe('wearables domain', () => {
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:mask'])
   })
 
-  it.each(['EQUIP', 'double-click'])('%s waits for the full look when the first page arrives early', async (action) => {
+  it.each(['EQUIP', 'double-click', 'Unequip Hat'])('%s waits for the full look when the first page arrives early', async (action) => {
     const h = renderSession()
     await enterAsGuest(h)
     act(() => h.session().backpack.toggle())
@@ -85,6 +86,11 @@ describe('wearables domain', () => {
     const oldGlasses = { ...wearable('urn:old', true), category: 'eyewear' }
     h.driver.emit({ kind: 'wearables', equipped: [hat, shirt, oldGlasses] })
     view.rerender(page())
+    if (action === 'Unequip Hat') {
+      await userEvent.click(screen.getByRole('button', { name: 'Unequip Hat' }))
+      expect(h.driver.sentOf('equip')).toEqual([{ kind: 'equip', urns: [shirt.urn, oldGlasses.urn] }])
+      return
+    }
     const card = screen.getByRole('button', { name: 'Sunglasses' })
     if (action === 'EQUIP') {
       await userEvent.hover(card)
@@ -109,6 +115,61 @@ describe('wearables domain', () => {
     expect(h.session().backpack.loading).toBe(true)
     h.driver.emit({ kind: 'wearables', equipped: [] })
     expect(h.session().backpack).toMatchObject({ loading: false, failed: false, list: [wearable('urn:hat')] })
+  })
+
+  it.each(['failed', 'unanswered'])('retries a %s page together with an unanswered look', async (status) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      act(() => h.session().backpack.toggle())
+      const query = { page: 1, pageSize: 16, category: 'hat' }
+      act(() => h.session().backpack.query(query))
+      const page = { kind: 'catalogPage', catalog: 'wearables', total: 0 } as const
+      if (status === 'failed') h.driver.emit({ ...page, items: [], failed: true, requestId: h.driver.last('catalogQuery')!.requestId })
+      act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      expect(h.session().backpack).toMatchObject({ loading: false, failed: true })
+      act(() => h.session().backpack.retry())
+      expect(h.driver.sentOf('getWearables')).toHaveLength(2)
+      expect(h.driver.sentOf('catalogQuery')).toHaveLength(2)
+      expect(h.driver.last('catalogQuery')).toMatchObject(query)
+      h.driver.emit({ ...page, items: [], failed: false, requestId: h.driver.last('catalogQuery')!.requestId })
+      h.driver.emit({ kind: 'wearables', equipped: [] })
+      act(() => vi.advanceTimersByTime(BRIDGE_CALL_TIMEOUT_MS))
+      expect(h.session().backpack).toMatchObject({ loading: false, failed: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a fresh Backpack open after sign-out leaves the failed look behind', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    h.driver.emit({ kind: 'requestFailed', request: 'getWearables', error: 'lookup failed' })
+    expect(h.session().backpack.failed).toBe(true)
+    act(() => h.session().logout())
+    expect(h.session().backpack).toMatchObject({ loading: false, failed: false, list: [], equipped: [] })
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    expect(h.driver.sentOf('getWearables')).toHaveLength(1)
+    expect(h.session().backpack).toMatchObject({ loading: true, failed: false })
+  })
+
+  it('Revert waits for the deployed look before showing cards and category actions again', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    act(() => h.session().backpack.query({ page: 0, pageSize: 16 }))
+    const hat = wearable('urn:hat', true)
+    h.driver.emit({ kind: 'catalogPage', catalog: 'wearables', items: [hat], total: 1, failed: false, requestId: h.driver.last('catalogQuery')!.requestId })
+    h.driver.emit({ kind: 'wearables', equipped: [hat] })
+    act(() => h.session().backpack.revertSave())
+    expect(h.driver.sentOf('getWearables')).toHaveLength(2)
+    expect(h.session().backpack).toMatchObject({ loading: true, list: [], equipped: [] })
+    const previous = wearable('urn:previous', true)
+    h.driver.emit({ kind: 'wearables', equipped: [previous] })
+    expect(h.session().backpack).toMatchObject({ loading: false, list: [{ ...hat, equipped: false }], equipped: [previous] })
   })
 
   it('preview posts previewAvatar; null clears it', async () => {

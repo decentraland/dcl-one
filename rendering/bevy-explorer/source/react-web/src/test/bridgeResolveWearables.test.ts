@@ -1,3 +1,4 @@
+import type { Ctx } from '../../bridge-scene/src/bridge'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const getJson = vi.fn<(url: string) => Promise<unknown>>()
@@ -6,8 +7,12 @@ vi.mock('../../bridge-scene/src/http', () => ({
   getJson: (url: string) => getJson(url)
 }))
 vi.mock('../../bridge-scene/src/domains/marketplace', () => ({ resolveShopUrls: async () => new Map() }))
-vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({ currentLook: () => null, editLook: () => {} }))
-vi.mock('../../bridge-scene/src/identity', () => ({ identity: { onChange: () => {} } }))
+let userId = 'first'
+vi.mock('../../bridge-scene/node_modules/@dcl/sdk/players/index.js', () => ({ getPlayer: () => ({ userId }) }))
+vi.mock('../../bridge-scene/src/domains/avatarDraft', () => ({
+  currentLook: () => ({ bodyShape: '', wearables: ['urn:hat'], forceRender: [] }),
+  editLook: () => {}
+}))
 
 const def = (id: string, name: string) => ({ id, name, rarity: 'epic', data: { category: 'hat' } })
 const answer = (...defs: unknown[]) => ({ wearables: defs })
@@ -18,6 +23,29 @@ async function load() {
   vi.resetModules()
   return await import('../../bridge-scene/src/domains/wearables')
 }
+
+describe('equipped look replies', () => {
+  it.each(['sign-out', 'account change', 'retry'])('drops a slow look after %s', async (change) => {
+    const { sendEquipped } = await load()
+    const { identity } = await import('../../bridge-scene/src/identity')
+    const ctx: Ctx = { send: vi.fn(), on: vi.fn(), push: vi.fn() }
+    userId = 'first'
+    let finish!: (result: unknown) => void
+    getJson.mockReset().mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    const first = sendEquipped(ctx)
+    await vi.waitFor(() => expect(getJson).toHaveBeenCalledOnce())
+    if (change === 'sign-out') identity.logout()
+    else if (change === 'account change') userId = 'second'
+    else {
+      getJson.mockResolvedValueOnce(answer(def('urn:hat', 'New hat')))
+      await sendEquipped(ctx)
+      expect(ctx.send).toHaveBeenCalledWith(expect.objectContaining({ equipped: [expect.objectContaining({ name: 'New hat' })] }))
+    }
+    finish(answer(def('urn:hat', 'Old hat')))
+    await first
+    expect(ctx.send).toHaveBeenCalledTimes(change === 'retry' ? 1 : 0)
+  })
+})
 
 describe('resolveWearables when the lambdas request fails', () => {
   beforeEach(() => {
