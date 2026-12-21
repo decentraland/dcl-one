@@ -123,6 +123,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         cmd.env("NATS_URL", &db.nats_url)
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", db.name())
             .env("FLEET_API_PROCESSES", "3")
+            .env("COMMIT_HASH", "a".repeat(40))
             .env("SERVE_UNSYNCED", unsynced.to_string());
         if !unsynced {
             cmd.env("COMMS_FIXED_ADAPTER", "archipelago:ws://127.0.0.1/ws");
@@ -167,6 +168,9 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
             .await,
             expected
         );
+        let rollout = client.get(format!("{url}/rollout")).send().await.unwrap();
+        assert_eq!(rollout.status(), reqwest::StatusCode::OK);
+        assert_eq!(rollout.headers()["x-catalyst-revision"], "a".repeat(40));
         child.kill().await.unwrap();
     }
     db.drop().await;
