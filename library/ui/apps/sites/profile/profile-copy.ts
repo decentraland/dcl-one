@@ -82,6 +82,31 @@ export type ProfileCopy = {
 }
 
 export type FriendsCopy = {
+  dialogTitle: (mutual: boolean, total: number) => string
+  back: (mutual: boolean) => string
+  search: string
+  loading: (mutual: boolean) => string
+  unavailable: (mutual: boolean) => string
+  none: (mutual: boolean) => string
+  noMatchLoaded: string
+  noMatch: string
+  matches: (count: number) => string
+  viewProfile: string
+  loadingMore: string
+  moreFailed: string
+  loadMore: string
+  /** A friend's profile opened inside the Friends dialog. */
+  loadingProfile: string
+  profileFailed: string
+  /** The Friends button: "3 Friends", or "3 Mutual". */
+  button: (count: number, mutual: boolean) => string
+  /** The Mutual button's full name, "3 Mutual friends". */
+  mutualButtonName: (count: number) => string
+  inviteCopied: string
+  inviteCopyFailed: string
+  inviteCopiedButton: string
+  copyFailedButton: string
+  inviteFriends: string
   friendshipUnavailable: string
   loadingFriendship: string
   acceptRequest: string
@@ -259,6 +284,32 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         'Wanna hang out in Decentraland? Use my referral link to make your account and download Decentraland so we can explore together! #DCL #Decentraland'
     },
     friends: {
+      dialogTitle: (mutual, total) => `${mutual ? 'Mutual friends' : 'Friends'} (${total})`,
+      back: (mutual) => (mutual ? 'Back to mutual friends' : 'Back to friends'),
+      search: 'Search friends',
+      loading: (mutual) => (mutual ? 'Loading mutual friends' : 'Loading friends'),
+      unavailable: (mutual) =>
+        mutual ? 'Mutual friends are unavailable right now.' : 'Friends are unavailable right now.',
+      none: (mutual) =>
+        mutual ? 'You have no mutual friends.' : "You don't have any friends yet.",
+      noMatchLoaded: 'No matches in the loaded friends.',
+      noMatch: 'No friends match your search.',
+      matches: (count) =>
+        `${count} ${count === 1 ? 'friend matches' : 'friends match'} your search.`,
+      viewProfile: 'View profile',
+      loadingMore: 'Loading more friends',
+      moreFailed: 'More friends could not be loaded.',
+      loadMore: 'Load more',
+      loadingProfile: 'Loading profile',
+      profileFailed: 'This profile could not be loaded.',
+      button: (count, mutual) =>
+        mutual ? `${count} Mutual` : `${count} ${count === 1 ? 'Friend' : 'Friends'}`,
+      mutualButtonName: (count) => `${count} Mutual ${count === 1 ? 'friend' : 'friends'}`,
+      inviteCopied: 'Invite link copied.',
+      inviteCopyFailed: "Couldn't copy the invite link.",
+      inviteCopiedButton: 'Invite Copied',
+      copyFailedButton: 'Copy failed',
+      inviteFriends: 'Invite Friends',
       friendshipUnavailable: 'Friendship unavailable',
       loadingFriendship: 'Loading friendship',
       acceptRequest: 'Accept friend request',
@@ -412,6 +463,35 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         '¿Quieres pasar el rato en Decentraland? Usa mi enlace de referido para crear tu cuenta y descargar Decentraland, ¡así exploramos juntos! #DCL #Decentraland'
     },
     friends: {
+      dialogTitle: (mutual, total) => `${mutual ? 'Amigos en común' : 'Amigos'} (${total})`,
+      back: (mutual) => (mutual ? 'Volver a amigos en común' : 'Volver a amigos'),
+      search: 'Buscar amigos',
+      loading: (mutual) => (mutual ? 'Cargando amigos en común' : 'Cargando amigos'),
+      unavailable: (mutual) =>
+        mutual
+          ? 'Los amigos en común no están disponibles en este momento.'
+          : 'Los amigos no están disponibles en este momento.',
+      none: (mutual) => (mutual ? 'No tienes amigos en común.' : 'Todavía no tienes amigos.'),
+      noMatchLoaded: 'No hay coincidencias entre los amigos cargados.',
+      noMatch: 'Ningún amigo coincide con tu búsqueda.',
+      matches: (count) =>
+        count === 1
+          ? '1 amigo coincide con tu búsqueda.'
+          : `${count} amigos coinciden con tu búsqueda.`,
+      viewProfile: 'Ver perfil',
+      loadingMore: 'Cargando más amigos',
+      moreFailed: 'No se pudieron cargar más amigos.',
+      loadMore: 'Cargar más',
+      loadingProfile: 'Cargando perfil',
+      profileFailed: 'No se pudo cargar este perfil.',
+      button: (count, mutual) =>
+        mutual ? `${count} en común` : `${count} ${count === 1 ? 'amigo' : 'amigos'}`,
+      mutualButtonName: (count) => `${count} ${count === 1 ? 'amigo' : 'amigos'} en común`,
+      inviteCopied: 'Enlace de invitación copiado.',
+      inviteCopyFailed: 'No se pudo copiar el enlace de invitación.',
+      inviteCopiedButton: 'Invitación copiada',
+      copyFailedButton: 'No se pudo copiar',
+      inviteFriends: 'Invitar amigos',
       friendshipUnavailable: 'Amistad no disponible',
       loadingFriendship: 'Cargando amistad',
       acceptRequest: 'Aceptar solicitud de amistad',
@@ -566,6 +646,36 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         'Envie de passer du temps dans Decentraland ? Utilise mon lien de parrainage pour créer ton compte et télécharger Decentraland, et on explorera ensemble ! #DCL #Decentraland'
     },
     friends: {
+      dialogTitle: (mutual, total) => `${mutual ? 'Amis en commun' : 'Amis'} (${total})`,
+      back: (mutual) => (mutual ? 'Retour aux amis en commun' : 'Retour aux amis'),
+      search: 'Rechercher des amis',
+      loading: (mutual) => (mutual ? 'Chargement des amis en commun' : 'Chargement des amis'),
+      unavailable: (mutual) =>
+        mutual
+          ? 'Les amis en commun sont indisponibles pour le moment.'
+          : 'Les amis sont indisponibles pour le moment.',
+      none: (mutual) =>
+        mutual ? "Vous n'avez aucun ami en commun." : "Vous n'avez pas encore d'amis.",
+      noMatchLoaded: 'Aucun résultat parmi les amis chargés.',
+      noMatch: 'Aucun ami ne correspond à votre recherche.',
+      matches: (count) =>
+        count === 1
+          ? '1 ami correspond à votre recherche.'
+          : `${count} amis correspondent à votre recherche.`,
+      viewProfile: 'Voir le profil',
+      loadingMore: "Chargement d'autres amis",
+      moreFailed: "D'autres amis n'ont pas pu être chargés.",
+      loadMore: 'Charger plus',
+      loadingProfile: 'Chargement du profil',
+      profileFailed: "Ce profil n'a pas pu être chargé.",
+      button: (count, mutual) =>
+        mutual ? `${count} en commun` : `${count} ${count === 1 ? 'ami' : 'amis'}`,
+      mutualButtonName: (count) => `${count} ${count === 1 ? 'ami' : 'amis'} en commun`,
+      inviteCopied: "Lien d'invitation copié.",
+      inviteCopyFailed: "Impossible de copier le lien d'invitation.",
+      inviteCopiedButton: 'Invitation copiée',
+      copyFailedButton: 'Échec de la copie',
+      inviteFriends: 'Inviter des amis',
       friendshipUnavailable: 'Amitié indisponible',
       loadingFriendship: "Chargement de l'amitié",
       acceptRequest: "Accepter la demande d'ami",
@@ -712,6 +822,28 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         '想一起在 Decentraland 玩吗？用我的推荐链接创建账号并下载 Decentraland，我们一起去探索吧！#DCL #Decentraland'
     },
     friends: {
+      dialogTitle: (mutual, total) => `${mutual ? '共同好友' : '好友'} (${total})`,
+      back: (mutual) => (mutual ? '返回共同好友' : '返回好友'),
+      search: '搜索好友',
+      loading: (mutual) => (mutual ? '正在加载共同好友' : '正在加载好友'),
+      unavailable: (mutual) => (mutual ? '共同好友暂时无法显示。' : '好友暂时无法显示。'),
+      none: (mutual) => (mutual ? '你们没有共同好友。' : '你还没有好友。'),
+      noMatchLoaded: '已加载的好友中没有匹配项。',
+      noMatch: '没有与搜索匹配的好友。',
+      matches: (count) => `${count} 位好友与搜索匹配。`,
+      viewProfile: '查看个人资料',
+      loadingMore: '正在加载更多好友',
+      moreFailed: '无法加载更多好友。',
+      loadMore: '加载更多',
+      loadingProfile: '正在加载个人资料',
+      profileFailed: '无法加载此个人资料。',
+      button: (count, mutual) => (mutual ? `${count} 位共同好友` : `${count} 位好友`),
+      mutualButtonName: (count) => `${count} 位共同好友`,
+      inviteCopied: '已复制邀请链接。',
+      inviteCopyFailed: '无法复制邀请链接。',
+      inviteCopiedButton: '已复制邀请',
+      copyFailedButton: '复制失败',
+      inviteFriends: '邀请好友',
       friendshipUnavailable: '好友状态不可用',
       loadingFriendship: '正在加载好友状态',
       acceptRequest: '接受好友请求',
@@ -859,6 +991,29 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         'Decentraland에서 같이 놀래? 내 추천 링크로 계정을 만들고 Decentraland를 다운로드해서 함께 탐험하자! #DCL #Decentraland'
     },
     friends: {
+      dialogTitle: (mutual, total) => `${mutual ? '함께 아는 친구' : '친구'} (${total})`,
+      back: (mutual) => (mutual ? '함께 아는 친구로 돌아가기' : '친구 목록으로 돌아가기'),
+      search: '친구 검색',
+      loading: (mutual) => (mutual ? '함께 아는 친구를 불러오는 중' : '친구를 불러오는 중'),
+      unavailable: (mutual) =>
+        mutual ? '지금은 함께 아는 친구를 볼 수 없습니다.' : '지금은 친구 목록을 볼 수 없습니다.',
+      none: (mutual) => (mutual ? '함께 아는 친구가 없습니다.' : '아직 친구가 없습니다.'),
+      noMatchLoaded: '불러온 친구 중에 일치하는 항목이 없습니다.',
+      noMatch: '검색과 일치하는 친구가 없습니다.',
+      matches: (count) => `검색과 일치하는 친구 ${count}명`,
+      viewProfile: '프로필 보기',
+      loadingMore: '친구를 더 불러오는 중',
+      moreFailed: '친구를 더 불러올 수 없습니다.',
+      loadMore: '더 불러오기',
+      loadingProfile: '프로필을 불러오는 중',
+      profileFailed: '이 프로필을 불러올 수 없습니다.',
+      button: (count, mutual) => (mutual ? `함께 아는 친구 ${count}명` : `친구 ${count}명`),
+      mutualButtonName: (count) => `함께 아는 친구 ${count}명`,
+      inviteCopied: '초대 링크를 복사했습니다.',
+      inviteCopyFailed: '초대 링크를 복사할 수 없습니다.',
+      inviteCopiedButton: '초대 링크 복사됨',
+      copyFailedButton: '복사 실패',
+      inviteFriends: '친구 초대',
       friendshipUnavailable: '친구 상태를 볼 수 없음',
       loadingFriendship: '친구 상태를 불러오는 중',
       acceptRequest: '친구 요청 수락',
@@ -1006,6 +1161,29 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         'Decentraland で一緒に遊ばない？私の紹介リンクからアカウントを作って Decentraland をダウンロードして、一緒に探検しよう！#DCL #Decentraland'
     },
     friends: {
+      dialogTitle: (mutual, total) => `${mutual ? '共通の友だち' : '友だち'} (${total})`,
+      back: (mutual) => (mutual ? '共通の友だちに戻る' : '友だちに戻る'),
+      search: '友だちを検索',
+      loading: (mutual) => (mutual ? '共通の友だちを読み込み中' : '友だちを読み込み中'),
+      unavailable: (mutual) =>
+        mutual ? '共通の友だちは現在表示できません。' : '友だちは現在表示できません。',
+      none: (mutual) => (mutual ? '共通の友だちはいません。' : 'まだ友だちがいません。'),
+      noMatchLoaded: '読み込んだ友だちの中に一致する人はいません。',
+      noMatch: '検索に一致する友だちはいません。',
+      matches: (count) => `検索に一致する友だち: ${count} 人`,
+      viewProfile: 'プロフィールを表示',
+      loadingMore: 'さらに友だちを読み込み中',
+      moreFailed: 'これ以上友だちを読み込めませんでした。',
+      loadMore: 'さらに読み込む',
+      loadingProfile: 'プロフィールを読み込み中',
+      profileFailed: 'このプロフィールを読み込めませんでした。',
+      button: (count, mutual) => (mutual ? `共通 ${count} 人` : `友だち ${count} 人`),
+      mutualButtonName: (count) => `共通の友だち ${count} 人`,
+      inviteCopied: '招待リンクをコピーしました。',
+      inviteCopyFailed: '招待リンクをコピーできませんでした。',
+      inviteCopiedButton: '招待をコピーしました',
+      copyFailedButton: 'コピーに失敗しました',
+      inviteFriends: '友だちを招待',
       friendshipUnavailable: '友だちの状態を取得できません',
       loadingFriendship: '友だちの状態を読み込み中',
       acceptRequest: '友だちリクエストを承認',
