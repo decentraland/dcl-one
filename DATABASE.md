@@ -5590,8 +5590,12 @@ transaction checks the current lease generation. A stale generation rolls
 back the page and stops the pass.
 
 Community ranking reads current membership, posts, places and thumbnail facts in
-pages of 100 communities. One PostgreSQL statement per page groups each
-count by community before joining the facts, applies the weights and age
+pages of 100 communities. For each community the scoring query stops at
+10 linked places, 100 posts and 50 members inside the inclusive seven-day
+window. These limits are the saturation points in `ranking_score.sql`.
+Public counts remain exact. The membership index also covers older
+members, so a community with little recent activity can still require
+reading the whole membership range. The query applies the weights and age
 boost in double precision, then updates only changed scores at `real`
 precision. The two-second statement timeout covers the calculation and
 write together. Five lifetime counters on `social.communities` retain

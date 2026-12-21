@@ -1663,3 +1663,63 @@ async fn stale_score_batches_roll_back_and_stop_before_the_next_page_or_retry() 
     );
     regained.release().await;
 }
+
+#[tokio::test]
+async fn bounded_contributions_match_exact_counts_either_side_of_each_limit() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let mut cases = Vec::new();
+    for offset in [-1_i64, 0, 1, 1000] {
+        let id = community(&pool, now).await;
+        sqlx::query(
+            "WITH members AS (
+                INSERT INTO social.community_members(community_id,member_address,role,joined_at)
+                SELECT $1,i::text,'member',$2::timestamp - interval '7 days'
+                    - CASE WHEN i=0 THEN interval '1 microsecond' ELSE interval '0' END
+                FROM generate_series(0,50+$3::bigint) i
+            ), posts AS (
+                INSERT INTO social.community_posts(community_id,author_address,content)
+                SELECT $1,'a','body' FROM generate_series(1,100+$3) i
+            )
+            INSERT INTO social.community_places(community_id,place_id,added_by)
+            SELECT $1,i::text,'a' FROM generate_series(1,10+$3) i",
+        )
+        .bind(id)
+        .bind(now)
+        .bind(offset)
+        .execute(&pool)
+        .await
+        .unwrap();
+        cases.push((id, offset));
+    }
+    let ids: Vec<_> = cases.iter().map(|(id, _)| *id).collect();
+    recalculate_ids(&pool, &ids, now, None).await.unwrap();
+    for (id, offset) in cases {
+        let (actual, members, posts, places): (f32, i64, i64, i64) = sqlx::query_as(
+            "SELECT ranking_score,
+             (SELECT count(*) FROM social.community_members WHERE community_id=$1),
+             (SELECT count(*) FROM social.community_posts WHERE community_id=$1),
+             (SELECT count(*) FROM social.community_places WHERE community_id=$1)
+             FROM social.communities WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (members, posts, places),
+            (51 + offset, 100 + offset, 10 + offset)
+        );
+        assert_eq!(
+            actual,
+            crate::casts::narrow_f32(score(&Metrics {
+                new_members_count: members - 1,
+                posts_count: posts,
+                places_count: places,
+                ..Default::default()
+            }))
+        );
+    }
+}
