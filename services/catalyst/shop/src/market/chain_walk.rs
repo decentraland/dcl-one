@@ -33,7 +33,7 @@ use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 
 pub use crate::chain_index::runtime::Budget;
-pub(super) use crate::chain_index::runtime::ScanRange;
+pub(super) use crate::chain_index::runtime::{ScanRange, ScanWidth};
 
 use super::casts;
 use crate::chain_index::rpc::{BlockHeader, RpcLog};
@@ -2957,10 +2957,7 @@ async fn walk(
             (h.value.number, h.value.timestamp)
         }
     };
-    let mut width = crate::chain_index::runtime::ScanWidth::new(
-        settings.window_blocks,
-        settings.adaptive_windows,
-    );
+    let mut width = ScanWidth::new(settings.window_blocks, settings.adaptive_windows);
     let mut chunk = settings.address_chunk.max(1);
     // The lanes read below the cursor, each window bracketed against the
     // cursor block's stored hash; one on another branch is a divergence.

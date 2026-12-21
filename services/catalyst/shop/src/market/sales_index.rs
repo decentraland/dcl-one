@@ -821,7 +821,7 @@ pub async fn check_venues(
             ),
         }
         if check.live.is_some() {
-            super::chain_jobs::gate::completed("venue check");
+            crate::chain_index::runtime::admission::completed("venue check");
         }
         out.push(check);
     }

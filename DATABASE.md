@@ -11278,7 +11278,8 @@ rows. A missing read hash or height sorts at negative infinity so the same
 index can find legacy rows when the full walk is absent. Otherwise a hint
 becomes eligible when the full walk covers its recorded height. A match also
 requires the creation to have happened by that height. The RPC fallback
-uses the same index to list uncovered heights, fetch the sampled hashes
+uses `collection_hint_pending_idx` to seek and wrap by raw read height,
+excluding missing hashes. It uses the proof index to check sampled hashes
 and demote the rows whose hashes changed. A matched legacy row
 takes its creation height so a rewind below that block can invalidate it.
 

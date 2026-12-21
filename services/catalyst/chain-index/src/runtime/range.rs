@@ -30,6 +30,7 @@ pub struct ScanWidth {
 }
 
 impl ScanWidth {
+    const FULL_BEFORE_PROBE: u8 = 4;
     pub fn new(maximum: u64, adaptive: bool) -> Self {
         let maximum = maximum.max(1);
         Self {
@@ -55,7 +56,11 @@ impl ScanWidth {
         let covered = (reached - range.from).saturating_add(1);
         if reached < range.to {
             if self.previous_short || self.width < self.maximum {
-                self.width = covered.min(self.maximum);
+                // A dense block or an opaque timeout can return one block.
+                // Bound the reduction relative to the actual request, even
+                // when the target already clips the configured maximum.
+                let requested = (range.to - range.from).saturating_add(1);
+                self.width = covered.max(requested.div_ceil(2)).min(self.maximum);
             }
             self.previous_short = true;
             self.full = 0;
@@ -64,7 +69,7 @@ impl ScanWidth {
         self.previous_short = false;
         if covered == self.width && self.width < self.maximum {
             self.full += 1;
-            if self.full == 4 {
+            if self.full == Self::FULL_BEFORE_PROBE {
                 self.width = self.width.saturating_mul(2).min(self.maximum);
                 self.full = 0;
             }
@@ -92,7 +97,7 @@ mod tests {
                 scan.after(20, 999),
                 Some(ScanRange {
                     from: 21,
-                    to: if enabled { 30 } else { 120 }
+                    to: if enabled { 70 } else { 120 }
                 })
             );
             assert_eq!(scan.after(20, 22).unwrap().to, 22);
@@ -110,21 +115,17 @@ mod tests {
             (10, 10),
             (10, 3),
             (10, 3),
+            (5, 5),
+            (5, 5),
+            (5, 1),
             (3, 3),
             (3, 3),
-            (3, 2),
-            (2, 2),
-            (2, 2),
-            (2, 2),
-            (2, 2),
-            (4, 4),
-            (4, 4),
-            (4, 4),
-            (4, 4),
-            (8, 8),
-            (8, 8),
-            (8, 8),
-            (8, 8),
+            (3, 3),
+            (3, 3),
+            (6, 6),
+            (6, 6),
+            (6, 6),
+            (6, 6),
             (10, 10),
         ] {
             let range = scan.after(cursor, 999).unwrap();
@@ -132,6 +133,23 @@ mod tests {
             cursor += accepted;
             scan.committed(range, cursor.try_into().unwrap());
         }
+    }
+
+    #[test]
+    fn repeated_single_block_probes_cannot_collapse_a_wide_scan() {
+        let mut scan = ScanWidth::new(10_000, true);
+        for (cursor, expected) in [(0, 10_000), (1, 5_000), (2, 2_500)] {
+            let r = scan.after(cursor, 100_000).unwrap();
+            scan.committed(r, r.from);
+            assert_eq!(
+                scan.after(cursor + 1, 100_000).unwrap().to - r.from,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn growth_saturates_and_zero_configuration_still_advances() {
         assert_eq!(ScanWidth::new(0, true).after(-1, 100).unwrap().to, 0);
         let mut wide = ScanWidth::new(u64::MAX, true);
         let range = wide.after(-1, u64::MAX).unwrap();

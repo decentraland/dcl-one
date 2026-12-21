@@ -441,13 +441,18 @@ also verify the requested heights and every available log hash. Only the sender 
 A second walk waits up to 250 ms before using its own provider request.
 Cancellation or an error also releases waiters. No completed result is
 cached. Each walk reads its own opening, checkpoint and closing evidence.
-This is off by default. Compare sends per accepted window and tail latency
+Only the sender is charged, so compare network totals across projections.
+Track `catalyst_index_shared_timestamps_total` by outcome and measure
+leader p50 and p99 against the wait limit. This is off by default.
+Compare sends per accepted window and tail latency
 before enabling it for workloads with concurrent timestamp fallbacks.
 
 With `MARKETPLACE_INDEX_ADAPTIVE_WINDOWS=true` a solo or grouped Shop
 walk keeps its initial width through one shortened RPC prefix. Two
-consecutive shortened commits trigger a reduction to the latest prefix
-length. While reduced, a shorter commit lowers the width immediately.
+consecutive shortened commits trigger a reduction. While reduced, each
+shortened commit updates the width. The next width is at least half the
+requested span, rounded up, even when the provider returned one block.
+A change in group membership resets the estimate for the remaining filters.
 Four complete windows at that width let the next request try
 twice as many blocks, capped by `MARKETPLACE_INDEX_WINDOW_BLOCKS`.
 Every pass starts at the configured maximum and resumes from durable

@@ -102,7 +102,7 @@ pub async fn solo<T>(
     gate: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
     let start = Instant::now();
-    // Five minutes in production, even if successful reads continue.
+    // Five idle allowances bound the attempt even if successful reads continue.
     let limit = idle * 5;
     let stop = start + limit;
     let progress = Progress {

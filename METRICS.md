@@ -188,6 +188,13 @@ share a response. Each Shop follower increments
 `catalyst_index_shared_heads_total{indexer,network}` once per reused head
 observation. On Polygon this observation includes the finalized height.
 
+With timestamp sharing enabled,
+`catalyst_index_shared_timestamps_total{indexer,network,outcome}` counts
+one decision per batch. A `leader` starts a read, a `shared` follower reuses
+it, and a `bypass` lacks a complete key. A follower sends independently
+after a `timeout` or a `closed` channel. Only the sender records RPC attempts.
+Compare totals by network because the leader can vary across projections.
+
 Import or provision the [index runtime dashboard](services/catalyst/docs/index-runtime-dashboard.json)
 in Grafana. Select a source scoped to one deployment using the dashboard's
 Prometheus selector. The commit panel uses `catalyst_index_commit_seconds` from

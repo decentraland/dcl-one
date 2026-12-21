@@ -70,8 +70,8 @@ with TemporaryDirectory() as tmp:
         width.committed(first, 19);
         let second = width.after(19, 200).unwrap();
         assert_eq!(second, ScanRange { from: 20, to: 119 });
-        width.committed(second, 29);
-        assert_eq!(width.after(29, 200), Some(ScanRange { from: 30, to: 39 }));
+        width.committed(second, 79);
+        assert_eq!(width.after(79, 200), Some(ScanRange { from: 80, to: 139 }));
     """, [("extra block", "width.saturating_sub(1)", "width"),
           ("wrapped endpoint", "from.saturating_add(", "from.wrapping_add("),
           ("lost prefix block", "(reached - range.from).saturating_add(1)", "reached - range.from"),
