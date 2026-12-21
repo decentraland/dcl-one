@@ -391,19 +391,28 @@ export function registerOutfits(ctx: Ctx): void {
     await busy(msg.slot, 'delete', async () => {
       const me = getPlayer()
       if (me == null) return
+      const current = identity.session(() => getPlayer()?.userId ?? null)
       await serially(async () => {
-        // With no name owned, the catalyst refuses any deploy that still holds a slot past the free
-        // ones, so deleting one of them one at a time is refused while another remains: clear them all.
-        const clearExtras =
+        const withoutName =
           msg.slot >= FREE_SLOTS && !me.isGuest && (await readOwnedNames(me.userId).catch(() => undefined))?.length === 0
+        const clearExtras = withoutName && msg.clearExtraSlots === true
         const removed = (o: { slot: number }): boolean => (clearExtras ? o.slot >= FREE_SLOTS : o.slot === msg.slot)
         let slots: number[] = []
         const next = await apply(me, { slot: msg.slot, action: 'delete' }, (metadata) => {
+          if (!current() || !metadata.outfits.some((o) => o.slot === msg.slot)) return metadata
+          const outfits = metadata.outfits.filter((o) => !removed(o))
+          // Without a NAME the catalyst refuses a deploy that retains any extra outfits. Show the
+          // row warning and wait for a separate confirmation before removing other outfits.
+          if (withoutName && outfits.some((o) => o.slot >= FREE_SLOTS)) {
+            ctx.send({ kind: 'ownedNames', names: [] })
+            return metadata
+          }
           slots = metadata.outfits.filter(removed).map((o) => o.slot)
-          return { ...metadata, outfits: metadata.outfits.filter((o) => !removed(o)) }
+          return { ...metadata, outfits }
         })
         if (next == null) return
-        for (const slot of slots.length > 0 ? slots : [msg.slot]) writeThumbnail(me.userId, slot, null)
+        for (const slot of slots) writeThumbnail(me.userId, slot, null)
+        if (!current()) return
         await emit(me.userId, next)
       })
     })

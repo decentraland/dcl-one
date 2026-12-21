@@ -1576,7 +1576,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'deleteOutfit') {
       outfitWork(msg.slot, 'delete', () => {
-        mockOutfits.outfits = mockOutfits.outfits.filter((o) => o.slot !== msg.slot)
+        const clearExtras = msg.clearExtraSlots === true && msg.slot >= 5 && ownedNamesOf(o).length === 0
+        mockOutfits.outfits = mockOutfits.outfits.filter((item) => clearExtras ? item.slot < 5 : item.slot !== msg.slot)
         reply({ kind: 'outfits', metadata: mockOutfits })
       })
       return

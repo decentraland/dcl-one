@@ -637,8 +637,10 @@ export function BackpackPage({
   }
 
   const confirmDeleteOutfit = (slot: number): void => {
-    void showConfirmation({ text: 'Are you sure you want to delete this outfit?', image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
-      if (yes) backpack.deleteOutfit(slot)
+    const clearExtraSlots = slot >= 5 && backpack.warnAboutClearingExtraOutfits
+    const text = clearExtraSlots ? 'Delete all outfits in the second row?' : 'Are you sure you want to delete this outfit?'
+    void showConfirmation({ text, image: deleteImage, cancelLabel: 'CANCEL', confirmLabel: 'YES' }).then((yes) => {
+      if (yes) backpack.deleteOutfit(slot, clearExtraSlots)
     })
   }
   // The slot being worked on, if any: every other slot answers nothing until it ends.

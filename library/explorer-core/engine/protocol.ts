@@ -2863,6 +2863,8 @@ export interface SaveOutfitRequest {
 export interface DeleteOutfitRequest {
   kind: 'deleteOutfit'
   slot: number
+  /** The player confirmed clearing the second row if they no longer own a NAME. */
+  clearExtraSlots?: boolean
 }
 
 /** Equip a saved outfit: apply its body shape, colors and wearables to the profile. */

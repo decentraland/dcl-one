@@ -338,7 +338,7 @@ export interface BackpackState {
   /** Save the current look into a slot. */
   saveOutfit: (slot: number) => void
   /** Delete a saved outfit slot. */
-  deleteOutfit: (slot: number) => void
+  deleteOutfit: (slot: number, clearExtraSlots?: boolean) => void
   /** Why the last outfit save or delete was refused, or null (until the outfits next arrive). */
   outfitError: string | null
   dismissOutfitError: () => void
@@ -5128,11 +5128,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setOutfitOperation({ slot, action: 'save' })
     driver.send({ kind: 'saveOutfit', slot })
   }, [])
-  const deleteOutfit = useCallback((slot: number) => {
+  const deleteOutfit = useCallback((slot: number, clearExtraSlots?: boolean) => {
     const driver = driverRef.current
     if (driver == null) return
     setOutfitOperation({ slot, action: 'delete' })
-    driver.send({ kind: 'deleteOutfit', slot })
+    driver.send({ kind: 'deleteOutfit', slot, clearExtraSlots })
   }, [])
   const dismissOutfitError = useCallback(() => setOutfitFailure(null), [])
   // The live names lookup decides; until it answers, the outfits read does. An occupied extra slot
