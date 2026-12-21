@@ -979,14 +979,16 @@ pub fn subgraph_fallbacks_line(config: &Config) -> Option<String> {
     })
 }
 
-/// A configured downloader would leave existing PNGs looking current after
-/// automatic region updates stop. Refuse its settings before serving any tiles.
+pub const RETIRED_SATELLITE_SETTINGS: &[&str] = &[
+    "SATELLITE_MIRROR_UPSTREAM_URL",
+    "SATELLITE_MIRROR_INTERVAL_SECS",
+    "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM",
+];
+
+/// Require operators to acknowledge every retired option, even an interval
+/// or private-source setting that could never start a download on its own.
 pub fn refuse_satellite_mirror(env: &Lookup) -> anyhow::Result<()> {
-    for name in [
-        "SATELLITE_MIRROR_UPSTREAM_URL",
-        "SATELLITE_MIRROR_INTERVAL_SECS",
-        "SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM",
-    ] {
+    for &name in RETIRED_SATELLITE_SETTINGS {
         for key in [name.to_owned(), format!("{name}_FILE")] {
             anyhow::ensure!(
                 set(env, &key).is_none(),

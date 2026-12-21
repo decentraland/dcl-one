@@ -1258,9 +1258,10 @@ INSERT INTO explore.road_positions (position) VALUES
 
 -- ── explorer statics: satellite renders, the world manifest, event posters ─
 
--- Each row names immutable bytes in the shared blob store with blob_cid.
--- The store-wide collector treats these references as roots. Writers
--- replace or remove index rows and leave blob reclamation to the collector.
+-- Each row below references immutable bytes in the shared blob store
+-- (<STORAGE_ROOT_FOLDER>/contents/<shard>/<blob_cid>). A store-wide sweep
+-- must count every blob_cid here as a reference. Source validators and
+-- check times describe the last writer of each object.
 
 -- The satellite renderer loads the index of local PNGs at startup and when
 -- the projection revision changes. Each 17x17-parcel region is keyed by its
