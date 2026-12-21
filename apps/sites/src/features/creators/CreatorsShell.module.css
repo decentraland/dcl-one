@@ -44,7 +44,7 @@
       background: #bf56ff;
     }
 
-    @media (max-width: 767.98px) {
+    @media (max-width: 768px) {
       &::before {
         top: calc(691px - var(--nav-h));
         left: calc(29.5% - 77px);
