@@ -138,6 +138,11 @@ const DCL_PEERS: &str = "https://peer.decentraland.org/content,https://peer-eu1.
 /// The Polygon CreditsManager the credits usage index reads (mainnet).
 const CREDITS_MANAGER_MAINNET: &str = "0x8b3a40ca1b6f5cafc99d112a4d02e897d1fd8cc5";
 const PROFILE_IMAGES_CACHE_BYTES: &str = "5368709120";
+/// The 64 base chunks of the satellite map (an 8 by 8 grid of 512 px JPEGs) in the community's `genesis-city/parcels`
+/// repository, as `/satellite-maps` reads them: the chunk at `{col},{row}` of the commit `{version}`.
+const SATELLITE_BASE_CHUNKS_URL: &str = "https://media.githubusercontent.com/media/genesis-city/parcels/{version}/maps/lod-0/3/{col}%2C{row}.jpg";
+/// The `new-client-images` commit of "June 19 Update", the repository's last when this was pinned (2026-12-18).
+const SATELLITE_BASE_CHUNKS_COMMIT: &str = "62a56381989c6db753198e7e3e544e82a47050ab";
 
 fn set(lookup: &Lookup, key: &str) -> Option<String> {
     lookup(key).filter(|v| !v.trim().is_empty())
@@ -627,6 +632,18 @@ const ROWS: &[Row] = &[
         "upstreams",
         "SATELLITE_MAPS_UPSTREAM_URL",
         "https://abgen-cdn.decentraland.org/dcl-dev/SatelliteMaps",
+    ),
+    // The map's base chunks, until the tile source above names a set of its own: the community repository's, at one
+    // commit. A change there reaches no client before the commit named here does.
+    upstream(
+        "upstreams",
+        "SATELLITE_MAPS_BASE_SOURCE_URL",
+        SATELLITE_BASE_CHUNKS_URL,
+    ),
+    upstream(
+        "upstreams",
+        "SATELLITE_MAPS_BASE_SOURCE_VERSION",
+        SATELLITE_BASE_CHUNKS_COMMIT,
     ),
     // Temporary: imposter tiles the /bvimposters store lacks, read through
     // from the community CDN the explorer's tiles were baked into, until this
