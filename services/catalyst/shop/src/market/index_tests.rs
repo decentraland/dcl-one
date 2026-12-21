@@ -1170,7 +1170,7 @@ async fn adaptive_windows_preserve_trade_rows_and_avoid_repeated_range_refusals(
         let reads = chain.get_logs.load(Ordering::SeqCst);
         let sends = chain.requests.load(Ordering::SeqCst);
         eprintln!("adaptive={adaptive_windows} getLogs={reads} http={sends}");
-        if let Some((expected, fixed_reads, fixed_sends)) = baseline {
+        if let Some((expected, fixed_reads, fixed_sends)) = baseline.take() {
             assert_eq!(rows, expected);
             assert!(reads < fixed_reads && sends < fixed_sends);
         } else {
