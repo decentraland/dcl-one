@@ -170,7 +170,7 @@ fn make_scene_oven(
     mat_handles: Query<&MeshMaterial3d<SceneMaterial>>,
     materials: Res<Assets<SceneMaterial>>,
     asset_server: Res<AssetServer>,
-    gltf_state: Query<(Has<GltfDefinition>, Has<GltfProcessed>)>,
+    gltf_state: Query<(Has<GltfDefinition>, Option<&GltfProcessed>)>,
 ) {
     if !baking.is_empty() {
         return;
@@ -222,7 +222,7 @@ fn make_scene_oven(
         // timeout arm — we don't want a permanently-broken asset to block
         // the bake forever.
         let any_pending_asset = children.iter_descendants(*entity).any(|child| {
-            if let Ok((true, false)) = gltf_state.get(child) {
+            if let Ok((true, None)) = gltf_state.get(child) {
                 return true;
             }
             let Ok(h_mat) = mat_handles.get(child) else {
@@ -266,7 +266,7 @@ fn make_scene_oven(
         // check below would pass vacuously while the scene is incomplete)
         if !spawning_forever {
             for child in children.iter_descendants(*entity) {
-                if let Ok((true, false)) = gltf_state.get(child) {
+                if let Ok((true, None)) = gltf_state.get(child) {
                     return;
                 }
             }
@@ -358,9 +358,54 @@ fn make_scene_oven(
                 crc: scene_key(hash),
                 ..Default::default()
             },
-            degraded: context.broken() || spawning_forever,
+            degraded: context.broken()
+                || spawning_forever
+                || failed_asset(
+                    *entity,
+                    &children,
+                    &gltf_state,
+                    &mat_handles,
+                    &materials,
+                    &asset_server,
+                ),
         });
     }
+}
+
+/// Whether a model or texture of the scene failed to load: the bake lacks it, so the scene is
+/// marked degraded, as the satellite capture marks a failed image or model.
+fn failed_asset(
+    scene: Entity,
+    children: &Query<&Children>,
+    gltf_state: &Query<(Has<GltfDefinition>, Option<&GltfProcessed>)>,
+    mat_handles: &Query<&MeshMaterial3d<SceneMaterial>>,
+    materials: &Assets<SceneMaterial>,
+    asset_server: &AssetServer,
+) -> bool {
+    children.iter_descendants(scene).any(|child| {
+        if let Ok((true, Some(processed))) = gltf_state.get(child) {
+            if processed.instance_id.is_none() {
+                return true;
+            }
+        }
+        let Some(mat) = mat_handles
+            .get(child)
+            .ok()
+            .and_then(|h_mat| materials.get(h_mat.id()))
+        else {
+            return false;
+        };
+        [
+            &mat.base.base_color_texture,
+            &mat.base.normal_map_texture,
+            &mat.base.metallic_roughness_texture,
+            &mat.base.emissive_texture,
+            &mat.extension.alpha_texture,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|h| asset_server.load_state(h.id()).is_failed())
+    })
 }
 
 fn bake_scene_imposters(
@@ -1359,6 +1404,47 @@ fn output_progress(
 
 #[cfg(test)]
 mod test {
+    /// A model that failed to load marks the scene degraded; one still loading, or none, doesn't.
+    #[test]
+    fn a_failed_model_marks_the_scene_degraded() {
+        use super::failed_asset;
+        use bevy::{ecs::system::RunSystemOnce, prelude::*};
+        use dcl_component::proto_components::sdk::components::PbGltfContainer;
+        use scene_material::SceneMaterial;
+        use scene_runner::update_world::gltf_container::{GltfDefinition, GltfProcessed};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<SceneMaterial>();
+        let world = app.world_mut();
+        let model = || GltfDefinition::from(PbGltfContainer::default());
+        let failed = world.spawn((model(), GltfProcessed::default())).id();
+        let loading = world.spawn(model()).id();
+        let empty = world.spawn_empty().id();
+        for (child, degraded) in [(failed, true), (loading, false), (empty, false)] {
+            let scene = world.spawn_empty().add_children(&[child]).id();
+            let marked = world
+                .run_system_once(
+                    move |children: Query<&Children>,
+                          gltf_state: Query<(Has<GltfDefinition>, Option<&GltfProcessed>)>,
+                          mat_handles: Query<&MeshMaterial3d<SceneMaterial>>,
+                          materials: Res<Assets<SceneMaterial>>,
+                          asset_server: Res<AssetServer>| {
+                        failed_asset(
+                            scene,
+                            &children,
+                            &gltf_state,
+                            &mat_handles,
+                            &materials,
+                            &asset_server,
+                        )
+                    },
+                )
+                .unwrap();
+            assert_eq!(marked, degraded, "{child:?}");
+        }
+    }
+
     /// Forcing a camera that has its picture, and is only being read back, loses nothing.
     #[test]
     fn only_a_camera_still_waiting_bakes_incomplete_when_forced() {

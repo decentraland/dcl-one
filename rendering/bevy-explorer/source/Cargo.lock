@@ -7692,6 +7692,7 @@ dependencies = [
  "common",
  "console 0.1.0",
  "dcl-imposter-tiles",
+ "dcl_component",
  "futures-lite",
  "ipfs",
  "naga_oil",
