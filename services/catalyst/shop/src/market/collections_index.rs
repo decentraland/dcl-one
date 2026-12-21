@@ -4832,6 +4832,7 @@ mod tests {
             for i in 0..23 {
                 let start = std::time::Instant::now();
                 if rows == 0 {
+                    // The empty case includes the idle checkpoint write path.
                     assert_eq!(
                         revalidate_reads(&pool, &rpc, HEIGHTS_PER_GATE)
                             .await
@@ -4852,7 +4853,7 @@ mod tests {
             }
             samples.sort_unstable();
             eprintln!(
-                "checkpoint rows={rows} density={density} p50={:?} p95={:?}",
+                "pending_pages rows={rows} density={density} p50={:?} p95={:?}",
                 samples[9], samples[18]
             );
         }
