@@ -1168,20 +1168,20 @@ fn check_refused_method(settings: &Settings, tx: &TransactionData) -> Result<(),
 
 /// The minimum sale price, on every registered sale target of the relay's
 /// chain (`abi::sale_target`); a target outside them has nothing to price.
-/// Accepted trades of a shape it cannot price are refused first, whatever the
-/// floor (`abi::unpriced_trades`).
+/// Accepted trades of a shape it cannot price are refused whatever the floor
+/// (`abi::SalePrice::Unpriceable`).
 fn check_sale_price(settings: &Settings, tx: &TransactionData) -> Result<(), ApiError> {
     let Some((kind, full_data)) = sale_target_call(settings, tx) else {
         return Ok(());
     };
-    if let Some(reason) = abi::unpriced_trades(&full_data, settings.collections_chain_id, kind) {
-        return Err(ApiError::InvalidTransaction(format!(
-            "The meta-transaction accepts trades this service cannot price: {reason}."
-        )));
-    }
-    let Some(sale_price) = abi::get_sale_price(&full_data, settings.collections_chain_id, kind)
-    else {
-        return Ok(());
+    let sale_price = match abi::sale_price(&full_data, settings.collections_chain_id, kind) {
+        abi::SalePrice::NotASale => return Ok(()),
+        abi::SalePrice::Unpriceable(reason) => {
+            return Err(ApiError::InvalidTransaction(format!(
+                "The meta-transaction accepts trades this service cannot price: {reason}."
+            )));
+        }
+        abi::SalePrice::Priced(price) => price,
     };
     let min = U256::from_str_radix(&settings.min_sale_value_in_wei, 10)
         .map_err(|e| ApiError::Internal(format!("bad MIN_SALE_VALUE_IN_WEI: {e}")))?;
@@ -1215,8 +1215,10 @@ pub fn is_paid_call(settings: &Settings, tx: &TransactionData) -> bool {
     let Some(kind) = abi::sale_target(settings.collections_chain_id, contract) else {
         return false;
     };
-    abi::unpriced_trades(&full_data, settings.collections_chain_id, kind).is_none()
-        && abi::get_sale_price(&full_data, settings.collections_chain_id, kind).is_some()
+    matches!(
+        abi::sale_price(&full_data, settings.collections_chain_id, kind),
+        abi::SalePrice::Priced(_)
+    )
 }
 
 fn is_hex_data(s: &str) -> bool {
@@ -1760,77 +1762,23 @@ mod tests {
 
     #[test]
     fn an_acceptance_the_relay_cannot_price_is_refused_whatever_the_floor() {
-        use abi::offchain;
-        let asset = |asset_type: u64, contract: Address, value: u64| offchain::Asset {
-            assetType: U256::from(asset_type),
-            contractAddress: contract,
-            value: U256::from(value),
-            beneficiary: Address::ZERO,
-            extra: Default::default(),
-        };
-        let trade = |sent, received| offchain::Trade {
-            signer: Address::repeat_byte(0x33),
-            signature: Default::default(),
-            checks: offchain::Checks {
-                uses: U256::ONE,
-                expiration: U256::from(u64::MAX),
-                effective: U256::ZERO,
-                salt: Default::default(),
-                contractSignatureIndex: U256::ZERO,
-                signerSignatureIndex: U256::ZERO,
-                allowedRoot: Default::default(),
-                allowedProof: vec![],
-                externalChecks: vec![],
-            },
-            sent,
-            received,
-        };
+        use abi::trade_fixtures::{accept_of, coupon_accept_of, leg, trade_of};
         let other = Address::repeat_byte(0x77);
         let token = Address::repeat_byte(0xd1);
-        let five_mana = 5_000_000_000_000_000_000;
+        let five_mana = U256::from(5_000_000_000_000_000_000u64);
         // Each amount clears any floor, read as MANA: a bid paying another ERC-20 for a token whose id
         // does too, and a token listed for another ERC-20.
-        let bid = trade(
-            vec![asset(1, other, five_mana)],
-            vec![asset(3, token, u64::MAX)],
+        let bid = trade_of(
+            vec![leg(1, other, five_mana)],
+            vec![leg(3, token, U256::from(u64::MAX))],
         );
-        let listing = trade(vec![asset(3, token, 1)], vec![asset(1, other, five_mana)]);
-        let wrap = |inner: Vec<u8>| {
-            format!(
-                "0x{}",
-                hex::encode(alloy_sol_types::SolCall::abi_encode(
-                    &abi::executeMetaTransactionCall {
-                        userAddress: Address::ZERO,
-                        functionSignature: inner.into(),
-                        sigR: Default::default(),
-                        sigS: Default::default(),
-                        sigV: 27,
-                    }
-                ))
-            )
-        };
-        let accept = |trades| {
-            wrap(alloy_sol_types::SolCall::abi_encode(
-                &offchain::acceptCall { _trades: trades },
-            ))
-        };
-        let coupon_accept = |trades: Vec<offchain::Trade>| {
-            wrap(alloy_sol_types::SolCall::abi_encode(
-                &offchain::acceptWithCouponCall {
-                    _coupons: trades
-                        .iter()
-                        .map(|_| offchain::Coupon {
-                            signature: Default::default(),
-                            checks: trades[0].checks.clone(),
-                            couponAddress: Address::ZERO,
-                            data: Default::default(),
-                            callerData: Default::default(),
-                        })
-                        .collect(),
-                    _trades: trades,
-                },
-            ))
-        };
+        let listing = trade_of(
+            vec![leg(3, token, U256::ONE)],
+            vec![leg(1, other, five_mana)],
+        );
+        let hex_of = |calldata: Vec<u8>| format!("0x{}", hex::encode(calldata));
+        let accept = |trades| hex_of(accept_of(trades));
+        let coupon_accept = |trades| hex_of(coupon_accept_of(trades));
         for (what, calldata) in [
             ("a bid paying another ERC-20", accept(vec![bid.clone()])),
             (
