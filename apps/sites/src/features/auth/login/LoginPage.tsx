@@ -6,6 +6,7 @@
 // browser and phone wallets directly; every session lasts a month, as upstream's. Upstream's Fortmatic option goes
 // through decentraland-connect, which this site does not carry, so the page does not offer it.
 
+import { profileTarget } from "./profile-target";
 import { dclLogoUrl as logo, DesktopLogin, Button, Tooltip } from "@dcl/one-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 
@@ -20,7 +21,6 @@ import { getIdentity, getSuspendedWalletSigner, setBrowserWalletIdentity } from 
 import { browserWalletRdnsFor } from "@/data/lib/auth/signin-kind";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { browserWalletProvider, getConnectedAddress, selectWallet } from "@/data/lib/auth/wallet";
-import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 
 import type { MobileSignIn } from "../mobile/mobile-flow";
 import { isTestAuthEmail, sendTestAuthCode, verifyTestAuthCode, type TestAuthConfig } from "../mobile/test-auth";
@@ -310,6 +310,8 @@ export default function LoginPage({
   const walletConnect = useRef<AbortController | null>(null);
   // Each sign-in attempt's number; closing the modal or starting another makes an older attempt's answers stale.
   const attempt = useRef(0);
+  // Once signed in, only leaving the page cancels the profile check.
+  const redirect = useRef<AbortController | null>(null);
 
   // The phone's own option set and the browser's wallet are the browser's to report: they settle after hydration, so
   // the server's markup and the first client render agree.
@@ -323,6 +325,8 @@ export default function LoginPage({
     });
   }, []);
   useEffect(() => () => {
+    redirect.current?.abort();
+    redirect.current = null;
     attempt.current++;
     walletConnect.current?.abort();
   }, []);
@@ -333,14 +337,20 @@ export default function LoginPage({
     if (!handoff) setAuthAttribution({ referrer: referrer ?? readStoredReferrer() });
     else setAuthAttribution({ mobileUserId: handoff.mobile.userId, mobileSessionId: handoff.mobile.sessionId });
   }, [referrer, handoff]);
-  // A reader who is already signed in goes straight on, as upstream sends them.
+  // A returning session follows the same profile check as a newly signed one.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
   useEffect(() => {
     // The mobile app's sign-in wants a session of its own, whatever this browser holds.
     if (handoff) return;
     const identity = getIdentity();
     if (identity && !isIdentityExpired(identity)) {
-      window.location.replace(safeRedirectTarget(redirectTo, new URL(window.location.href)));
+      const next = safeRedirectTarget(redirectTo, new URL(window.location.href));
+      const controller = new AbortController();
+      redirect.current = controller;
+      setModal({ state: "redirecting", detail: null, pairing: null });
+      void profileTarget(identity, next, { signal: controller.signal }).then(path => {
+        if (!controller.signal.aborted) window.location.replace(path);
+      });
     }
     // Only the session the page opens with counts: a sign-in made here navigates on its own.
   }, []);
@@ -356,7 +366,6 @@ export default function LoginPage({
   );
 
   const target = useCallback(() => safeRedirectTarget(redirectTo, new URL(window.location.href)), [redirectTo]);
-  const returnToSite = useCallback(() => window.location.assign(target()), [target]);
   const metamask = client?.metamask ?? false;
   // A session made, but the device's clock is off from the relay's: what would have happened next waits on the warning.
   const [clockWarning, setClockWarning] = useState<{ proceed: () => void } | null>(null);
@@ -376,10 +385,17 @@ export default function LoginPage({
       setModal({ state: "redirecting", detail: null, pairing: null });
       const active = identity ?? getIdentity();
       const inviter = referrer ?? readStoredReferrer();
-      if (inviter && active) void attributeInvitedSignIn(active, inviter).finally(returnToSite);
-      else returnToSite();
+      const controller = new AbortController();
+      redirect.current = controller;
+      const returnToSite = async () => {
+        if (controller.signal.aborted) return;
+        const next = target();
+        const destination = active ? await profileTarget(active, next, { inviter, signal: controller.signal }) : next;
+        if (!controller.signal.aborted) window.location.assign(destination);
+      };
+      void returnToSite();
     },
-    [handoff, referrer, returnToSite],
+    [handoff, referrer, target],
   );
 
   // As upstream's sign-in does once a session is made: a clock the relay would disagree with is said before going on,
@@ -412,6 +428,7 @@ export default function LoginPage({
   const connect = useCallback(
     // `automatic`: started for the reader (the method the mobile app picked), not by a click, so no click is counted.
     async (option: ConnectionOption | null, walletRdns?: string, automatic = false) => {
+      if (redirect.current) return;
       if (option === "email") {
         const input = document.getElementById("dcl-email-input");
         input?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -523,7 +540,7 @@ export default function LoginPage({
   // one that fails or is closed, leaves the page's own options.
   const requested = useRef(false);
   useEffect(() => {
-    if (requested.current || client == null || client.desktopShell) return;
+    if (redirect.current || requested.current || client == null || client.desktopShell) return;
     requested.current = true;
     const signer = walletSwitch ? getSuspendedWalletSigner() : null;
     const walletRdns = signer && browserWalletRdnsFor(signer);
@@ -543,6 +560,7 @@ export default function LoginPage({
 
   const sendCode = useCallback(
     async (email: string) => {
+      if (redirect.current) return;
       setEmailBusy(true);
       setEmailError(null);
       tracker.loginClick("email", "web2");

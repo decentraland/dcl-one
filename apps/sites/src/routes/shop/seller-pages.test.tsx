@@ -19,7 +19,7 @@ import { PrimaryListModal } from "@/features/shop/seller/components/PrimaryListM
 import { oldListingDown, useMovingListings } from "@/features/shop/seller/lib/movingListings";
 import ImportListings, { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
 import { MyStoreView, SalesHistory, StoreTiles } from "@/features/shop/seller/pages/MyStore";
-import { hashV1 } from "@/features/shop/seller/lib/entity";
+import { hashV1 } from "@/data/lib/catalyst/deployment";
 import { MarketSignIn, ShopSignInPanel } from "@/features/shop/seller/pages/SellerSignIn";
 import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import type { PublishableItem } from "@shop/market/collections";

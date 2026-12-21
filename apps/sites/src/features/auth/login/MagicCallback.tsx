@@ -4,12 +4,12 @@
 // Where Magic returns a reader after Google, Apple, Discord or X: the account signs a session, which is kept here and
 // shared with decentraland.org's dapps, and the reader goes on to the page they signed in from.
 
+import { profileTarget } from "./profile-target";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { readStoredReferrer, signInReferrer } from "@/core/lib/referrer";
 import { setAuthAttribution } from "@/core/lib/telemetry/track";
 import { setIdentity } from "@/data/lib/auth/session";
-import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 import { useAuthTracker } from "../telemetry";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
@@ -127,8 +127,7 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
         tracker.loginSuccess(identity.signer, "web2");
         setIdentity(identity);
         setState("redirecting");
-        if (referrer.current) await attributeInvitedSignIn(identity, referrer.current);
-        window.location.assign(returnTo.current);
+        window.location.assign(await profileTarget(identity, returnTo.current, { inviter: referrer.current }));
       } catch (err) {
         if (isConsumedSession(err)) {
           backToSignIn();

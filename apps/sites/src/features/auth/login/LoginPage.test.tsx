@@ -5,6 +5,7 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readProfile } from "@/data/lib/catalyst/initial-profile";
 import { beginShellBrowserSignIn } from "@/data/lib/auth/native-shell";
 import { getIdentity, setBrowserWalletIdentity, setIdentity, suspendWalletIdentity } from "@/data/lib/auth/session";
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -30,6 +31,11 @@ const auth = vi.hoisted(() => ({
   verifyEmailSignIn: vi.fn(async (_email: string, _code: string) => ({ signer: "0xabc" }) as unknown),
   connectWalletConnect: vi.fn(),
 }));
+vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
+  ...await importOriginal<typeof import("@/data/lib/catalyst/initial-profile")>(),
+  readProfile: vi.fn(async () => ({ metadata: { avatars: [{ name: "Player" }] } })),
+}));
+
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => auth }));
 vi.mock("@/data/lib/auth/native-shell", async (original) => ({
   ...(await original<typeof import("@/data/lib/auth/native-shell")>()),
@@ -40,7 +46,7 @@ vi.mock("./magic", async (original) => ({
   ...(await original<typeof import("./magic")>()),
   startMagicSignIn: magic.start,
 }));
-const attribute = vi.hoisted(() => vi.fn(async () => true));
+const attribute = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/social/referrals")>()),
   attributeInvitedSignIn: attribute,
@@ -352,7 +358,28 @@ describe("the sign-in page", () => {
     expect(screen.getByRole("button", { name: "Continue with MetaMask" })).toBeTruthy();
   });
 
-  it("signs in with the browser wallet in two steps and returns the reader to where they were", async () => {
+  it("checks the profile of a returning session before continuing to Shop", async () => {
+    setIdentity({
+      signer: SIGNER,
+      ephemeral: { address: `0x${"c".repeat(40)}`, privateKey: `0x${"12".repeat(32)}` },
+      expiration: new Date(Date.now() + 86400000).toISOString(),
+      authChain: [],
+    });
+    let resolve!: (value: null) => void;
+    vi.mocked(readProfile).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await act(async () => {
+      render(<LoginPage redirectTo="/shop/items?sortBy=newest" layoutVariant={null} magicApiKey={MAGIC_KEY} loginMethod="discord" />);
+    });
+    expect(screen.getByTestId("connection-status").textContent).toBe("Redirecting...");
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => resolve(null));
+    expect(readProfile).toHaveBeenCalledWith(SIGNER, expect.any(AbortSignal));
+    expect(replace).toHaveBeenCalledWith("/auth/quick-setup?redirectTo=%2Fshop%2Fitems%3FsortBy%3Dnewest");
+  });
+
+  it.each([true, false])("finishes a wallet sign-in after dismissing the redirect modal (new=%s)", async isNew => {
+    let resolve!: (value: Awaited<ReturnType<typeof readProfile>>) => void;
+    vi.mocked(readProfile).mockReturnValueOnce(new Promise(done => { resolve = done; }));
     let approve: (sig: string) => void = () => {};
     let approvedAccounts: string[] = [];
     installWallet((req) => {
@@ -375,7 +402,13 @@ describe("the sign-in page", () => {
     expect(getIdentity()?.signer).toBe(SIGNER);
     // Recorded as a web3 sign-in: the Shop's Marketplace follows how the account signed in.
     expect(signInKindFor(SIGNER)).toBe("web3");
-    expect(assign).toHaveBeenCalledWith("/shop/items?sortBy=newest");
+    expect(screen.getByTestId("connection-status").textContent).toBe("Redirecting...");
+    fireEvent.click(screen.getByRole("button", { name: "close" }));
+    await act(async () => resolve(isNew ? null : {
+      type: "profile", id: "one", pointers: [SIGNER], metadata: { avatars: [{ name: "Ada" }] },
+    }));
+    expect(assign).toHaveBeenCalledWith(isNew
+      ? "/auth/quick-setup?redirectTo=%2Fshop%2Fitems%3FsortBy%3Dnewest" : "/shop/items?sortBy=newest");
   });
 
   describe("when a wallet switch needs a new signature", () => {
@@ -1233,6 +1266,6 @@ describe("a device clock the sign-in relay disagrees with", () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
     });
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/download"));
-    expect(attribute).toHaveBeenCalledWith(freshIdentity, inviter);
+    expect(attribute).toHaveBeenCalledWith(freshIdentity, inviter, { signal: expect.any(AbortSignal) });
   });
 });
