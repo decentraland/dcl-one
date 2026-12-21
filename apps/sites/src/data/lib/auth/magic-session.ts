@@ -55,9 +55,10 @@ export async function requireMagicAccount(
   throw new WalletError("Your sign-in has ended. Sign in again on this site.", 4100);
 }
 
-export async function magicClient(apiKey: string): Promise<MagicClient> {
+/** A Magic client; with `network`, one whose provider is on that chain through that RPC (Magic's frame reaches only the RPCs it allows). */
+export async function magicClient(apiKey: string, network?: { rpcUrl: string; chainId: number }): Promise<MagicClient> {
   const [{ Magic }, { OAuthExtension }] = await Promise.all([import("magic-sdk"), import("@magic-ext/oauth2")]);
-  return new Magic(apiKey, { extensions: [new OAuthExtension()] }) as unknown as MagicClient;
+  return new Magic(apiKey, { extensions: [new OAuthExtension()], ...(network ? { network } : {}) }) as unknown as MagicClient;
 }
 
 /** Notes that this browser's session came through Magic. */
