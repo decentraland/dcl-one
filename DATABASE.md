@@ -5375,7 +5375,7 @@ disabled, so expiry and pruning continue. The badge processor registers
 `badges-recount` every five minutes when enabled. An enabled broadcast
 horizon adds `notification-broadcast-retention` hourly. Camera registers
 `camera-photo-ranking` to recover incomplete photo events from older writers
-every minute, including on a clean start. These handlers use independent
+every minute by default, including on a clean start. These handlers use independent
 leases and retries. They need no wake subscription.
 
 | Input | Handlers that can run early | Decision checked again |
@@ -5735,8 +5735,24 @@ statement after any wait. A moderator restoring one photo cannot release a
 hash still named by a rejected photo. Drain older upload, delete and moderation
 writers before routing uploads to replicas using these locks.
 
+Keep `CAMERA_REEL_LEGACY_RANKING_WRITERS=true` (the default) throughout a
+mixed rollout. Modern uploads publish ranking in their final transaction.
+Once all writers and supported rollback versions do so, check that
+`SELECT EXISTS (SELECT 1 FROM camera_reel.images WHERE NOT ranking_published)`
+returns false before setting the flag to false on all contenders.
+Only a clean scan from the beginning with zero fetched rows permits an
+hourly delay. A busy pass, an empty tail alone, errors or a timeout keep
+the ordinary retry schedule. A restore just after an idle check may wait
+an hour for discovery. Before restoring data or rolling back, set
+`CAMERA_REEL_LEGACY_RANKING_WRITERS=true` and restart every contender.
+The setting is read at startup. Adding one replica leaves the previous
+owner holding the lease through its hourly wait. Each restart starts a
+fresh scan. In the authenticated `GET /admin/api/jobs` report, confirm
+a restarted process holds `camera-photo-ranking` and is making progress.
+The setting has no effect on event retention.
+
 The notification dispatcher runs `camera-photo-ranking` with its own
-fleet lease and two UUID cursors. Every minute it checks for committed
+fleet lease and two UUID cursors. It checks for committed
 rows with `NOT ranking_published` using `images_ranking_pending_idx`.
 This includes rows an older writer committed after startup. During a rollout
 the original repair loop and this handler compete for the same lease.
@@ -6064,10 +6080,21 @@ During a rolling upgrade, an older writer can admit a finish without adding
 checkpoints. Recovery can use that receipt until compaction. If both the
 receipt and matching lifecycle evidence are already gone, recovery keeps
 the start pending until it can initialize the room or verify a matching close.
-The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
-pass. The index scan uses the statement start time as the due cutoff. Each
-worker locks and claims one due receipt immediately before processing it,
-checking ownership against the current clock. The `expiry-dispatch` handler
+
+Every serving replica can recover up to eight receipts per pass. Each worker
+locks and claims one due receipt immediately before processing it, checking
+ownership against the current clock. The partial index
+`livekit_webhook_events_recovery_idx` orders unfinished receipts with fewer
+than 300 attempts by `retry_at,event_id`. The query uses that literal cutoff
+so a generic plan can skip a prefix of parked receipts. The due time cutoff
+is the statement start time. The index costs one extra entry per eligible
+receipt and additional writes on claims and rescheduling.
+`catalyst schema migrate` builds it concurrently on an existing table.
+`livekit_webhook_events_due_idx` still covers all unfinished receipts,
+including parked ones. Older replicas can continue to retry those receipts
+until every recovery runner has upgraded.
+
+The `expiry-dispatch` handler
 `comms-webhook-compaction` runs on one serving replica per job lease namespace,
 including in reader-only fleets. With job leases disabled, each replica runs
 compaction as a standalone task, independently of room and webhook recovery.
@@ -6094,6 +6121,32 @@ Replacement observation has a two-second deadline outside SQL; overall intake
 has an eight-second bound. Provider observation is not a CAS or a cancellation
 of already dispatched media work.
 
+Background recovery stops after 300 claims per receipt, counting signed
+deliveries and expired claims. This allows roughly a day of repeated failures
+at the usual backoff. Age alone never disqualifies work. The final claim can
+still finish. If it fails or expires, the unfinished receipt is parked. It
+retains its reservation and all effect and receiver checkpoints. A matching
+delivery with a valid signature can still claim it when due. Failure leaves
+it parked again.
+
+If `comms_webhook_parked_receipts` is positive, inspect unfinished rows in
+`social.livekit_webhook_events` with `attempts >= 300` and no live claim.
+Check missing receiver bits and `social.livekit_webhook_effects` for that
+event. Reconcile uncertain external effects and fix the failure before
+retrying. If signed redelivery is unavailable, an operator can allow one
+more claim using the event ID, creation time and attempt count just inspected
+as parameters. This preserves the due time and all checkpoints. If the update
+returns no row, recheck ownership and progress before intervening again.
+
+```sql
+UPDATE social.livekit_webhook_events
+SET attempts = 299
+WHERE event_id = $1 AND created_at = $2 AND attempts = $3
+  AND NOT completed AND attempts >= 300
+  AND (claimed_until IS NULL OR claimed_until <= statement_timestamp())
+RETURNING event_id, retry_at;
+```
+
 The budget admits at most one million retained receipts and one GiB of accounted
 reserved serialized payloads and effect plans. Admission charges the exact
 PostgreSQL JSON text bytes of its payload, session proof and immutable initial
@@ -6114,7 +6167,9 @@ consumer failure can fill that budget and cause visible unavailability.
 
 On scrape, each replica samples the budget and backlog in one statement at
 most once every five seconds. The aggregate counts unfinished receipts and
-reads their minimum `created_at`, including claims and delayed retries.
+reads their minimum `created_at`, including claims, delayed retries and parked
+receipts. It also counts the parked subset with at least 300 attempts and
+no unexpired claim at statement start, even during backoff.
 It can visit up to the full receipt budget when all work is pending.
 The sampler keeps the previous values and marks the sample failed if the
 500 ms deadline expires.

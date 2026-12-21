@@ -1202,10 +1202,25 @@ describe("an email account's Ethereum purchase", () => {
       expect(chain.asked.slice(chain.asked.indexOf("eth_sendRawTransaction") + 1)).toEqual([]);
     });
 
+    it("should ask the wallet nothing once its store ended before it was asked", async () => {
+      const s = store();
+      const sign = signer.signTransaction;
+      signer.signTransaction = (tx, guard) => (s.end(), sign(tx, guard));
+      await s.refresh();
+      await s.confirm();
+      expect(signer.signed).toEqual([]);
+      expect(chain.sent).toEqual([]);
+      expect(records.read(signer.address)).toEqual([]);
+    });
+
     it("should drop what the wallet signs once its store ended, the same account back or not", async () => {
       const s = store();
       const sign = signer.signTransaction;
-      signer.signTransaction = (tx) => (s.end(), sign(tx));
+      signer.signTransaction = (tx, guard) =>
+        sign(tx, () => {
+          guard();
+          s.end();
+        });
       await s.refresh();
       await s.confirm();
       expect(signer.signed).toHaveLength(1);

@@ -450,7 +450,71 @@ async fn same_scope_refresh_is_single_flight_and_does_not_refresh_global_source_
 }
 
 #[tokio::test]
-async fn island_and_voice_events_leave_occupancy_reads_valid_but_an_unseen_world_room_does_not() {
+async fn unseen_room_events_only_interrupt_admission_for_their_world() {
+    use crate::world_identity::{SceneId, WorldName};
+    let scene = |world| {
+        crate::rooms::worlds_service_scene_room(
+            &WorldName::parse(world).unwrap(),
+            &SceneId::parse("bafkscene").unwrap(),
+        )
+    };
+    let (state, source, server) = fixture().await;
+    let presence = &state.presence;
+    let lobby = Scope::Lobby("foo.dcl.eth".into());
+    let scenes = Scope::Scenes("foo.dcl.eth".into());
+    presence.recover_complete(&state).await.unwrap();
+    presence.invalidate_room("world-bar.dcl.eth");
+    assert_eq!(presence.admission_count(&lobby), Some(1));
+    assert_eq!(presence.admission_count(&scenes), Some(0));
+    presence.invalidate_room(&scene("foo.dcl.eth"));
+    assert_eq!(presence.admission_count(&lobby), None);
+    assert_eq!(presence.admission_count(&scenes), None);
+
+    *source.dirty_on_read.lock() = Some(presence.clone());
+    for room in ["world-bar.dcl.eth".to_owned(), scene("bar.dcl.eth")] {
+        *source.dirty_room.lock() = Some(room.clone());
+        assert!(matches!(
+            presence.recover_complete(&state).await,
+            Err(RecoveryFailure::Changed)
+        ));
+        assert_eq!(
+            presence
+                .admission_occupancy(&state, "foo.dcl.eth", false)
+                .await
+                .unwrap(),
+            1
+        );
+        presence.invalidate_room(&room);
+        assert_eq!(presence.admission_count(&lobby), Some(1));
+        presence.invalidate_room(&scene("foo.dcl.eth"));
+        assert_eq!(presence.admission_count(&lobby), None);
+    }
+    *source.dirty_room.lock() = Some(scene("foo.dcl.eth"));
+    assert!(matches!(
+        presence
+            .admission_occupancy(&state, "foo.dcl.eth", false)
+            .await,
+        Err(RecoveryFailure::Changed)
+    ));
+    assert_eq!(presence.admission_count(&lobby), None);
+    server.abort();
+}
+
+#[test]
+fn a_hyphenated_lobby_name_can_also_be_an_unseen_legacy_scene() {
+    let presence = Presence::new();
+    presence.complete_empty_fixture();
+    let scenes = Scope::Scenes("foo.dcl.eth".into());
+    let lobby = Scope::Lobby("foo.dcl.eth-scene".into());
+    assert_eq!(presence.admission_count(&scenes), Some(0));
+    assert_eq!(presence.admission_count(&lobby), Some(0));
+    presence.invalidate_room("world-foo.dcl.eth-scene");
+    assert_eq!(presence.admission_count(&scenes), None);
+    assert_eq!(presence.admission_count(&lobby), None);
+}
+
+#[tokio::test]
+async fn island_and_voice_events_leave_occupancy_reads_valid_but_ambiguous_rooms_do_not() {
     let (state, source, server) = fixture().await;
     state.presence.recover_complete(&state).await.unwrap();
     let lobby = Scope::Lobby("foo.dcl.eth".into());
@@ -462,8 +526,8 @@ async fn island_and_voice_events_leave_occupancy_reads_valid_but_an_unseen_world
     for room in ["island-fixture", "voice-chat-private-fixture"] {
         *source.dirty_room.lock() = Some(room.into());
         state.presence.recover_complete(&state).await.unwrap();
-        // An unseen world room's event sends the next admission read to LiveKit.
-        state.presence.invalidate_room("world-unseen.dcl.eth");
+        // An ambiguous legacy room sends the next admission read to LiveKit.
+        state.presence.invalidate_room("scene-foo.dcl.eth-legacy");
         assert_eq!(state.presence.admission_count(&lobby), None);
         assert_eq!(
             state
@@ -475,7 +539,7 @@ async fn island_and_voice_events_leave_occupancy_reads_valid_but_an_unseen_world
             "{room}"
         );
     }
-    *source.dirty_room.lock() = Some("world-unseen.dcl.eth".into());
+    *source.dirty_room.lock() = Some("scene-foo.dcl.eth-legacy".into());
     assert!(matches!(
         state.presence.recover_complete(&state).await,
         Err(RecoveryFailure::Changed)
@@ -1045,9 +1109,9 @@ async fn classifier_store_error_among_valid_rooms_is_not_empty_or_successful_obs
     assert_eq!(state.presence.last_updated(), observed);
     assert_eq!(state.presence.livekit_lobby_count("foo.dcl.eth"), 1);
     // A scoped read classifies only the rooms that could hold its
-    // participants: the outage keeps bar undetermined, not foo. An unseen
-    // world room's event sends both reads to LiveKit.
-    state.presence.invalidate_room("world-unseen.dcl.eth");
+    // participants: the outage keeps bar undetermined, not foo. A legacy
+    // room event sends both reads to LiveKit.
+    state.presence.invalidate_room("scene-foo.dcl.eth-legacy");
     assert!(matches!(
         state
             .presence
