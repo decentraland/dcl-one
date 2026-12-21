@@ -176,6 +176,23 @@ describe('the minimap satellite detail', () => {
     await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
   })
 
+  it('mounted before it is laid out, measures the HUD scale once it is', async () => {
+    // a hidden ancestor: no width yet
+    let laidOut = 0
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => laidOut)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      () => ({ x: 0, y: 0, top: 0, left: 0, width: laidOut / 2, height: laidOut / 2, right: laidOut / 2, bottom: laidOut / 2, toJSON: () => ({}) }) as DOMRect
+    )
+    setPixelRatio(1)
+    saveZoom(MIN_VISIBLE_METERS)
+    await renderMinimap()
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+
+    // shown at --ui-scale 0.5, with no HUD scale signal
+    laidOut = 240
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(30))
+  })
+
   it('reopened after a teleport, asks for no tiles around where it was', async () => {
     saveZoom(MIN_VISIBLE_METERS)
     const session = fakeSession()
