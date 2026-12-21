@@ -15,7 +15,7 @@ running two clients did.
 |---|---|
 | Protocol bots (`pulse`, `archipelago`, `gatekeeper`, `livekit`) | Thin clients. They sign, connect and send whatever a scenario tells them to, valid or not, and keep a view of what the server told them. They have no policy of their own: no reconnect, no pacing, no backoff. |
 | Fault link (`fault`) | A relay a client dials instead of the stack. A scenario can stall, drop, delay, reorder or duplicate either direction, give it a path with a delay, jitter that never reorders and loss (`Link`), queue what arrives and let it go together (`Queue`), half-open or cut the flows that exist, orphan TCP connections (closed towards the client, left open towards the stack) and close a UDP port so it answers "unreachable". A UDP link notes every datagram it receives, in time order, before its fault acts: its time, its size and what the fault did with it, or that the relay dropped it first (a closed port, a half-open or cut flow), as lost (`history`, `windows`, `cadence`). What a queue kept for a flow half-opened or cut before the queue ended is lost with that flow. |
-| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots are its observers. |
+| Explorer actor (`explorer`) | The real headless explorer as a child process, behind fault links, driven through its loopback console. Bots observe it in protocol scenarios; the replication benchmarks pair two explorers. |
 | Oracles (`oracle`, `livekit::RoomService`) | The servers' own word: Prometheus metrics, the statistics routes, LiveKit's room service. |
 | Engine (`engine`) | Runs scenarios, repeats races with seeds, waits on conditions with deadlines, and reports. |
 
@@ -273,6 +273,27 @@ same size, nor a silence a long frame made from one the gate made: the readout s
 `explorer-uplink-cadence` checks the measure itself, walking and then standing still once the last
 leg has ended.
 
+### Live movement and bandwidth
+
+The two-client benchmark scenarios measure rendered movement against the sender's own path and
+record client-facing Pulse bandwidth over ENet. They run only when named, so ordinary test suites
+keep their existing duration.
+
+- `explorer-replication-clean` uses a clean link.
+- `explorer-replication-100ms-jitter` applies 100 ± 20 ms of sender uplink delay.
+- `explorer-replication-150ms-jitter` applies 150 ± 30 ms of sender uplink delay.
+
+Each scenario starts two headless clients with a fresh profile, puts them in the same private realm,
+walks eight 24 m legs at 6 m/s and measures five seconds of idle traffic. The seed determines a
+uniform bounded non-reordering delay on the sender's uplink. The downlink is clean. The report note
+`replication` contains P50/P95/P99 velocity-change error and position error, fitted lag, sample
+counts and rates, and per-client/direction UDP and IP bytes and bitrates for both phases.
+The scenario also writes `replication-trace.json` and a redacted `replication-console.json` to the repeat's work directory.
+
+See [the reproducible benchmark runbook](REPLICATION_BENCHMARK.md) for a small local fixture,
+stack file, A/B commands and report comparison. Use repeat runs to measure variability before drawing
+a conclusion from individual percentiles.
+
 ### What the explorer answers
 
 The headless explorer's console is the scenarios' view into the client. These are the commands
@@ -286,6 +307,7 @@ they use and the shape of each answer:
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players` |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
 | `/connected_players`, `/player_position`, `/get_user_data` | Text |
+| `/movement_profile <wallet>`, `/foreign_movement` | Select a remote subject, then read its rendered position, latest server timestamp, age and playback timeline |
 
 A player in the headless explorer cannot play an emote from the console, so the emote limits are
 tested at the wire by `pulse-refusal-codes`, not through the explorer.

@@ -431,6 +431,8 @@ async fn uplink(
     client: SocketAddr,
     packet: Vec<u8>,
 ) {
+    // The datagram crossed the client-facing socket even if it is lost before the fault acts.
+    shared.client_wire.lock().received(client, packet.len());
     if shared.port_closed.load(Ordering::SeqCst) {
         // the port closed while this datagram was being received: a closed port passes nothing
         shared.lose(Direction::Uplink, packet.len());
@@ -536,7 +538,9 @@ async fn downlink(
                 async move {
                     match socket {
                         Some(socket) => {
-                            let _ = socket.send_to(&packet, client).await;
+                            if let Ok(bytes) = socket.send_to(&packet, client).await {
+                                counted.client_wire.lock().sent(client, bytes);
+                            }
                         }
                         None => {
                             counted.dropped.fetch_add(1, Ordering::Relaxed);
@@ -618,6 +622,7 @@ mod tests {
         )
         .await
         .unwrap();
+        let before = link.wire_snapshot().unwrap();
         link.close_port().unwrap();
         let stack = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let listen: Listen = Arc::new(Mutex::new(None));
@@ -638,6 +643,14 @@ mod tests {
         assert!(arrived.is_err(), "a datagram crossed a closed port");
         assert_eq!(link.counters().dropped, 1);
         assert_eq!(link.counters().up_packets, 0);
+        let wire = link
+            .wire_snapshot()
+            .unwrap()
+            .bandwidth_since(before)
+            .unwrap();
+        assert_eq!(wire.uplink.packets, 1);
+        assert_eq!(wire.uplink.ip_bytes, 4 + 28);
+        assert_eq!(wire.downlink.packets, 0);
         // the history notes it, as lost
         let up: Vec<(usize, Fate)> = link
             .history(Direction::Uplink)

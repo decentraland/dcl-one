@@ -8,9 +8,128 @@
 //! sender that sends on a regular beat and stops for a while, or for good, shows a gap longer than
 //! its beat.
 
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, Instant};
 
+use anyhow::{Result, anyhow, ensure};
 use serde::Serialize;
+
+/// Datagram totals at the client-facing socket, independent of the arrival history's limit.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+struct WireTotals {
+    packets: u64,
+    udp_payload_bytes: u64,
+    ip_bytes: u64,
+}
+
+impl WireTotals {
+    fn note(&mut self, peer: SocketAddr, bytes: usize) {
+        let headers = match peer.ip() {
+            IpAddr::V4(_) => 28,
+            IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some() => 28,
+            IpAddr::V6(_) => 48,
+        };
+        self.packets += 1;
+        self.udp_payload_bytes += bytes as u64;
+        self.ip_bytes += bytes as u64 + headers;
+    }
+
+    fn since(self, earlier: Self, seconds: f64) -> Result<WireRate> {
+        let packets = self.packets.checked_sub(earlier.packets);
+        let udp_payload_bytes = self
+            .udp_payload_bytes
+            .checked_sub(earlier.udp_payload_bytes);
+        let ip_bytes = self.ip_bytes.checked_sub(earlier.ip_bytes);
+        match (packets, udp_payload_bytes, ip_bytes) {
+            (Some(packets), Some(udp_payload_bytes), Some(ip_bytes)) => Ok(WireRate {
+                packets,
+                udp_payload_bytes,
+                ip_bytes,
+                kbit_s: crate::casts::u64_f64(ip_bytes) * 8.0 / (seconds * 1000.0),
+            }),
+            _ => Err(anyhow!("wire counters went backwards")),
+        }
+    }
+}
+
+/// Actual UDP traffic on the client-facing socket, before uplink faults and after downlink faults.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub(crate) struct ClientWire {
+    uplink: WireTotals,
+    downlink: WireTotals,
+}
+
+impl ClientWire {
+    pub fn received(&mut self, client: SocketAddr, bytes: usize) {
+        self.uplink.note(client, bytes);
+    }
+
+    pub fn sent(&mut self, client: SocketAddr, bytes: usize) {
+        self.downlink.note(client, bytes);
+    }
+
+    pub fn snapshot(&self, started: Instant) -> WireSnapshot {
+        WireSnapshot {
+            started,
+            at: started.elapsed(),
+            totals: *self,
+        }
+    }
+}
+
+/// A cumulative snapshot of the UDP client-facing traffic on a single link.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct WireSnapshot {
+    #[serde(skip)]
+    started: Instant,
+    at: Duration,
+    totals: ClientWire,
+}
+
+impl WireSnapshot {
+    /// Traffic during the interval between two snapshots of the same link.
+    pub fn bandwidth_since(self, earlier: Self) -> Result<WireBandwidth> {
+        ensure!(
+            self.started == earlier.started,
+            "wire snapshots belong to different links"
+        );
+        let seconds = self
+            .at
+            .checked_sub(earlier.at)
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| anyhow!("wire bandwidth requires a positive interval"))?
+            .as_secs_f64();
+        Ok(WireBandwidth {
+            duration_seconds: seconds,
+            uplink: self.totals.uplink.since(earlier.totals.uplink, seconds)?,
+            downlink: self
+                .totals
+                .downlink
+                .since(earlier.totals.downlink, seconds)?,
+        })
+    }
+}
+
+/// Counts of actual UDP datagrams, with IP+UDP headers inferred from their address family.
+/// Assumes one unfragmented IP packet per datagram and no IP options or extension headers.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct WireRate {
+    pub packets: u64,
+    /// Includes transport framing (e.g. ENet) and control datagrams.
+    pub udp_payload_bytes: u64,
+    /// Excludes link-layer headers.
+    pub ip_bytes: u64,
+    pub kbit_s: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct WireBandwidth {
+    pub duration_seconds: f64,
+    /// Datagrams received from the client even if the relay drops them afterwards.
+    pub uplink: WireRate,
+    /// Datagrams successfully sent to the client, including duplicates.
+    pub downlink: WireRate,
+}
 
 /// What the fault did with a packet when it arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -263,6 +382,48 @@ impl Cadence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_rates_include_ip_and_udp_headers_for_each_address_family() -> Result<()> {
+        let started = Instant::now();
+        let mut totals = ClientWire::default();
+        let ipv4 = "127.0.0.1:7000".parse()?;
+        let ipv6 = "[::1]:7000".parse()?;
+        let mapped = "[::ffff:127.0.0.1]:7000".parse()?;
+
+        // Traffic before the window is not counted.
+        totals.received(ipv4, 100);
+        let start = WireSnapshot {
+            started,
+            at: ms(200),
+            totals,
+        };
+        totals.received(ipv4, 100);
+        totals.received(mapped, 0);
+        totals.sent(ipv6, 150);
+        let end = WireSnapshot {
+            started,
+            at: ms(2200),
+            totals,
+        };
+        let report = end.bandwidth_since(start)?;
+        assert_eq!(report.uplink.packets, 2);
+        assert_eq!(report.uplink.udp_payload_bytes, 100);
+        assert_eq!(report.uplink.ip_bytes, 156);
+        assert!((report.uplink.kbit_s - 0.624).abs() < 1e-9);
+        assert_eq!(report.downlink.packets, 1);
+        assert_eq!(report.downlink.udp_payload_bytes, 150);
+        assert_eq!(report.downlink.ip_bytes, 198);
+        assert!((report.downlink.kbit_s - 0.792).abs() < 1e-9);
+        assert!(start.bandwidth_since(start).is_err());
+        assert!(start.bandwidth_since(end).is_err());
+        let another_link = WireSnapshot {
+            started: started + ms(1),
+            ..end
+        };
+        assert!(another_link.bandwidth_since(start).is_err());
+        Ok(())
+    }
 
     fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
