@@ -13,7 +13,7 @@ pub const RESET_EXCESS_MS: u32 = 2_000;
 pub const CREEP_PERIOD_MS: u32 = 1_000;
 
 /// `sample_ms` and every difference taken with it are read modulo 2^16.
-const RING: u32 = 0xFFFF;
+const SAMPLE_MASK: u32 = 0xFFFF;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SenderClock {
@@ -21,7 +21,7 @@ pub struct SenderClock {
     /// until the first timed input.
     offset: Option<u32>,
     /// When the previous timed input arrived.
-    last_arrival: u32,
+    last_timed_arrival: u32,
     /// Server milliseconds not yet turned into creep.
     creep_carry_ms: u32,
     /// How much earlier than its arrival the latest input sampled its state, within the window.
@@ -37,22 +37,22 @@ impl SenderClock {
         };
         // The difference is unambiguous while jitter and drift stay under 32 s. An input faster
         // than the fastest wraps to an excess past half the ring, so it becomes the new fastest.
-        let transit = arrival.wrapping_sub(sample_ms) & RING;
+        let transit = arrival.wrapping_sub(sample_ms) & SAMPLE_MASK;
         let crept = self.offset.map(|offset| {
             self.creep_carry_ms = self.creep_carry_ms.saturating_add(
                 // A server clock that stepped back creeps nothing.
                 arrival
-                    .wrapping_sub(self.last_arrival)
+                    .wrapping_sub(self.last_timed_arrival)
                     .cast_signed()
                     .max(0)
                     .cast_unsigned(),
             );
             let creep = self.creep_carry_ms / CREEP_PERIOD_MS;
             self.creep_carry_ms %= CREEP_PERIOD_MS;
-            offset.wrapping_add(creep.min(RING >> 1)) & RING
+            offset.wrapping_add(creep.min(SAMPLE_MASK >> 1)) & SAMPLE_MASK
         });
-        self.last_arrival = arrival;
-        let excess = crept.map(|crept| transit.wrapping_sub(crept) & RING);
+        self.last_timed_arrival = arrival;
+        let excess = crept.map(|crept| transit.wrapping_sub(crept) & SAMPLE_MASK);
         match (crept, excess) {
             (Some(crept), Some(excess)) if excess <= RESET_EXCESS_MS => {
                 self.offset = Some(crept);
@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_is_never_placed_after_its_arrival_nor_past_the_window() {
+    fn a_slower_input_is_placed_the_window_early_and_a_faster_at_its_arrival() {
         // 400 ms slower than the first: placed 250 ms before its arrival, not 400.
         let placed = placements(&[(10_000, 5_000), (10_500, 5_100)]);
         assert_eq!(placed, [10_000, 10_500 - SAMPLE_WINDOW_MS]);
@@ -167,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn placements_never_go_back() {
+    fn placements_go_forward_except_within_one_millisecond() {
         // The second input came 200 ms slower and is placed 200 ms early; the third, sampled
         // 10 ms after it, came at the fastest and is placed at its arrival.
         let placed = placements(&[(1_000, 0), (1_300, 100), (1_310, 310)]);

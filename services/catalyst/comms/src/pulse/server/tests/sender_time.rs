@@ -147,7 +147,7 @@ fn a_joining_observer_reads_the_full_state_at_the_senders_time() {
 
 /// A repeat sampled later publishes nothing, but it still times the sender's clock.
 #[test]
-fn a_repeat_that_differs_only_in_its_time_changes_nothing() {
+fn a_repeat_that_differs_only_in_its_time_publishes_nothing_but_times_the_clock() {
     let mut srv = observed();
     srv.dispatch(SENDER, 0, &input_at(8.0, Some(100)), 0, 1150);
     let seq = srv.board.last_seq(SENDER);
@@ -246,7 +246,7 @@ fn a_late_observer_is_told_the_same_emote_start() {
 }
 
 #[test]
-fn a_subjects_states_never_go_back_nor_repeat_a_time() {
+fn a_state_that_would_repeat_the_previous_time_goes_1_ms_after_it() {
     let mut srv = observed();
     srv.dispatch(SENDER, 0, &input_at(8.0, Some(100)), 0, 1100);
     // Sampled at the same moment as the first and 200 ms slower: placed 1 ms after the first.
