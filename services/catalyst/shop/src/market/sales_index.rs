@@ -820,6 +820,9 @@ pub async fn check_venues(
                 "sales index: royaltiesCutPerMillion() is unreadable"
             ),
         }
+        if check.live.is_some() {
+            super::chain_jobs::gate::completed("venue check");
+        }
         out.push(check);
     }
     Ok(out)

@@ -11,11 +11,11 @@ import {
   AssetCard,
   NameActions,
   EmptyState,
-  BackpackUpperBody,
   GeneralGrid,
   GeneralMapPin,
-  GeneralName,
   GeneralSecondaryBarEmotes,
+  GeneralSecondaryBarWearables,
+  MenusMention,
   Button,
 } from "@dcl/one-ui";
 
@@ -30,6 +30,7 @@ import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
 import { catalogueTotal, loadedRows, loadMore, unreadyState, useRouterClick, ShopCardRouterLink } from "./collectibles";
 import { useProfileAssetCategories, useProfileAssets } from "./hooks";
+import { GET_A_NAME_HREF } from "./ProfileShell";
 
 /** Where the owner's empty Assets sends them: the Shop. */
 export const SHOP_HREF = SHOP_BASE;
@@ -45,14 +46,14 @@ const CATEGORY_TABS: CategoryOption<AssetCategory | null>[] = [
   {
     value: "wearable",
     label: "Wearables",
-    icon: <BackpackUpperBody {...ICON} />,
+    icon: <GeneralSecondaryBarWearables {...ICON} />,
   },
   {
     value: "emote",
     label: "Emotes",
     icon: <GeneralSecondaryBarEmotes {...ICON} />,
   },
-  { value: "ens", label: "Names", icon: <GeneralName {...ICON} /> },
+  { value: "ens", label: "Names", icon: <MenusMention {...ICON} /> },
   { value: "parcel", label: "Lands", icon: <GeneralMapPin {...ICON} /> },
   { value: "estate", label: "Estates", icon: <GeneralGrid {...ICON} /> },
 ];
@@ -69,7 +70,9 @@ function tokenHref(asset: ProfileAsset): string {
 export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
   const [selectedCategory, setCategory] = useState<AssetCategory | null>(null);
   const optional = useProfileAssetCategories(profile.address);
+  // Names is always offered, so an owner without one reaches its empty state and the way to get one.
   const categories = CATEGORY_TABS.filter(({ value }) =>
+    value === "ens" ||
     !OPTIONAL_ASSET_CATEGORIES.some((category) => category === value) ||
     optional.some((category) => category === value),
   );
@@ -92,11 +95,32 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
         noun: "assets",
         unavailable: "Assets are unavailable right now.",
         unreadable: "These assets could not be read right now.",
+        rows: names,
       },
       focus,
     ) ??
     (!query.data || rows.length === 0
-      ? category !== null
+      ? names
+        ? {
+            kind: "empty",
+            label: "No NAMEs yet",
+            children: (
+              <EmptyState
+                size="lg"
+                iconWash
+                icon={<MenusMention size={48} />}
+                title="No NAMEs yet"
+                titleAnnouncedSeparately
+                subtitle="Claim a unique NAME and make your profile yours"
+                actions={
+                  <Button href={GET_A_NAME_HREF} onClick={routerClick(GET_A_NAME_HREF)} size="lg">
+                    Get a name
+                  </Button>
+                }
+              />
+            ),
+          }
+        : category !== null
         ? { kind: "empty-note", message: countLabel(0) }
         : {
             kind: "empty",
@@ -105,7 +129,7 @@ export function ProfileAssetsScreen({ profile }: ProfileAssetsScreenProps) {
               <EmptyState
                 size="lg"
                 iconWash
-                icon={<BackpackUpperBody size={48} />}
+                icon={<GeneralSecondaryBarWearables size={48} />}
                 title="No assets yet"
                 titleAnnouncedSeparately
                 subtitle="Go to the Shop and start creating your unique look"

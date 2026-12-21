@@ -256,6 +256,25 @@ fn private_voice_preflight_sql() -> String {
     )
 }
 
+/// A cancelled pass must leave the next tick armed even if no new call
+/// starts on this replica. An earlier concurrent call always wins.
+pub struct PrivateVoiceSweep<'a> {
+    db: &'a Db,
+    next: i64,
+}
+
+impl PrivateVoiceSweep<'_> {
+    pub fn finish(mut self, next: i64) {
+        self.next = next;
+    }
+}
+
+impl Drop for PrivateVoiceSweep<'_> {
+    fn drop(&mut self) {
+        self.db.note_private_voice_due(self.next);
+    }
+}
+
 impl Db {
     pub fn new(pool: PgPool) -> Self {
         Self {
@@ -278,8 +297,9 @@ impl Db {
     }
 
     /// Takes the pending due mark before a sweep; calls started meanwhile re-arm it.
-    pub fn claim_private_voice_sweep(&self) {
+    pub fn claim_private_voice_sweep(&self) -> PrivateVoiceSweep<'_> {
         self.voice_due.store(i64::MAX, Ordering::Relaxed);
+        PrivateVoiceSweep { db: self, next: 0 }
     }
 
     /// Milliseconds until the earliest pending call expires (negative when one

@@ -1351,6 +1351,7 @@ class SelectionTest(unittest.TestCase):
         for name, built in (('services/catalyst/src/new.rs', False), ('apps/sites/src/new.ts', False),
                             ('infra/containers/new.nix', True), ('tooling/image-new.py', True),
                             ('services/catalyst/Cargo.lock', True), ('services/catalyst/new/Cargo.toml', True),
+                            ('services/catalyst/cast-relay/go.mod', True), ('services/catalyst/cast-relay/go.sum', True),
                             ('services/catalyst/rust-toolchain.toml', True), ('.cargo/config.toml', True),
                             ('library/new/Cargo.toml', True), ('apps/sites/pnpm-lock.yaml', True),
                             ('apps/sites/package.json', True), ('apps/sites/.npmrc', True),

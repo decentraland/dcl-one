@@ -142,6 +142,17 @@ The tool takes no wait or sleep lines. To pace a longer script, pipe in a feed s
 each line when it is due and reads stdout to decide the next one, for example counting the reply
 lines before going on. Because lines run one at a time, a feed cannot make two commands overlap.
 
+## Remote player IK
+
+Use a preview session with three remote players in a line on uneven ground. A self replica
+(`/self_replica start --offset 3`) can stand in for one player. The avatar sweep
+uses demo avatars which do not enter this ranking. Record the limit from `/ik crowd`. Check `active` and `selected`
+on the next frame after a change.
+Compare `/ik crowd limit 0` (unlimited) with `/ik crowd limit 1`. Move the camera
+from one end to the other. Check that the nearest player gains foot placement and gaze,
+and that the previous player loses them only on falling to third place.
+Turning in place should keep the same selection. Restore the recorded limit.
+
 ## Avatar sweep
 
 `scripts/avatar-sweep.ts` measures how frame time grows with the number of avatars, to choose the
@@ -470,8 +481,8 @@ cases as above.
 | Auth | Login (auto login), Guest login persists (the web driver neither reloads a page nor keeps a browser profile) | `auth` | Gap |
 | General: Settings | Sound, Translate Option | `settings` | Port |
 | General: Settings | Graphics, Controls, Chat | `settings` | Partial |
-| Bevy Only | Untrusted link parameters, Permissions popover, Open Create, Avatar outline, Avatar ghosts, Imposters, Parcel grass | `bevy-only` | Partial |
-| Bevy Only | FPS meter (`aria-hidden`), Cel shading (replaced by Jiggle Bones, #1079), Crash modal (a chat `/world` to a missing world answers in a chat line with no role, #1827) | `bevy-only` | Gap |
+| Bevy Only | Untrusted link parameters, Open Create, Avatar outline, Avatar ghosts, Imposters, Parcel grass | `bevy-only` | Partial |
+| Bevy Only | Permissions popover (the rail hides its button until the list has a design), FPS meter (`aria-hidden`), Cel shading (replaced by Jiggle Bones, #1079), Crash modal (a chat `/world` to a missing world answers in a chat line with no role, #1827) | `bevy-only` | Gap |
 | High End: Communities | Join a community | `communities-membership` | Port |
 | High End: Communities | Create a Community (the form, never submitted), Private community, Join a Private Community, Community interaction | `communities-membership` | Partial |
 | High End: Friends | Open Friends Panel | `friends` | Port |

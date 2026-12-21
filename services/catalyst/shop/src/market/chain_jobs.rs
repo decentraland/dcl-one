@@ -12,7 +12,8 @@
 //! ([`chain_group::walk_together`]), or the close or walks-alone read that
 //! follows its part. A lease request is a task of its own as well, run to
 //! its end. A projection keeps its own cadence: the interval after an
-//! attempt that ran, its own doubling backoff after one that failed, so one
+//! attempt that ran (bounded idle backoff for eligible projections), its
+//! own doubling backoff after one that failed, so one
 //! projection failing, waiting on its endpoint or waiting for its lease
 //! never holds another back; one that reached the target may join a due
 //! companion's shared walk ahead of its own turn. As with a leased periodic
@@ -163,6 +164,7 @@ impl PortalSettings {
 /// waits for the next interval, an error fails the attempt.
 pub type Gate = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 
+pub(super) mod gate;
 mod registration;
 
 /// A fresh index for each lease acquisition.
@@ -172,7 +174,7 @@ pub type MakeIndex = registration::Factory;
 pub type Projection = registration::Runnable;
 
 /// The projections of one network and what their attempts read with.
-pub struct Supervisor {
+pub struct NetworkConfig {
     /// `chain-walk-<network>`.
     pub name: String,
     pub pool: PgPool,
@@ -180,8 +182,8 @@ pub struct Supervisor {
     pub cooldowns: crate::chain_index::rpc::Cooldowns,
     pub settings: IndexSettings,
     pub projections: Vec<Projection>,
-    /// How long a projection's own step in a shared walk (its gate, its
-    /// opening, its filters, its commit) may take before it leaves the walk.
+    /// Maximum idle time for a solo gate (five times this for the whole
+    /// gate) and fixed limit per shared step (gate, opening, filters, commit).
     pub member_deadline: Duration,
     /// Maximum wait across all idle closes of a shared walk.
     pub post_fold_wait: Duration,
@@ -249,25 +251,25 @@ fn standby_wait(leases: &Option<Arc<dyn TakeLease>>, name: &str) -> Duration {
 }
 
 /// Spawns the supervisor as a job of `jobs`, taking `jobs`' leases.
-pub fn spawn(jobs: &Jobs, supervisor: Supervisor) {
+pub fn spawn(jobs: &Jobs, network_config: NetworkConfig) {
     let leases = jobs
         .leases()
         .cloned()
         .map(|l| Arc::new(ProcessLeases(l)) as Arc<dyn TakeLease>);
-    spawn_with(jobs, supervisor, leases);
+    spawn_with(jobs, network_config, leases);
 }
 
 /// [`spawn`] taking its leases from `leases` (`None`: a process without
 /// leases, which walks every projection and claims on the pool).
-pub fn spawn_with(jobs: &Jobs, supervisor: Supervisor, leases: Option<Arc<dyn TakeLease>>) {
+pub fn spawn_with(jobs: &Jobs, network_config: NetworkConfig, leases: Option<Arc<dyn TakeLease>>) {
     let fleet = jobs.fleet_jobs();
-    let cfgs: Vec<PeriodicCfg> = supervisor
+    let cfgs: Vec<PeriodicCfg> = network_config
         .projections
         .iter()
         .map(|p| jobs.periodic_cfg(p.cfg.clone()))
         .collect();
-    jobs.spawn(supervisor.name.clone(), move |ctx| {
-        run(ctx, supervisor, cfgs, leases, fleet)
+    jobs.spawn(network_config.name.clone(), move |ctx| {
+        run(ctx, network_config, cfgs, leases, fleet)
     });
 }
 
@@ -284,10 +286,12 @@ enum Attempt {
 enum Done {
     /// A lease request.
     Requested(sqlx::Result<Option<LeaseGuard>>),
-    /// A projection's attempt alone, or its close after a shared walk, where
+    /// A projection's attempt alone or hint after a pause, where
     /// its cursor stood after it, and whether it still walks alone (a
     /// backfill owed).
     Attempted(Attempt, Option<Checkpoint>, bool),
+    /// A group close keeps the normal cadence even when idle.
+    Closed(Attempt, Option<Checkpoint>, bool),
     /// A shared walk, member by member.
     Grouped(Vec<(usize, MemberEnd)>),
     /// A shared walk cut short by a lost lease or the stop.
@@ -333,6 +337,7 @@ impl Acquisition {
 }
 
 use crate::chain_index::runtime::schedule;
+use crate::chain_index::runtime::supervisor::{self, NetworkDriver, any_cancelled};
 use schedule::Phase;
 
 /// A task in flight: the slots it runs for and, for a shared walk, the count
@@ -363,7 +368,7 @@ fn restart(slot: &mut Slot, projection: &Projection) {
 
 async fn run(
     ctx: JobContext,
-    supervisor: Supervisor,
+    network_config: NetworkConfig,
     cfgs: Vec<PeriodicCfg>,
     leases: Option<Arc<dyn TakeLease>>,
     fleet: bool,
@@ -374,146 +379,146 @@ async fn run(
         ctx.cancel.cancelled().await;
         return Ok(());
     }
-    let supervisor = Arc::new(supervisor);
-    // Every lease is asked for at once; each acquisition's first attempt
-    // waits the projection's first-pass delay, as a leased periodic job does.
-    let start = Instant::now();
-    let mut slots: Vec<Slot> = supervisor
-        .projections
-        .iter()
-        .map(|_| Slot::new(start))
-        .collect();
-    let mut tasks: JoinSet<Done> = JoinSet::new();
-    let mut running: HashMap<tokio::task::Id, Running> = HashMap::new();
-    // Stopping is terminal: nothing is dispatched once the token fires.
-    while !ctx.cancel.is_cancelled() {
-        for i in 0..slots.len() {
-            if ctx.cancel.is_cancelled() {
-                break;
-            }
-            let projection = &supervisor.projections[i];
-            if slots[i].phase != Phase::Idle {
-                continue;
-            }
-            let now = Instant::now();
-            if slots[i]
-                .acquisition
-                .as_ref()
-                .is_some_and(|a| a.lost.is_cancelled())
-            {
-                lost_lease(
-                    projection,
-                    &mut slots[i],
-                    now,
-                    standby_wait(&leases, &projection.lease),
-                );
-            }
-            if now < slots[i].due {
-                continue;
-            }
-            if slots[i].acquisition.is_none() {
-                let slot = &mut slots[i];
-                let Some(leases) = &leases else {
-                    slot.acquisition = Some(Acquisition::new(projection, None));
-                    slot.due = now + cfgs[i].first_delay(&projection.lease);
-                    slot.line = "waiting for the first pass".into();
-                    continue;
-                };
-                let (leases, name) = (leases.clone(), projection.lease.clone());
-                let handle =
-                    tasks.spawn(async move { Done::Requested(leases.try_acquire(&name).await) });
-                running.insert(handle.id(), Running::one(i));
-                slot.phase = Phase::Requesting;
-                slot.line = "asking for the lease".into();
-                continue;
-            }
-            // Defer even a carried solo fallback before its gate, lease
-            // ownership checks or RPC preflight. Keep its budget in place.
-            if defer_for_rpc(&supervisor, i, &mut slots[i]) {
-                continue;
-            }
-            let others = companions(&supervisor, &slots, i, now);
-            if others.is_empty() {
-                dispatch_attempt(
-                    &ctx,
-                    &supervisor,
-                    i,
-                    &mut slots[i],
-                    &mut tasks,
-                    &mut running,
-                );
-            } else {
-                let mut members = vec![i];
-                members.extend(others);
-                dispatch_group(
-                    &ctx,
-                    &supervisor,
-                    members,
-                    &mut slots,
-                    &mut tasks,
-                    &mut running,
-                );
-            }
-        }
-        ctx.progress(progress_line(&supervisor, &slots));
-        // Standing by once a request was answered without its lease and no
-        // lease is held: not while the first requests are in flight, nor
-        // right after a lease was lost.
-        let holding = slots.iter().any(|s| s.acquisition.is_some());
-        let stood_by = slots.iter().any(|s| s.stood_by);
-        ctx.set_state((!holding && stood_by).then_some(JobState::Standby));
-        let next = slots
-            .iter()
-            .filter(|s| s.phase == Phase::Idle)
-            .map(|s| s.due)
-            .min();
-        let idle_leases: Vec<CancellationToken> = slots
-            .iter()
-            .filter(|s| s.phase == Phase::Idle)
-            .filter_map(|s| s.acquisition.as_ref())
-            .map(|a| a.lost.clone())
-            .collect();
-        tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => break,
-            Some(done) = tasks.join_next_with_id(), if !tasks.is_empty() => {
-                settle(&ctx, &supervisor, &cfgs, &mut slots, &mut tasks, &mut running, done, &leases, false).await;
-            }
-            _ = any_cancelled(idle_leases) => {}
-            _ = sleep_until(next) => {}
-        }
-    }
-    // Every attempt watches the process's token, and a lease request runs to
-    // its end: collect them all (a lease taken meanwhile is let go, no close
-    // starts), then let the leases go.
-    while let Some(done) = tasks.join_next_with_id().await {
-        settle(
-            &ctx,
-            &supervisor,
-            &cfgs,
-            &mut slots,
-            &mut tasks,
-            &mut running,
-            done,
-            &leases,
-            true,
-        )
-        .await;
-    }
-    for slot in &mut slots {
-        if let Some(acquisition) = slot.acquisition.take() {
-            acquisition.release().await;
-        }
-    }
+    let driver = ShopDriver {
+        ctx,
+        network_config: Arc::new(network_config),
+        cfgs,
+        leases,
+        running: HashMap::new(),
+    };
+    supervisor::run(driver).await;
     Ok(())
 }
 
-fn defer_for_rpc(supervisor: &Supervisor, i: usize, slot: &mut Slot) -> bool {
-    let Some(until) = supervisor.cooldowns.until(&supervisor.projections[i].url) else {
+/// Bind the shared scheduling loop to Shop's lease backend, provider
+/// cooldowns, pass factories and publication lifecycle.
+struct ShopDriver {
+    ctx: JobContext,
+    network_config: Arc<NetworkConfig>,
+    cfgs: Vec<PeriodicCfg>,
+    leases: Option<Arc<dyn TakeLease>>,
+    running: HashMap<tokio::task::Id, Running>,
+}
+
+impl supervisor::Lease for Acquisition {
+    fn lost(&self) -> &CancellationToken {
+        &self.lost
+    }
+}
+
+impl NetworkDriver for ShopDriver {
+    type Acquisition = Acquisition;
+    type Checkpoint = Checkpoint;
+    type Budget = Budget;
+    type Done = Done;
+
+    fn projection_count(&self) -> usize {
+        self.network_config.projections.len()
+    }
+
+    fn shutdown(&self) -> &CancellationToken {
+        &self.ctx.cancel
+    }
+
+    fn expire(&mut self, i: usize, slot: &mut Slot, now: Instant) {
+        let projection = &self.network_config.projections[i];
+        lost_lease(
+            projection,
+            slot,
+            now,
+            standby_wait(&self.leases, &projection.lease),
+        );
+    }
+
+    fn dispatch(&mut self, i: usize, slots: &mut [Slot], tasks: &mut JoinSet<Done>, now: Instant) {
+        let projection = &self.network_config.projections[i];
+        let slot = &mut slots[i];
+        if slot.acquisition.is_none() {
+            let Some(leases) = &self.leases else {
+                slot.acquisition = Some(Acquisition::new(projection, None));
+                slot.due = now + self.cfgs[i].first_delay(&projection.lease);
+                slot.line = "waiting for the first pass".into();
+                return;
+            };
+            let (leases, name) = (leases.clone(), projection.lease.clone());
+            let handle =
+                tasks.spawn(async move { Done::Requested(leases.try_acquire(&name).await) });
+            self.running.insert(handle.id(), Running::one(i));
+            slot.phase = Phase::Requesting;
+            slot.line = "asking for the lease".into();
+            return;
+        }
+        // Defer even a carried solo fallback before its gate, lease
+        // ownership checks or RPC preflight. Keep its budget in place.
+        if defer_for_rpc(&self.network_config, i, slot) {
+            return;
+        }
+        let others = companions(&self.network_config, slots, i, now);
+        if others.is_empty() {
+            dispatch_attempt(
+                &self.ctx,
+                &self.network_config,
+                i,
+                &mut slots[i],
+                tasks,
+                &mut self.running,
+            );
+        } else {
+            let mut members = vec![i];
+            members.extend(others);
+            dispatch_group(
+                &self.ctx,
+                &self.network_config,
+                members,
+                slots,
+                tasks,
+                &mut self.running,
+            );
+        }
+    }
+
+    fn progress(&self, slots: &[Slot], standby: bool) {
+        self.ctx
+            .progress(progress_line(&self.network_config, slots));
+        self.ctx.set_state(standby.then_some(JobState::Standby));
+    }
+
+    async fn settle(
+        &mut self,
+        slots: &mut [Slot],
+        tasks: &mut JoinSet<Done>,
+        done: Result<(tokio::task::Id, Done), tokio::task::JoinError>,
+        stopping: bool,
+    ) {
+        settle(
+            &self.ctx,
+            &self.network_config,
+            &self.cfgs,
+            slots,
+            tasks,
+            &mut self.running,
+            done,
+            &self.leases,
+            stopping,
+        )
+        .await;
+    }
+
+    async fn release(&mut self, acquisition: Acquisition) {
+        acquisition.release().await;
+    }
+}
+
+fn defer_for_rpc(network_config: &NetworkConfig, i: usize, slot: &mut Slot) -> bool {
+    let Some(until) = network_config
+        .cooldowns
+        .until(&network_config.projections[i].url)
+    else {
         return false;
     };
     slot.due = until + Duration::from_millis(rand::random_range(0..=1_000));
     slot.invitable = false;
+    slot.cadence = schedule::IdleCadence::default();
     slot.line = "waiting for the RPC endpoint to recover".into();
     true
 }
@@ -522,35 +527,40 @@ fn defer_for_rpc(supervisor: &Supervisor, i: usize, slot: &mut Slot) -> bool {
 /// lease, out of backoff, reading the same endpoint and standing at the same
 /// checkpoint, and either due as well or ahead of their turn after an attempt
 /// that reached the target. None when `i` walks alone this time.
-fn companions(supervisor: &Supervisor, slots: &[Slot], i: usize, now: Instant) -> Vec<usize> {
+fn companions(
+    network_config: &NetworkConfig,
+    slots: &[Slot],
+    i: usize,
+    now: Instant,
+) -> Vec<usize> {
     let Some(at) = slots[i].shared_checkpoint() else {
         return Vec::new();
     };
-    let url = &supervisor.projections[i].url;
+    let url = &network_config.projections[i].url;
     (0..slots.len())
         .filter(|&j| j != i)
         .filter(|&j| {
             slots[j].can_join(at, now, |a| !a.lost.is_cancelled() && a.failures == 0)
-                && supervisor.projections[j].url == *url
+                && network_config.projections[j].url == *url
         })
         .collect()
 }
 
 fn dispatch_attempt(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     tasks: &mut JoinSet<Done>,
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
-    let budget = slot.begin_attempt(|| Budget::fresh(supervisor.settings.requests_per_pass));
+    let budget = slot.begin_attempt(|| Budget::fresh(network_config.settings.requests_per_pass));
     let acquisition = slot
         .acquisition
         .as_ref()
         .expect("an acquisition to attempt under");
     let task = attempt(
-        supervisor.clone(),
+        network_config.clone(),
         i,
         acquisition.index.clone(),
         acquisition.holdings.clone(),
@@ -569,7 +579,7 @@ fn dispatch_attempt(
 /// short when the stop comes or any member's lease is lost.
 fn dispatch_group(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     members: Vec<usize>,
     slots: &mut [Slot],
     tasks: &mut JoinSet<Done>,
@@ -579,7 +589,7 @@ fn dispatch_group(
         .checkpoint
         .clone()
         .expect("a group gathers at a checkpoint");
-    let url = supervisor.projections[members[0]].url.clone();
+    let url = network_config.projections[members[0]].url.clone();
     let mut lost = Vec::new();
     let walkers: Vec<Member> = members
         .iter()
@@ -594,16 +604,16 @@ fn dispatch_group(
                 index: a.index.clone(),
                 holdings: a.holdings.clone(),
                 lease: a.guard.as_ref().map(LeaseGuard::control),
-                gate: supervisor.projections[j].gate.clone(),
+                gate: network_config.projections[j].gate.clone(),
             }
         })
         .collect();
     let names: Vec<&str> = members
         .iter()
-        .map(|&j| supervisor.projections[j].lease.as_str())
+        .map(|&j| network_config.projections[j].lease.as_str())
         .collect();
     let line = format!("walking together: {}", names.join(", "));
-    let (sup, stop) = (supervisor.clone(), ctx.cancel.clone());
+    let (config, stop) = (network_config.clone(), ctx.cancel.clone());
     // The walk's count lives with the supervisor, so it outlives the task
     // even when the task panics.
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -611,17 +621,17 @@ fn dispatch_group(
     let handle = tasks.spawn(async move {
         let cost = RpcCost::group(walkers[0].index.net().db_name());
         let walk = chain_group::walk_together(
-            &sup.pool,
-            crate::chain_index::rpc::Rpc::at(&sup.http, &url)
-                .with_cooldowns(&sup.cooldowns)
+            &config.pool,
+            crate::chain_index::rpc::Rpc::at(&config.http, &url)
+                .with_cooldowns(&config.cooldowns)
                 .with_cost(&cost),
-            &sup.settings,
+            &config.settings,
             walkers,
             &at,
-            sup.member_deadline,
+            config.member_deadline,
             &counted,
-            sup.shadow.as_deref(),
-            sup.portal.as_deref(),
+            config.shadow.as_deref(),
+            config.portal.as_deref(),
         );
         tokio::select! {
             biased;
@@ -647,11 +657,11 @@ fn dispatch_group(
 /// task of its own so a slow fold holds back only its projection.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the slot and what its walk left"
+    reason = "the network configuration, the slot and what its walk left"
 )]
 fn dispatch_close(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     out: PassOutcome,
@@ -660,8 +670,8 @@ fn dispatch_close(
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
     let acquisition = slot.acquisition.as_ref().expect("a member holds its lease");
-    let (sup, index, holdings, lease, lost, stop, checkpoint) = (
-        supervisor.clone(),
+    let (config, index, holdings, lease, lost, stop, checkpoint) = (
+        network_config.clone(),
         acquisition.index.clone(),
         acquisition.holdings.clone(),
         acquisition.guard.as_ref().map(LeaseGuard::control),
@@ -671,28 +681,33 @@ fn dispatch_close(
     );
     let handle = tasks.spawn(async move {
         let close = async {
-            let projection = &sup.projections[i];
+            let projection = &config.projections[i];
             let cost = RpcCost::new(index.indexer(), index.net().db_name(), "close");
             let source = Shadowed::new(
                 AdmittedPortal::new(
                     chain_walk::RpcSource::new(
-                        crate::chain_index::rpc::Rpc::at(&sup.http, &projection.url)
-                            .with_cooldowns(&sup.cooldowns)
+                        crate::chain_index::rpc::Rpc::at(&config.http, &projection.url)
+                            .with_cooldowns(&config.cooldowns)
                             .with_cost(&cost),
                     ),
-                    sup.portal.as_deref(),
+                    config.portal.as_deref(),
                 ),
-                sup.shadow.as_deref(),
+                config.shadow.as_deref(),
             );
             let owner = holdings
-                .owner(&sup.pool, lease.as_ref(), index.as_ref(), &sup.settings)
+                .owner(
+                    &config.pool,
+                    lease.as_ref(),
+                    index.as_ref(),
+                    &config.settings,
+                )
                 .await?;
             let mut out = out;
             let closed = chain_walk::close(
-                &sup.pool,
+                &config.pool,
                 &source,
                 index.as_ref(),
-                &sup.settings,
+                &config.settings,
                 &owner,
                 close_options,
                 &mut out,
@@ -719,10 +734,10 @@ fn dispatch_close(
         // The close's outcome stands; only then is the hint read, in this
         // projection's own task.
         let alone = match &attempt {
-            Attempt::Ran(Ok(_)) => hint(&sup, index.as_ref(), &lost, &stop).await,
+            Attempt::Ran(Ok(_)) => hint(&config, index.as_ref(), &lost, &stop).await,
             _ => false,
         };
-        Done::Attempted(attempt, checkpoint, alone)
+        Done::Closed(attempt, checkpoint, alone)
     });
     running.insert(handle.id(), Running::one(i));
     slot.phase = Phase::Running;
@@ -732,7 +747,7 @@ fn dispatch_close(
 /// Whether `index` walks alone next, read in its slot's own task, raced
 /// against its lease and the stop (either says no; the walk itself stands).
 async fn hint(
-    supervisor: &Supervisor,
+    network_config: &NetworkConfig,
     index: &dyn ChainIndex,
     lost: &CancellationToken,
     stop: &CancellationToken,
@@ -741,7 +756,7 @@ async fn hint(
         biased;
         _ = lost.cancelled() => false,
         _ = stop.cancelled() => false,
-        alone = chain_group::walks_alone(&supervisor.pool, index, supervisor.member_deadline) => alone,
+        alone = chain_group::walks_alone(&network_config.pool, index, network_config.member_deadline) => alone,
     }
 }
 
@@ -750,11 +765,11 @@ async fn hint(
 /// holds back no one else. The read ends at once when `stop` fires.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the slot and what its walk left"
+    reason = "the network configuration, the slot and what its walk left"
 )]
 fn dispatch_hint(
     stop: &CancellationToken,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     i: usize,
     slot: &mut Slot,
     out: PassOutcome,
@@ -763,14 +778,14 @@ fn dispatch_hint(
     running: &mut HashMap<tokio::task::Id, Running>,
 ) {
     let acquisition = slot.acquisition.as_ref().expect("a member holds its lease");
-    let (sup, index, lost, stop) = (
-        supervisor.clone(),
+    let (config, index, lost, stop) = (
+        network_config.clone(),
         acquisition.index.clone(),
         acquisition.lost.clone(),
         stop.clone(),
     );
     let handle = tasks.spawn(async move {
-        let alone = hint(&sup, index.as_ref(), &lost, &stop).await;
+        let alone = hint(&config, index.as_ref(), &lost, &stop).await;
         Done::Attempted(Attempt::Ran(Ok(out)), checkpoint, alone)
     });
     running.insert(handle.id(), Running::one(i));
@@ -786,25 +801,8 @@ fn lost_lease(projection: &Projection, slot: &mut Slot, now: Instant, standby: D
     slot.line = "lease lost; standing by".into();
 }
 
-/// Resolves when any of `tokens` fires: an idle projection's lease lost
-/// wakes the supervisor, so its acquisition ends without waiting for its
-/// backoff. Pending when there are none.
-async fn any_cancelled(tokens: Vec<CancellationToken>) {
-    if tokens.is_empty() {
-        return std::future::pending().await;
-    }
-    futures::future::select_all(tokens.iter().map(|t| t.cancelled().boxed())).await;
-}
-
-async fn sleep_until(at: Option<Instant>) {
-    match at {
-        Some(at) => tokio::time::sleep_until(at).await,
-        None => std::future::pending().await,
-    }
-}
-
-fn progress_line(supervisor: &Supervisor, slots: &[Slot]) -> String {
-    supervisor
+fn progress_line(network_config: &NetworkConfig, slots: &[Slot]) -> String {
+    network_config
         .projections
         .iter()
         .zip(slots)
@@ -819,11 +817,11 @@ fn progress_line(supervisor: &Supervisor, slots: &[Slot]) -> String {
 /// short gets a fresh index.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the task and the mode"
+    reason = "the network configuration, the task and the mode"
 )]
 async fn settle(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     cfgs: &[PeriodicCfg],
     slots: &mut [Slot],
     tasks: &mut JoinSet<Done>,
@@ -848,7 +846,7 @@ async fn settle(
     let now = Instant::now();
     match done {
         Done::Grouped(ends) => {
-            summarize(supervisor, &members, &ends, requests);
+            summarize(network_config, &members, &ends, requests);
             for &j in &members {
                 slots[j].phase = Phase::Idle;
             }
@@ -870,7 +868,7 @@ async fn settle(
             let batch = (idle && count > 1).then(|| {
                 Arc::new(chain_walk::PostFoldBatch::new(
                     count,
-                    supervisor.post_fold_wait,
+                    network_config.post_fold_wait,
                 ))
             });
             for (j, mut end) in ends {
@@ -881,12 +879,21 @@ async fn settle(
                     close.batch = batch.clone();
                 }
                 settle_member(
-                    ctx, supervisor, cfgs, slots, j, end, tasks, running, leases, stopping,
+                    ctx,
+                    network_config,
+                    cfgs,
+                    slots,
+                    j,
+                    end,
+                    tasks,
+                    running,
+                    leases,
+                    stopping,
                 );
             }
         }
         Done::GroupInterrupted => {
-            let stats = &supervisor.stats;
+            let stats = &network_config.stats;
             stats
                 .walks
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -896,9 +903,9 @@ async fn settle(
             stats
                 .interrupted
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tracing::warn!(members = ?names(supervisor, &members), requests, "marketplace chain index: a shared walk was cut short");
+            tracing::warn!(members = ?names(network_config, &members), requests, "marketplace chain index: a shared walk was cut short");
             for &j in &members {
-                let projection = &supervisor.projections[j];
+                let projection = &network_config.projections[j];
                 let slot = &mut slots[j];
                 slot.phase = Phase::Idle;
                 restart(slot, projection);
@@ -919,7 +926,7 @@ async fn settle(
             }
         }
         Done::Crashed(msg) if sent.is_some() => {
-            let stats = &supervisor.stats;
+            let stats = &network_config.stats;
             stats
                 .walks
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -929,12 +936,12 @@ async fn settle(
             stats
                 .interrupted
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tracing::error!(members = ?names(supervisor, &members), requests, panic = %msg, "marketplace chain index: a shared walk panicked");
+            tracing::error!(members = ?names(network_config, &members), requests, panic = %msg, "marketplace chain index: a shared walk panicked");
             for &j in &members {
                 slots[j].phase = Phase::Idle;
                 settle_member(
                     ctx,
-                    supervisor,
+                    network_config,
                     cfgs,
                     slots,
                     j,
@@ -953,7 +960,7 @@ async fn settle(
             let i = members[0];
             settle_one(
                 ctx,
-                supervisor,
+                network_config,
                 cfgs,
                 &mut slots[i],
                 i,
@@ -966,23 +973,23 @@ async fn settle(
     }
 }
 
-fn names<'s>(supervisor: &'s Supervisor, members: &[usize]) -> Vec<&'s str> {
+fn names<'s>(network_config: &'s NetworkConfig, members: &[usize]) -> Vec<&'s str> {
     members
         .iter()
-        .map(|&j| supervisor.projections[j].lease.as_str())
+        .map(|&j| network_config.projections[j].lease.as_str())
         .collect()
 }
 
 /// One summary of a shared walk: its members, the requests it attempted and
 /// how each member's part ended.
 fn summarize(
-    supervisor: &Supervisor,
+    network_config: &NetworkConfig,
     members: &[usize],
     ends: &[(usize, MemberEnd)],
     requests: usize,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
-    let stats = &supervisor.stats;
+    let stats = &network_config.stats;
     stats.walks.fetch_add(1, SeqCst);
     stats.requests.fetch_add(requests, SeqCst);
     let fell_back = ends
@@ -1003,20 +1010,31 @@ fn summarize(
                 MemberEnd::Regroup { .. } => "regrouping",
                 MemberEnd::Fallback { .. } => "falling back alone",
             };
-            format!("{}: {what}", supervisor.projections[*j].lease)
+            format!("{}: {what}", network_config.projections[*j].lease)
         })
         .collect();
-    tracing::info!(members = ?names(supervisor, members), requests, outcomes = ?outcomes, "marketplace chain index: a shared walk");
+    tracing::info!(members = ?names(network_config, members), requests, outcomes = ?outcomes, "marketplace chain index: a shared walk");
+}
+
+fn idle_publication(o: &PassOutcome) -> bool {
+    o.stable_tip
+        && o.published
+        && o.folded
+        && !o.paused
+        && !o.rebuilt
+        && o.quarantined.is_none()
+        && o.reorg_rewound_to.is_none()
+        && o.indexed_to.checked_add(1) == Some(o.from_block)
 }
 
 /// Records the end of slot `i`'s lease request, attempt or close.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the task and the mode"
+    reason = "the network configuration, the task and the mode"
 )]
 async fn settle_one(
     ctx: &JobContext,
-    supervisor: &Supervisor,
+    network_config: &NetworkConfig,
     cfgs: &[PeriodicCfg],
     slot: &mut Slot,
     i: usize,
@@ -1024,7 +1042,7 @@ async fn settle_one(
     leases: &Option<Arc<dyn TakeLease>>,
     stopping: bool,
 ) {
-    let projection = &supervisor.projections[i];
+    let projection = &network_config.projections[i];
     let cfg = &cfgs[i];
     let now = Instant::now();
     let standby = standby_wait(leases, &projection.lease);
@@ -1040,6 +1058,7 @@ async fn settle_one(
         slot.stood_by = true;
         return;
     }
+    let grouped = matches!(done, Done::Closed(..));
     let (outcome, checkpoint, alone) = match done {
         Done::Requested(Ok(Some(guard))) => {
             if stopping {
@@ -1067,7 +1086,9 @@ async fn settle_one(
             slot.stood_by = true;
             return;
         }
-        Done::Attempted(outcome, checkpoint, alone) => (outcome, checkpoint, alone),
+        Done::Attempted(outcome, checkpoint, alone) | Done::Closed(outcome, checkpoint, alone) => {
+            (outcome, checkpoint, alone)
+        }
         Done::Crashed(msg) => (Attempt::Panicked(msg), None, false),
         Done::Grouped(_) | Done::GroupInterrupted => return,
     };
@@ -1076,11 +1097,24 @@ async fn settle_one(
         return;
     };
     let number = acquisition.number;
+    if !matches!(&outcome, Attempt::Ran(Ok(_))) {
+        slot.cadence = schedule::IdleCadence::default();
+    }
     match outcome {
         Attempt::Ran(Ok(o)) => {
             ctx.pass_done();
             acquisition.failures = 0;
-            slot.due = now + cfg.interval;
+            let idle = acquisition
+                .index
+                .idle_delay_cap()
+                .filter(|_| {
+                    network_config.settings.idle_backoff
+                        && !grouped
+                        && !alone
+                        && idle_publication(&o)
+                })
+                .map(|cap| (o.head, cap));
+            slot.due = now + slot.cadence.next_delay(cfg.interval, idle);
             slot.invitable = o.folded && !o.paused && o.quarantined.is_none();
             slot.checkpoint = checkpoint;
             slot.line = o.summary();
@@ -1138,11 +1172,11 @@ async fn settle_one(
 /// reached the target.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the supervisor's state, the member and the mode"
+    reason = "the network configuration, the member and the mode"
 )]
 fn settle_member(
     ctx: &JobContext,
-    supervisor: &Arc<Supervisor>,
+    network_config: &Arc<NetworkConfig>,
     cfgs: &[PeriodicCfg],
     slots: &mut [Slot],
     j: usize,
@@ -1152,13 +1186,16 @@ fn settle_member(
     leases: &Option<Arc<dyn TakeLease>>,
     stopping: bool,
 ) {
-    let projection = &supervisor.projections[j];
+    let projection = &network_config.projections[j];
     let cfg = &cfgs[j];
     let now = Instant::now();
     let slot = &mut slots[j];
     slot.phase = Phase::Idle;
     if slot.acquisition.is_none() {
         return;
+    }
+    if !matches!(&end, MemberEnd::Walked { close: Some(_), .. }) {
+        slot.cadence = schedule::IdleCadence::default();
     }
     match end {
         MemberEnd::Walked {
@@ -1168,7 +1205,16 @@ fn settle_member(
             ..
         } if !stopping => {
             slot.checkpoint = checkpoint;
-            dispatch_close(ctx, supervisor, j, slot, out, fold_since, tasks, running);
+            dispatch_close(
+                ctx,
+                network_config,
+                j,
+                slot,
+                out,
+                fold_since,
+                tasks,
+                running,
+            );
             return;
         }
         MemberEnd::Walked {
@@ -1179,7 +1225,7 @@ fn settle_member(
             slot.checkpoint = checkpoint.clone();
             dispatch_hint(
                 &ctx.cancel,
-                supervisor,
+                network_config,
                 j,
                 slot,
                 out,
@@ -1222,7 +1268,7 @@ fn settle_member(
         MemberEnd::Failed { error, tainted } if chain_walk::admission_fence_held(&error) => {
             ctx.pass_done();
             if tainted {
-                supervisor
+                network_config
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1243,7 +1289,7 @@ fn settle_member(
             let wait = cfg.wait_after_failure(failures);
             slot.due = now + wait;
             if tainted {
-                supervisor
+                network_config
                     .stats
                     .cut_short
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1297,7 +1343,7 @@ fn fall_back(slot: &mut Slot, budget: Budget, now: Instant) {
     reason = "the acquisition's parts, the budget, the tokens and the job's trace"
 )]
 async fn attempt(
-    supervisor: Arc<Supervisor>,
+    network_config: Arc<NetworkConfig>,
     i: usize,
     index: Arc<dyn ChainIndex>,
     holdings: Arc<Holdings>,
@@ -1308,32 +1354,36 @@ async fn attempt(
     ctx: JobContext,
 ) -> Done {
     let walk = async {
-        let projection = &supervisor.projections[i];
+        let projection = &network_config.projections[i];
         if let Some(gate) = &projection.gate {
-            match gate().await {
+            // Bound admission only. A stuck gate must leave its slot free
+            // to retry, including when a shared walk falls back to solo.
+            match gate::solo(network_config.member_deadline, gate()).await {
                 Ok(Some(why)) => return (Attempt::Waiting(why), None, false),
                 Ok(None) => {}
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),
             }
         }
+        let recorder = crate::chain_index::observation::Recorder::new(&network_config.pool);
         let cost = RpcCost::new(index.indexer(), index.net().db_name(), "solo");
         let source = Shadowed::new(
             AdmittedPortal::new(
                 chain_walk::RpcSource::new(
-                    crate::chain_index::rpc::Rpc::at(&supervisor.http, &projection.url)
-                        .with_cooldowns(&supervisor.cooldowns)
+                    crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
+                        .with_cooldowns(&network_config.cooldowns)
                         .with_cost(&cost),
-                ),
-                supervisor.portal.as_deref(),
+                )
+                .recording(&recorder),
+                network_config.portal.as_deref(),
             ),
-            supervisor.shadow.as_deref(),
+            network_config.shadow.as_deref(),
         );
         let progress = |m: String| ctx.progress(format!("{}: {m}", projection.lease));
         let outcome = chain_walk::job_pass_with(
-            &supervisor.pool,
+            &network_config.pool,
             &source,
             index.as_ref(),
-            &supervisor.settings,
+            &network_config.settings,
             &holdings,
             lease.as_ref(),
             budget,
@@ -1345,15 +1395,15 @@ async fn attempt(
         .await;
         let (checkpoint, alone) = match &outcome {
             Ok(_) => (
-                chain_walk::cursor(&supervisor.pool, index.indexer(), index.net())
+                chain_walk::cursor(&network_config.pool, index.indexer(), index.net())
                     .await
                     .ok()
                     .flatten()
                     .and_then(|c| Checkpoint::of(&c)),
                 chain_group::walks_alone(
-                    &supervisor.pool,
+                    &network_config.pool,
                     index.as_ref(),
-                    supervisor.member_deadline,
+                    network_config.member_deadline,
                 )
                 .await,
             ),
@@ -1378,6 +1428,31 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         s.clone()
     } else {
         "non-string panic payload".to_string()
+    }
+}
+
+/// Per gate, retain at most one bounded publication. Dropping the gate
+/// cancels it. The chain group never awaits the publication.
+#[derive(Default)]
+struct RepairPublication {
+    next: Option<Instant>,
+    task: JoinSet<()>,
+}
+
+impl RepairPublication {
+    fn schedule(&mut self, mainnet: bool, work: impl Future<Output = ()> + Send + 'static) {
+        if !mainnet {
+            return;
+        }
+        if let Some(Err(error)) = self.task.try_join_next() {
+            tracing::warn!(%error, "curation repair publication task failed");
+        }
+        let now = Instant::now();
+        if !self.task.is_empty() || self.next.is_some_and(|due| now < due) {
+            return;
+        }
+        self.next = Some(now + Duration::from_secs(30));
+        self.task.spawn(work);
     }
 }
 
@@ -1543,10 +1618,26 @@ fn visit_projections(
         }
         let url = state.polygon_index_rpc_url();
         let gate: Gate = {
+            // Keep retry policy local to this registration and RPC endpoint.
+            let single_first = Arc::new(AtomicBool::new(false));
+            let publication = Arc::new(std::sync::Mutex::new(RepairPublication::default()));
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
+                let publication = publication.clone();
+                let single_first = single_first.clone();
                 async move {
+                    let pool = state.pool.clone();
+                    publication
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .schedule(mainnet, async move {
+                            if let Err(error) =
+                                super::curation_attestation::publish_debt(&pool).await
+                            {
+                                tracing::warn!(%error, "curation repair projection refresh failed");
+                            }
+                        });
                     let cost = RpcCost::new(chain_walk::INDEXER_COLLECTIONS, net.db_name(), "gate");
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
                     let graph = state
@@ -1557,7 +1648,14 @@ fn visit_projections(
                             index: &state.index,
                             url,
                         });
-                    super::collections_index::gate(factories, &state.pool, &rpc, graph).await
+                    super::collections_index::gate_with_retry(
+                        factories,
+                        &state.pool,
+                        &rpc,
+                        graph,
+                        &single_first,
+                    )
+                    .await
                 }
                 .boxed()
             })
@@ -1648,17 +1746,13 @@ fn visit_projections(
     }
 }
 
-/// Spawns `chain-walk-ethereum` and `chain-walk-matic` for the projections
-/// `state` enables, logging each switch that is on with no endpoint for it.
-pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
-    log_switches(state, rentals);
-    // The open-trade listing legs the catalogue reads serve from (#2852):
-    // one fleet-wide drain of the journal its triggers keep. The LAND
-    // on-sale offers and the item offers it copies into are refreshed by
-    // their own jobs.
-    super::trade_listing::spawn(jobs, state.pool.clone());
-    super::land_listing::spawn(jobs, state.pool.clone());
-    super::item_offer::spawn(jobs, state.pool.clone());
+/// Schedule accounting alongside listings. Register the matching category
+/// cleanup in expiry dispatch. Both require the same enabled network and RPC.
+fn register_sales(
+    state: &Arc<MarketplaceState>,
+    jobs: &Jobs,
+    group: &mut crate::jobs::PeriodicGroup<'_>,
+) {
     for net in ChainNet::ALL {
         if state.settings.market.indexes.sales_enabled
             && state.settings.market.indexes.serves_mainnet(net)
@@ -1666,27 +1760,22 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         {
             super::sale_history::register_receipt_counter(net);
             let pool = state.pool.clone();
-            jobs.spawn_periodic_leased(
-                format!("sale-categories-{}", net.db_name()),
-                PeriodicCfg::every(Duration::from_secs(2))
-                    .with_error_backoff(Duration::from_secs(30)),
-                move |_| {
-                    let pool = pool.clone();
-                    async move { super::category_jobs::refresh(&pool, net).await }
-                },
-            );
+            super::category_jobs::register(jobs, pool, net);
             let state = state.clone();
             let cfg = PeriodicCfg::every(state.settings.market.indexes.interval)
                 .with_error_backoff(Duration::from_secs(60));
-            jobs.spawn_periodic_leased(
-                format!("sales-accounting-{}", net.db_name()),
+            group.register(
+                match net {
+                    ChainNet::Ethereum => "sales-accounting-ethereum",
+                    ChainNet::Matic => "sales-accounting-matic",
+                },
                 cfg,
-                move |_| {
+                move |ctx| {
                     let (state, url) = (state.clone(), url.clone());
                     async move {
                         let cost = RpcCost::new(chain_walk::INDEXER_SALES, net.db_name(), "accounting");
                         let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url).with_cost(&cost);
-                        match super::sale_fold::pass(&state.pool, &rpc, net).await {
+                        match super::sale_fold::scheduled_pass(&state.pool, &rpc, net, &ctx).await {
                             Err(error) if chain_walk::admission_fence_held(&error) => {
                                 tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
                                 Ok(())
@@ -1697,6 +1786,30 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 },
             );
         }
+    }
+}
+
+/// Each projection keeps its own lease, retry schedule and transaction.
+pub(super) fn register_listings(group: &mut crate::jobs::PeriodicGroup<'_>, pool: PgPool) {
+    super::trade_listing::register(group, pool.clone());
+    super::land_listing::register(group, pool.clone());
+    super::item_offer::register(group, pool);
+}
+
+/// Schedule listings and per-network sales accounting under `market-listings`.
+/// The chain supervisors ingest blocks independently of accounting RPCs.
+pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
+    log_switches(state, rentals);
+    // The open-trade listing legs the catalogue reads serve from (#2852):
+    // one fleet-wide drain of the journal its triggers keep. The LAND
+    // on-sale offers and the item offers it copies into are refreshed by
+    // independent leases and transactions under one scheduler.
+    jobs.spawn_leased_group("market-listings", |group| {
+        register_listings(group, state.pool.clone());
+        super::account_listing::register_build(state, group);
+        register_sales(state, jobs, group);
+    });
+    for net in ChainNet::ALL {
         let projections = projections(state, net, rentals);
         if projections.is_empty() {
             continue;
@@ -1716,7 +1829,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         });
         spawn(
             jobs,
-            Supervisor {
+            NetworkConfig {
                 name: job_name(net),
                 pool: state.pool.clone(),
                 http: state.http.clone(),
@@ -1730,13 +1843,6 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 portal: admission,
             },
         );
-    }
-    // The curation repair's status summary that `/v1/indexes` serves, on a
-    // job of its own: the collections walk never waits for it, and an RPC
-    // outage that stops the walk's gate doesn't stop it.
-    let indexes = &state.settings.market.indexes;
-    if indexes.collections_enabled && indexes.serves_mainnet(ChainNet::Matic) {
-        super::curation_attestation::spawn_summary(jobs, state.pool.clone());
     }
 }
 
@@ -1947,6 +2053,39 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn only_mainnet_publishes_repairs_at_most_once_per_thirty_seconds() {
+        let mut publication = RepairPublication::default();
+        publication.schedule(false, async {});
+        assert!(publication.task.is_empty());
+        publication.schedule(true, async {});
+        publication.task.join_next().await.unwrap().unwrap();
+        tokio::time::advance(Duration::from_secs(29)).await;
+        publication.schedule(true, async {});
+        assert!(publication.task.is_empty());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        publication.schedule(true, async {});
+        assert_eq!(publication.task.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_repair_is_single_flight_and_cancelled_with_the_gate() {
+        let mut publication = RepairPublication::default();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (cancelled, stopped) = tokio::sync::oneshot::channel::<()>();
+        publication.schedule(true, async move {
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+            drop(cancelled);
+        });
+        ready.await.unwrap();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        publication.schedule(true, async {});
+        assert_eq!(publication.task.len(), 1);
+        drop(publication);
+        assert!(stopped.await.is_err());
+    }
+
     /// A process with the index off says its ownership list takes nothing,
     /// whatever the list holds (a posture lists both networks when only a
     /// CLI flag turned the index off), and never warns about an Ethereum
@@ -2017,6 +2156,150 @@ mod tests {
         assert!(parse("lake", portal, 20).is_err());
     }
 
+    #[test]
+    fn idle_polling_needs_a_published_unchanged_checkpoint() {
+        let pass = PassOutcome {
+            stable_tip: true,
+            published: true,
+            folded: true,
+            indexed_to: 99,
+            from_block: 100,
+            ..Default::default()
+        };
+        assert!(idle_publication(&pass));
+        for active in [
+            PassOutcome {
+                indexed_to: 100,
+                ..pass.clone()
+            },
+            PassOutcome {
+                reorg_rewound_to: Some(98),
+                ..pass.clone()
+            },
+            PassOutcome {
+                paused: true,
+                ..pass.clone()
+            },
+            PassOutcome {
+                published: false,
+                ..pass.clone()
+            },
+            PassOutcome {
+                rebuilt: true,
+                ..pass.clone()
+            },
+            PassOutcome {
+                stable_tip: false,
+                ..pass.clone()
+            },
+            PassOutcome {
+                folded: false,
+                ..pass.clone()
+            },
+            PassOutcome {
+                quarantined: Some("wrong chain".into()),
+                ..pass.clone()
+            },
+        ] {
+            assert!(!idle_publication(&active));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_independent_idle_committee_passes_can_delay_the_next_poll() {
+        let jobs = Jobs::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        jobs.spawn("idle-cadence", move |ctx| async move {
+            let mut delays = Vec::new();
+            for (enabled, grouped, alone, registry) in [
+                (true, false, false, false),
+                (false, false, false, false),
+                (true, true, false, false),
+                (true, false, true, false),
+                (true, false, false, true),
+            ] {
+                let mut job = projection("test", "http://rpc");
+                job.cfg = PeriodicCfg::every(Duration::from_secs(5));
+                job.make = if registry {
+                    Arc::new(|| Arc::new(crate::market::third_party_registry::POLYGON))
+                } else {
+                    Arc::new(|| Arc::new(crate::market::committee_index::POLYGON))
+                };
+                let mut config = network_config(vec![job]);
+                config.settings.idle_backoff = enabled;
+                let job = &config.projections[0];
+                let mut slot = slot(job, Some(checkpoint(99)), Instant::now());
+                let idle = || {
+                    Attempt::Ran(Ok(PassOutcome {
+                        stable_tip: true,
+                        published: true,
+                        folded: true,
+                        indexed_to: 99,
+                        from_block: 100,
+                        head: 101,
+                        ..Default::default()
+                    }))
+                };
+                let mut poll = async |done: Done| {
+                    slot.phase = Phase::Running;
+                    let now = Instant::now();
+                    settle_one(
+                        &ctx,
+                        &config,
+                        std::slice::from_ref(&job.cfg),
+                        &mut slot,
+                        0,
+                        done,
+                        &None,
+                        false,
+                    )
+                    .await;
+                    let delay = slot.due - now;
+                    tokio::time::sleep_until(slot.due).await;
+                    delay.as_secs()
+                };
+                let finish = if grouped {
+                    Done::Closed
+                } else {
+                    Done::Attempted
+                };
+                let mut series = Vec::new();
+                for _ in 0..4 {
+                    series.push(poll(finish(idle(), Some(checkpoint(99)), alone)).await);
+                }
+                if enabled && !grouped && !alone && !registry {
+                    // Start each interruption at the cap. Check the next idle passes
+                    // too: the interruption alone can set due without clearing cadence.
+                    for interruption in [
+                        Done::Attempted(
+                            Attempt::Ran(Err(anyhow::anyhow!("RPC failed"))),
+                            None,
+                            false,
+                        ),
+                        Done::Attempted(Attempt::Waiting("gate".into()), None, false),
+                        Done::Closed(idle(), Some(checkpoint(99)), false),
+                    ] {
+                        assert_eq!(poll(interruption).await, 5);
+                        for expected in [5, 5, 10, 15] {
+                            assert_eq!(
+                                poll(Done::Attempted(idle(), Some(checkpoint(99)), false)).await,
+                                expected
+                            );
+                        }
+                    }
+                }
+                delays.push(series);
+            }
+            let _ = tx.send(delays);
+            Ok(())
+        });
+        let delays = rx.await.unwrap();
+        assert_eq!(delays[0], [5, 5, 10, 15]);
+        for series in &delays[1..] {
+            assert_eq!(series, &[5, 5, 5, 5]);
+        }
+    }
+
     fn checkpoint(block: i64) -> Checkpoint {
         Checkpoint {
             block,
@@ -2046,8 +2329,8 @@ mod tests {
         slot
     }
 
-    fn supervisor(projections: Vec<Projection>) -> Supervisor {
-        Supervisor {
+    fn network_config(projections: Vec<Projection>) -> NetworkConfig {
+        NetworkConfig {
             name: "chain-walk-matic".into(),
             pool: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://localhost/unused")
@@ -2064,6 +2347,39 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn attempt_bounds_a_stalled_solo_gate_at_sixty_seconds() {
+        let jobs = Jobs::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        jobs.spawn("solo-timeouts", move |ctx| async move {
+            let mut job = projection("stalled", "http://unused");
+            job.gate = Some(Arc::new(|| Box::pin(std::future::pending())));
+            let acquisition = Acquisition::new(&job, None);
+            let config = Arc::new(network_config(vec![job]));
+            let start = Instant::now();
+            let done = attempt(
+                config,
+                0,
+                acquisition.index,
+                acquisition.holdings,
+                None,
+                Budget::fresh(1),
+                acquisition.lost,
+                ctx.cancel.clone(),
+                ctx.clone(),
+            )
+            .await;
+            let Done::Attempted(Attempt::Ran(Err(error)), None, false) = done else {
+                panic!("a stalled gate must fail before the walk");
+            };
+            assert!(error.to_string().contains("no progress"), "{error:#}");
+            assert_eq!(start.elapsed(), Duration::from_secs(60));
+            let _ = tx.send(());
+            Ok(())
+        });
+        rx.await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_failed_endpoint_delays_its_fallbacks_without_consuming_their_budget() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2073,20 +2389,21 @@ mod tests {
             axum::routing::post(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let sup = supervisor(vec![
+        let config = network_config(vec![
             projection("a", &url),
             projection("b", &url),
             projection("c", "https://other.invalid/"),
         ]);
-        let rpc = crate::chain_index::rpc::Rpc::at(&sup.http, &url).with_cooldowns(&sup.cooldowns);
+        let rpc =
+            crate::chain_index::rpc::Rpc::at(&config.http, &url).with_cooldowns(&config.cooldowns);
         assert!(rpc.head_block().await.is_err());
-        let until = sup.cooldowns.until(&url).unwrap();
+        let until = config.cooldowns.until(&url).unwrap();
         let now = Instant::now();
         let budget = Budget::strict(3, 0);
-        for (i, p) in sup.projections.iter().enumerate() {
+        for (i, p) in config.projections.iter().enumerate() {
             let mut s = slot(p, Some(checkpoint(50)), now);
             fall_back(&mut s, budget, now);
-            assert_eq!(defer_for_rpc(&sup, i, &mut s), i < 2);
+            assert_eq!(defer_for_rpc(&config, i, &mut s), i < 2);
             assert!(s.must_walk_alone());
             assert_eq!(s.begin_attempt(|| panic!("lost carried budget")), budget);
             if i < 2 {
@@ -2184,8 +2501,8 @@ mod tests {
         for answer in [true, false] {
             let mut p = projection("mana-transfers-index-matic", "http://rpc");
             p.make = Arc::new(move || Arc::new(Answers(answer)) as Arc<dyn ChainIndex>);
-            let sup = Arc::new(supervisor(vec![p]));
-            let mut s = slot(&sup.projections[0], None, Instant::now());
+            let config = Arc::new(network_config(vec![p]));
+            let mut s = slot(&config.projections[0], None, Instant::now());
             let (mut tasks, mut running) = (JoinSet::new(), HashMap::new());
             let out = PassOutcome {
                 paused: true,
@@ -2193,7 +2510,7 @@ mod tests {
             };
             dispatch_hint(
                 &CancellationToken::new(),
-                &sup,
+                &config,
                 0,
                 &mut s,
                 out.clone(),
@@ -2217,57 +2534,57 @@ mod tests {
     /// is left out before its turn, and joins once it is due as well.
     #[tokio::test]
     async fn a_paused_projection_joins_a_shared_walk_once_due() {
-        let sup = supervisor(vec![
+        let config = network_config(vec![
             projection("mana-transfers-index-matic", "http://rpc"),
             projection("trade-events-index-matic", "http://rpc"),
         ]);
         let now = Instant::now();
         let mut slots = vec![
-            slot(&sup.projections[0], Some(checkpoint(98)), now),
+            slot(&config.projections[0], Some(checkpoint(98)), now),
             slot(
-                &sup.projections[1],
+                &config.projections[1],
                 Some(checkpoint(98)),
                 now + Duration::from_secs(1),
             ),
         ];
         assert!(
-            companions(&sup, &slots, 0, now).is_empty(),
+            companions(&config, &slots, 0, now).is_empty(),
             "not due yet, nor invitable"
         );
         slots[1].due = now;
-        assert_eq!(companions(&sup, &slots, 0, now), vec![1]);
+        assert_eq!(companions(&config, &slots, 0, now), vec![1]);
         // One in backoff, at another endpoint, or walking alone next stays out.
         slots[1].acquisition.as_mut().unwrap().failures = 1;
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
         slots[1].acquisition.as_mut().unwrap().failures = 0;
         slots[1].after_alone(true);
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
     }
 
     #[tokio::test]
     async fn an_early_invitation_requires_matching_source_history_and_a_live_lease() {
-        let mut sup = supervisor(vec![
+        let mut config = network_config(vec![
             projection("a", "http://rpc"),
             projection("b", "http://other"),
         ]);
         let now = Instant::now();
         let mut slots = vec![
-            slot(&sup.projections[0], Some(checkpoint(98)), now),
+            slot(&config.projections[0], Some(checkpoint(98)), now),
             slot(
-                &sup.projections[1],
+                &config.projections[1],
                 Some(checkpoint(98)),
                 now + Duration::from_secs(1),
             ),
         ];
         slots[1].invitable = true;
-        assert!(companions(&sup, &slots, 0, now).is_empty());
-        sup.projections[1].url = "http://rpc".into();
-        assert_eq!(companions(&sup, &slots, 0, now), [1]);
+        assert!(companions(&config, &slots, 0, now).is_empty());
+        config.projections[1].url = "http://rpc".into();
+        assert_eq!(companions(&config, &slots, 0, now), [1]);
         slots[1].checkpoint.as_mut().unwrap().full_history = false;
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
         slots[1].checkpoint = Some(checkpoint(98));
         slots[1].acquisition.as_ref().unwrap().lost.cancel();
-        assert!(companions(&sup, &slots, 0, now).is_empty());
+        assert!(companions(&config, &slots, 0, now).is_empty());
     }
 
     /// A walk that met a held sales admission fence, alone or as a shared
@@ -2302,18 +2619,18 @@ mod tests {
         let jobs = Jobs::new();
         let (tx, rx) = tokio::sync::oneshot::channel();
         jobs.spawn("admission-fence-test", move |ctx| async move {
-            let sup = Arc::new(supervisor(vec![projection(
+            let config = Arc::new(network_config(vec![projection(
                 "sales-index-matic",
                 "http://rpc",
             )]));
-            let cfgs = vec![sup.projections[0].cfg.clone()];
+            let cfgs = vec![config.projections[0].cfg.clone()];
             let interval = cfgs[0].interval;
             let now = Instant::now();
-            let mut slots = vec![slot(&sup.projections[0], Some(checkpoint(70)), now)];
+            let mut slots = vec![slot(&config.projections[0], Some(checkpoint(70)), now)];
             let (mut tasks, mut running) = (JoinSet::new(), HashMap::new());
             settle_member(
                 &ctx,
-                &sup,
+                &config,
                 &cfgs,
                 &mut slots,
                 0,
@@ -2333,7 +2650,7 @@ mod tests {
             );
             settle_one(
                 &ctx,
-                &sup,
+                &config,
                 &cfgs,
                 &mut slots[0],
                 0,
