@@ -10,6 +10,7 @@ import { ERC20_ABI, latestOffChainMarketplace, manaToken } from "@shop/market/li
 import { resetSentForTests } from "@shop/market/lib/sent";
 import { fakeWallet } from "../testing";
 import { ensureManaAllowance, resetUnconfirmedApprovalsForTests } from "./mana";
+import type { WaitOptions } from "./tx";
 import { setRpcTransport } from "./rpc";
 
 const MANA = manaToken(CHAIN.ETHEREUM).address.toLowerCase();
@@ -48,6 +49,8 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
     heads: 0,
     calls: [] as string[],
     failCallsAt: 0,
+    /** No receipt is shown yet for what mined. */
+    hold: false,
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const mine = (allowance: bigint) => {
@@ -74,6 +77,7 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
     const node = state.head - state.lag;
     switch (method) {
       case "eth_getTransactionReceipt": {
+        if (state.hold) return null;
         const block = state.minedAt.get(params[0] as string);
         return block === undefined ? { status: "0x0" } : { status: "0x1", blockNumber: hex(block) };
       }
@@ -98,11 +102,25 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
         throw new Error(`unexpected ${method}`);
     }
   });
-  const ask = (amount = PRICE) => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait, owner: wallet.address });
+  const ask = (amount = PRICE, w: WaitOptions = wait) => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address });
   return { state, ask, mine, wallet };
 }
 
 describe("an allowance read once an approval this page sent confirmed", () => {
+  it("asks for no second approval when the next purchase finds one whose wait ran out confirmed, with the node a block behind it", async () => {
+    const { state, ask, wallet } = chain({ catchUpAfter: 2 });
+    state.hold = true;
+    await expect(ask(PRICE, { ...wait, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
+    // It mined at block 100, and its receipt shows now; the node that answers is at block 99 until its second head.
+    state.hold = false;
+    state.lag = 1n;
+    state.calls = [];
+
+    expect(await ask()).toBeNull();
+    expect([wallet.sent.length, state.reverted]).toEqual([1, []]);
+    expect(state.calls.at(-1)).toBe(hex(100n));
+  });
+
   it("asks for no second approval when the node that answers is a block behind the one it saw confirm", async () => {
     const { state, ask } = chain({ catchUpAfter: 2 });
     expect(await ask()).toMatch(/^0x/);

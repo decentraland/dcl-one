@@ -37,6 +37,8 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     heads: 0,
     calls: [] as string[],
     walletCalls: [] as string[],
+    /** No receipt is shown yet for what mined. */
+    hold: false,
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const answer = (block: bigint) => encodeFunctionResult({ abi: erc20Abi, functionName: "allowance", result: allowanceAt(block) }) as Hex;
@@ -51,6 +53,7 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     async request(args: { method: string; params?: unknown[] }) {
       switch (args.method) {
         case "eth_getTransactionReceipt": {
+          if (state.hold) return null;
           const block = state.minedAt.get((args.params as [string])[0]);
           return block === undefined ? { status: "0x0" } : { status: "0x1", blockNumber: hex(block) };
         }
@@ -95,8 +98,8 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
           },
         }),
   };
-  const ask = () =>
-    ensureAllowance(provider, { chainId: 1, token: MANA, owner: wallet.address, spender: RENTALS, required: PRICE, reader, review: reviewAttempt(), wait: { pollMs: 0 }, readTimeoutMs: 200, floorReadGapMs: 0 });
+  const ask = (wait: { pollMs?: number; timeoutMs?: number } = { pollMs: 0 }) =>
+    ensureAllowance(provider, { chainId: 1, token: MANA, owner: wallet.address, spender: RENTALS, required: PRICE, reader, review: reviewAttempt(), wait, readTimeoutMs: 200, floorReadGapMs: 0 });
   const mine = (allowance: bigint) => {
     state.head += 1n;
     state.history.push({ block: state.head, allowance });
@@ -125,6 +128,20 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
     expect(state.heads).toBe(5);
     expect(wallet.sent).toHaveLength(1);
+  });
+
+  it("asks for no second approval when the next decision finds one whose wait ran out confirmed, with the relay a block behind it", async () => {
+    const { state, ask, wallet } = chain({ catchUpAfter: 2 });
+    state.hold = true;
+    await expect(ask({ pollMs: 0, timeoutMs: 0 })).rejects.toMatchObject({ name: "TxPendingError" });
+    // It mined at block 100, and its receipt shows now; the relay answers block 99 until its second head.
+    state.hold = false;
+    state.lag = 1n;
+    state.calls = [];
+
+    expect(await ask()).toBeNull();
+    expect([wallet.sent.length, state.reverted]).toEqual([1, []]);
+    expect(state.calls.at(-1)).toBe(hex(100n));
   });
 
   it("reads as of the approval's block, not the clearing's, after clearing a short one first", async () => {

@@ -292,10 +292,22 @@ function serialized<T>(key: string, decide: () => Promise<T>, waitMs: number): P
 
 /** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
 export async function hasEnded(provider: Eip1193Provider, hash: string, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
+  return (await endedAt(provider, hash, readTimeoutMs)).ended;
+}
+
+/**
+ * `hasEnded`, with the block a successful receipt says it mined in: null when it reverted, when only its nonce says it
+ * ended, or when the receipt names no block that can be read.
+ */
+async function endedAt(provider: Eip1193Provider, hash: string, readTimeoutMs: number): Promise<{ ended: boolean; mined: bigint | null }> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
   const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
   const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
-  return receipt != null || answered(nonceUsed(asking(provider), hash), false);
+  if (receipt != null) {
+    const status = typeof receipt.status === "string" ? Number.parseInt(receipt.status, 16) : receipt.status;
+    return { ended: true, mined: status === 1 ? minedIn(receipt) : null };
+  }
+  return { ended: await answered(nonceUsed(asking(provider), hash), false), mined: null };
 }
 
 /**
@@ -371,7 +383,17 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
   const readMs = opts.readTimeoutMs ?? READ_TIMEOUT_MS;
   opts.onStage?.("checking");
   const earlier = unconfirmedApprovals.get(key);
-  const ended = !earlier || (await hasEnded(provider, earlier.hash, readMs));
+  // No later decision on this key reads the allowance as of a block before one its approval or clearing mined in.
+  const raiseFloor = (block: bigint | null) => {
+    if (block !== null && block > (approvalFloors.get(key) ?? -1n)) approvalFloors.set(key, block);
+  };
+  let ended = !earlier;
+  if (earlier) {
+    // One whose wait ran out may have confirmed since: its block is a floor as much as one seen confirming here.
+    const end = await endedAt(provider, earlier.hash, readMs);
+    ended = end.ended;
+    raiseFloor(end.mined);
+  }
   const settled = async (hash: string, allows: bigint) => {
     const clears = allows === 0n;
     unconfirmedApprovals.set(key, { hash, clears, allows });
@@ -384,8 +406,7 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
       throw e;
     }
     unconfirmedApprovals.delete(key);
-    // No later decision on this key reads the allowance as of a block before this one.
-    if (block !== null && block > (approvalFloors.get(key) ?? -1n)) approvalFloors.set(key, block);
+    raiseFloor(block);
   };
   const allowance = await allowanceSince(provider, reader, opts, approvalFloors.get(key), readMs, opts.floorReadGapMs ?? FLOOR_READ_GAP_MS);
   if (earlier && !ended && !tookEffect(opts.chainId, earlier.clears, allowance)) {
