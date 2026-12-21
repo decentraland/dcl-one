@@ -121,6 +121,11 @@ flowchart TB
   [router](../../services/catalyst/chain-index/src/runtime/routing.rs)
   combines compatible filters and returns an ordered log batch per member.
   Neither component writes a cursor.
+- [Historical backfill](../../services/catalyst/shop/src/market/chain_walk.rs)
+  checks log ordering and agreement between logs at each height. When a
+  cursor witness is available, it checks the cursor header before and
+  after the read. It does not fetch a separate header for each backfill
+  window end, so the end-header check above applies only to forward walks.
 - The [solo](../../services/catalyst/shop/src/market/chain_walk.rs) and
   [grouped](../../services/catalyst/shop/src/market/chain_group.rs) Shop
   passes choose the target, verify chain identity, recover from branch

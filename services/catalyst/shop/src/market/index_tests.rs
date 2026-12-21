@@ -1199,7 +1199,7 @@ async fn conflicting_logs_cannot_be_published() {
             };
             assert!(error.contains(reason), "{error}");
             assert_eq!(rows, 0);
-            assert!(cursor.is_none_or(|(last, _)| last < index.start_block() as i64));
+            assert_eq!(cursor, Some((index.start_block() as i64 - 1, None)));
         } else {
             assert!(outcome.unwrap().published);
             assert_eq!(rows, if interior { 2 } else { 1 });
