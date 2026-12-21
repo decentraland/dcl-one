@@ -1953,6 +1953,21 @@ describe('in-world shop', () => {
     expect(props.focus).toHaveBeenCalledWith('body')
   })
 
+  it('resets the fitted camera on try-on and removal without fitting a new item automatically', async () => {
+    serve({ listings: [[listingRow()]] })
+    const { props } = renderShop()
+    await openTab('Wearables')
+    await findCard()
+    const fit = screen.getByRole('button', { name: 'Fit avatar in view' })
+    await userEvent.click(fit)
+    expect(props.zoom).toHaveBeenLastCalledWith(0.4, 0.5)
+    await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
+    expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5)
+    await userEvent.click(fit)
+    await userEvent.click(screen.getByRole('button', { name: 'TAKE OFF' }))
+    expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5)
+  })
+
   it('tries an item on over the current look and takes it off again, then restores the look on close', async () => {
     serve({ listings: [[listingRow()]] })
     const { props, rerender } = renderShop()

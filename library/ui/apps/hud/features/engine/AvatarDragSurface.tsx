@@ -1,17 +1,17 @@
 // AvatarDragSurface — the page's own hold on the engine's preview avatar: a drag layer and optional
-// wide-view control, both positioned by the page. The layer turns the avatar on drag, lets it
+// fit button, both positioned by the page. The layer turns the avatar on drag, lets it
 // coast after release (avatarTurner), and passes the wheel to the camera.
 // The bridge scene's onMouseDragLocked doesn't reach the preview in every host, so the page
 // batches drag and wheel motion once a frame and the scene applies it.
 //
-// The scene handles Backpack scroll and pan. Both pages use onZoom for wide view, and the Shop uses it
+// The scene handles Backpack scroll and pan. Both pages use onZoom to fit the avatar, and the Shop uses it
 // for wheel zoom too. Unmounting gives back the last zoom sent, even with a change waiting for its frame.
 // Either way the turn is given back on unmount, coasting stopped, so the next page starts at its own facing
 // and framing.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { GeneralZoomIn, GeneralZoomOut, Tooltip } from '@dcl/one-ui'
-import { ControlButton } from '../../design/ControlButton'
+import { useLayoutEffect, useRef } from 'react'
+import { Button, Tooltip } from '@dcl/one-ui'
+import fitAvatarIcon from '../../assets/backpack/fit-avatar-view.png'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
 import { createAvatarTurner, type AvatarTurner } from './avatarTurner'
 import styles from './AvatarDragSurface.module.css'
@@ -21,6 +21,7 @@ const ZOOM_PER_DELTA = 0.0015
 /** A notch of the wheel, as the browser reports it: in pixels, and in lines. */
 const WHEEL_PX_PER_NOTCH = 100
 const WHEEL_LINES_PER_NOTCH = 3
+const FIT_LABEL = 'Fit avatar in view'
 
 const nextFrame = (run: () => void): number =>
   typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : (setTimeout(run, 16) as unknown as number)
@@ -32,7 +33,8 @@ const cancelFrame = (id: number): void => {
 export function AvatarDragSurface({
   onRotate,
   onZoom,
-  wideClassName,
+  fitClassName,
+  lookKey,
   framePreview,
   onScroll,
   onPan,
@@ -43,10 +45,12 @@ export function AvatarDragSurface({
   /** Zooms the camera to this many times the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the height
    *  `anchor` of the camera's view (0 its top, 1 its bottom) where it is (the scene widens a zoomed-out view about the feet). */
   onZoom?: (zoom: number, anchor: number) => void
-  /** Supply the position of the wide-view control to show it. */
-  wideClassName?: string
-  /** The Backpack normally frames the selected category. Wide view always frames the whole body. */
-  framePreview?: (wide: boolean) => void
+  /** Supply the position of the fit button to show it. */
+  fitClassName?: string
+  /** The worn items, independent of catalogue refreshes and selection. */
+  lookKey?: string
+  /** The Backpack normally frames the selected category. Fitting starts from the whole body. */
+  framePreview?: (wholeBody: boolean) => void
   /** The wheel turned by `delta`: PREVIEW_SCROLL_PER_NOTCH a notch, positive to zoom in. Given, the wheel goes
    *  here and not to `onZoom`. */
   onScroll?: (delta: number) => void
@@ -55,13 +59,8 @@ export function AvatarDragSurface({
   onPan?: (dy: number) => void
   className?: string
 }): React.JSX.Element {
-  const [wide, setWide] = useState(false)
-  useEffect(() => {
-    framePreview?.(wide)
-  }, [framePreview, wide])
-
-  const handlers = useRef({ onRotate, onZoom, onScroll, onPan })
-  handlers.current = { onRotate, onZoom, onScroll, onPan }
+  const handlers = useRef({ onRotate, onZoom, onScroll, onPan, framePreview })
+  handlers.current = { onRotate, onZoom, onScroll, onPan, framePreview }
   const self = useRef<HTMLDivElement>(null)
   // The pointer dragging, and where it was when the last move was counted: the left button turns, the right pans.
   const drag = useRef<{ pointer: number; x: number; y: number; pan: boolean } | null>(null)
@@ -78,7 +77,8 @@ export function AvatarDragSurface({
     p.frame = 0
     if (p.zoom != null) {
       handlers.current.onZoom?.(p.zoom, p.anchor)
-      sent.current = p.zoom
+      zoom.current = sent.current = p.zoom
+      if (p.zoom === 1) handlers.current.framePreview?.(false)
     }
     if (p.wheel !== 0) handlers.current.onScroll?.(p.wheel)
     if (p.dy !== 0) handlers.current.onPan?.(p.dy)
@@ -110,15 +110,25 @@ export function AvatarDragSurface({
     if (drag.current?.pointer === pointer) drag.current = null
   }
 
-  // Use the same bounded camera zoom as the wheel. A new selection replaces any
-  // wheel motion still queued for the next frame.
-  const toggleWide = (): void => {
-    pending.current.zoom = null
-    pending.current.wheel = 0
-    pending.current.dy = 0
-    zoom.current = sent.current = wide ? 1 : PREVIEW_MIN_ZOOM
-    onZoom?.(zoom.current, 0.5)
-    setWide(!wide)
+  // A different outfit or category starts at its normal framing. Drop wheel and pan
+  // input queued for the previous look, but preserve the angle the player chose.
+  useLayoutEffect(() => {
+    const p = pending.current
+    p.zoom = null
+    p.wheel = p.dy = 0
+    zoom.current = 1
+    if (sent.current !== 1) handlers.current.onZoom?.(1, 0.5)
+    sent.current = 1
+    framePreview?.(false)
+  }, [lookKey, framePreview])
+
+  const fitAvatar = (): void => {
+    const p = pending.current
+    p.zoom = null
+    p.wheel = p.dy = 0
+    framePreview?.(true)
+    zoom.current = sent.current = PREVIEW_MIN_ZOOM
+    onZoom?.(PREVIEW_MIN_ZOOM, 0.5)
   }
 
   const surface = (
@@ -128,7 +138,7 @@ export function AvatarDragSurface({
       aria-hidden="true"
       data-testid="avatar-drag-surface"
       onPointerDown={(e) => {
-        const pan = e.button === 2 && !wide && handlers.current.onPan != null
+        const pan = e.button === 2 && zoom.current !== PREVIEW_MIN_ZOOM && handlers.current.onPan != null
         if (e.button !== 0 && !pan) return
         if (drag.current != null) return
         drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, pan }
@@ -138,7 +148,7 @@ export function AvatarDragSurface({
       onPointerMove={(e) => {
         const d = drag.current
         if (d == null || d.pointer !== e.pointerId) return
-        if (d.pan && wide) return
+        if (d.pan && zoom.current === PREVIEW_MIN_ZOOM) return
         if (d.pan) {
           // The page may be drawn at a scale (a transform): the drag is counted in the pixels it is laid out in.
           const drawn = e.currentTarget.getBoundingClientRect().height
@@ -159,11 +169,14 @@ export function AvatarDragSurface({
         if (handlers.current.onScroll != null) {
           const notches = e.deltaMode === 1 ? e.deltaY / WHEEL_LINES_PER_NOTCH : e.deltaY / WHEEL_PX_PER_NOTCH
           if (notches === 0) return
-          // Wide view is already at the widest framing. The first inward notch restores
-          // the category before the scene takes over the wheel again.
-          if (wide) {
-            // A trackpad can send several events before React commits the restored view.
-            if (notches < 0 && zoom.current === PREVIEW_MIN_ZOOM) toggleWide()
+          // Inward scroll returns to the category before the scene takes over.
+          if (zoom.current === PREVIEW_MIN_ZOOM) {
+            if (notches < 0) {
+              // Coalesce the trackpad events in this frame into one return to the category.
+              pending.current.zoom = 1
+              pending.current.anchor = 0.5
+              schedule()
+            }
             return
           }
           // Wheel up (a negative deltaY) zooms in.
@@ -175,7 +188,6 @@ export function AvatarDragSurface({
         if (onZoom == null || framePreview != null) return
         const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
         if (next === zoom.current) return
-        setWide(next === PREVIEW_MIN_ZOOM)
         zoom.current = next
         const box = self.current?.getBoundingClientRect() ?? null
         pending.current.anchor = box != null && box.height > 0 ? Math.min(1, Math.max(0, (e.clientY - box.top) / box.height)) : 0.5
@@ -187,11 +199,11 @@ export function AvatarDragSurface({
   return (
     <>
       {surface}
-      {onZoom && wideClassName && (
-        <Tooltip appearance="hud" side="right" label="Wide avatar view" className={wideClassName}>
-          <ControlButton size="lg" variant="solid" aria-label="Wide avatar view" active={wide} onClick={toggleWide}>
-            {wide ? <GeneralZoomIn size={20} /> : <GeneralZoomOut size={20} />}
-          </ControlButton>
+      {onZoom && fitClassName && (
+        <Tooltip appearance="hud" side="top" label={FIT_LABEL} className={fitClassName}>
+          <Button iconOnly square="md" variant="translucent" aria-label={FIT_LABEL} onClick={fitAvatar}>
+            <img src={fitAvatarIcon} width={24} height={24} alt="" draggable={false} />
+          </Button>
         </Tooltip>
       )}
     </>

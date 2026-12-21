@@ -97,7 +97,7 @@ each domain. Config: `playwright.visual.config.ts` (headless, 1600×900, `maxDif
 `panel-notifications` · `panel-emote-wheel` · `panel-communities` · `panel-map` ·
 `minimap-settings` · `backpack-wearables` · `backpack-emotes` · `passport-edit` · `name-edit`.
 
-The `backpack-wearables` and `backpack-emotes` baselines need a refresh for Wide avatar view
+The `backpack-wearables` and `backpack-emotes` baselines need a refresh for the Fit avatar in view button
 and the preview fade. Tier 1 covers the camera and mask in `library/ui/apps/hud/test/hosted`
 (`previewFocus.test.tsx` and `backpackPreviewHole.test.tsx`).
 
@@ -302,9 +302,12 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       of the preview outside the modal; closing hands the live stage back. Jump In loads the world
       (the hold is released) and a failed trip returns to the lobby.
 - [ ] **Backpack and Shop previews**. Check the full pages and the lobby modals with large wings.
-      The sides fade before the controls. Wide avatar view shows the whole body and keeps that
-      framing when a category changes. The next press or inward Backpack scroll restores the
-      selected category. Closing the page resets the zoom. The Shop backdrop covers the preview
+      The sides fade before the controls. Hover over the lower-right button to see “Fit avatar in view”.
+      Press it twice and check that the second press keeps the same full-body view. Rotate the
+      avatar and check that the zoom stays fixed. Equip another wearable and check that normal
+      framing returns, even when the wings extend past the edges. In Backpack, changing categories
+      or scrolling inward after fitting restores category framing. Closing the page resets the zoom.
+      The Shop backdrop covers the preview
       until the engine signals readiness or the three-second fallback expires. Switching menu
       tabs must never reveal the world.
 - [ ] **Passport avatar** (`bridge-scene/src/domains/passportPreview.tsx`,

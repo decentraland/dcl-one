@@ -64,15 +64,16 @@ scenario(
   { timeoutMs: 300_000 }
 )
 
-scenario('wide avatar view resets when the Backpack closes', async ({ explorer }) => {
+scenario('fit avatar in view stays an action after repeated clicks and reopening', async ({ explorer }) => {
   await openBackpack(explorer, 'wearables')
-  const wide = { role: 'button', name: 'Wide avatar view' } as const
-  assert.equal((await explorer.hud.get(wide)).checked, false)
-  await explorer.hud.click(wide)
-  assert.equal((await explorer.hud.get(wide)).checked, true)
+  const fit = { role: 'button', name: 'Fit avatar in view' } as const
+  await explorer.hud.click(fit)
+  assert.equal((await explorer.hud.get(fit)).checked, undefined)
+  await explorer.hud.click(fit)
+  assert.equal((await explorer.hud.get(fit)).checked, undefined)
   await closePage(explorer, 'backpack')
   await openBackpack(explorer, 'wearables')
-  assert.equal((await explorer.hud.get(wide)).checked, false)
+  assert.equal((await explorer.hud.get(fit)).checked, undefined)
   await closePage(explorer, 'backpack')
 })
 

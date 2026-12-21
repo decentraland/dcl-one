@@ -1415,7 +1415,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 <AvatarDragSurface
                   onRotate={rotate}
                   onZoom={zoom}
-                  wideClassName={styles.wideView}
+                  fitClassName={styles.fitView}
+                  lookKey={JSON.stringify([tryingOn, ...equipped.map((item) => item.urn).sort()])}
                 />
               )}
             </div>

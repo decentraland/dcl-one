@@ -106,6 +106,9 @@
   left: 0;
   width: var(--card-left);
 }
+.inModal .avatarDrag .fitView {
+  right: 20px;
+}
 .inModal .hints {
   left: 20px;
 }
@@ -168,6 +171,7 @@
 /* 944px down the frame on a 1200-high canvas; on a shorter one they keep 21px above the stage's
    foot, where the frame's own foot is past the window's. */
 .hints,
+.fitView,
 .randomizeBar {
   --bar-top: min(944px, calc(50cqh + 412px));
 }
@@ -201,10 +205,11 @@
   width: calc(50cqw - 960px + var(--card-left));
   height: 942px;
 }
-.avatarDrag .wideView {
+.avatarDrag .fitView {
   position: absolute;
-  top: 20px;
-  left: 20px;
+  top: var(--bar-top);
+  right: 32px;
+  z-index: 3;
   pointer-events: auto;
 }
 .hints {

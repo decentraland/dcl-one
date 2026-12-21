@@ -10,7 +10,7 @@ import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@e
 function surface() {
   const onRotate = vi.fn()
   const onZoom = vi.fn()
-  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} wideClassName="wideView" />)
+  const view = render(<AvatarDragSurface onRotate={onRotate} onZoom={onZoom} fitClassName="fitView" />)
   const el = view.container.firstElementChild as HTMLElement
   return { el, onRotate, onZoom, view }
 }
@@ -78,18 +78,33 @@ describe('AvatarDragSurface', () => {
     expect(onRotate).not.toHaveBeenCalled()
   })
 
-  it('replaces a queued wheel zoom with wide view and restores the framing on the second press', async () => {
+  it('fits the avatar on every click and cancels a queued wheel zoom', async () => {
     const { el, onZoom, view } = surface()
-    const wide = view.getByRole('button', { name: 'Wide avatar view' })
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
     fireEvent.wheel(el, { deltaY: -200 })
-    fireEvent.click(wide)
+    fireEvent.click(fit)
     await frame()
-    expect(wide).toHaveAttribute('aria-pressed', 'true')
+    expect(fit).not.toHaveAttribute('aria-pressed')
     expect(onZoom).toHaveBeenCalledTimes(1)
     expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
-    fireEvent.click(wide)
-    expect(wide).toHaveAttribute('aria-pressed', 'false')
-    expect(onZoom).toHaveBeenLastCalledWith(1, 0.5)
+    fireEvent.click(fit)
+    expect(fit).not.toHaveAttribute('aria-pressed')
+    expect(onZoom).toHaveBeenCalledTimes(2)
+    expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
+  })
+
+  it('drops pending wheel input and resets the zoom when the worn look changes', async () => {
+    const onZoom = vi.fn()
+    const props = { onZoom, onRotate: vi.fn(), fitClassName: 'fitView' }
+    const view = render(<AvatarDragSurface {...props} lookKey="hat" />)
+    const el = view.getByTestId('avatar-drag-surface')
+    fireEvent.click(view.getByRole('button', { name: 'Fit avatar in view' }))
+    fireEvent.wheel(el, { deltaY: -150 })
+    view.rerender(<AvatarDragSurface {...props} lookKey="wings" />)
+    await frame()
+    expect(onZoom.mock.calls).toEqual([[PREVIEW_MIN_ZOOM, 0.5], [1, 0.5]])
+    fireEvent.wheel(el, { deltaY: -100 })
+    await waitFor(() => expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(1))
   })
 
   it('zooms in with the wheel up to its bound, out past the framing to its own, and gives the zoom back on unmount', async () => {
@@ -101,9 +116,9 @@ describe('AvatarDragSurface', () => {
     expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(PREVIEW_MIN_ZOOM)
     for (let i = 0; i < 20; i++) fireEvent.wheel(el, { deltaY: 500 })
     await waitFor(() => expect(onZoom.mock.calls.at(-1)![0]).toBe(PREVIEW_MIN_ZOOM))
-    const wide = view.getByRole('button', { name: 'Wide avatar view' })
-    expect(wide).toHaveAttribute('aria-pressed', 'true')
-    expect(wide).toHaveAttribute('data-active')
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    expect(fit).not.toHaveAttribute('aria-pressed')
+    expect(fit).not.toHaveAttribute('data-active')
     const calls = onZoom.mock.calls.length
     fireEvent.wheel(el, { deltaY: 500 })
     await frame()
@@ -115,8 +130,8 @@ describe('AvatarDragSurface', () => {
     onZoom.mockClear()
     fireEvent.wheel(el, { deltaY: -200 })
     await waitFor(() => expect(onZoom).toHaveBeenCalled())
-    expect(wide).toHaveAttribute('aria-pressed', 'false')
-    expect(wide).not.toHaveAttribute('data-active')
+    expect(fit).not.toHaveAttribute('aria-pressed')
+    expect(fit).not.toHaveAttribute('data-active')
     const zoomed = onZoom.mock.calls.at(-1)![0] as number
     expect(zoomed).toBeGreaterThan(1)
     expect(zoomed).toBeLessThan(PREVIEW_MAX_ZOOM)

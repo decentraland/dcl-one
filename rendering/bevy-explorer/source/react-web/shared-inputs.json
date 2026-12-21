@@ -2071,6 +2071,10 @@
           "kind": "regular"
         },
         {
+          "name": "fit-avatar-view.png",
+          "kind": "regular"
+        },
+        {
           "name": "hover-bg.webp",
           "kind": "regular"
         },
@@ -15686,6 +15690,10 @@
       "sha256": "f39b495f3126a420e3fcbcac59116bea596897a271d06263f840d6eba2b80722"
     },
     {
+      "path": "library/ui/apps/hud/assets/backpack/fit-avatar-view.png",
+      "sha256": "31150b5366440ac404928e18de77f38b6e5b99ca445e39440b7ea59524a9802e"
+    },
+    {
       "path": "library/ui/apps/hud/assets/backpack/hover-bg.webp",
       "sha256": "7ab95d4534b03793c1f0bc8a2c9cf58219db55e175a8ddf5738b76541e9203a1"
     },
@@ -17443,11 +17451,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "932a764e6b5d39da725845c58dc0649d799c4672ac631d9e1c12bab378a7841e"
+      "sha256": "9e7119f77f25c2c871a5a0d864f47cabfa7d6ed2dd3003ffe74f253b87850c23"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "f210a2c718a7561fd1ac4a3d568745e68b6f57a85d429d22556b10e69890b552"
+      "sha256": "71ee07fa7b0b728933b08f0fc9d9cd8640b40886955bf91a9137b4b2b326122a"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17755,7 +17763,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "2672dedbfff6e981f517dc5265a8f88055e437db7617926a0e1c28f6c20b4564"
+      "sha256": "dde0f7bdc2f13e088d9eab346d1782b33e09fa28d37c3453b420ccfe4a781949"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -18947,7 +18955,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",
-      "sha256": "b1692ff15bf43a863f5feb5883f89f3c43f18e6f520086ee693f87950693a34c"
+      "sha256": "a97d59f560c6bf8db9f86f6b06a0b5872b2289b749b97f2232ecdb0f1a003f2d"
     },
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",
@@ -19611,7 +19619,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "a78e4b011c8a7f1ecb86d71a729e569f5e74ea06c76e6991d4ad06def7af705e"
+      "sha256": "b09de4303d8495ce432153dcdad1aa64539ef425209d9c9ddd641af09b7ba257"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
@@ -36591,17 +36599,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "to": "library/ui/apps/hud/design/ControlButton.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/fit-avatar-view.png",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "to": "library/ui/apps/hud/design/ControlButton.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/fit-avatar-view.png",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "to": "library/ui/apps/hud/design/ControlButton.tsx",
+      "to": "library/ui/apps/hud/assets/backpack/fit-avatar-view.png",
       "kind": "test:runtime"
     },
     {
@@ -102012,6 +102020,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/backpack/equipped-outline.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/backpack/fit-avatar-view.png",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/backpack/fit-avatar-view.png",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/backpack/fit-avatar-view.png",
       "kind": "test:asset"
     },
     {

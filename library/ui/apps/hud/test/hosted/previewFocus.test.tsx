@@ -26,41 +26,71 @@ describe('avatar preview focus', () => {
     expect(backpack.focus).toHaveBeenLastCalledWith('body')
   })
 
-  it('frames the whole body while wide and restores the latest category on the second press', () => {
+  it('fits once per click and restores category framing on a wearable change', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, focus: vi.fn(), zoom: vi.fn() }
-    const view = render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    const hat = { urn: 'urn:hat', category: 'hat', equipped: true, name: 'Hat', rarity: 'base' }
+    const page = (urn: string) => (
+      <BackpackPage backpack={{ ...backpack, equipped: [{ ...hat, urn }] }} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />
+    )
+    const view = render(page('urn:hat'))
     fireEvent.click(screen.getByRole('button', { name: 'Eyes' }))
-    const wide = screen.getByRole('button', { name: 'Wide avatar view' })
-    fireEvent.click(wide)
+    const fit = screen.getByRole('button', { name: 'Fit avatar in view' })
+    fireEvent.click(fit)
+    fireEvent.click(fit)
+    expect(fit).not.toHaveAttribute('aria-pressed')
     expect(backpack.focus).toHaveBeenLastCalledWith('body')
-    fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
-    expect(backpack.focus).toHaveBeenLastCalledWith('body')
-    fireEvent.click(wide)
-    expect(backpack.focus).toHaveBeenLastCalledWith('shoes')
-    fireEvent.click(wide)
-    view.unmount()
+    expect(backpack.zoom.mock.calls).toEqual([[0.4, 0.5], [0.4, 0.5]])
+    view.rerender(page('urn:hat'))
+    expect(backpack.zoom).toHaveBeenCalledTimes(2)
+    view.rerender(page('urn:new-hat'))
+    expect(backpack.focus).toHaveBeenLastCalledWith('head')
     expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5)
+    fireEvent.click(fit)
+    fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
+    expect(backpack.focus).toHaveBeenLastCalledWith('shoes')
+    expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5)
+  })
+
+  it('discards wheel and pan input queued for the previous wearable', async () => {
+    const s = fakeSession()
+    const backpack = { ...s.backpack, open: true, focus: vi.fn(), scroll: vi.fn(), pan: vi.fn(), zoom: vi.fn() }
+    const props = { emotes: s.emotes, profile: fakeProfileState(), onNavigate: vi.fn(), setEngineViewport: vi.fn() }
+    const view = render(<BackpackPage {...props} backpack={backpack} />)
+    const surface = screen.getByTestId('avatar-drag-surface')
+    fireEvent.wheel(surface, { deltaY: -100 })
+    fireEvent.pointerDown(surface, { button: 2, pointerId: 1, clientY: 100 })
+    fireEvent.pointerMove(surface, { pointerId: 1, clientY: 110 })
+    fireEvent.pointerUp(surface, { pointerId: 1 })
+    backpack.focus.mockClear()
+    const hat = { urn: 'urn:hat', category: 'hat', equipped: true, name: 'Hat', rarity: 'base' }
+    view.rerender(<BackpackPage {...props} backpack={{ ...backpack, equipped: [hat] }} />)
+    expect(backpack.focus).toHaveBeenCalledWith('body')
+    fireEvent.wheel(surface, { deltaY: -100 })
+    await waitFor(() => expect(backpack.scroll).toHaveBeenCalledWith(6))
+    expect(backpack.scroll).toHaveBeenCalledTimes(1)
+    expect(backpack.pan).not.toHaveBeenCalled()
+    expect(backpack.zoom).not.toHaveBeenCalled()
   })
 
   it('holds the wide framing against pan and outward scroll, then restores the category on inward scroll', async () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, focus: vi.fn(), scroll: vi.fn(), pan: vi.fn(), zoom: vi.fn() }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    const wide = screen.getByRole('button', { name: 'Wide avatar view' })
+    const fit = screen.getByRole('button', { name: 'Fit avatar in view' })
     const surface = screen.getByTestId('avatar-drag-surface')
     fireEvent.click(screen.getByRole('button', { name: 'Eyes' }))
-    fireEvent.click(wide)
+    fireEvent.click(fit)
     fireEvent.pointerDown(surface, { button: 2, pointerId: 1, clientY: 100 })
     fireEvent.pointerMove(surface, { pointerId: 1, clientY: 110 })
     fireEvent.pointerUp(surface, { pointerId: 1 })
     fireEvent.wheel(surface, { deltaY: 100 })
-    expect(wide).toHaveAttribute('aria-pressed', 'true')
+    expect(backpack.zoom).toHaveBeenLastCalledWith(0.4, 0.5)
     act(() => {
       for (let i = 0; i < 4; i++) fireEvent.wheel(surface, { deltaY: -3 })
     })
-    expect(backpack.zoom).toHaveBeenCalledTimes(2)
-    expect(wide).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => expect(backpack.zoom).toHaveBeenCalledTimes(2))
+    expect(fit).not.toHaveAttribute('aria-pressed')
     expect(backpack.focus).toHaveBeenLastCalledWith('head')
     expect(backpack.zoom).toHaveBeenLastCalledWith(1, 0.5)
     fireEvent.wheel(surface, { deltaY: -100 })
