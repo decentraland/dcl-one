@@ -776,12 +776,15 @@ class ConfigurationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Two locations have the name = /ui-gallery"):
             gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
 
-    def test_robots_txt_routes_to_sites(self):
+    def test_discovery_documents_route_to_sites(self):
         root = Path(__file__).parents[3]
         sites = sorted(path.name for path in (root / "apps/sites/src/routes/routes").iterdir())
         table = {"sites": sites, "internal": [], "aliases": [], "node": [], "deploy": []}
         config = gateway.render(table, gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"}), "/mime.types")
-        self.assertIn("location = /robots.txt {\nproxy_pass http://sites;", config)
+        for document in ("robots.txt", "llms.txt", "sitemap.xml", "sitemap-blog.xml", "sitemap-pages.xml",
+                         "sitemap-events.xml", "sitemap-places.xml"):
+            with self.subTest(document=document):
+                self.assertIn("location = /" + document + " {\nproxy_pass http://sites;", config)
         self.assertNotIn("location = /robots[ {", config)
 
     def test_content_page_is_sites_only_on_the_apex_host(self):
