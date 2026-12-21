@@ -164,7 +164,7 @@ impl PortalSettings {
 /// waits for the next interval, an error fails the attempt.
 pub type Gate = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<Option<String>>> + Send + Sync>;
 
-pub(super) mod gate;
+use crate::chain_index::runtime::admission;
 mod registration;
 
 /// A fresh index for each lease acquisition.
@@ -180,6 +180,7 @@ pub struct NetworkConfig {
     pub pool: PgPool,
     pub http: crate::http::Outbound,
     pub cooldowns: crate::chain_index::rpc::Cooldowns,
+    pub timestamp_flights: Option<crate::chain_index::logs::TimestampFlights>,
     pub settings: IndexSettings,
     pub projections: Vec<Projection>,
     /// Maximum idle time for a solo gate (five times this for the whole
@@ -623,6 +624,7 @@ fn dispatch_group(
             &config.pool,
             crate::chain_index::rpc::Rpc::at(&config.http, &url)
                 .with_cooldowns(&config.cooldowns)
+                .with_timestamp_flights(config.timestamp_flights.as_ref())
                 .with_cost(&cost),
             &config.settings,
             walkers,
@@ -1356,7 +1358,7 @@ async fn attempt(
         if let Some(gate) = &projection.gate {
             // Bound admission only. A stuck gate must leave its slot free
             // to retry, including when a shared walk falls back to solo.
-            match gate::solo(network_config.member_deadline, gate()).await {
+            match admission::solo(network_config.member_deadline, gate()).await {
                 Ok(Some(why)) => return (Attempt::Waiting(why), None, false),
                 Ok(None) => {}
                 Err(err) => return (Attempt::Ran(Err(err)), None, false),
@@ -1369,6 +1371,7 @@ async fn attempt(
                 chain_walk::RpcSource::new(
                     crate::chain_index::rpc::Rpc::at(&network_config.http, &projection.url)
                         .with_cooldowns(&network_config.cooldowns)
+                        .with_timestamp_flights(network_config.timestamp_flights.as_ref())
                         .with_cost(&cost),
                 )
                 .recording(&recorder),
@@ -1821,8 +1824,8 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
         let shadow = portal
             .filter(|p| p.mode == PortalMode::Shadow)
             .and_then(|p| spawn_shadow(jobs, p, net));
-        let admission = portal.and_then(|p| match p.mode {
-            PortalMode::Source { deadline } => admission(p, net, deadline),
+        let portal_source = portal.and_then(|p| match p.mode {
+            PortalMode::Source { deadline } => build_portal_source(p, net, deadline),
             PortalMode::Shadow => None,
         });
         spawn(
@@ -1832,13 +1835,19 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 pool: state.pool.clone(),
                 http: state.http.clone(),
                 cooldowns: Default::default(),
+                timestamp_flights: state
+                    .settings
+                    .market
+                    .indexes
+                    .share_timestamps
+                    .then(Default::default),
                 settings: state.settings.market.indexes.clone(),
                 projections,
                 member_deadline: Duration::from_secs(60),
                 post_fold_wait: Duration::from_millis(1),
                 stats: Arc::default(),
                 shadow,
-                portal: admission,
+                portal: portal_source,
             },
         );
     }
@@ -1846,7 +1855,7 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
 
 /// `net`'s portal as a source; `None` when its reader cannot be built
 /// (startup already checked it).
-fn admission(
+fn build_portal_source(
     settings: &PortalSettings,
     net: ChainNet,
     deadline: Duration,
@@ -2357,6 +2366,7 @@ mod tests {
                 .unwrap(),
             http: crate::http::Outbound::for_tests(),
             cooldowns: Default::default(),
+            timestamp_flights: None,
             settings: IndexSettings::default(),
             projections,
             member_deadline: Duration::from_secs(60),
