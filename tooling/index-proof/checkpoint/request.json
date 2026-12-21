@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../../services/catalyst/shop/src/market",
+    "crate_root": "checkpoint.rs",
+    "crate_name": "checkpoint_decision",
+    "source_files": ["checkpoint.rs"]
+  },
+  "scope": { "kind": "selected_unit", "roots": ["matches"] },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

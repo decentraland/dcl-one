@@ -74,6 +74,11 @@ than once. Check here before correcting something surprising.
   to declare the entry.
 - **`restricted_actions.proto` is a dead mirror.** The RestrictedActions interface is
   hand-wired JS plus ops, not protobuf-decoded; editing that proto here changes nothing.
+- **A scene built with SDK 7.22.3 has no particles where they burst.** That release writes
+  `PBParticleSystem.bursts` as a repeated field, and the engine reads one message. A burst with a
+  time makes the engine drop the entity's whole `PBParticleSystem`; one without is not seen. This
+  is accepted: such a scene runs without them, and nothing is said of it (`GONE_WITHOUT` in
+  `../scene-runtime/scene_rewrite/src/support.rs`).
 - **Avatar-attach transforms are written back to the scene** every frame, Unity-style:
   rotation player-relative, position an unrotated world-axis delta. The SDK's
   `getWorldTransform` special-cases attach, and scenes in the wild invert Unity's quirk by hand,

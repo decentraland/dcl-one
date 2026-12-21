@@ -64,8 +64,23 @@ function animateBackground(
   let disposed = false
   const overlayTexture = loadTexture(gl, overlayTextureUrl, () => disposed)
 
+  // The drawing buffer follows the canvas box and the pixel ratio. Observing the box keeps layout reads out of the
+  // frame loop (without ResizeObserver every frame measures, as before); the ratio is a cheap read, compared each frame.
+  let sizeDirty = true
+  let sizedDpr = 0
+  const resizeObserver =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => {
+          sizeDirty = true
+        })
+      : null
+  resizeObserver?.observe(canvas)
+
   const resize = () => {
     const dpr = window.devicePixelRatio || 1
+    if (!sizeDirty && dpr === sizedDpr) return
+    sizeDirty = resizeObserver === null
+    sizedDpr = dpr
     // Whole pixels: the canvas stores integers, so a fractional size (DPR 1.25, 1.5, …) would never compare equal
     // and the drawing buffer would be reallocated every frame.
     const w = Math.round(canvas.clientWidth * dpr)
@@ -77,7 +92,7 @@ function animateBackground(
   }
 
   const startTime = performance.now() / 1000
-  let frame = 0
+  let frame: number | null = null
 
   const render = () => {
     resize()
@@ -103,17 +118,48 @@ function animateBackground(
 
   // If the GPU reclaims the context (mobile memory pressure), stop the now no-op loop and reveal the
   // static fallback (behind the canvas) instead of spinning rAF forever.
+  let lost = false
   const onContextLost = () => {
-    cancelAnimationFrame(frame)
+    lost = true
+    stopWatching()
     canvas.remove()
   }
   canvas.addEventListener('webglcontextlost', onContextLost, false)
 
-  frame = requestAnimationFrame(render)
+  // Only draw while someone can see it: off screen or in a hidden tab the loop stops instead of spending GPU time.
+  let onScreen = true
+  const stop = () => {
+    if (frame !== null) cancelAnimationFrame(frame)
+    frame = null
+  }
+  const update = () => {
+    if (lost || disposed) return
+    const visible = onScreen && !document.hidden
+    if (visible && frame === null) frame = requestAnimationFrame(render)
+    else if (!visible) stop()
+  }
+  const intersection =
+    typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver(entries => {
+          onScreen = entries[entries.length - 1]!.isIntersecting
+          update()
+        })
+      : null
+  intersection?.observe(root)
+  document.addEventListener('visibilitychange', update)
+  // Stops the loop and everything that could restart or resize it; the 404 page never calls the cleanup below.
+  const stopWatching = () => {
+    stop()
+    intersection?.disconnect()
+    resizeObserver?.disconnect()
+    document.removeEventListener('visibilitychange', update)
+  }
+
+  update()
 
   return () => {
     disposed = true
-    cancelAnimationFrame(frame)
+    stopWatching()
     canvas.removeEventListener('webglcontextlost', onContextLost)
     gl.deleteProgram(program)
     gl.deleteShader(vs)
