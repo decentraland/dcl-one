@@ -23,12 +23,12 @@ const HOLE_MISMATCH_SHARE: f32 = 0.25;
 /// carries while it walks, seconds ([`carried_walk_speed`]): three pairs at the 10 Hz cadence.
 const CARRY_SPAN_SECS: f64 = 0.3;
 /// The shortest pair of the regular stream a carry is read over, seconds ([`carried_walk_speed`]):
-/// the 100 ms interval of the tiers that send velocities over [`CATCH_UP`], a start's bound. A
-/// queue the sender's uplink drains steadily packs states sent 100 ms apart closer, and each of
-/// their pairs runs further than its sent velocities, the same way, as a walk on moving ground
-/// does. Drained no faster than 1.7 times the pace, a pair's chord reads no more than 1.7 times the
-/// sender's speed. A drained queue the server thins to its tier's tick, every other state, keeps
-/// its pairs 100 ms apart and still reads as a carry.
+/// the sender's 100 ms regular spacing, the shortest interval a tier sends at, over [`CATCH_UP`],
+/// a start's bound. A queue the sender's uplink drains steadily packs states sent 100 ms apart
+/// closer, and each of their pairs runs further than its sent velocities, the same way, as a walk
+/// on moving ground does. Drained no faster than 1.7 times the pace, a pair's chord reads no more
+/// than 1.7 times the sender's speed. A drained queue the server thins to its tier's tick, every
+/// other state, keeps its pairs 100 ms apart and still reads as a carry.
 const CARRY_PAIR_MIN_SECS: f64 = 0.1 / CATCH_UP;
 /// Past the newest sample the avatar keeps its velocity for half this, then slows to a halt over
 /// the other half as a time constant: it never goes further than `v·0.2 s`, 200 ms of travel.
@@ -1647,7 +1647,6 @@ mod tests {
             tests::{moving, quantize, sample, HALF_STEP},
             Inserted,
         },
-        delay::Tier,
         legacy_animation::Announced,
         Pose, SampleKind,
     };
@@ -1681,7 +1680,7 @@ mod tests {
     }
 
     fn buffer_of(samples: impl IntoIterator<Item = (f64, Pose)>) -> SampleBuffer {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for (s, pose) in samples {
             buffer.insert(sample(s, SampleKind::Delta, pose));
         }
@@ -1736,7 +1735,7 @@ mod tests {
         let launch = Vec3::new(3.0, JUMP_SPEED, -1.0);
         for edge in MODES {
             for quantized in [false, true] {
-                let mut buffer = SampleBuffer::new(Tier::Mid);
+                let mut buffer = SampleBuffer::new();
                 for k in 1..=8 {
                     let s = 0.1 * k as f64;
                     let (position, velocity) = ballistic(s, Vec3::ZERO, launch);
@@ -2415,7 +2414,7 @@ mod tests {
             kind,
         ) in cases
         {
-            let mut buffer = SampleBuffer::new(Tier::Mid);
+            let mut buffer = SampleBuffer::new();
             let travel = 0.5 * (first.x + slow.x) * s as f32;
             let first = pose(0.0, first, first_grounded, 1, first_announced);
             buffer.insert(sample(0.0, SampleKind::Delta, first));
@@ -2816,7 +2815,7 @@ mod tests {
             };
             (0.2 * k as f64, pose)
         });
-        let mut buffer = SampleBuffer::new(Tier::Far);
+        let mut buffer = SampleBuffer::new();
         for (s, pose) in samples {
             buffer.insert(sample(s, SampleKind::Delta, pose));
         }
@@ -2834,7 +2833,7 @@ mod tests {
 
     #[test]
     fn a_discontinuity_holds_and_then_snaps() {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let here = Vec3::new(1.0, 0.0, 1.0);
         let there = Vec3::new(41.0, 0.0, 1.0);
         let nearby = Vec3::new(43.0, 0.0, 1.0);
@@ -2898,7 +2897,7 @@ mod tests {
         until: f64,
         ground: Option<f32>,
     ) -> Vec<(f64, RenderedPose)> {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
         let dt = 1.0 / f64::from(fps);
@@ -3017,7 +3016,7 @@ mod tests {
                 ..a
             })
             .collect();
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut kept = PoseSampler::new(EdgeMode::default());
         let mut switched = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
@@ -3329,7 +3328,7 @@ mod tests {
         // The same jump, its buffer pruned as the receiver prunes
         // it, 0.6 s behind the playhead: the avatar rises on to its apex and holds its height
         // there, whatever becomes of the points it stood on.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for arrival in jump_cut_off(10.0) {
             if arrival.r < 1.0 {
                 buffer.insert(arrival.sample);
@@ -3548,7 +3547,7 @@ mod tests {
         samples: &[(f64, Pose)],
         camera: impl Fn(Vec3) -> bool,
     ) -> (Vec<(f64, RenderedPose)>, PoseSampler, usize) {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let asked = std::cell::Cell::new(0);
@@ -3764,7 +3763,7 @@ mod tests {
     /// the buffer pruned 0.6 s behind it as the playback prunes it. Returns the frames and the
     /// snaps.
     fn play_pruned(samples: &[(f64, Pose)]) -> (Vec<(f64, RenderedPose)>, u64) {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let dt: f64 = 1.0 / 60.0;
@@ -3850,7 +3849,7 @@ mod tests {
         // and pruned behind it: every frame draws with the speeds of the buffer as it stands, the
         // carry's included, and the carry shows in them once a whole run has it.
         let samples = walk_on_platform(|s| 10.0 * (s - 3.0).max(0.0) as f32);
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let dt: f64 = 1.0 / 60.0;
@@ -4096,7 +4095,7 @@ mod tests {
             })
             .collect();
         arrivals.sort_by(|a, b| a.r.total_cmp(&b.r));
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 120.0;
         let mut pending = arrivals.iter().peekable();
@@ -4173,7 +4172,7 @@ mod tests {
         // 12 m further at a jog. The playhead jumps past the teleport onto that path: the pose
         // stood at the teleport already, so the way to the path is a correction run over, not
         // a snap.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         buffer.insert(sample(
             0.0,
             SampleKind::Teleport,
@@ -4196,7 +4195,7 @@ mod tests {
 
         // A teleport that arrives ahead of the playhead older than every kept point is the first
         // one, which the path holds before it: the pose snaps to it as it arrives.
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         buffer.insert(sample(
             1.0,
             SampleKind::Delta,
@@ -4253,7 +4252,7 @@ mod tests {
         until: f64,
         behind: f64,
     ) -> Vec<(f64, RenderedPose)> {
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         let mut sampler = PoseSampler::new(EdgeMode::default());
         sampler.tune(shaping);
         let mut pending = arrivals.iter().peekable();
@@ -4454,7 +4453,7 @@ mod tests {
         // Under the limit, as on the springs, the avatar moves with it rather than staying
         // metres behind to close over the next seconds.
         let arrivals = run_with_gap(6.0, 6.0, (4.0, 4.0));
-        let mut buffer = SampleBuffer::new(Tier::Mid);
+        let mut buffer = SampleBuffer::new();
         for arrival in &arrivals {
             buffer.insert(arrival.sample);
         }
