@@ -30,5 +30,6 @@ Both clients that read Pulse, the Bevy explorer and Unity Explorer, read a state
 - One subject's times can lie up to 250 ms behind another's that arrived at the same moment. The Bevy explorer's tick unwrap and its shared clock floor, a minimum of receive time minus tick, are unaffected: an earlier tick never lowers the floor. Unity Explorer compares times within one subject only.
 - Each avatar's playback delay now covers its sender's uplink jitter, as it already covers the downlink's.
 - `sample_ms` moves only its sender's own states, only within 250 ms before their arrival and never after it. Positions are already trusted from the client and nothing authoritative reads this time.
+- Authoritative checks use arrival time (`PeerSnapshot.server_tick`); the placed time can be up to 250 ms earlier at the sender's choice, so a check that read it (speed or distance, a race or trigger judged by time, a hit rewound to when it was made) would give a cheater those 250 ms.
 - A route that becomes slower for good by more than 250 ms keeps that sender's states 250 ms early until the offset creeps up to it.
 - Batches without the sample-tick feature still stamp every subject with the flush time, which can lie after the subject's next emote event; no client reads batches yet.
