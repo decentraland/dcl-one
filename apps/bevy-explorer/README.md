@@ -152,12 +152,9 @@ base context with write permission, and checks out only the action. It resolves 
 (`resolve-comment-pr.sh`: the run's own, else the open pull request whose head is the run's
 commit) and whether the run's *Changes* job selected an explorer job (`explorer-run-selected.sh`:
 *Test Suite*, *Headless Smoke*, *Clippy* or the web build not skipped). A run that selected none,
-such as a backend-only change, leaves the pull request without a comment. When the run is
-requested, both sections go to pending; when its test jobs, or its build jobs, end while the run
-goes on (`explorer-section-ended.sh`, a wait with a limit in a job without write permission),
-that section is written from the jobs. The build section does not wait for the preview
-publication: its row says publishing until the completed run links the preview. The preview is
-served from `cdn.decentraland.org`, which has no sign-in page: there MetaMask and Coinbase sign in
+such as a backend-only change, leaves the pull request without a comment. For selected runs, both sections
+stay pending until CI finishes. The preview is served from `cdn.decentraland.org`, which has no
+sign-in page: there MetaMask and Coinbase sign in
 with the browser wallet on the Explorer's own page, for a day and for that tab only, since every
 package on that origin reads its `localStorage`; the social methods and WalletConnect are refused
 with a message (`library/explorer-core/shell/walletLogin.ts`). When the run
@@ -361,6 +358,25 @@ docker run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileg
   --tmpfs /data:rw,nosuid,nodev,noexec,size=1g,uid=1000,gid=1000 \
   --entrypoint /usr/local/bin/dcl_deno_ipc <image> --sandbox-self-test --require
 ```
+
+## Reusing the profile picture renderer
+
+`avatar_render --avatars <payload.json>` draws a payload and exits. For consecutive
+jobs on one content server use `avatar_render --serve`. Send one line per job on stdin
+and wait for the matching line on stdout before sending another.
+
+```json
+{"id":"job-1","path":"/tmp/run-1/avatars.json"}
+```
+
+The ID is 1 to 128 ASCII letters, digits, dots, underscores or hyphens, excluding
+`.` and `..`. Each line, including its newline,
+must fit in 8192 bytes. Use absolute paths for the payload and output files. Keep
+`baseUrl` the same for the session. A successful job writes `@avatar_render job-1 0`
+on its own line after all files have been written. Ignore log lines. A failure exits
+with the same code as a single run. Closing stdin between jobs exits successfully.
+The [worker](../../infra/containers/README.md) defaults to one job per process. With reuse enabled it stops the process
+when the backlog drains.
 
 ## Profile picture parity
 

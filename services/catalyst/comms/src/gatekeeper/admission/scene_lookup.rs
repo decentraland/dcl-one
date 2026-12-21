@@ -1,6 +1,7 @@
 //! Scene lookup responsibilities.
 use super::*;
-use crate::world_identity::signed_realm_name;
+use crate::gatekeeper::admission::scene_rooms::{genesis_not_hosted, genesis_room_realm};
+use crate::world_identity::{GENESIS_CITY_REALM, signed_realm_name};
 
 pub(crate) fn meta_str(meta: &Value, key: &str) -> Option<String> {
     meta.get(key)
@@ -78,7 +79,10 @@ pub(crate) async fn participant_room(
     if parcel.canonical() != pointer {
         return Ok(None);
     }
-    let realm = if is_world_realm_name(realm) {
+    let realm = if realm == GENESIS_CITY_REALM {
+        let node = genesis_room_realm(&state.settings.realm_name).ok_or_else(genesis_not_hosted)?;
+        crate::world_identity::RealmId::Shared(node.to_string())
+    } else if is_world_realm_name(realm) {
         let Some(world) = raw_world(realm) else {
             return Ok(None);
         };

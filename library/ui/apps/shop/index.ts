@@ -1,6 +1,7 @@
 export { ShopFooter } from './ShopFooter'
 export { default as ShopChrome, ShopNavigation } from './ShopChrome'
 export type { ShopNavSet, ShopNavTab, ShopSection } from './ShopChrome'
+export { fitsManaAction, ShopManaAction, type ShopManaActionProps } from './ShopManaAction'
 export { ShopManaMark } from './ShopManaMark'
 export * from './ShopSearch'
 export { ShopHeldCredits } from './ShopHeldCredits'
@@ -118,7 +119,6 @@ export {
   namePricePosition,
   type ShopNamesFiltersProps
 } from './names/ShopNamesFilters'
-export { ShopSellForm } from './ShopSellForm'
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'
 export { ShopOutfitDetail } from './ShopOutfitDetail'
@@ -184,6 +184,7 @@ export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSug
 export { ShopBuyGuideDialog, type ShopBuyGuideDialogProps, type ShopBuyGuideNetwork } from './ShopBuyGuideDialog'
 export { ShopApproveOffers, ShopOffersUnauthorized, type ShopApproveOffersProps, type ShopOffersUnauthorizedProps } from './ShopApproveOffers'
 export { ShopCancelOffer, ShopOfferCancelled, type ShopCancelOfferProps } from './ShopCancelOffer'
+export { ShopContractLink, type ShopContractLinkProps } from './ShopContractLink'
 export { ShopEthereumChecks, type ShopEthereumChecksProps } from './ShopEthereumChecks'
 export { ShopEthereumNotice, type ShopEthereumNoticeProps, type ShopEthereumNoticeReason } from './ShopEthereumNotice'
 export { ShopEthereumReview, type ShopEthereumBlock, type ShopEthereumItem, type ShopEthereumReviewProps, type ShopEthereumStep } from './ShopEthereumReview'

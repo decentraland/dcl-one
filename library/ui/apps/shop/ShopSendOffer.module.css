@@ -37,14 +37,6 @@
     color: var(--dcl-text-secondary-on-brand);
   }
 
-  /* The MANA mark level with the words on either side. */
-  .offer {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--dcl-space-4);
-    white-space: nowrap;
-  }
-
   /* An amount too long for the button, right over the buttons; a long run of decimals breaks onto the next line. */
   .amount {
     composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';

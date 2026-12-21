@@ -421,6 +421,10 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
     } else {
         serde_json::from_value(row.scope.clone())?
     };
+    if row.cause_kind == "scene" {
+        let audiences = super::streaming::cast::audience_rooms(&state.pool, &rooms).await?;
+        rooms.extend(audiences);
+    }
     rooms.sort();
     rooms.dedup();
     let room = if !row.cursor_sid.is_empty() {
@@ -611,26 +615,39 @@ async fn run_batch(state: &CommsState) -> Result<()> {
 }
 
 pub(super) fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
+    if !state.livekit.configured {
+        return;
+    }
     let state = state.clone();
-    jobs.spawn_leased(super::BAN_REMOVAL_JOB,move |ctx| {
-        let state=state.clone();
-        async move {
-            let mut passes=0u64;
-            loop {
-                tokio::select! { _=ctx.cancel.cancelled()=>return Ok(()), result=run_batch(&state)=>result? }
-                passes=passes.wrapping_add(1);
-                if passes%60==1 {
-                    let (count,oldest,attempts):(i64,Option<NaiveDateTime>,Option<i32>)=sqlx::query_as("SELECT count(*),min(created_at),max(attempts) FROM social.livekit_removal_intents").fetch_one(&state.pool).await?;
+    let mut acquisition = None;
+    let mut passes = 0u64;
+    jobs.register_media_with_handoff(
+        super::BAN_REMOVAL_JOB,
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(1)),
+        move |ctx| {
+            let current = ctx.lease().map_or(0, crate::jobs::LeaseControl::acquisition);
+            if acquisition != Some(current) {
+                acquisition = Some(current);
+                passes = 0;
+            }
+            let sample = passes.is_multiple_of(60);
+            passes = passes.wrapping_add(1);
+            let state = state.clone();
+            async move {
+                ctx.interruptible(run_batch(&state)).await??;
+                if sample {
+                    let (count,oldest,attempts):(i64,Option<NaiveDateTime>,Option<i32>)=ctx.interruptible(
+                        sqlx::query_as("SELECT count(*),min(created_at),max(attempts) FROM social.livekit_removal_intents").fetch_one(&state.pool)
+                    ).await??;
                     declarations::LIVEKIT_REMOVAL_PENDING.handle([]).set(crate::casts::i64_f64(count));
                     declarations::LIVEKIT_REMOVAL_OLDEST_SECONDS.handle([]).set(crate::casts::i64_f64(oldest.map(|at|(now_utc()-at).num_seconds().max(0)).unwrap_or(0)));
-                    declarations::LIVEKIT_REMOVAL_MAX_ATTEMPTS.handle([]).set(attempts.unwrap_or(0) as f64);
+                    declarations::LIVEKIT_REMOVAL_MAX_ATTEMPTS.handle([]).set(f64::from(attempts.unwrap_or(0)));
                     ctx.progress(format!("{count} pending removal intents"));
                 }
-                ctx.pass_done();
-                tokio::select! { _=ctx.cancel.cancelled()=>return Ok(()), _=tokio::time::sleep(Duration::from_secs(1))=>{} }
+                Ok(())
             }
-        }
-    });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -642,6 +659,30 @@ pub(super) fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
 )]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn primary_without_livekit_cannot_hold_the_removal_lease() {
+        use crate::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
+        let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+        let mut settings = crate::gatekeeper::Settings::for_tests();
+        settings.livekit.configured = false;
+        let state = Arc::new(CommsState::new(
+            pool,
+            crate::http::Outbound::for_tests(),
+            settings,
+            None,
+            None,
+            Arc::new(StubPolicy::default()),
+            Arc::new(StubScenes::default()),
+            Arc::new(crate::presence::Presence::new()),
+            Arc::new(StubDirectory::default()),
+        ));
+        let jobs = Jobs::new();
+        spawn_jobs(&state, &jobs);
+        jobs.start_media_dispatcher();
+        assert!(jobs.media_reports().is_empty());
+        assert!(jobs.report().is_empty());
+    }
 
     #[test]
     fn retry_ceiling_doubles_caps_and_never_overflows() {
@@ -2002,10 +2043,11 @@ mod tests {
         let state = Arc::new(state);
         let jobs = Jobs::new();
         spawn_jobs(&state, &jobs);
+        jobs.start_media_dispatcher();
         // Waits on the job's own state; the bound only ends a hang.
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                let report = jobs.report();
+                let report = jobs.media_reports();
                 let job = report
                     .iter()
                     .find(|r| r.name == "comms-livekit-ban-removal")

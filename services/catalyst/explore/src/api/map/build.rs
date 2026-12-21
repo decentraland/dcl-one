@@ -43,11 +43,11 @@
 //! Known differences from the atlas: an order whose seller no longer owns
 //! the token shows no price (the subgraph keeps a transferred order as the
 //! token's `activeOrder`, and the atlas prices it until it expires); a
-//! trade priced in USD-pegged MANA prices nothing (Shop reads MANA prices
-//! only); a bid does not move `updatedAt`; rental listings are this node's
+//! USD-pegged trade shows the MANA equivalent at Shop's display rate when
+//! available; a bid does not move `updatedAt`; rental listings are this node's
 //! own (`signatures.*`), not another signatures server's, and are not
-//! checked against the token's current owner (Shop's `rental-listing-status`
-//! job cancels a listing whose asset left its lessor).
+//! checked against the token's current owner (Shop reconciles ownership
+//! after LAND publication).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -175,6 +175,8 @@ pub struct LandMarketRead {
     pub rows: LandMarketSnapshot,
     /// What the rows cover; `None` makes the next read whole.
     pub generation: Option<MarketGeneration>,
+    /// Opaque display price captured when pricing the rows, including a missing quote.
+    pub price_mark: Option<String>,
 }
 
 #[derive(Debug)]
@@ -220,6 +222,7 @@ pub trait LandMarket: Send + Sync {
                 complete: true,
                 rows: self.snapshot(conn, chain_id, land, estate, now).await?,
                 generation: None,
+                price_mark: None,
             })
         })
     }
@@ -238,6 +241,7 @@ pub trait LandMarket: Send + Sync {
         land: &'a str,
         estate: &'a str,
         now: chrono::DateTime<chrono::Utc>,
+        snapshot_price: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Marks, LandMarketError>>;
 
     /// LAND `token_id`'s own data document, for the parcel metadata

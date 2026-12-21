@@ -38,7 +38,7 @@ pub(super) const FOLD_TRANSACTION_SECONDS: dcl_metrics::HistogramFamily<2> =
     );
 pub(super) const DEFERRED_RECEIPTS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
     "catalyst_index_sales_deferred_receipts_total",
-    "Individual receipt retries deferred past the sales transaction work deadline.",
+    "Individual receipt retries deferred past the sales evidence deadline.",
     Some(dcl_metrics::Unit::Count),
     &["network"],
 );
