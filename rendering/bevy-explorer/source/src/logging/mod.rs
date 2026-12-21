@@ -5,10 +5,12 @@ mod debug_panel;
 mod runtime_filter;
 
 #[cfg(not(target_arch = "wasm32"))]
-use bevy::log::tracing_subscriber::{fmt::writer::BoxMakeWriter, Layer};
+use bevy::log::tracing_subscriber::fmt::writer::BoxMakeWriter;
+#[cfg(target_arch = "wasm32")]
+use bevy::log::tracing_subscriber::{layer::Context, registry::LookupSpan};
 use bevy::{
     log::{
-        tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry},
+        tracing_subscriber::{layer::SubscriberExt, EnvFilter, Layer, Registry},
         BoxedLayer,
     },
     prelude::*,
@@ -70,15 +72,34 @@ impl Logging {
             set_global(subscriber);
         }
         #[cfg(target_arch = "wasm32")]
-        set_global(subscriber.with(tracing_wasm::WASMLayer::new(
-            tracing_wasm::WASMLayerConfig::default(),
-        )));
+        {
+            let config = tracing_wasm::WASMLayerConfigBuilder::new()
+                .set_report_logs_in_timings(false)
+                .build();
+            set_global(subscriber.with(WebConsole(tracing_wasm::WASMLayer::new(config))));
+        }
 
         app.insert_resource(LogFilter {
             current: startup_directives.clone(),
             startup: startup_directives,
             filter,
         });
+    }
+}
+
+// User Timing entries live for the lifetime of the page and each worker.
+// The event setting leaves span timings enabled, so forward only events.
+// A per-layer filter would make every span callsite's interest `sometimes`.
+#[cfg(target_arch = "wasm32")]
+struct WebConsole(tracing_wasm::WASMLayer);
+
+#[cfg(target_arch = "wasm32")]
+impl<S> Layer<S> for WebConsole
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
+        self.0.on_event(event, ctx);
     }
 }
 
