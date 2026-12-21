@@ -11,6 +11,11 @@ const THIRDWEB: EthereumWallet = { kind: "thirdweb", session: "1" };
 const MAGIC: EthereumWallet = { kind: "magic", key: "pk_example_magic" };
 const tx: SignableTransaction = { chainId: TEST_CHAIN, nonce: 1, to: `0x${"c3".repeat(20)}`, data: "0x", value: 0n, gas: 21_000n, maxFeePerGas: 1n, maxPriorityFeePerGas: 1n };
 
+const GO = () => {};
+const ENDED = () => {
+  throw new Error("the attempt ended");
+};
+
 /** A wallet that each read takes from `seq`, keeping the last. */
 const walletSeq = (...seq: (EthereumWallet | null)[]) => {
   let i = 0;
@@ -22,7 +27,7 @@ describe("the wallet that signs a step", () => {
     const signer = testSigner();
     const magic = vi.fn();
     const sign = createWalletSigner({ wallet: () => THIRDWEB, thirdweb: async () => signer, magic });
-    await (await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx);
+    await (await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, GO);
     expect(signer.signed).toEqual([tx]);
     expect(magic).not.toHaveBeenCalled();
   });
@@ -32,8 +37,8 @@ describe("the wallet that signs a step", () => {
     const thirdweb = vi.fn<SignerFactory>();
     const magic = vi.fn(async () => signer);
     const sign = createWalletSigner({ wallet: () => MAGIC, thirdweb, magic });
-    await (await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx);
-    expect(magic).toHaveBeenCalledWith(ACCOUNT, TEST_CHAIN, "pk_example_magic", expect.any(Function));
+    await (await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, GO);
+    expect(magic).toHaveBeenCalledWith(ACCOUNT, TEST_CHAIN, "pk_example_magic");
     expect(thirdweb).not.toHaveBeenCalled();
     expect(signer.signed).toEqual([tx]);
   });
@@ -57,7 +62,7 @@ describe("the wallet that signs a step", () => {
     const magic = vi.fn();
     const failing = { address: ACCOUNT, signTransaction: async () => Promise.reject(new Error("refused")) };
     const sign = createWalletSigner({ wallet: () => THIRDWEB, thirdweb: async () => failing, magic });
-    await expect((await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx)).rejects.toThrow("refused");
+    await expect((await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, GO)).rejects.toThrow("refused");
     expect(magic).not.toHaveBeenCalled();
   });
 
@@ -65,7 +70,7 @@ describe("the wallet that signs a step", () => {
     const signer = testSigner();
     const sign = createWalletSigner({ wallet: walletSeq(THIRDWEB, THIRDWEB, MAGIC), thirdweb: async () => signer, magic: vi.fn() });
     const made = await sign(ACCOUNT, TEST_CHAIN);
-    await expect(made.signTransaction(tx)).rejects.toThrow();
+    await expect(made.signTransaction(tx, GO)).rejects.toThrow();
     expect(signer.signed).toEqual([]);
   });
 
@@ -79,24 +84,17 @@ describe("the wallet that signs a step", () => {
     const signer = testSigner();
     const sign = createWalletSigner({ wallet: walletSeq(MAGIC, MAGIC, MAGIC, null), thirdweb: vi.fn<SignerFactory>(), magic: async () => signer });
     const made = await sign(ACCOUNT, TEST_CHAIN);
-    await expect(made.signTransaction(tx)).rejects.toThrow();
+    await expect(made.signTransaction(tx, GO)).rejects.toThrow();
     expect(signer.signed).toEqual([tx]);
   });
 
-  it("should hand Magic the check it asks right before Magic is asked", async () => {
-    const wallet = walletSeq(MAGIC, MAGIC, null);
-    let still: (() => void) | null = null;
-    const sign = createWalletSigner({
-      wallet,
-      thirdweb: vi.fn<SignerFactory>(),
-      magic: async (_account, _chain, _key, check) => {
-        still = check;
-        return testSigner();
-      },
-    });
-    await sign(ACCOUNT, TEST_CHAIN);
-    expect(still).not.toBeNull();
-    expect(() => still!()).toThrow();
+  it("should hand the wallet the attempt's guard, so an attempt that ended asks it nothing", async () => {
+    for (const wallet of [THIRDWEB, MAGIC]) {
+      const signer = testSigner();
+      const sign = createWalletSigner({ wallet: () => wallet, thirdweb: async () => signer, magic: async () => signer });
+      await expect((await sign(ACCOUNT, TEST_CHAIN)).signTransaction(tx, ENDED)).rejects.toThrow("the attempt ended");
+      expect(signer.signed).toEqual([]);
+    }
   });
 });
 
@@ -106,7 +104,7 @@ describe("the wallet that signs an offer", () => {
   it("should be none when no wallet of the account can sign here", async () => {
     const thirdweb = vi.fn();
     const magic = vi.fn();
-    expect(await createOfferSign({ wallet: () => null, buildChainId: () => TEST_CHAIN, thirdweb, magic })(typed, ACCOUNT)).toBeNull();
+    expect(await createOfferSign({ wallet: () => null, buildChainId: () => TEST_CHAIN, thirdweb, magic })(typed, ACCOUNT, GO)).toBeNull();
     expect(thirdweb).not.toHaveBeenCalled();
     expect(magic).not.toHaveBeenCalled();
   });
@@ -114,7 +112,7 @@ describe("the wallet that signs an offer", () => {
   it("should be thirdweb's signature for a thirdweb account", async () => {
     const magic = vi.fn();
     const sign = createOfferSign({ wallet: () => THIRDWEB, buildChainId: () => TEST_CHAIN, thirdweb: async () => "0xthirdweb", magic });
-    expect(await sign(typed, ACCOUNT)).toBe("0xthirdweb");
+    expect(await sign(typed, ACCOUNT, GO)).toBe("0xthirdweb");
     expect(magic).not.toHaveBeenCalled();
   });
 
@@ -122,7 +120,7 @@ describe("the wallet that signs an offer", () => {
     const thirdweb = vi.fn();
     const magic = vi.fn(async () => "0xmagic");
     const sign = createOfferSign({ wallet: () => MAGIC, buildChainId: () => TEST_CHAIN, thirdweb, magic });
-    expect(await sign(typed, ACCOUNT)).toBe("0xmagic");
+    expect(await sign(typed, ACCOUNT, GO)).toBe("0xmagic");
     expect(magic).toHaveBeenCalledWith(typed, ACCOUNT, TEST_CHAIN, "pk_example_magic", expect.any(Function));
     expect(thirdweb).not.toHaveBeenCalled();
   });
@@ -130,12 +128,31 @@ describe("the wallet that signs an offer", () => {
   it("should never try Magic when thirdweb fails", async () => {
     const magic = vi.fn();
     const sign = createOfferSign({ wallet: () => THIRDWEB, buildChainId: () => TEST_CHAIN, thirdweb: async () => Promise.reject(new Error("down")), magic });
-    await expect(sign(typed, ACCOUNT)).rejects.toThrow("down");
+    await expect(sign(typed, ACCOUNT, GO)).rejects.toThrow("down");
     expect(magic).not.toHaveBeenCalled();
+  });
+
+  it("should ask the thirdweb wallet nothing once the attempt ended", async () => {
+    const thirdweb = vi.fn(async () => "0xthirdweb");
+    const sign = createOfferSign({ wallet: () => THIRDWEB, buildChainId: () => TEST_CHAIN, thirdweb, magic: vi.fn() });
+    await expect(sign(typed, ACCOUNT, ENDED)).rejects.toThrow("the attempt ended");
+    expect(thirdweb).not.toHaveBeenCalled();
+  });
+
+  it("should hand Magic the attempt's guard with the wallet's own check", async () => {
+    const asked = vi.fn();
+    const magic = async (_typed: unknown, _account: string, _chain: number, _key: string, check: () => void) => {
+      check();
+      asked();
+      return "0xmagic";
+    };
+    await expect(createOfferSign({ wallet: () => MAGIC, buildChainId: () => TEST_CHAIN, thirdweb: vi.fn(), magic })(typed, ACCOUNT, ENDED)).rejects.toThrow("the attempt ended");
+    await expect(createOfferSign({ wallet: walletSeq(MAGIC, THIRDWEB), buildChainId: () => TEST_CHAIN, thirdweb: vi.fn(), magic })(typed, ACCOUNT, GO)).rejects.toThrow();
+    expect(asked).not.toHaveBeenCalled();
   });
 
   it("should drop the signature when the wallet changed meanwhile", async () => {
     const sign = createOfferSign({ wallet: walletSeq(MAGIC, THIRDWEB), buildChainId: () => TEST_CHAIN, thirdweb: vi.fn(), magic: async () => "0xmagic" });
-    await expect(sign(typed, ACCOUNT)).rejects.toThrow();
+    await expect(sign(typed, ACCOUNT, GO)).rejects.toThrow();
   });
 });

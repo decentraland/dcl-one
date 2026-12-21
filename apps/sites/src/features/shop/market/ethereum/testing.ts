@@ -118,14 +118,18 @@ export function scriptCall<const abi extends Abi>(chain: FakeChain, to: string, 
 
 export const ERC20_READS = parseAbi(["function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
 
-/** A signer for a key made now, as the in-app wallet would sign. `tamper` changes what it signs. */
+/**
+ * A signer for a key made now, as the in-app wallet would sign: it asks the attempt's guard first, and signs nothing when it
+ * throws. `tamper` changes what it signs.
+ */
 export function testSigner(tamper?: (tx: SignableTransaction) => SignableTransaction): TransactionSigner & { signed: SignableTransaction[] } {
   const key = privateKeyToAccount(generatePrivateKey());
   const signed: SignableTransaction[] = [];
   return {
     address: key.address.toLowerCase(),
     signed,
-    async signTransaction(tx) {
+    async signTransaction(tx, guard) {
+      guard();
       signed.push(tx);
       const t = tamper ? tamper(tx) : tx;
       return key.signTransaction({ type: "eip1559", chainId: t.chainId, nonce: t.nonce, to: t.to, data: t.data, value: t.value, gas: t.gas, maxFeePerGas: t.maxFeePerGas, maxPriorityFeePerGas: t.maxPriorityFeePerGas });
@@ -182,7 +186,8 @@ export type MagicAnswer = (raw: Hex, request: Record<string, string>) => unknown
 /**
  * A Magic client for a key made now, as Magic's SDK answers: logged in as that key's address on `chainId`, signing what it
  * is asked (`tamper` changes what it signs, `answer` how it answers), and recording every method asked. `gate` holds a
- * signature until the test lets it go.
+ * signature until the test lets it go; `holdChainId` holds the answer to the nth `eth_chainId` read (the first proves a
+ * new client, the next ones each signature) until its promise settles.
  */
 export function fakeMagic(chainId: EthereumChainId = TEST_CHAIN) {
   const key = privateKeyToAccount(generatePrivateKey());
@@ -196,6 +201,8 @@ export function fakeMagic(chainId: EthereumChainId = TEST_CHAIN) {
     answer: ((raw) => ({ raw, tx: {} })) as MagicAnswer,
     tamper: (tx: Record<string, string>) => tx,
     gate: null as Promise<void> | null,
+    chainIdReads: 0,
+    holdChainId: null as { at: number; until: Promise<void> } | null,
   };
   const client = {
     user: { isLoggedIn: async () => state.loggedIn, logout: async () => undefined, getIdToken: async () => "" },
@@ -204,7 +211,11 @@ export function fakeMagic(chainId: EthereumChainId = TEST_CHAIN) {
       async request({ method, params = [] }: { method: string; params?: unknown[] }): Promise<unknown> {
         state.asked.push(method);
         if (method === "eth_accounts") return state.accounts;
-        if (method === "eth_chainId") return state.chainId;
+        if (method === "eth_chainId") {
+          const read = ++state.chainIdReads;
+          if (state.holdChainId?.at === read) await state.holdChainId.until;
+          return state.chainId;
+        }
         if (method === "eth_signTransaction") {
           const request = params[0] as Record<string, string>;
           state.requests.push(request);

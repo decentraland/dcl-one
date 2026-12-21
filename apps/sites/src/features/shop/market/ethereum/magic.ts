@@ -134,10 +134,10 @@ export function signedBytes(answer: unknown): Hex {
 }
 
 /**
- * `account`'s Magic signer on `chainId` with `key`. `still` is the caller's own check (the wallet and the sign-in it chose),
- * asked right before Magic is: after the login and the chain were proven again.
+ * `account`'s Magic signer on `chainId` with `key`. Each signature's `guard` is asked right before Magic is: after the login
+ * and the chain were proven again, with nothing awaited in between.
  */
-export function magicSigner(account: string, chainId: EthereumChainId, key: string, still: () => void): Promise<TransactionSigner> {
+export function magicSigner(account: string, chainId: EthereumChainId, key: string): Promise<TransactionSigner> {
   const self = account.toLowerCase();
   if (!key) return Promise.reject(unavailable("No Magic key here."));
   const entry = hold(self, chainId, key);
@@ -145,10 +145,10 @@ export function magicSigner(account: string, chainId: EthereumChainId, key: stri
     if (entry.forgotten) throw unavailable("This sign-in ended.");
     return {
       address: self,
-      async signTransaction(tx: SignableTransaction): Promise<Hex> {
+      async signTransaction(tx: SignableTransaction, guard: () => void): Promise<Hex> {
         if (tx.chainId !== chainId) throw unavailable("Magic was made for another chain.");
         const client = await ready(entry, self, chainId);
-        still();
+        guard();
         const answer = await client.rpcProvider.request({ method: "eth_signTransaction", params: [magicTransaction(self, tx)] });
         if (entry.forgotten) throw unavailable("This sign-in ended.");
         return signedBytes(answer);
@@ -159,14 +159,14 @@ export function magicSigner(account: string, chainId: EthereumChainId, key: stri
 
 /**
  * Signs `typedData` with `account`'s Magic client on `chainId` and `key`: an offer, whose domain and signer the offer signer
- * checks. `still` is asked right before Magic is, as for a transaction.
+ * checks. `guard` is asked right before Magic is, as for a transaction.
  */
-export async function magicSignTypedData(typedData: unknown, account: string, chainId: EthereumChainId, key: string, still: () => void): Promise<string> {
+export async function magicSignTypedData(typedData: unknown, account: string, chainId: EthereumChainId, key: string, guard: () => void): Promise<string> {
   const self = account.toLowerCase();
   if (!key) throw unavailable("No Magic key here.");
   const entry = hold(self, chainId, key);
   const client = await ready(entry, self, chainId);
-  still();
+  guard();
   const signature = await signTypedData(typedData, self, client.rpcProvider);
   if (entry.forgotten) throw unavailable("This sign-in ended.");
   return signature;

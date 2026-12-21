@@ -35,8 +35,11 @@ export type ConfirmableIntent = SigningIntent | EthereumPurchaseIntent;
 /** An intent a confirmation point made (`confirmIntent`); a plain object built anywhere else is not one. */
 export type ConfirmedIntent<I extends ConfirmableIntent = SigningIntent> = Readonly<I> & { readonly [CONFIRMED]: true };
 
-/** Signs `typedData` for `from` against `intent`; the signer checks both again before it signs. */
-export type BoundSign = (from: string, typedData: unknown, intent: ConfirmedIntent) => Promise<string>;
+/**
+ * Signs `typedData` for `from` against `intent`; the signer checks both again before it signs. `live` is the confirmation,
+ * which a signer that waits before asking its wallet reads again right before it does.
+ */
+export type BoundSign = (from: string, typedData: unknown, intent: ConfirmedIntent, live: () => boolean) => Promise<string>;
 
 /**
  * Sends `tx`, the purchase's `step`, against `intent` and answers its hash; the sender checks both again before it signs.
@@ -184,7 +187,7 @@ export function intentProvider<P extends RequestProvider>(provider: P, intent: C
     if (!live()) throw new ReviewEndedError();
     // Used from here on, whatever the signer answers: a signature that fails may still have been made.
     spend(intent, checked.units);
-    const signature = await bound(from, typed, intent as ConfirmedIntent);
+    const signature = await bound(from, typed, intent as ConfirmedIntent, live);
     if (!live()) throw new ReviewEndedError();
     return signature;
   };

@@ -28,7 +28,7 @@ import { ReviewEndedError } from "@shop/model/review";
 import { newAttemptId } from "@web-core/web-lock";
 import { ERC20_ABI } from "@shop/market/lib/contracts";
 import { broadcast, callAt, estimateGasAt, headAtLeast, isRevert, onceBlockIsThere, type BroadcastOutcome, type Sleep } from "./chain";
-import { withDeadline } from "./deadline";
+import { DeadlineError, withDeadline } from "./deadline";
 import { SendLockUnavailableError, type SendLock } from "./lock";
 import { minedFloor, onChain, recordsOf, unresolved, type RecordStore, type SendRecord } from "./records";
 import { nonceFor, resolveRecords } from "./resolve";
@@ -187,12 +187,18 @@ export function createEthereumSender(deps: SenderDeps) {
 
       let raw: Hex;
       try {
-        raw = await withDeadline(SIGNER_DEADLINE_MS, async () => {
+        raw = await withDeadline(SIGNER_DEADLINE_MS, async (signal) => {
           const signer = await deps.signer(self, chainId);
           if (signer.address !== self) throw new Error("another account");
-          return signer.signTransaction(signable);
+          // Asked by the wallet right before it signs: once this attempt ran out of time or its review ended, nothing is.
+          return signer.signTransaction(signable, () => {
+            if (signal.aborted) throw new DeadlineError();
+            stillAllowed();
+          });
         });
-      } catch {
+      } catch (e) {
+        // The review ending, or the capability or the step no longer holding, says so; anything else is the wallet's.
+        if (e instanceof ReviewEndedError || e instanceof SendRefusedError) throw e;
         throw new SendRefusedError("signer");
       }
       if (!(await signedExactly(raw, signable, self))) throw new SendRefusedError("signer");

@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
+import { ReviewEndedError } from "@shop/model/review";
 import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { BidIntent } from "@shop/market/lib/signingIntent";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { createBidTrade } from "../lib/trades";
 import { magicSignTypedData, resetMagicForTests, setMagicConnectForTests } from "./magic";
 import { createOfferSigner } from "./offerSigner";
+import { SIGNER_DEADLINE_MS } from "./sender";
 import { fakeMagic } from "./testing";
 import { createOfferSign } from "./wallets";
 
@@ -150,7 +152,7 @@ describe("an offer on Ethereum signed through Magic", () => {
   });
 
   /** Signs the trade the offer dialog builds for `account`, with its Magic sign-in picked as the site picks it. */
-  const make = (account: string) => {
+  const make = (account: string, live: () => boolean = () => true) => {
     const expiresAtMs = Math.floor(Date.now() / 1000) * 1000 + WEEK;
     const intent: BidIntent = { kind: "bid", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, priceWei: PRICE, expiresAtMs };
     const signOffer = createOfferSigner({
@@ -160,8 +162,8 @@ describe("an offer on Ethereum signed through Magic", () => {
     });
     return createBidTrade(
       {
-        provider: intentProvider(managedShopProvider(account, asked, everyday, undefined, signOffer), confirmIntent(intent), () => true),
-        review: REVIEW,
+        provider: intentProvider(managedShopProvider(account, asked, everyday, undefined, signOffer), confirmIntent(intent), live),
+        review: { live },
         asset: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" },
         priceWei: PRICE,
         expiresAtMs,
@@ -175,6 +177,38 @@ describe("an offer on Ethereum signed through Magic", () => {
     expect(magic.state.asked).toContain("eth_signTypedData_v4");
     expect(everyday).not.toHaveBeenCalled();
   });
+
+  it.each(["its time ran out", "its review ended"])(
+    "should ask Magic for no signature when %s while Magic's login was proven again, and a fresh offer is still signed",
+    async (why) => {
+      vi.useFakeTimers();
+      try {
+        let release!: () => void;
+        // The first chain-id read proves the new client; the second, the signature's proof.
+        magic.state.holdChainId = { at: 2, until: new Promise<void>((resolve) => (release = resolve)) };
+        let live = true;
+        const attempt = make(magic.state.address, () => live).catch((e: unknown) => e);
+        if (why === "its time ran out") {
+          await vi.advanceTimersByTimeAsync(SIGNER_DEADLINE_MS + 1);
+        } else {
+          await vi.advanceTimersByTimeAsync(100);
+          live = false;
+        }
+        expect(magic.state.chainIdReads).toBe(2);
+        release();
+        await vi.advanceTimersByTimeAsync(1);
+        const error = await attempt;
+        if (why === "its time ran out") expect(error).toMatchObject({ reason: "signer" });
+        else expect(error).toBeInstanceOf(ReviewEndedError);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
+      } finally {
+        vi.useRealTimers();
+      }
+      await expect(make(magic.state.address)).resolves.toMatchObject({ signer: magic.state.address, type: "bid" });
+      expect(magic.state.asked.filter((method) => method === "eth_signTypedData_v4")).toHaveLength(1);
+    },
+  );
 
   it("should not be handed back when Magic is logged in as another account", async () => {
     const other = privateKeyToAccount(generatePrivateKey()).address.toLowerCase();

@@ -62,8 +62,8 @@ describe("the Magic signer on Ethereum", () => {
 
   describe("when the account is logged in on the chain", () => {
     it("should ask Magic to sign exactly the transaction built, and give back bytes the sender takes", async () => {
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
-      const raw = await signer.signTransaction(tx());
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      const raw = await signer.signTransaction(tx(), NOTHING);
       expect(connects).toEqual([{ key: KEY, chainId: TEST_CHAIN }]);
       expect(magic.state.requests).toEqual([
         { from: magic.state.address, to: tx().to, data: "0x095ea7b3", value: "0x0", gas: "0xea60", nonce: "0x4", maxFeePerGas: "0x6fc23ac00", maxPriorityFeePerGas: "0x3b9aca00", chainId: "0x1", type: "0x2" },
@@ -72,82 +72,90 @@ describe("the Magic signer on Ethereum", () => {
     });
 
     it("should prove the login, the account and the chain again right before each signature", async () => {
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       magic.state.asked.length = 0;
-      await signer.signTransaction(tx());
+      await signer.signTransaction(tx(), NOTHING);
       expect(magic.state.asked).toEqual(["eth_accounts", "eth_chainId", "eth_signTransaction"]);
     });
 
     it("should take the raw bytes Magic answers alone as well", async () => {
       magic.state.answer = (raw) => raw;
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
-      expect(await signedExactly(await signer.signTransaction(tx()), tx(), magic.state.address)).toBe(true);
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      expect(await signedExactly(await signer.signTransaction(tx(), NOTHING), tx(), magic.state.address)).toBe(true);
     });
 
     it("should hand back what Magic signed when it signed something else, for the sender to refuse", async () => {
       magic.state.tamper = (request) => ({ ...request, nonce: "0x5" });
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
-      expect(await signedExactly(await signer.signTransaction(tx()), tx(), magic.state.address)).toBe(false);
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      expect(await signedExactly(await signer.signTransaction(tx(), NOTHING), tx(), magic.state.address)).toBe(false);
     });
 
     it("should make one client per account, chain and key, and another for another chain", async () => {
-      await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
-      await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       expect(connects).toHaveLength(1);
       magic.state.chainId = `0x${CHAIN.SEPOLIA.toString(16)}`;
-      await magicSigner(magic.state.address, CHAIN.SEPOLIA, KEY, NOTHING);
+      await magicSigner(magic.state.address, CHAIN.SEPOLIA, KEY);
       expect(connects).toEqual([{ key: KEY, chainId: TEST_CHAIN }, { key: KEY, chainId: CHAIN.SEPOLIA }]);
     });
 
     it("should refuse a transaction for another chain than its client's, asking Magic nothing", async () => {
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
-      await expect(signer.signTransaction(tx({ chainId: CHAIN.SEPOLIA }))).rejects.toThrow();
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      await expect(signer.signTransaction(tx({ chainId: CHAIN.SEPOLIA }), NOTHING)).rejects.toThrow();
       expect(magic.state.asked).not.toContain("eth_signTransaction");
     });
   });
 
   describe("when Magic can't sign for the account", () => {
     it("should refuse when no key is set", async () => {
-      await expect(magicSigner(magic.state.address, TEST_CHAIN, "", NOTHING)).rejects.toThrow();
+      await expect(magicSigner(magic.state.address, TEST_CHAIN, "")).rejects.toThrow();
       expect(connects).toEqual([]);
     });
 
     it("should refuse when Magic is logged out, or answers for another account or chain", async () => {
       magic.state.loggedIn = false;
-      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING)).rejects.toThrow();
+      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY)).rejects.toThrow();
       magic.state.loggedIn = true;
       magic.state.accounts = [`0x${"d4".repeat(20)}`];
-      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING)).rejects.toThrow();
+      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY)).rejects.toThrow();
       magic.state.accounts = [magic.state.address];
       magic.state.chainId = `0x${CHAIN.SEPOLIA.toString(16)}`;
-      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING)).rejects.toThrow();
+      await expect(magicSigner(magic.state.address, TEST_CHAIN, KEY)).rejects.toThrow();
       expect(magic.state.asked).not.toContain("eth_signTransaction");
     });
 
     it("should refuse, asking for no signature, when Magic logged out after the client was made", async () => {
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       magic.state.loggedIn = false;
-      await expect(signer.signTransaction(tx())).rejects.toThrow();
+      await expect(signer.signTransaction(tx(), NOTHING)).rejects.toThrow();
       expect(magic.state.asked).not.toContain("eth_signTransaction");
     });
 
-    it("should refuse, asking for no signature, when the caller's own check fails right before", async () => {
-      let allowed = true;
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, () => {
-        if (!allowed) throw new Error("the sign-in changed");
-      });
-      allowed = false;
-      await expect(signer.signTransaction(tx())).rejects.toThrow("the sign-in changed");
+    it("should refuse, asking for no signature, when the attempt's own check fails right before", async () => {
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      const ended = () => {
+        throw new Error("the attempt ended");
+      };
+      await expect(signer.signTransaction(tx(), ended)).rejects.toThrow("the attempt ended");
       expect(magic.state.asked).not.toContain("eth_signTransaction");
+    });
+
+    it("should ask the attempt's check after the login was proven again, with nothing awaited before Magic is asked", async () => {
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
+      magic.state.asked.length = 0;
+      let seen: string[] = [];
+      await signer.signTransaction(tx(), () => void (seen = [...magic.state.asked]));
+      expect(seen).toEqual(["eth_accounts", "eth_chainId"]);
+      expect(magic.state.asked).toEqual(["eth_accounts", "eth_chainId", "eth_signTransaction"]);
     });
   });
 
   describe("when the page lets the client go", () => {
     it("should drop a signature Magic gives after it was let go", async () => {
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       const gate = deferred();
       magic.state.gate = gate.promise;
-      const signing = signer.signTransaction(tx());
+      const signing = signer.signTransaction(tx(), NOTHING);
       await vi.waitFor(() => expect(magic.state.requests).toHaveLength(1));
       forgetMagicExcept(null);
       gate.release();
@@ -155,19 +163,19 @@ describe("the Magic signer on Ethereum", () => {
     });
 
     it("should ask nothing more of a client of an account that is no longer signed in", async () => {
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       clearIdentity();
-      await expect(signer.signTransaction(tx())).rejects.toThrow();
+      await expect(signer.signTransaction(tx(), NOTHING)).rejects.toThrow();
       expect(magic.state.asked).not.toContain("eth_signTransaction");
       // The next signer makes a client of its own.
-      await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       expect(connects).toHaveLength(2);
     });
 
     it("should keep the clients of the account it keeps", async () => {
-      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      const signer = await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       forgetMagicExcept(magic.state.address);
-      expect(await signedExactly(await signer.signTransaction(tx()), tx(), magic.state.address)).toBe(true);
+      expect(await signedExactly(await signer.signTransaction(tx(), NOTHING), tx(), magic.state.address)).toBe(true);
     });
 
     it("should give up a client that takes too long to be made, and make a new one for the next signature", async () => {
@@ -178,7 +186,7 @@ describe("the Magic signer on Ethereum", () => {
         await slow.promise;
         return magic.client;
       });
-      const first = magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      const first = magicSigner(magic.state.address, TEST_CHAIN, KEY);
       const refused = expect(first).rejects.toBeInstanceOf(DeadlineError);
       await vi.advanceTimersByTimeAsync(30_001);
       await refused;
@@ -186,7 +194,7 @@ describe("the Magic signer on Ethereum", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(magic.state.asked).not.toContain("eth_signTransaction");
       vi.useRealTimers();
-      await magicSigner(magic.state.address, TEST_CHAIN, KEY, NOTHING);
+      await magicSigner(magic.state.address, TEST_CHAIN, KEY);
       expect(connects).toHaveLength(2);
     });
   });
@@ -215,12 +223,12 @@ describe("the Magic signer on Ethereum", () => {
       expect(connects).toEqual([{ key: KEY, chainId: TEST_CHAIN }]);
     });
 
-    it("should ask nothing when the caller's own check fails right before", async () => {
+    it("should ask nothing when the attempt's own check fails right before", async () => {
       await expect(
         magicSignTypedData(typed(TEST_CHAIN), magic.state.address, TEST_CHAIN, KEY, () => {
-          throw new Error("the sign-in changed");
+          throw new Error("the attempt ended");
         }),
-      ).rejects.toThrow("the sign-in changed");
+      ).rejects.toThrow("the attempt ended");
       expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
     });
 

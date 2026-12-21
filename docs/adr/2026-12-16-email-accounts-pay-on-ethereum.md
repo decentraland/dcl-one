@@ -34,8 +34,11 @@ sign-in:
 
 When this browser holds the account's thirdweb session, thirdweb signs. Each
 signature asks only the wallet that was picked when it started; if that wallet
-fails, the other one is never tried. A change of wallet or sign-in in the
-meantime drops the signature. Accounts whose wallet cannot send here never
+fails, the other one is never tried. Right before the wallet is asked, with
+nothing awaited in between, the attempt must still be within its time and its
+review still open, and the wallet and sign-in must be the same; otherwise the
+wallet is asked nothing. A change of wallet or sign-in while it signs drops the
+signature. Accounts whose wallet cannot send here never
 qualify.
 
 ## Why no server rule changes
