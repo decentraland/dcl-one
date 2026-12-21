@@ -623,6 +623,47 @@ async fn seed_indexes(pool: &PgPool) {
 }
 
 #[tokio::test]
+async fn third_party_collection_errors_distinguish_unresolved_and_wrong_type_before_paging() {
+    let state = super::tests::support::state_without_db();
+    for id in [
+        "not-a-urn",
+        "urn:decentraland:matic:collections-thirdparty:",
+        "urn:decentraland:ethereum:collections-thirdparty:tp:collection",
+        "urn:decentraland:polygon:collections-thirdparty:tp",
+        "urn:decentraland:matic:collections-thirdparty:%E0%A4",
+        "urn:decentraland:unknown:collections-v2:0xabc",
+        "urn:decentraland:matic:collections-v2:bad",
+    ] {
+        let path = format!(
+            "/lambdas/users/{OWNER}/third-party-wearables/{}?pageSize=-1",
+            urlencoding::encode(id)
+        );
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":format!("Invalid collection id: {id} not a valid URN")})
+        );
+    }
+    for id in [
+        "urn:decentraland:off-chain:base-avatars:eyes_00",
+        "urn:decentraland:entity:bafyprofile",
+        "urn:decentraland:ethereum:collections-v1:0xabc",
+        "urn:decentraland:matic:collections-v2:0xabc:1:2",
+        "urn:decentraland:ethereum:LAND:1,2",
+    ] {
+        let path = format!("/lambdas/users/{OWNER}/third-party-wearables/{id}?pageSize=-1");
+        let (status, body) = get(&state, &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}: {body}");
+        assert_eq!(
+            body,
+            json!({"error":"Bad request","message":"Invalid collection id: not a blockchain-collection-third-party-name nor blockchain-collection-third-party-collection URN"}),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     let Some(db) = ScratchDb::create().await else {
         return;
@@ -923,6 +964,19 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     for (filter, total) in [
         (format!("thirdPartyCollectionId={tp_collection}"), 1),
         (
+            "thirdPartyCollectionId=urn:decentraland:ethereum:collections-thirdparty:tp".into(),
+            0,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:MUMBAI:collections-thirdparty:tp:c1".into(),
+            1,
+        ),
+        (
+            "thirdPartyCollectionId=urn:decentraland:ma%2574ic:collections-thirdparty:t%2570"
+                .into(),
+            1,
+        ),
+        (
             format!(
                 "thirdPartyCollectionId={tp_collection}&thirdPartyCollectionId=urn:decentraland:amoy:collections-thirdparty:tp"
             ),
@@ -1072,7 +1126,10 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
     assert_eq!(body["totalAmount"], 1);
     assert_eq!(body["elements"][0]["urn"], TP_URN);
     assert!(body["elements"][0]["definition"].is_object(), "{body}");
+    let (status, decoded) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:ma%2574ic:collections-thirdparty:t%2570:c1")).await;
+    assert_eq!(status, StatusCode::OK, "{decoded}");
     let (_, body) = get(&state, &format!("/lambdas/users/{OWNER}/third-party-wearables/urn:decentraland:matic:collections-thirdparty:tp")).await;
+    assert_eq!(decoded, body);
     assert_eq!(body["totalAmount"], 1, "{body}");
     for uri in [
         format!("/lambdas/users/{OWNER}/third-party-wearables?pageSize=5000"),

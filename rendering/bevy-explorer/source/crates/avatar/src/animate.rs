@@ -1286,7 +1286,7 @@ pub fn animate(
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
                 // A remote avatar shows the gait its sender sends; every other avatar, and a
-                // remote one on the far tier, the gait of its speed.
+                // remote one without a sent gait, the gait of its speed.
                 #[cfg(feature = "explorer")]
                 let gait = remote_gaits
                     .get(avatar_ent)

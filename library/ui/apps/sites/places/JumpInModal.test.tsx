@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import postcss from 'postcss'
 import type { MouseEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
@@ -39,8 +42,30 @@ describe('JumpInModal', () => {
       dialog = screen.getByRole('dialog', { name: 'Quiet' })
     })
 
-    it('keeps the full mobile area when opened directly from Places', () => {
-      expect(dialog).not.toHaveClass(styles.overList)
+    it('uses the full mobile viewport for every detail dialog', () => {
+      expect(dialog).toHaveClass(styles.dialog)
+      expect(dialog).toHaveAttribute('data-layout', 'detail')
+      expect(dialog).toHaveAttribute('data-mobile-navigation')
+
+      const sheet = postcss.parse(readFileSync(join(__dirname, 'JumpInModal.module.css'), 'utf8'))
+      const geometry: string[] = []
+      sheet.walkAtRules('media', (media) => {
+        if (media.params === '(min-width: 768px)') return
+        media.walkRules((rule) => {
+          if (!rule.selector.includes('.dialog') || rule.selector.includes('>')) return
+          rule.walkDecls(/^(height|width|margin.*|inset.*|top|border.*radius)$/, (decl) => {
+            expect(media.params).toBe('(max-width: 767px)')
+            expect(rule.selector).toBe(".dialog[data-layout='detail']")
+            geometry.push(`${decl.prop}: ${decl.value}`)
+          })
+        })
+      })
+      expect(geometry.sort()).toEqual([
+        'border-radius: 0',
+        'height: 100dvh',
+        'margin: 0',
+        'width: 100%'
+      ])
     })
 
     it('should link Jump in to the scene', () => {
