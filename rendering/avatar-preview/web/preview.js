@@ -1139,8 +1139,8 @@ const ui = (() => {
 // While the zoom is locked (`lockRadius`, from the URL or the last update) the wheel and a vertical
 // swipe belong to the embedding page. Stopped here, in the capture phase on the window, a wheel or a
 // touch start never reaches the engine's canvas listeners, which would cancel it, and the browser
-// scrolls the page around the frame; the canvas then takes only horizontal swipes (`page-scroll`,
-// index.html), which still turn the avatar.
+// scrolls the page around the frame; vertical swipes then pan the page, not the canvas
+// (`page-scroll`, index.html).
 const leaveToPage = (event) => {
   if (options().lockRadius) event.stopImmediatePropagation();
 };
