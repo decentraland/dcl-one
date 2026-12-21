@@ -5,26 +5,26 @@ pub mod plugin;
 pub mod test;
 
 // util
-#[cfg(feature = "ffmpeg")]
+#[cfg(all(feature = "media-player", not(target_arch = "wasm32")))]
 pub mod audio_sink;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 pub mod video_stream;
 
 // audio source (non-streaming audio)
-#[cfg(any(feature = "html", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 mod audio_buffer_changes;
-#[cfg(feature = "html")]
+#[cfg(target_arch = "wasm32")]
 pub mod audio_host_wasm;
 pub mod audio_loader;
 pub mod audio_source;
-#[cfg(not(feature = "html"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod audio_source_native;
-#[cfg(feature = "html")]
+#[cfg(target_arch = "wasm32")]
 pub mod audio_source_wasm;
 mod debug_panel;
 
 // video
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 pub mod video_player;
 
 #[cfg(feature = "av_player_debug")]
@@ -32,21 +32,12 @@ pub mod av_player_debug;
 
 use std::{borrow::Borrow, marker::PhantomData, ops::Deref};
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-use bevy::ecs::component::Mutable;
 use bevy::prelude::*;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 use dcl_component::proto_components::sdk::components::VideoState;
 use dcl_component::proto_components::sdk::components::{PbAudioStream, PbVideoPlayer};
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-use media::AVCommand;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-use tokio::sync::watch;
-
-#[cfg(feature = "ffmpeg")]
-use crate::audio_sink::AudioSink;
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-use crate::video_stream::VideoSink;
+#[cfg(feature = "media-player")]
+use media_player::{AVCommand, MediaPlayer, MediaPlayerClosed};
 
 pub trait AVPlayer: Component {
     type Source: Component + Deref<Target = str> + PartialEq;
@@ -78,72 +69,39 @@ pub trait AVPlayerConfig {
     fn r#loop(&self) -> bool;
 }
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-pub trait AVPlayerSinks: Component<Mutability = Mutable> {
-    #[cfg(feature = "ffmpeg")]
-    fn audio_sink(&self) -> Option<&AudioSink>;
-    #[cfg(feature = "ffmpeg")]
-    fn audio_sink_mut(&mut self) -> Option<&mut AudioSink>;
-    fn video_sink(&self) -> Option<&VideoSink>;
-    fn video_sink_mut(&mut self) -> Option<&mut VideoSink>;
-}
-
-/// The av backend's ends of a player; the sinks share one command channel. Audio is mixed in
-/// kira on native and by the page element on the web, which has no audio sink.
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+/// A scene player's media player, and what was last reported of it.
+#[cfg(feature = "media-player")]
 #[derive(Component)]
 pub struct AVSinks<T: AVPlayer> {
-    #[cfg(feature = "ffmpeg")]
-    pub audio: Option<AudioSink>,
-    pub video: Option<VideoSink>,
-    pub command_sender: Option<tokio::sync::mpsc::UnboundedSender<AVCommand>>,
-    /// Frame rate reported with video metadata. HTML provides dimensions but reports zero here.
-    pub rate: Option<f64>,
-    pub state: watch::Receiver<VideoState>,
+    pub player: MediaPlayer,
+    /// The image took a new size: what samples it rebinds once the next frame reaches it.
+    pub rebind_pending: bool,
     pub sent_event: f64,
     /// The last volume sent, to send only changes.
     pub sent_volume: Option<f32>,
     pub sent_state: VideoState,
-    /// The web source's reopen state.
-    #[cfg(feature = "html")]
-    pub retry: watch::Receiver<media::MediaRetryStatus>,
     pub _phantom: PhantomData<T>,
 }
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+/// The playback state new sinks report from: any open state is new to them.
+#[cfg(feature = "media-player")]
+const UNREPORTED_STATE: VideoState = VideoState::VsNone;
+
+#[cfg(feature = "media-player")]
 impl<T: AVPlayer> AVSinks<T> {
-    fn send_command(
-        &self,
-        command: AVCommand,
-    ) -> Result<(), tokio::sync::mpsc::error::SendError<AVCommand>> {
-        match &self.command_sender {
-            Some(sender) => match sender.send(command) {
-                Err(tokio::sync::mpsc::error::SendError(AVCommand::Dispose)) => Ok(()),
-                result => result,
-            },
-            None => Ok(()),
+    fn new(player: MediaPlayer) -> Self {
+        Self {
+            player,
+            rebind_pending: false,
+            sent_event: 0.,
+            sent_volume: None,
+            sent_state: UNREPORTED_STATE,
+            _phantom: PhantomData,
         }
     }
-}
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-impl<T: AVPlayer> AVPlayerSinks for AVSinks<T> {
-    #[cfg(feature = "ffmpeg")]
-    fn audio_sink(&self) -> Option<&AudioSink> {
-        self.audio.as_ref()
-    }
-
-    #[cfg(feature = "ffmpeg")]
-    fn audio_sink_mut(&mut self) -> Option<&mut AudioSink> {
-        self.audio.as_mut()
-    }
-
-    fn video_sink(&self) -> Option<&VideoSink> {
-        self.video.as_ref()
-    }
-
-    fn video_sink_mut(&mut self) -> Option<&mut VideoSink> {
-        self.video.as_mut()
+    fn send_command(&self, command: AVCommand) -> Result<(), MediaPlayerClosed> {
+        self.player.send(command)
     }
 }
 

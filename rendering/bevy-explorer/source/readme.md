@@ -127,7 +127,7 @@ cargo run --release
 To build without CEF at all (the engine's own bevy-ui HUD instead of React):
 
 ```bash
-cargo run --release --no-default-features --features "livekit,ffmpeg,inspect,social"
+cargo run --release --no-default-features --features "livekit,media-player,inspect,social"
 ```
 
 ## Headless server

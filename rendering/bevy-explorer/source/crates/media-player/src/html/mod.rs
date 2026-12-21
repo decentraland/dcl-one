@@ -7,10 +7,8 @@
 //! render world copies it into the media's target image, sized to the frame
 //! ([`plugin::HtmlMediaPlugin`]); the engine only learns the frame's time and size.
 
-pub mod host;
-pub mod plugin;
-
-pub use host::on_page_gesture;
+pub(crate) mod host;
+pub(crate) mod plugin;
 
 use common::sync::MutexExt;
 use std::sync::{
@@ -155,7 +153,7 @@ impl AvSource {
 /// native's ffmpeg thread, driven by `commands` and reporting on `video`. `None` opens a
 /// placeholder that never plays. Without `has_video` (an audio stream) no frames are read.
 /// Returns the source's reopen state.
-pub fn spawn_av(
+pub(crate) fn spawn_av(
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     video: tokio::sync::mpsc::Sender<VideoData>,
     state_sender: tokio::sync::watch::Sender<VideoState>,
@@ -177,7 +175,7 @@ pub fn spawn_av(
 /// A page `<video>` element the page registers itself (a livekit track's) under the returned
 /// id with [`host::adopt_video_element`]; its frames flow into `image` like any other
 /// source's. Dropping `commands`' sender releases it.
-pub fn adopt_video(
+pub(crate) fn adopt_video(
     commands: tokio::sync::mpsc::UnboundedReceiver<AVCommand>,
     video: tokio::sync::mpsc::Sender<VideoData>,
     state_sender: tokio::sync::watch::Sender<VideoState>,

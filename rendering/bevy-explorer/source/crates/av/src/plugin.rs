@@ -20,23 +20,25 @@ use scene_runner::{
     ContainerEntity, ContainingScene,
 };
 
-#[cfg(all(not(test), feature = "ffmpeg"))]
+#[cfg(all(not(test), feature = "media-player", not(target_arch = "wasm32")))]
 use crate::audio_sink::AudioSinkPlugin;
-#[cfg(not(feature = "html"))]
+#[cfg(not(target_arch = "wasm32"))]
 use crate::audio_source_native::AudioSourcePluginImpl;
-#[cfg(feature = "html")]
+#[cfg(target_arch = "wasm32")]
 use crate::audio_source_wasm::AudioSourcePluginImpl;
 use crate::{
     audio_source::AudioSourcePlugin, AVPlayer, AVPlayerConfig, AudioStream, EngineVideo, InScene,
     ShouldBePlaying, Stream, VideoPlayer, MAX_ENGINE_VIDEOS,
 };
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
-use crate::{video_player::VideoPlayerPlugin, video_stream::VideoSink, AVPlayerSinks, AVSinks};
+#[cfg(feature = "media-player")]
+use crate::{video_player::VideoPlayerPlugin, AVSinks};
+#[cfg(feature = "media-player")]
+use media_player::MediaPlayer;
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 type AVPlayerQuery<'w, 's, T> =
     Query<'w, 's, (&'static ContainerEntity, Option<&'static mut AVSinks<T>>), With<T>>;
-#[cfg(not(any(feature = "ffmpeg", feature = "html")))]
+#[cfg(not(feature = "media-player"))]
 type AVPlayerQuery<'w, 's, T> = Query<'w, 's, &'static ContainerEntity, With<T>>;
 
 #[derive(Default)]
@@ -45,7 +47,7 @@ pub struct AVPlayerPlugin;
 impl Plugin for AVPlayerPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(AVPlayerCorePlugin);
-        #[cfg(all(not(test), feature = "ffmpeg"))]
+        #[cfg(all(not(test), feature = "media-player", not(target_arch = "wasm32")))]
         app.add_plugins(AudioSinkPlugin);
         app.add_plugins(AudioSourcePlugin);
         app.add_plugins(AudioSourcePluginImpl);
@@ -57,7 +59,7 @@ pub(crate) struct AVPlayerCorePlugin;
 
 impl Plugin for AVPlayerCorePlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(any(feature = "ffmpeg", feature = "html"))]
+        #[cfg(feature = "media-player")]
         app.add_plugins(VideoPlayerPlugin);
         app.add_plugins(crate::debug_panel::MediaDebugPanelPlugin);
         app.init_resource::<MonotonicTimestamp<PbAudioEvent>>();
@@ -170,7 +172,7 @@ fn av_player_on_remove<T: AVPlayer>(
     mut renderer_scene_contexts: Query<&mut RendererSceneContext>,
     audio_timestamp: Res<MonotonicTimestamp<PbAudioEvent>>,
     video_timestamp: Res<MonotonicTimestamp<PbVideoEvent>>,
-    #[cfg(any(feature = "ffmpeg", feature = "html"))] time: Res<Time>,
+    #[cfg(feature = "media-player")] time: Res<Time>,
     engine_videos: Query<(), With<EngineVideo>>,
 ) {
     let entity = trigger.target();
@@ -183,10 +185,10 @@ fn av_player_on_remove<T: AVPlayer>(
         Stream,
         SelectedVideoReceiver,
     )>();
-    #[cfg(feature = "ffmpeg")]
+    #[cfg(feature = "media-player")]
     commands.entity(entity).try_remove::<AVSinks<T>>();
 
-    #[cfg(any(feature = "ffmpeg", feature = "html"))]
+    #[cfg(feature = "media-player")]
     let Ok((container_entity, mut av_sinks)) = av_players.get_mut(entity) else {
         error!(
             "Entity which had {} removed did not have ContainerEntity.",
@@ -194,7 +196,7 @@ fn av_player_on_remove<T: AVPlayer>(
         );
         return;
     };
-    #[cfg(not(any(feature = "ffmpeg", feature = "html")))]
+    #[cfg(not(feature = "media-player"))]
     let Ok(container_entity) = av_players.get_mut(entity) else {
         error!(
             "Entity which had {} removed did not have ContainerEntity.",
@@ -210,7 +212,7 @@ fn av_player_on_remove<T: AVPlayer>(
         debug!("Invalid RendererSceneContext {}.", container_entity.root);
         return;
     };
-    #[cfg(any(feature = "ffmpeg", feature = "html"))]
+    #[cfg(feature = "media-player")]
     if let Some(sinks) = av_sinks.as_mut() {
         sinks.sent_event = time.elapsed_secs_f64();
         sinks.sent_state = VideoState::VsNone;
@@ -221,10 +223,8 @@ fn av_player_on_remove<T: AVPlayer>(
         &audio_timestamp,
         &video_timestamp,
         VideoState::VsNone,
-        #[cfg(any(feature = "ffmpeg", feature = "html"))]
-        av_sinks
-            .as_mut()
-            .and_then(|av_sinks| av_sinks.video_sink_mut()),
+        #[cfg(feature = "media-player")]
+        av_sinks.as_deref().map(|av_sinks| &av_sinks.player),
     );
 }
 
@@ -325,7 +325,7 @@ fn should_be_playing_on_remove<T: AVPlayer>(
         &audio_timestamp,
         &video_timestamp,
         VideoState::VsPaused,
-        #[cfg(any(feature = "ffmpeg", feature = "html"))]
+        #[cfg(feature = "media-player")]
         None,
     );
 }
@@ -545,17 +545,17 @@ pub(crate) fn push_state_to_crdt<T: AVPlayer>(
     audio_timestamp: &MonotonicTimestamp<PbAudioEvent>,
     video_timestamp: &MonotonicTimestamp<PbVideoEvent>,
     new_state: VideoState,
-    #[cfg(any(feature = "ffmpeg", feature = "html"))] video: Option<&mut VideoSink>,
+    #[cfg(feature = "media-player")] player: Option<&MediaPlayer>,
 ) {
     if T::HAS_VIDEO {
-        #[cfg(any(feature = "ffmpeg", feature = "html"))]
-        if let Some(video) = video {
+        #[cfg(feature = "media-player")]
+        if let Some(video) = player.filter(|player| player.video_image().is_some()) {
             push_video_event(context, container, video_timestamp, new_state, video);
         } else {
             push_timeless_video_event(context, container, video_timestamp, new_state);
         }
 
-        #[cfg(not(any(feature = "ffmpeg", feature = "html")))]
+        #[cfg(not(feature = "media-player"))]
         push_timeless_video_event(context, container, video_timestamp, new_state);
     } else {
         push_audio_event(context, container, audio_timestamp, new_state);
@@ -581,20 +581,21 @@ fn push_audio_event(
     );
 }
 
-#[cfg(any(feature = "ffmpeg", feature = "html"))]
+#[cfg(feature = "media-player")]
 fn push_video_event(
     context: &mut RendererSceneContext,
     container: &ContainerEntity,
     timestamp: &MonotonicTimestamp<PbVideoEvent>,
     new_state: VideoState,
-    #[cfg(any(feature = "ffmpeg", feature = "html"))] video: &mut VideoSink,
+    video: &MediaPlayer,
 ) {
-    trace!("send current time = {}", video.current_time);
+    let current_time = video.current_time_seconds().unwrap_or(-1.0);
+    trace!("send current time = {current_time}");
     let event = PbVideoEvent {
         timestamp: timestamp.next_timestamp(),
         tick_number: context.tick_number,
-        current_offset: video.current_time as f32,
-        video_length: video.length.unwrap_or(-1.0) as f32,
+        current_offset: current_time as f32,
+        video_length: video.video_info().map_or(-1.0, |info| info.length) as f32,
         state: new_state as i32,
     };
     context.update_crdt(

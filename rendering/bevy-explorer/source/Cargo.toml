@@ -40,10 +40,10 @@ required-features = ["satellite_capture"]
 # - copy ./assets to deploy/web/assets
 # - copy ./crates/dcl_js/src/modules to deploy/web/modules
 # - rustup default nightly # (tested with 2026-04-15)
-# - wasm-pack build --target web --out-dir ./deploy/web/engine/pkg --no-default-features --features="livekit,social" (then serve via react-web; see react-web/README.md)
+# - wasm-pack build --target web --out-dir ./deploy/web/engine/pkg --no-default-features --features="livekit,social,media-player" (then serve via react-web; see react-web/README.md)
 
 [features]
-default = ["livekit", "ffmpeg", "social", "react-hud-cef", "remote"]
+default = ["livekit", "media-player", "social", "react-hud-cef", "remote"]
 # default = ["wasm"]
 console = []
 dcl-assert = ["common/dcl-assert"]
@@ -53,13 +53,14 @@ gen-tests = []
 # (`src/perf/allocation_counter.rs`) and, on native, Bevy's render and system-information
 # diagnostics. They cost every frame even while the profiler records nothing, so release builds
 # leave the feature out: `--features performance-profiler` natively, `build-web.py
-# --performance-profiler` or `WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web.
+# --performance-profiler` or `WASM_FEATURES=livekit,social,media-player,performance-profiler just wasm` on the web.
 performance-profiler = ["bevy/trace", "dep:tracing-error"]
 tracy = ["performance-profiler", "bevy/trace_tracy", "dep:tracing-tracy"]
 inspect = ["system_ui/inspect"]
 hot_reload = ["bevy/file_watcher", "bevy/embedded_watcher", "ipfs/hot_reload"]
 livekit = ["comms/livekit", "system_ui/livekit", "ban_block/livekit"]
-ffmpeg = ["av/ffmpeg"]
+# Scene media playback (`crates/media-player`): FFmpeg natively, HTML media on the web.
+media-player = ["dep:media-player", "av/media-player"]
 social = ["social/social"]
 # The loopback console server (`--automation-token`, src/automation.rs `remote`): native only, in
 # every native build (`default` and `headless`), never in the wasm build.
@@ -72,7 +73,7 @@ bevy_mesh_picking_backend = ["bevy/bevy_mesh_picking_backend"]
 headless = ["bevy/configurable_error_handler", "remote"]
 # The avatar renderer's bin and what it needs: media decoding, the scene inspector and the social
 # service client, no HUD.
-avatar_render = ["ffmpeg", "inspect", "social"]
+avatar_render = ["media-player", "inspect", "social"]
 satellite_capture = []
 # POC: render the react-web HUD via CEF offscreen rendering into an in-engine texture (desktop).
 # The CEF framework loads bundle-relative (Contents/Frameworks) with a dev fallback at
@@ -175,7 +176,7 @@ image_processing = { path = "crates/image_processing" }
 cef_offscreen = { path = "crates/cef_offscreen" }
 particle_system = { path = "crates/particle_system" }
 livestream_manager = { path = "crates/livestream_manager" }
-media = { path = "crates/media" }
+media-player = { path = "crates/media-player" }
 perf_output = { path = "crates/perf_output" }
 intl_host = { path = "crates/intl_host" }
 pipeline_test = { path = "crates/pipeline_test" }
@@ -503,7 +504,7 @@ platform = { workspace = true }
 image_processing = { workspace = true }
 particle_system = { workspace = true }
 livestream_manager = { workspace = true }
-media = { workspace = true }
+media-player = { workspace = true, optional = true }
 perf_output = { workspace = true }
 
 bevy = { workspace = true }
@@ -579,7 +580,6 @@ cap = { workspace = true }
 # parking_lot only parks with Atomics.wait (instead of panicking on contention) behind its
 # `nightly` feature; bevy_asset's locks are contended once systems run on the compute workers.
 parking_lot = { version = "0.12", features = ["nightly"] }
-av = { workspace = true, features = ["html"] }
 copypwasmta = { workspace = true }
 bevy = { workspace = true, features = [
   "webgpu",

@@ -114,7 +114,7 @@ cap frame time did not change. With the feature on, macOS rendering is broken wh
 table records, as it is in a `tracy` build. Turn it on with
 `--features performance-profiler` natively (`tracy` turns it on too), `python3
 apps/bevy-explorer/build-web.py --performance-profiler` or
-`WASM_FEATURES=livekit,social,performance-profiler just wasm` on the web. On the web
+`WASM_FEATURES=livekit,social,media-player,performance-profiler just wasm` on the web. On the web
 Bevy's `tracing-wasm` layer, which writes the engine's log to the browser console, also marks and
 measures every span on the page's performance timeline, entries nothing clears: in a web build
 with the feature, the page's memory and main-thread time grow over the session, and the table's

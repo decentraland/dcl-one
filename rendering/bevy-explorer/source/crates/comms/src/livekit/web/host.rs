@@ -465,7 +465,7 @@ fn serve(command: LivekitCommand, host: &SharedHost, events: &UnboundedSender<Li
                             copy.set_autoplay(true);
                             copy.set_muted(true);
                             info!("cast-switch: remote video track {track} attached to media {media_id}");
-                            media::host::adopt_video_element(media_id, copy);
+                            media_player::page::adopt_video_element(media_id, copy);
                         }
                         result => error!(
                             "remote video track {track}: setting srcObject failed: {result:?}"

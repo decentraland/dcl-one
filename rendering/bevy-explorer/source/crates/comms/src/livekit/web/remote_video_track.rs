@@ -1,4 +1,4 @@
-use media::MediaId;
+use media_player::MediaId;
 
 use crate::livekit::web::{send_command, LivekitCommand, ObjectId};
 
@@ -9,8 +9,8 @@ pub struct RemoteVideoTrack {
 }
 
 impl RemoteVideoTrack {
-    /// Attaches the track's page video element to the media host as `media_id` (the id of a
-    /// [`media::HtmlMedia::new_adopted`] handle).
+    /// Attaches the track's page video element to the media host as `media_id` (the id
+    /// [`media_player::MediaPlayer::adopt`] returned).
     pub fn attach(&self, media_id: MediaId) {
         send_command(LivekitCommand::AttachVideo {
             track: self.id,

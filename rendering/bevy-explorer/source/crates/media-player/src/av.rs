@@ -1,6 +1,5 @@
-//! The av backend's interface, the same on every platform: a source is driven with
-//! [`AVCommand`]s and reports [`VideoData`]. Native decodes with ffmpeg on a thread; the web
-//! plays the source in a page media element ([`crate::html`]).
+//! What a [`crate::MediaPlayer`] and its backend exchange, the same on every target: the player
+//! drives the source with [`AVCommand`]s and the backend reports [`VideoData`].
 
 #[derive(Debug)]
 pub enum AVCommand {
@@ -8,12 +7,12 @@ pub enum AVCommand {
     Pause,
     Repeat(bool),
     Seek(f64),
-    /// Applied where the backend mixes: the page element on the web. Native mixes in kira on
-    /// the engine side and ignores it.
+    /// The source's audio gain, 0 to 1.
     Volume(f32),
     Dispose,
 }
 
+/// A video's size, frame rate (0 where the backend does not report one) and length in seconds.
 pub struct VideoInfo {
     pub width: u32,
     pub height: u32,
@@ -21,7 +20,7 @@ pub struct VideoInfo {
     pub length: f64,
 }
 
-pub enum VideoData {
+pub(crate) enum VideoData {
     Info(VideoInfo),
     Frame(VideoFrame, f64),
 }
@@ -29,19 +28,19 @@ pub enum VideoData {
 /// A decoded frame. Native carries the pixels; on the web the page copied the frame straight to
 /// the render worker, which writes it into the target image itself, so only the arrival is
 /// reported.
-pub struct VideoFrame {
-    #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+pub(crate) struct VideoFrame {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) frame: ffmpeg_next::frame::Video,
 }
 
 impl VideoFrame {
     /// The frame's rgba pixels, if they come through the engine.
-    pub fn data(&self) -> Option<&[u8]> {
-        #[cfg(all(not(target_arch = "wasm32"), feature = "ffmpeg"))]
+    pub(crate) fn data(&self) -> Option<&[u8]> {
+        #[cfg(not(target_arch = "wasm32"))]
         {
             Some(self.frame.data(0))
         }
-        #[cfg(not(all(not(target_arch = "wasm32"), feature = "ffmpeg")))]
+        #[cfg(target_arch = "wasm32")]
         {
             None
         }

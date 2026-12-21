@@ -2748,6 +2748,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the frame also counts the render world's CPU time up to the submission, which on a CPU-bound
   frame is most of the sample (measurements (evidence supplied for the task)).
   See [GPU time](benchmark.md#gpu-time).
+- **Scene media playback is one crate behind one feature.** `crates/media-player` plays scene
+  video and audio streams and LiveKit cast video on the web, behind the `media-player` cargo
+  feature. Its backend is picked by target, not by a feature: FFmpeg on a decoder thread
+  natively, a page media element on the web. Both backends are private; callers hold a
+  `MediaPlayer`, which plays its own audio (kira natively, the element on the web) and keeps its
+  frames in the image it was given. So a native build with the feature always links FFmpeg, and
+  `comms` depends on the crate only on the web, where cast video uses it: a native `livekit`
+  build links no player. Native FFmpeg has no reopen, so `/media_retry_delay` answers that it
+  does not reopen and the media panel's retry fields read `null`.
 - **The profiler is opt-in.** The
   `performance-profiler` cargo feature (Bevy's `trace` spans, the scope profiler's layer, its
   console commands and the Render and Profiler debug panel sections, the counting allocator,

@@ -3,26 +3,28 @@
 //! count restarts after [`HEALTHY_PLAYBACK`] of playback since the last failure, so a source that
 //! fails again at the same point gives up. A pause keeps the count.
 
-use std::{
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+#[cfg(target_arch = "wasm32")]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Reopens after which a still failing source gives up.
 pub const MAX_REOPENS: u32 = 5;
-/// The wait before the first reopen, unless [`set_first_reopen_delay`] changed it.
+/// The wait before the first reopen, unless `set_first_reopen_delay` changed it.
 pub const FIRST_REOPEN_DELAY: Duration = Duration::from_secs(2);
 /// Playback since the last failure after which the count restarts.
 pub const HEALTHY_PLAYBACK: Duration = Duration::from_secs(5);
 
+#[cfg(target_arch = "wasm32")]
 static FIRST_REOPEN_DELAY_MS: AtomicU64 = AtomicU64::new(FIRST_REOPEN_DELAY.as_millis() as u64);
 
 /// The wait before the first reopen of every source failing from now on.
+#[cfg(target_arch = "wasm32")]
 pub fn first_reopen_delay() -> Duration {
     Duration::from_millis(FIRST_REOPEN_DELAY_MS.load(Ordering::Relaxed))
 }
 
 /// Sets [`first_reopen_delay`]; later waits double from it.
+#[cfg(target_arch = "wasm32")]
 pub fn set_first_reopen_delay(delay: Duration) {
     FIRST_REOPEN_DELAY_MS.store(delay.as_millis() as u64, Ordering::Relaxed);
 }
@@ -79,20 +81,6 @@ impl MediaRetry {
     pub fn attempts(&self) -> u32 {
         self.attempts
     }
-}
-
-/// A source's reopen state.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct MediaRetryStatus {
-    /// Reopens since the source last played for `HEALTHY_PLAYBACK` (5 s).
-    pub attempt: u32,
-    /// Failures counted since the source was created.
-    pub failures: u32,
-    /// The wait before the scheduled reopen, while one is scheduled.
-    pub next_delay: Option<Duration>,
-    pub gave_up: bool,
-    /// The last failure's kind.
-    pub last_error: Option<&'static str>,
 }
 
 #[cfg(test)]

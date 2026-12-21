@@ -60,12 +60,6 @@ struct LivekitRoomColumn;
 #[cfg(feature = "livekit")]
 const LIVEKIT_ROOM_COLUMN_COLUMN: i16 = 3;
 
-// #[cfg(feature = "ffmpeg")]
-// #[derive(Component)]
-// struct VideoSinkColumn;
-// #[cfg(feature = "ffmpeg")]
-// const VIDEO_SINK_COLUMN_COLUMN: i16 = 3;
-
 // #[cfg(feature = "livekit")]
 // #[derive(Component)]
 // struct StreamViewerColumn;

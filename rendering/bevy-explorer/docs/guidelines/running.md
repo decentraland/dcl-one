@@ -729,23 +729,24 @@ State, in every build:
   engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
   the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
-  section's reading. On the web each row also carries the source's reopen state:
-  `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
-  source was created), `retryDelaySeconds` (the wait before the scheduled one, else null),
-  `retryGaveUp` and `lastError`.
+  section's reading. Each row also carries the source's reopen state, `null` natively, where
+  sources do not reopen: `retryAttempt` (reopens since its last 5 s of playback), `retryFailures`
+  (failures since the source was created), `retryDelaySeconds` (the wait before the scheduled
+  one, else null), `retryGaveUp` and `lastError`.
 - `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, the shadows, render scale and bloom it
   lowered, the last frame, CPU and GPU medians (`gpuMs`, null when no frame had a GPU time), the display's
   frame time, the seconds left of the warm-up,
   `waitingForBoundary` (a descent in which no rung helped ended, or something else ended one of
   its overrides, and none is tried until the next boundary), and the messages the controller raised). `/auto_graphics_notice` raises a sample message
   (shadows off, 70%, not counted) without changing any setting, to check the HUD's Auto Graphics toast.
-
-On the web only:
-
 - `/media_retry_delay [ms]`: the wait before a failed media source's first reopen
   (2000 by default; later waits double from it, 5 reopens at most) as `firstDelayMs` and
   `maxReopens`; with `ms`, sets it first for every source failing from then on. For tests that
-  would otherwise wait the full 62 s schedule.
+  would otherwise wait the full 62 s schedule. Only web sources reopen: natively it fails with
+  `FFmpeg does not reopen failed sources`.
+
+On the web only:
+
 - `/scene_loop_state`: the scene loop's scheduling as JSON, the Scene Loop debug section's
   reading ([scheduling](scheduling.md)): `mode`; for the last loop, `deadline` (where its
   deadline came from) and `budget` (ms from its start to its deadline); `handoffGap` (ms from
@@ -986,8 +987,8 @@ of the contract.
   when the test fails. Capture follows the test thread and threads it spawns; logs from Bevy's
   process-wide global task pools go to whichever test initialized them first, so pass
   `--nocapture` (with `RUST_LOG`) when inspecting pooled async work or a passing test.
-- `av::test::test_ffmpeg` needs network access: it fetches an HTTPS video to check the decoder
-  in the binary that also links libwebrtc. The other AV tests read a local source.
+- `av::test::https_source_opens_beside_libwebrtc` needs network access: it opens an HTTPS video
+  through the media player in the binary that also links libwebrtc. The other AV tests read a local source.
 - `react-web`: `pnpm test` runs the checked-in Vitest suite. The Playwright visual/engine
   gate specs and configs are absent from this public checkout; the corresponding package
   scripts do not establish suite availability. See `react-web/review.md` for the optional

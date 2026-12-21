@@ -305,7 +305,7 @@ class EngineCacheTests(unittest.TestCase):
 
         cargo = ('cargo', 'build', '--locked', '--release', '--target', 'wasm32-unknown-unknown',
                  '--lib', '-p', 'decentra-bevy', '-p', 'dcl_scene_wasm', '--no-default-features',
-                 '--features=decentra-bevy/livekit,decentra-bevy/social')
+                 '--features=decentra-bevy/livekit,decentra-bevy/social,decentra-bevy/media-player')
         # The bindings script compiles a test build in the same target.
         bindings = ('bash', './scripts/gen-ts-bindings.sh')
         self.assertEqual(run('--no-opt', '--target-only'), [cargo, bindings])
