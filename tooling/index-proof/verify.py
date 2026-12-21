@@ -158,6 +158,8 @@ def models():
                     "Routing.mergeTopics", "Routing.compiled"},
         "Admission": {"Admission.endEvidence", "Admission.locked", "Admission.serial",
                       "Admission.settlement", "Admission.interrupted", "Admission.takeover"},
+        "VerifiedReads": {"VerifiedReads.page", "VerifiedReads.lookahead", "VerifiedReads.fair",
+                          "VerifiedReads.isolated", "VerifiedReads.bracket"},
         "Recovery": {"Recovery.atTip", "Recovery.replay"},
         "Persistence": {"Persistence.refused", "Persistence.atomic", "Persistence.snapshot",
                         "Persistence.takeover", "Persistence.migration", "Persistence.write",

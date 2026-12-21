@@ -26,7 +26,11 @@ export type SignableTransaction = {
 
 export interface TransactionSigner {
   readonly address: string;
-  signTransaction(tx: SignableTransaction): Promise<Hex>;
+  /**
+   * Signs `tx`. `guard` is the attempt's own check (its deadline, its review, the wallet it picked), asked synchronously
+   * right before the wallet is: it throws once the attempt has ended, and then nothing is asked.
+   */
+  signTransaction(tx: SignableTransaction, guard: () => void): Promise<Hex>;
 }
 
 export type SignerFactory = (account: string, chainId: EthereumChainId) => Promise<TransactionSigner>;
@@ -98,8 +102,9 @@ export async function connectInApp(
   if (!inApp.signTransaction) throw new InAppSignerUnavailableError("The in-app wallet can't sign a transaction.");
   return {
     address: inApp.address.toLowerCase(),
-    signTransaction: (tx) =>
-      inApp.signTransaction!({
+    signTransaction: async (tx, guard) => {
+      guard();
+      return inApp.signTransaction!({
         chainId: tx.chainId,
         nonce: tx.nonce,
         to: tx.to,
@@ -108,6 +113,7 @@ export async function connectInApp(
         gas: tx.gas,
         maxFeePerGas: tx.maxFeePerGas,
         maxPriorityFeePerGas: tx.maxPriorityFeePerGas,
-      }) as Promise<Hex>,
+      }) as Promise<Hex>;
+    },
   };
 }

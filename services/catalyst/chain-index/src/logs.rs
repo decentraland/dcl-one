@@ -24,6 +24,10 @@
 //! - every request a window sends counts, as it goes out: those that narrow
 //!   its range and an address-count refusal after them included.
 
+mod timestamps;
+pub(crate) use timestamps::Outcome as TimestampOutcome;
+pub use timestamps::TimestampFlights;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -56,6 +60,8 @@ pub struct Window {
     pub charge: usize,
     /// The portal requests the window sent, discarded attempts included.
     pub portal_sends: usize,
+    /// Cause of the tightest RPC prefix across all filters.
+    pub shortening: crate::runtime::Shortening,
 }
 
 /// A value and the requests reading it took, as the module documentation
@@ -319,10 +325,10 @@ pub(crate) async fn fetch_window(
                 limit => limit - spent,
             };
             match rpc
-                .get_logs_bounded(from, out.reached, &address, &group.topics, remaining)
+                .get_logs_with_cause(from, out.reached, &address, &group.topics, remaining)
                 .await
             {
-                Ok((logs, upper, _)) => {
+                Ok((logs, upper, _, cause)) => {
                     // In the window, `upper <= to` fits i64.
                     let in_window = upper >= from && upper <= out.reached;
                     let upper_i = i64::try_from(upper).ok().filter(|_| in_window);
@@ -342,6 +348,7 @@ pub(crate) async fn fetch_window(
                         ));
                     }
                     if upper < out.reached {
+                        out.shortening = cause;
                         out.reached = upper;
                         reached_i = upper_i;
                         out.logs.retain(|l| log_position(l).0 <= upper_i);
@@ -470,11 +477,30 @@ pub(crate) async fn block_times(
     if wanted.is_empty() {
         return Ok((times, 0));
     }
-    let (headers, requests) = rpc.block_headers(&wanted).await?;
-    for (number, header) in headers {
-        let number = i64::try_from(number)
-            .map_err(|_| RpcError::Rpc(format!("block header {number} is past i64")))?;
-        times.insert(number, header.timestamp);
+    let pins = timestamps::Pins::collect(logs, &wanted)?;
+    let mut requests = 0;
+    for batch in wanted.chunks(crate::rpc::HEADER_BATCH) {
+        let read = rpc.block_headers(batch);
+        let (headers, sends) = match rpc.timestamp_flights() {
+            Some(flights) => {
+                flights
+                    .read(
+                        rpc.url(),
+                        batch,
+                        &pins,
+                        |outcome| rpc.timestamp_outcome(outcome),
+                        read,
+                    )
+                    .await?
+            }
+            None => pins.checked(batch, read.await?)?,
+        };
+        requests += sends;
+        for (number, header) in headers {
+            let number = i64::try_from(number)
+                .map_err(|_| RpcError::Rpc(format!("block header {number} is past i64")))?;
+            times.insert(number, header.timestamp);
+        }
     }
     Ok((times, requests))
 }
@@ -523,7 +549,7 @@ mod tests {
         }
     }
 
-    fn observed_log() -> RpcLog {
+    pub(super) fn observed_log() -> RpcLog {
         RpcLog {
             address: "0xaa".into(),
             topics: vec!["0xbb".into(), "0xcc".into()],

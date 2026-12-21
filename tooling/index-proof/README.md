@@ -547,3 +547,29 @@ waiting for its mutex leaves sibling leases intact. A later generation
 fences earlier holders. This model assumes that the local cancellation check
 and the database fence run before commit. An interruption after the final
 check does not itself revoke a transaction already holding the database lock.
+
+### Collections pages and concurrent verified reads
+
+`VerifiedReads.lean` treats the eligible heights as distinct and sorted,
+split after the last checked height. The two bounded seeks return the same
+prefix as a full rotation. With a representable page size plus one, the
+lookahead tells whether any work remains after the contiguous checked prefix.
+For a stable set of N heights, N successful turns with a nonempty checked
+prefix suffice to visit all heights. This assumes the fenced writes succeed
+in order. No bound applies to retries, changing membership or an unavailable
+first header. Run `python3 tooling/index-proof/pages.py` in the replay
+environment after building the models. It executes the production query and
+height function against a disposable fixture with duplicate, legacy, foreign
+network, verified and unfinalized rows, comparing 100 cases to Lean.
+
+A timestamp flight is keyed by endpoint and the ordered list of normalized
+height/hash pins. Sharing assumes exact key lookup and validation by the
+leader before broadcast. Missing pins bypass sharing. Either interior lane
+may finish first, and the closing header must follow both. Sequence checks in
+`staged.py` and the chain-index tests cover the Rust implementation of these
+assumptions. The model does not establish that an RPC server tells the truth.
+
+The selector compares the clap declarations and runtime assignments for
+adaptive windows and shared timestamps, so unrelated settings edits alone
+do not trigger a proof run. CI exercises the default-off test and the
+Collections test suite in addition to the chain-index tests.
