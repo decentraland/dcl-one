@@ -119,23 +119,20 @@ manually using the [Worlds migration mapping](../tooling/migration/sources/world
 `/satellite/{z}/{x}/{y}` and `/api/satellite/{z}/{x}/{y}` render PNGs from
 [stored region images](../DATABASE.md#satellite-render-caches) over the
 parcel grid. A missing region shows the grid, or transparency without a
-grid. The node no longer adds or refreshes regions, prunes regions missing
-from a source, or removes withdrawn thumbnails. There is no supported way
-to add new PNG regions. The built-in postures never enabled the downloader
-by default and keep the same tile behavior.
+grid. Regions and thumbnails are read-only in every posture. No job adds,
+refreshes or prunes them. Adding new PNG regions is unsupported.
 
-To restore a backup, keep each `explore.satellite_region` row with its
-`blob_cid` object in the blob store. Check `satelliteRegions` on
-`/mirrors` and decode a tile over the restored region on each replica.
-The public and admin mirror reports omit the retired `satellite` job.
+Each `explore.satellite_region` row refers to a `blob_cid` object in the
+blob store. Replicas reload the index when its revision changes.
+`/mirrors` reports the local region count as `satelliteRegions`. The public
+and admin mirror reports omit the retired `satellite` job.
 See the [PNG compatibility decision](adr/2026-12-21-satellite-region-pngs.md).
 
-Remove `SATELLITE_MIRROR_UPSTREAM_URL`, `SATELLITE_MIRROR_INTERVAL_SECS`
-and `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM` from the deployment.
-`catalyst serve` rejects any nonblank value for those keys or their
-`_FILE` forms, even an interval alone or an explicit `false`. The retired
-`--satellite-mirror-*` flags fail argument parsing for every subcommand.
-Keep the previous build and configuration if automatic updates are required.
+`catalyst serve` rejects nonblank values for `SATELLITE_MIRROR_UPSTREAM_URL`,
+`SATELLITE_MIRROR_INTERVAL_SECS`, `SATELLITE_MIRROR_ALLOW_PRIVATE_UPSTREAM`
+and their `_FILE` forms, even an interval alone or an explicit `false`.
+The retired `--satellite-mirror-*` flags fail argument parsing for every
+subcommand.
 
 `SATELLITE_SOURCE_BUDGET_MB` and `SATELLITE_OUTPUT_ENTRIES` still size the
 renderer caches. The HUD and Shop use the separate
