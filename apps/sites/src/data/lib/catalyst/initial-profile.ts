@@ -29,16 +29,17 @@ const profile = z.object({
 type Profile = z.infer<typeof profile>;
 export type Starter = { body: string; image: string; avatar: z.infer<typeof appearance> };
 
-async function active(pointers: string[]) {
-  const raw = await postPublicJSON("/content/entities/active", { pointers }, { signal: AbortSignal.timeout(8000) });
+async function active(pointers: string[], signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(8000);
+  const raw = await postPublicJSON("/content/entities/active", { pointers }, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   return z.array(profile).parse(raw);
 }
 
 // Only a successful empty result authorizes a new profile. An unnamed profile
 // can be completed without replacing its appearance or other metadata.
-export async function readProfile(signer: string) {
+export async function readProfile(signer: string, signal?: AbortSignal) {
   const pointer = signer.toLowerCase();
-  const rows = await active([pointer]);
+  const rows = await active([pointer], signal);
   if (!rows.length) return null;
   if (rows.length !== 1 || !rows[0].pointers.includes(pointer)) throw new Error("Unexpected profile response");
   return rows[0];
@@ -48,13 +49,15 @@ export function hasName(row: Profile | null) {
   return Boolean(row?.metadata.avatars[0].name?.trim());
 }
 
-export async function starterAvatars(): Promise<Starter[]> {
+export async function starterAvatars(signal?: AbortSignal): Promise<Starter[]> {
   const pointers = [1, 2, 3, 4, 5, 6, 100, 101, 102, 103, 104, 105].map(n => "default" + n);
-  const rows = await active(pointers);
+  const rows = await active(pointers, signal);
   const choices: Starter[] = [];
   for (const row of rows) {
     if (!pointers.includes(row.pointers[0])) continue;
-    const avatar = appearance.parse(row.metadata.avatars[0].avatar);
+    const parsed = appearance.safeParse(row.metadata.avatars[0].avatar);
+    if (!parsed.success) continue;
+    const avatar = parsed.data;
     const body = avatar.bodyShape.split(":").pop();
     if (body !== "BaseFemale" && body !== "BaseMale") continue;
     choices.push({ body, avatar, image: portrait(row.id) });

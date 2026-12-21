@@ -43,10 +43,10 @@ afterEach(() => {
 
 it("keeps handoffs intact and preserves a web return path across setup", async () => {
   for (const path of ["/play?realm=abc", "/auth/requests/123", "/auth/mobile"]) {
-    expect(await profileTarget(identity.signer, path)).toBe(path);
+    expect(await profileTarget(identity, path)).toBe(path);
   }
   expect(readProfile).not.toHaveBeenCalled();
-  expect(await profileTarget(identity.signer, target)).toBe("/auth/quick-setup?redirectTo=" + encodeURIComponent(target));
+  expect(await profileTarget(identity, target)).toBe("/auth/quick-setup?redirectTo=" + encodeURIComponent(target));
 });
 
 it("requires a session on direct entry", async () => {
@@ -99,4 +99,39 @@ it("keeps the name across a failed publish and separates newsletter failure from
   fireEvent.click(await screen.findByText("Continue"));
   expect(subscribeSiteNewsletter).toHaveBeenCalledExactlyOnceWith("ada@example.com");
   expect(replace).toHaveBeenCalledWith(target);
+});
+
+it("allows returning without writing during persistent read failures", async () => {
+  vi.mocked(readProfile).mockRejectedValue(new Error("offline"));
+  expect(await profileTarget(identity, target)).toBe(target);
+  render(<QuickSetup target={target} />);
+  fireEvent.click(await screen.findByText("Check again"));
+  const exit = await screen.findByRole("link", { name: /Continue without/ });
+  expect(exit.getAttribute("href")).toBe(target);
+  expect(saveInitialProfile).not.toHaveBeenCalled();
+});
+
+it("honors opt-in after retry confirms a deployment without a second write", async () => {
+  vi.mocked(saveInitialProfile).mockRejectedValueOnce(new Error("Profile not confirmed"));
+  render(<QuickSetup target={target} />);
+  fireEvent.change(await screen.findByLabelText("Display name"), { target: { value: "Ada" } });
+  fireEvent.click(screen.getByLabelText(/I agree/));
+  fireEvent.click(screen.getByLabelText(/newsletter/));
+  fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "ada@example.com" } });
+  fireEvent.click(screen.getByText("Create profile"));
+  vi.mocked(readProfile).mockResolvedValueOnce({
+    type: "profile", id: "one", pointers: [identity.signer], metadata: { avatars: [{ name: "Ada" }] },
+  });
+  fireEvent.click(await screen.findByText("Check again"));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(target));
+  expect(subscribeSiteNewsletter).toHaveBeenCalledExactlyOnceWith("ada@example.com");
+  expect(saveInitialProfile).toHaveBeenCalledOnce();
+});
+
+it("aborts a pending profile read on unmount", () => {
+  vi.mocked(readProfile).mockReturnValueOnce(new Promise(() => {}));
+  const page = render(<QuickSetup target={target} />);
+  const signal = vi.mocked(readProfile).mock.calls[0][1];
+  page.unmount();
+  expect(signal?.aborted).toBe(true);
 });

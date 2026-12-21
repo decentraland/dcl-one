@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { dclLogoUrl } from "@dcl/one-ui";
+import { Alert, Button, CheckboxLabel, InputWebCreatorTools, SegmentedSwitchText, dclLogoUrl } from "@dcl/one-ui";
 import { subscribeSiteNewsletter } from "@web-core/newsletter";
 import { getIdentity } from "@/data/lib/auth/session";
 import { isIdentityExpired } from "@/data/lib/auth/expiry";
@@ -37,8 +37,26 @@ export default function QuickSetup({ target }: { target: string }) {
   const owner = useRef("");
   const selection = useRef("");
 
+  // A timed-out write may already have landed. Keep the submitted opt-in
+  // until a read confirms the profile, and consume it only once.
+  const pendingEmail = useRef<string | null>(null);
+  const finish = useCallback(async () => {
+    const address = pendingEmail.current;
+    pendingEmail.current = null;
+    if (address) {
+      try {
+        await subscribeSiteNewsletter(address);
+      } catch {
+        setNewsletterFailed(true);
+        return;
+      }
+    }
+    window.location.replace(target);
+  }, [target]);
+
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const identity = getIdentity();
     if (!identity || isIdentityExpired(identity)) {
       window.location.replace(loginPath(window.location.pathname + window.location.search));
@@ -47,6 +65,7 @@ export default function QuickSetup({ target }: { target: string }) {
     if (owner.current !== identity.signer) {
       owner.current = identity.signer;
       selection.current = "";
+      pendingEmail.current = null;
       setName("");
       setAccepted(false);
       setSubscribe(false);
@@ -55,30 +74,31 @@ export default function QuickSetup({ target }: { target: string }) {
     setError("");
     setSetup(null);
     void (async () => {
-      const previous = await readProfile(identity.signer);
-      if (cancelled) return;
+      const previous = await readProfile(identity.signer, signal);
+      if (signal.aborted) return;
       if (hasName(previous)) {
-        window.location.replace(target);
+        await finish();
         return;
       }
       const existing = currentAppearance(previous);
-      const choices = existing ? [existing] : await starterAvatars();
+      const choices = existing ? [existing] : await starterAvatars(signal);
       const selected = choices.find(choice => choice.image === selection.current) ?? pick(choices);
-      if (!cancelled) setSetup({ identity, previous, choices, selected });
+      if (!signal.aborted) setSetup({ identity, previous, choices, selected });
     })().catch(() => {
-      if (!cancelled) setError("We couldn't load your profile. Please try again.");
+      if (!signal.aborted) setError("We couldn't load your profile. Please try again.");
     });
-    return () => { cancelled = true; };
-  }, [retry, target]);
+    return () => controller.abort();
+  }, [retry, finish]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!setup || saving.current || !accepted || !profileName.test(name.trim())) return;
+    if (!setup || saving.current || !accepted || !profileName.test(name)) return;
+    pendingEmail.current = subscribe ? email.trim() : null;
     selection.current = setup.selected.image;
     saving.current = true;
     setBusy(true);
     try {
-      await saveInitialProfile(setup.identity, setup.previous, setup.selected, name.trim());
+      await saveInitialProfile(setup.identity, setup.previous, setup.selected, name);
     } catch {
       setError("We couldn't confirm your profile. Check again before continuing.");
       setSetup(null);
@@ -86,18 +106,14 @@ export default function QuickSetup({ target }: { target: string }) {
       setBusy(false);
       return;
     }
-    if (subscribe) {
-      try {
-        await subscribeSiteNewsletter(email.trim());
-      } catch {
-        setNewsletterFailed(true);
-        return;
-      }
-    }
-    window.location.replace(target);
+    await finish();
   }
 
-  const valid = profileName.test(name.trim());
+  const valid = profileName.test(name);
+  const bodies = [
+    { value: "BaseFemale", label: "Feminine" },
+    { value: "BaseMale", label: "Masculine" },
+  ] as const;
   return (
     <main className={styles.page}>
       <section className={styles.card}>
@@ -105,13 +121,14 @@ export default function QuickSetup({ target }: { target: string }) {
         {newsletterFailed ? (
           <>
             <h1>Profile created</h1>
-            <p>We couldn't subscribe you to the newsletter. You can sign up later.</p>
-            <button onClick={() => window.location.replace(target)}>Continue</button>
+            <Alert tone="warning">We couldn't subscribe you to the newsletter. You can sign up later.</Alert>
+            <Button onClick={() => window.location.replace(target)}>Continue</Button>
           </>
         ) : error ? (
           <>
-            <p role="alert">{error}</p>
-            <button onClick={() => setRetry(n => n + 1)}>Check again</button>
+            <Alert tone="error">{error}</Alert>
+            <Button onClick={() => setRetry(n => n + 1)}>Check again</Button>
+            <Button variant="text" href={target}>Continue without editing your profile</Button>
           </>
         ) : !setup ? <p role="status">Checking your profile…</p> : (
           <form onSubmit={submit}>
@@ -122,33 +139,28 @@ export default function QuickSetup({ target }: { target: string }) {
                 <img src={setup.selected.image} alt="Your avatar" />
                 {setup.choices.length > 1 && (
                   <div className={styles.options}>
-                    {["BaseFemale", "BaseMale"].map((body, i) => {
-                      const group = setup.choices.filter(item => item.body === body);
-                      return group.length > 0 && (
-                        <button key={body} type="button" aria-pressed={body === setup.selected.body}
-                          onClick={() => setSetup({ ...setup, selected: pick(group) })}>Body {i + 1}</button>
-                      );
-                    })}
-                    <button type="button" onClick={() => {
+                    {bodies.every(body => setup.choices.some(item => item.body === body.value)) && (
+                      <SegmentedSwitchText aria-label="Body type" size="md" className={styles.bodies}
+                        options={bodies} value={setup.selected.body} disabled={busy}
+                        onChange={body => setSetup({ ...setup, selected: pick(setup.choices.filter(item => item.body === body)) })} />
+                    )}
+                    <Button type="button" variant="secondary" onClick={() => {
                       const others = setup.choices.filter(item => item.body === setup.selected.body && item !== setup.selected);
                       if (others.length) setSetup({ ...setup, selected: pick(others) });
-                    }}>Shuffle</button>
+                    }}>Shuffle</Button>
                   </div>
                 )}
               </div>
-              <label htmlFor="profile-name">Display name</label>
-              <input id="profile-name" value={name} maxLength={15} required aria-describedby="name-hint"
-                aria-invalid={!!name && !valid} onChange={event => setName(event.target.value)} />
-              <small id="name-hint">Use 1–15 letters or numbers, without spaces.</small>
-              <label><input type="checkbox" required checked={accepted} onChange={event => setAccepted(event.target.checked)} />
-                <span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Use</a> and <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span>
-              </label>
-              <label><input type="checkbox" checked={subscribe} onChange={event => setSubscribe(event.target.checked)} />
-                Send me the Decentraland newsletter.
-              </label>
-              {subscribe && <input type="email" aria-label="Email address" placeholder="Email address" required
+              <InputWebCreatorTools label="Display name" value={name} maxLength={15} required
+                description="Use 1–15 letters or numbers, without spaces."
+                error={name && !valid ? "Only letters A–Z and numbers are allowed." : undefined}
+                onChange={event => setName(event.target.value)} />
+              <CheckboxLabel checked={accepted} onCheckedChange={setAccepted}
+                label={<span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Use</a> and <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span>} />
+              <CheckboxLabel checked={subscribe} onCheckedChange={setSubscribe} label="Send me the Decentraland newsletter." />
+              {subscribe && <InputWebCreatorTools type="email" label="Email address" required
                 value={email} onChange={event => setEmail(event.target.value)} />}
-              <button type="submit" disabled={!valid || !accepted}>{busy ? "Saving…" : "Create profile"}</button>
+              <Button type="submit" loading={busy} disabled={!valid || !accepted || busy}>Create profile</Button>
             </fieldset>
           </form>
         )}

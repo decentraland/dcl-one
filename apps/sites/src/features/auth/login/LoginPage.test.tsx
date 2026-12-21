@@ -46,7 +46,7 @@ vi.mock("./magic", async (original) => ({
   ...(await original<typeof import("./magic")>()),
   startMagicSignIn: magic.start,
 }));
-const attribute = vi.hoisted(() => vi.fn(async () => true));
+const attribute = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/social/referrals")>()),
   attributeInvitedSignIn: attribute,
@@ -365,13 +365,21 @@ describe("the sign-in page", () => {
       expiration: new Date(Date.now() + 86400000).toISOString(),
       authChain: [],
     });
-    vi.mocked(readProfile).mockResolvedValueOnce(null);
-    await act(async () => { page(); });
-    expect(readProfile).toHaveBeenCalledWith(SIGNER);
+    let resolve!: (value: null) => void;
+    vi.mocked(readProfile).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await act(async () => {
+      render(<LoginPage redirectTo="/shop/items?sortBy=newest" layoutVariant={null} magicApiKey={MAGIC_KEY} loginMethod="discord" />);
+    });
+    expect(screen.getByTestId("connection-status").textContent).toBe("Redirecting...");
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => resolve(null));
+    expect(readProfile).toHaveBeenCalledWith(SIGNER, expect.any(AbortSignal));
     expect(replace).toHaveBeenCalledWith("/auth/quick-setup?redirectTo=%2Fshop%2Fitems%3FsortBy%3Dnewest");
   });
 
-  it("signs in with the browser wallet in two steps and returns the reader to where they were", async () => {
+  it.each([true, false])("finishes a wallet sign-in after dismissing the redirect modal (new=%s)", async isNew => {
+    let resolve!: (value: Awaited<ReturnType<typeof readProfile>>) => void;
+    vi.mocked(readProfile).mockReturnValueOnce(new Promise(done => { resolve = done; }));
     let approve: (sig: string) => void = () => {};
     let approvedAccounts: string[] = [];
     installWallet((req) => {
@@ -394,7 +402,13 @@ describe("the sign-in page", () => {
     expect(getIdentity()?.signer).toBe(SIGNER);
     // Recorded as a web3 sign-in: the Shop's Marketplace follows how the account signed in.
     expect(signInKindFor(SIGNER)).toBe("web3");
-    expect(assign).toHaveBeenCalledWith("/shop/items?sortBy=newest");
+    expect(screen.getByTestId("connection-status").textContent).toBe("Redirecting...");
+    fireEvent.click(screen.getByRole("button", { name: "close" }));
+    await act(async () => resolve(isNew ? null : {
+      type: "profile", id: "one", pointers: [SIGNER], metadata: { avatars: [{ name: "Ada" }] },
+    }));
+    expect(assign).toHaveBeenCalledWith(isNew
+      ? "/auth/quick-setup?redirectTo=%2Fshop%2Fitems%3FsortBy%3Dnewest" : "/shop/items?sortBy=newest");
   });
 
   describe("when a wallet switch needs a new signature", () => {
@@ -1252,6 +1266,6 @@ describe("a device clock the sign-in relay disagrees with", () => {
       fireEvent.paste(screen.getByTestId("otp-input-0"), { clipboardData: { getData: () => "123456" } });
     });
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/download"));
-    expect(attribute).toHaveBeenCalledWith(freshIdentity, inviter);
+    expect(attribute).toHaveBeenCalledWith(freshIdentity, inviter, { signal: expect.any(AbortSignal) });
   });
 });

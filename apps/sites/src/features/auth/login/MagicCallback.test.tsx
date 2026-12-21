@@ -3,6 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getIdentity, setIdentity } from "@/data/lib/auth/session";
+import { readProfile } from "@/data/lib/catalyst/initial-profile";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
 import MagicCallback from "./MagicCallback";
@@ -19,7 +20,7 @@ vi.mock("@/data/lib/catalyst/initial-profile", async importOriginal => ({
 }));
 
 vi.mock("./magic", async (original) => ({ ...(await original<typeof import("./magic")>()), finishMagicSignIn: finish }));
-const attribute = vi.hoisted(() => vi.fn(async () => true));
+const attribute = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/data/lib/catalyst/social/referrals", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/social/referrals")>()),
   attributeInvitedSignIn: attribute,
@@ -62,6 +63,14 @@ afterEach(() => {
 });
 
 describe("returning from Magic", () => {
+  it("routes new social accounts to profile setup", async () => {
+    vi.mocked(readProfile).mockResolvedValueOnce(null);
+    finish.mockResolvedValueOnce(IDENTITY);
+    at(`?state=${encodeURIComponent(state("/shop"))}`);
+    await act(async () => { render(<MagicCallback magicApiKey="pk_example123" />); });
+    expect(assign).toHaveBeenCalledWith("/auth/quick-setup?redirectTo=%2Fshop");
+  });
+
   it("keeps the signed session and goes on to the page the reader signed in from", async () => {
     finish.mockResolvedValueOnce(IDENTITY);
     at(`?state=${encodeURIComponent(state("/shop/items?sortBy=newest"))}`);
@@ -254,7 +263,7 @@ describe("returning from Magic in the mobile app's sign-in", () => {
     await act(async () => {
       render(<MagicCallback magicApiKey="pk_example123" />);
     });
-    expect(attribute).toHaveBeenCalledWith(IDENTITY, inviter);
+    expect(attribute).toHaveBeenCalledWith(IDENTITY, inviter, { signal: undefined });
     expect(assign).toHaveBeenCalledWith("/download");
   });
 });

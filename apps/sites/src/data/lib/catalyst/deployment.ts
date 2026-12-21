@@ -1,100 +1,11 @@
-// from: catalyrst-v2 sites/src/data/lib/catalyst/hashing.ts (hashV1, the @dcl/hashing CIDv1 twin);
-//       dcl-catalyst-client DeploymentBuilder.buildEntity and ContentClient.deploy (as upstream shop's saveStore uses them)
-// Deploying a content entity from the browser without dcl-catalyst-client: files and the entity JSON are
-// hashed exactly as the content server re-hashes them (CIDv1, raw leaves, 256 KiB UnixFS chunks behind a
-// dag-pb root for anything larger), the entity id is signed by the session's ephemeral key on top of its
-// auth chain, and everything goes to `POST {peer}/content/entities` as multipart form data. ui3 cannot
-// import sites, so the hashing lives here too (the vectors in its test are the ones sites pins).
-
+// The content server checks the CID of each uploaded file and the signature of the entity CID.
+import { hashV1 as contentHash } from "@dcl/hashing";
 import type { AuthIdentity, AuthLink } from "@web-core/auth/identity";
 
-const CHUNK = 262_144;
-const MAX_CHILDREN = 174;
-const B32 = "abcdefghijklmnopqrstuvwxyz234567";
-const RAW = 0x55;
-const DAG_PB = 0x70;
-
-function base32(bytes: Uint8Array): string {
-  let bits = 0;
-  let value = 0;
-  let out = "";
-  for (const byte of bytes) {
-    value = (value << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      out += B32[(value >>> (bits - 5)) & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
-  return out;
-}
-
-async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", copy.buffer));
-}
-
-function cid(codec: number, digest: Uint8Array): Uint8Array {
-  const out = new Uint8Array(4 + digest.length);
-  out.set([0x01, codec, 0x12, 0x20]);
-  out.set(digest, 4);
-  return out;
-}
-
-function varint(out: number[], value: number): void {
-  let v = value;
-  while (v >= 0x80) {
-    out.push((v % 0x80) + 0x80);
-    v = Math.floor(v / 0x80);
-  }
-  out.push(v);
-}
-
-type Node = { cid: Uint8Array; tsize: number; fileSize: number };
-
-async function reduce(batch: readonly Node[]): Promise<Node> {
-  const data: number[] = [0x08, 0x02, 0x18];
-  let fileSize = 0;
-  for (const n of batch) fileSize += n.fileSize;
-  varint(data, fileSize);
-  for (const n of batch) {
-    data.push(0x20);
-    varint(data, n.fileSize);
-  }
-  const block: number[] = [];
-  for (const n of batch) {
-    const link: number[] = [0x0a];
-    varint(link, n.cid.length);
-    link.push(...n.cid, 0x12, 0x00, 0x18);
-    varint(link, n.tsize);
-    block.push(0x12);
-    varint(block, link.length);
-    block.push(...link);
-  }
-  block.push(0x0a);
-  varint(block, data.length);
-  block.push(...data);
-  let tsize = block.length;
-  for (const n of batch) tsize += n.tsize;
-  return { cid: cid(DAG_PB, await sha256(Uint8Array.from(block))), tsize, fileSize };
-}
-
-/** @dcl/hashing `hashV1`: the content hash the content server computes for `bytes`. */
-export async function hashV1(bytes: Uint8Array): Promise<string> {
-  if (bytes.length <= CHUNK) return `b${base32(cid(RAW, await sha256(bytes)))}`;
-  let level: Node[] = [];
-  for (let off = 0; off < bytes.length; off += CHUNK) {
-    const chunk = bytes.subarray(off, Math.min(off + CHUNK, bytes.length));
-    level.push({ cid: cid(RAW, await sha256(chunk)), tsize: chunk.length, fileSize: chunk.length });
-  }
-  while (level.length > 1) {
-    const next: Node[] = [];
-    for (let i = 0; i < level.length; i += MAX_CHILDREN) next.push(await reduce(level.slice(i, i + MAX_CHILDREN)));
-    level = next;
-  }
-  return `b${base32(level[0]!.cid)}`;
+// TextEncoder can come from another realm. The hashing library checks the
+// local Uint8Array constructor, so normalize only foreign views.
+export function hashV1(bytes: Uint8Array) {
+  return contentHash(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
 }
 
 export type BuiltEntity = { entityId: string; files: Map<string, Uint8Array>; entity: Record<string, unknown> };
@@ -152,4 +63,5 @@ export async function deployEntity(opts: {
     const detail = await res.text().catch(() => null);
     throw new Error(`The content server refused the deployment (${res.status})${detail ? ": " + detail : ""}`);
   }
+  await res.body?.cancel().catch(() => {});
 }

@@ -1,13 +1,22 @@
+import type { AuthIdentity } from "@/data/lib/auth/types";
 import { hasName, readProfile } from "@/data/lib/catalyst/initial-profile";
+import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 
-// The app and relay handoffs own their onboarding. The caller has already
-// confined the destination to this site.
-export async function profileTarget(signer: string, target: string): Promise<string> {
-  if (/^\/(?:auth|play)(?:[/?#]|$)/.test(target)) return target;
+// The caller has already confined the destination to this site.
+export async function profileTarget(
+  identity: AuthIdentity,
+  target: string,
+  { inviter, signal }: { inviter?: string | null; signal?: AbortSignal } = {},
+): Promise<string> {
+  // Attribution only succeeds after an empty active-profile read. Reuse that
+  // result for routing. Setup still reads independently before offering edits.
+  const invited = inviter && await attributeInvitedSignIn(identity, inviter, { signal });
+  if (signal?.aborted || /^\/(?:auth|play)(?:[/?#]|$)/.test(target)) return target;
   try {
-    if (hasName(await readProfile(signer))) return target;
+    if (!invited && hasName(await readProfile(identity.signer, signal))) return target;
   } catch {
-    // The setup page retries the read before allowing any edits.
+    // A read outage must not block sign-in or be treated as permission to create a profile.
+    return target;
   }
   return "/auth/quick-setup?redirectTo=" + encodeURIComponent(target);
 }

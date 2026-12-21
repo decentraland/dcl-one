@@ -8,7 +8,6 @@ import {
 } from "@/core/lib/telemetry/session";
 import { readStoredReferrer, referrerFromPath, signInReferrer } from "@/core/lib/referrer";
 import { useAuth } from "@/data/lib/auth/context";
-import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 import { postAuthCallback } from "@/data/lib/auth/session-change";
 import { getWalletForToken } from "@/data/lib/auth/thirdweb/index";
 import MagicCallback from "@/features/auth/login/MagicCallback";
@@ -167,8 +166,7 @@ function InAppCallback() {
         // Sets the verified-wallet cookie; the navigation that follows reloads root's data with it.
         await postAuthCallback({ token });
         const referrer = signInReferrer(params) ?? referrerFromPath(next, window.location.origin) ?? readStoredReferrer();
-        if (referrer) await attributeInvitedSignIn(identity, referrer);
-        navigate(await profileTarget(identity.signer, next), { replace: true });
+        navigate(await profileTarget(identity, next, { inviter: referrer }), { replace: true });
       } else {
         setError(auth.error ?? "Couldn't finish signing you in.");
       }

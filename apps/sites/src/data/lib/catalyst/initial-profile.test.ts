@@ -31,10 +31,14 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 it.each([null, "incomplete"])("signs, publishes and confirms a %s profile", async kind => {
-  const before = kind ? [row()] : [];
+  const existing = row();
+  existing.metadata.avatars[0].avatar = { ...avatar, bodyShape: "original" };
+  const before = kind ? [existing] : [];
+  const response = Response.json({});
+  const cancel = vi.spyOn(response.body!, "cancel");
   request.mockResolvedValueOnce(Response.json(before))
     .mockResolvedValueOnce(Response.json(before))
-    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(response)
     .mockResolvedValueOnce(Response.json([row("Ada")]));
   const previous = await readProfile(identity.signer);
   await saveInitialProfile(identity, previous, starter, "Ada");
@@ -51,6 +55,8 @@ it.each([null, "incomplete"])("signs, publishes and confirms a %s profile", asyn
     name: "Ada", userId: identity.signer, ethAddress: identity.signer,
     version: kind ? 8 : 1, description: kind ? "keep me" : "",
   });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(player.avatar.bodyShape).toBe(kind ? "original" : avatar.bodyShape);
   expect(player.avatar).not.toHaveProperty("snapshots");
   expect(await verifyMessage({
     address: identity.ephemeral.address as `0x${string}`, message: id,
@@ -89,4 +95,15 @@ it("rechecks uncertain writes instead of blindly deploying again", async () => {
 it("only offers requested default profiles", async () => {
   request.mockResolvedValueOnce(Response.json([row("", "default100"), row("Someone")]));
   expect(await starterAvatars()).toEqual([{ ...starter, image: expect.stringContaining("/entities/before/body.png") }]);
+});
+
+it("rejects a refused deployment without a confirmation read", async () => {
+  request.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(new Response("Rejected", { status: 400 }));
+  await expect(saveInitialProfile(identity, null, starter, "Ada")).rejects.toThrow("400");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("reports an unconfirmed write when the active profile is still absent", async () => {
+  request.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json([]));
+  await expect(saveInitialProfile(identity, null, starter, "Ada")).rejects.toThrow("Profile not confirmed");
 });

@@ -20,7 +20,6 @@ import { getIdentity, getSuspendedWalletSigner, setBrowserWalletIdentity } from 
 import { browserWalletRdnsFor } from "@/data/lib/auth/signin-kind";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { browserWalletProvider, getConnectedAddress, selectWallet } from "@/data/lib/auth/wallet";
-import { attributeInvitedSignIn } from "@/data/lib/catalyst/social/referrals";
 
 import type { MobileSignIn } from "../mobile/mobile-flow";
 import { isTestAuthEmail, sendTestAuthCode, verifyTestAuthCode, type TestAuthConfig } from "../mobile/test-auth";
@@ -310,6 +309,8 @@ export default function LoginPage({
   const walletConnect = useRef<AbortController | null>(null);
   // Each sign-in attempt's number; closing the modal or starting another makes an older attempt's answers stale.
   const attempt = useRef(0);
+  // Once signed in, only leaving the page cancels the profile check.
+  const redirect = useRef<AbortController | null>(null);
 
   // The phone's own option set and the browser's wallet are the browser's to report: they settle after hydration, so
   // the server's markup and the first client render agree.
@@ -323,6 +324,8 @@ export default function LoginPage({
     });
   }, []);
   useEffect(() => () => {
+    redirect.current?.abort();
+    redirect.current = null;
     attempt.current++;
     walletConnect.current?.abort();
   }, []);
@@ -337,9 +340,11 @@ export default function LoginPage({
     const identity = getIdentity();
     if (identity && !isIdentityExpired(identity)) {
       const next = safeRedirectTarget(redirectTo, new URL(window.location.href));
-      const mine = attempt.current;
-      void profileTarget(identity.signer, next).then(path => {
-        if (mine === attempt.current) window.location.replace(path);
+      const controller = new AbortController();
+      redirect.current = controller;
+      setModal({ state: "redirecting", detail: null, pairing: null });
+      void profileTarget(identity, next, { signal: controller.signal }).then(path => {
+        if (!controller.signal.aborted) window.location.replace(path);
       });
     }
     // Only the session the page opens with counts: a sign-in made here navigates on its own.
@@ -375,14 +380,15 @@ export default function LoginPage({
       setModal({ state: "redirecting", detail: null, pairing: null });
       const active = identity ?? getIdentity();
       const inviter = referrer ?? readStoredReferrer();
-      const mine = attempt.current;
+      const controller = new AbortController();
+      redirect.current = controller;
       const returnToSite = async () => {
+        if (controller.signal.aborted) return;
         const next = target();
-        const destination = active ? await profileTarget(active.signer, next) : next;
-        if (mine === attempt.current) window.location.assign(destination);
+        const destination = active ? await profileTarget(active, next, { inviter, signal: controller.signal }) : next;
+        if (!controller.signal.aborted) window.location.assign(destination);
       };
-      if (inviter && active) void attributeInvitedSignIn(active, inviter).finally(returnToSite);
-      else returnToSite();
+      void returnToSite();
     },
     [handoff, referrer, target],
   );
@@ -416,6 +422,7 @@ export default function LoginPage({
 
   const connect = useCallback(
     async (option: ConnectionOption | null, walletRdns?: string) => {
+      if (redirect.current) return;
       if (option === "email") {
         const input = document.getElementById("dcl-email-input");
         input?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -527,7 +534,7 @@ export default function LoginPage({
   // one that fails or is closed, leaves the page's own options.
   const requested = useRef(false);
   useEffect(() => {
-    if (requested.current || client == null || client.desktopShell) return;
+    if (redirect.current || requested.current || client == null || client.desktopShell) return;
     requested.current = true;
     const signer = walletSwitch ? getSuspendedWalletSigner() : null;
     const walletRdns = signer && browserWalletRdnsFor(signer);
@@ -545,6 +552,7 @@ export default function LoginPage({
 
   const sendCode = useCallback(
     async (email: string) => {
+      if (redirect.current) return;
       setEmailBusy(true);
       setEmailError(null);
       tracker.loginClick("email", "web2");
