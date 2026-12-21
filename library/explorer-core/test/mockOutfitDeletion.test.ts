@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startMockBridge } from '@explorer-core/engine/mockBridge'
-import { bridgeChannelName, type OutfitsMessage, type PageToScene, type SceneToPage } from '@explorer-core/engine/protocol'
+import { startMockBridge } from '../engine/mockBridge'
+import { bridgeChannelName, type OutfitsMessage, type PageToScene, type SceneToPage } from '../engine/protocol'
 
 describe('the mock bridge after losing the last NAME', () => {
   let stop: () => void

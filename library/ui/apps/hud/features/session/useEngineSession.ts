@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
+import { FREE_SLOTS } from '@explorer-core/engine/outfitDeletion'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
 import type { LoginDriver, NewAccountPick } from '@explorer-core/engine/driver'
 import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
@@ -5138,7 +5139,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const dismissOutfitError = useCallback(() => setOutfitFailure(null), [])
   // The live names lookup decides; until it answers, the outfits read does. An occupied extra slot
   // stays visible so the player can still delete it.
-  const extraSlotCount = outfits.outfits.filter((o) => o.slot >= 5).length
+  const extraSlotCount = outfits.outfits.filter((o) => o.slot >= FREE_SLOTS).length
   const extraOutfitSlots =
     extraSlotCount > 0 || (ownedNamesKnown ? ownedNames.length > 0 : outfits.namesForExtraSlots.length > 0)
   const extraSlotsWithoutName = ownedNamesKnown && ownedNames.length === 0 && extraSlotCount > 0
@@ -5149,7 +5150,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]
     if (extraSlotsWithoutName) {
-      if (outfitFailure.action !== 'delete' || outfitFailure.slot < 5) {
+      if (outfitFailure.action !== 'delete' || outfitFailure.slot < FREE_SLOTS) {
         outfitError = OUTFIT_FAILED_MESSAGE.extraSlotWithoutName
       } else if (warnAboutClearingExtraOutfits) {
         outfitError = OUTFIT_FAILED_MESSAGE.deleteExtraWithoutName
@@ -6710,7 +6711,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     backpack: {
       list: catalogItems, total: catalogTotal, loading: catalogLoading, failed: catalogFailed, query: queryCatalog, retry: retryCatalog,
       equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
-      outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
+      outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 2 * FREE_SLOTS : FREE_SLOTS, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },

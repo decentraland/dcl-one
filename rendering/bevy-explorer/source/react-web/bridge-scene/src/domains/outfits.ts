@@ -159,10 +159,16 @@ async function namesFor(address: string, metadata: OutfitsMetadata): Promise<str
 
 // A guest's outfits stay in this session; anyone else's are deployed, and kept once the catalyst
 // takes them. A refused deploy leaves the catalyst, and so the session's copy, as it was.
-async function store(address: string, isGuest: boolean, next: OutfitsMetadata): Promise<OutfitsMetadata> {
+async function store(
+  address: string,
+  isGuest: boolean,
+  next: OutfitsMetadata,
+  current: () => boolean
+): Promise<OutfitsMetadata | null> {
   let kept = next
   if (!isGuest) {
     kept = { ...next, namesForExtraSlots: await namesFor(address, next) }
+    if (!current()) return null
     await BevyApi.deployOutfits(address, toDeploy(kept))
   }
   known.set(address.toLowerCase(), kept)
@@ -276,21 +282,19 @@ export function registerOutfits(ctx: Ctx): void {
   const apply = async (
     me: { userId: string; isGuest: boolean },
     change: { slot: number; action: 'save' | 'delete' },
+    current: () => boolean,
     edit: (metadata: OutfitsMetadata) => OutfitsMetadata
   ): Promise<OutfitsMetadata | null> => {
-    let metadata: OutfitsMetadata
+    if (!current()) return null
+    let metadata: OutfitsMetadata | undefined
     try {
       metadata = await loadMetadata(me.userId, me.isGuest)
-    } catch (e) {
-      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
-      return null
-    }
-    try {
+      if (!current()) return null
       const next = edit(metadata)
-      return next === metadata ? metadata : await store(me.userId, me.isGuest, next)
+      return next === metadata ? metadata : await store(me.userId, me.isGuest, next, current)
     } catch (e) {
-      await emit(me.userId, metadata)
-      ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
+      if (metadata != null && current()) await emit(me.userId, metadata)
+      if (current()) ctx.send({ kind: 'outfitSaveFailed', ...change, message: String(e) })
       return null
     }
   }
@@ -374,7 +378,7 @@ export function registerOutfits(ctx: Ctx): void {
       await serially(async () => {
         const outfit = currentOutfit(look)
         let changed = false
-        const next = await apply(me, { slot: msg.slot, action: 'save' }, (metadata) => {
+        const next = await apply(me, { slot: msg.slot, action: 'save' }, current, (metadata) => {
           const held = metadata.outfits.find((o) => o.slot === msg.slot)
           if (held != null && sameOutfit(held.outfit, outfit)) return metadata
           if (held != null) throw new Error(`slot ${msg.slot} holds an outfit`)
@@ -387,7 +391,8 @@ export function registerOutfits(ctx: Ctx): void {
         if (next == null) return
         const saved = next.outfits.find((o) => o.slot === msg.slot)?.outfit ?? outfit
         writeThumbnail(me.userId, msg.slot, { outfit: saved, thumbnail })
-        await emit(me.userId, next, changed && current() ? { savedWearables: saved.wearables.map(itemUrn) } : {})
+        if (!current()) return
+        await emit(me.userId, next, changed ? { savedWearables: saved.wearables.map(itemUrn) } : {})
       })
     })
   })
@@ -400,12 +405,9 @@ export function registerOutfits(ctx: Ctx): void {
       await serially(async () => {
         const names =
           msg.slot >= FREE_SLOTS && !me.isGuest ? await readOwnedNames(me.userId).catch(() => undefined) : undefined
-        if (!current()) return
-        if (names != null) ctx.send({ kind: 'ownedNames', names })
         let slots: number[] = []
         let needsRowConfirmation = false
-        const next = await apply(me, { slot: msg.slot, action: 'delete' }, (metadata) => {
-          if (!current()) return metadata
+        const next = await apply(me, { slot: msg.slot, action: 'delete' }, current, (metadata) => {
           const plan = planOutfitDeletion(metadata.outfits, msg, names)
           if (plan === 'missing') return metadata
           if (plan === 'confirmRow') {
@@ -418,6 +420,7 @@ export function registerOutfits(ctx: Ctx): void {
         if (next == null) return
         for (const slot of slots) writeThumbnail(me.userId, slot, null)
         if (!current()) return
+        if (names != null) ctx.send({ kind: 'ownedNames', names })
         await emit(me.userId, next, needsRowConfirmation ? { needsRowConfirmation } : {})
       })
     })

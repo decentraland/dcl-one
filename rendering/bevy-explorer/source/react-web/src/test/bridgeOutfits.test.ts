@@ -247,6 +247,14 @@ describe('the bridge outfits domain', () => {
       })
     })
 
+    it('should report a failed single delete without suggesting a row clear was attempted', async () => {
+      const { request, settled } = await bridge()
+      await request({ kind: 'deleteOutfit', slot: 6 })
+      expect(settled()).toEqual([
+        { kind: 'outfitSaveFailed', slot: 6, action: 'delete', message: 'Error: HTTP 503: unavailable' }
+      ])
+    })
+
     describe('and the read succeeds by the next save', () => {
       it('should keep every stored outfit', async () => {
         const { request } = await bridge()
@@ -548,6 +556,58 @@ describe('the bridge outfits domain', () => {
       expect(sent).toContainEqual({ kind: 'ownedNames', names: ['mine'] })
       expect(deployOutfits.mock.calls[0]?.[1].outfits.map((o) => o.slot)).toEqual([8])
     })
+  })
+
+  describe('when the account changes during deletion', () => {
+    beforeEach(() => {
+      player = { userId: '0xA', isGuest: false }
+      stored = {
+        outfits: [
+          { slot: 6, outfit: outfit(['urn:six']) },
+          { slot: 8, outfit: outfit(['urn:eight']) }
+        ],
+        namesForExtraSlots: ['mine']
+      }
+      getJson.mockResolvedValue({ metadata: stored })
+      readOwnedNames.mockResolvedValue(['mine'])
+      keep(6, ['urn:six'])
+    })
+
+    it('should stop before deployment if the account changed while preparing the remaining names', async () => {
+      const { request, settled } = await bridge()
+      readOwnedNames.mockResolvedValueOnce(['mine']).mockImplementationOnce(async () => {
+        player = { userId: '0xB', isGuest: false }
+        return ['mine']
+      })
+      await request({ kind: 'deleteOutfit', slot: 6 })
+      expect(deployOutfits).not.toHaveBeenCalled()
+      expect(settled()).toEqual([])
+      expect(pictureIn(6)).toBe(PICTURE)
+    })
+
+    it.each([false, true])('should keep the previous account’s result off the new HUD (deploy refused: %s)', async (refused) => {
+      const { request, settled, sent } = await bridge()
+      deployOutfits.mockImplementationOnce(async () => {
+        player = { userId: '0xB', isGuest: false }
+        if (refused) throw new Error('failed to deploy')
+      })
+      await request({ kind: 'deleteOutfit', slot: 6 })
+      expect(deployOutfits).toHaveBeenCalledTimes(1)
+      expect(settled()).toEqual([])
+      expect(sent.at(-1)).toEqual({ kind: 'outfitBusy', slot: 6, action: 'delete', busy: false })
+      expect(pictureIn(6)).toBe(refused ? PICTURE : undefined)
+    })
+  })
+
+  it('should only remove the selected guest outfit even with row confirmation', async () => {
+    player = { userId: '0xA', isGuest: true }
+    const { request, lastOutfits } = await bridge()
+    await request({ kind: 'saveOutfit', slot: 6 })
+    await request({ kind: 'saveOutfit', slot: 8 })
+    await request({ kind: 'deleteOutfit', slot: 6, clearExtraSlots: true })
+    expect(lastOutfits()?.outfits.map((o) => o.slot)).toEqual([8])
+    expect(readOwnedNames).not.toHaveBeenCalled()
+    expect(deployOutfits).not.toHaveBeenCalled()
   })
 
   describe('when the same look is saved twice into a slot', () => {
