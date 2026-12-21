@@ -1,6 +1,13 @@
 import { useContext } from 'react'
 import { SitesLocaleContext, type SitesLocale } from '../chrome/sites-locale'
 
+/** A count as a community card shows it: 1343 is "1.3K" in English. */
+function compactCount(locale: string, count: number) {
+  return new Intl.NumberFormat(locale, { notation: 'compact', compactDisplay: 'short' }).format(
+    count
+  )
+}
+
 export type ProfileTabCopy = {
   overview: string
   creations: string
@@ -29,6 +36,7 @@ export type ProfileCopy = {
   loadingEquipped: string
   equippedCount: (count: number) => string
   tryAgain: string
+  view: string
   moreActions: string
   shareProfile: string
   profileLinkCopied: string
@@ -49,6 +57,25 @@ export type ProfileCopy = {
   badgesUnavailable: string
   /** The About list's field names, by the field's key; a key not listed keeps the caller's label. */
   infoLabels: Record<string, string>
+  communitiesUnavailable: string
+  loadingCommunities: string
+  noCommunitiesTitle: string
+  memberNoCommunities: string
+  communitiesEmptySubtitle: string
+  exploreCommunities: string
+  communityCount: (shown: number, total: number) => string
+  joined: string
+  public: string
+  private: string
+  joinedCommunity: (name: string) => string
+  viewCommunity: (name: string) => string
+  communityLinkCopied: string
+  communityLinkCopyFailed: string
+  copyCommunityLink: (name: string) => string
+  /** A community card's member count, "1.3K Members". */
+  communityMembers: (count: number) => string
+  /** The badge of a community the member owns or moderates; a plain member's card has none. */
+  communityRole: Record<'owner' | 'moderator', string>
 }
 
 export const profileCopy: Record<SitesLocale, ProfileCopy> = {
@@ -77,6 +104,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: 'Loading equipped items',
     equippedCount: (count) => (count === 1 ? '1 equipped item' : `${count} equipped items`),
     tryAgain: 'Try again',
+    view: 'View',
     moreActions: 'More actions',
     shareProfile: 'Share profile',
     profileLinkCopied: 'Profile link copied',
@@ -104,7 +132,28 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       profession: 'Profession',
       real_name: 'Real name',
       favorite_hobby: 'Favorite hobby'
-    }
+    },
+    communitiesUnavailable: 'Communities are unavailable right now.',
+    loadingCommunities: 'Loading communities',
+    noCommunitiesTitle: 'No communities yet',
+    memberNoCommunities: 'This member has not joined any communities yet.',
+    communitiesEmptySubtitle:
+      'Jump into Decentraland and join the community that better aligns with you. You can also create your own!',
+    exploreCommunities: 'Explore communities',
+    communityCount: (shown, total) => {
+      const noun = (n: number) => (n === 1 ? '1 community' : `${n} communities`)
+      return total > shown ? `Showing ${shown} of ${noun(total)}` : noun(shown)
+    },
+    joined: 'Joined',
+    public: 'Public',
+    private: 'Private',
+    joinedCommunity: (name) => `Joined ${name}`,
+    viewCommunity: (name) => `View ${name}`,
+    communityLinkCopied: 'Community link copied.',
+    communityLinkCopyFailed: "Couldn't copy the community link.",
+    copyCommunityLink: (name) => `Copy link to ${name}`,
+    communityMembers: (count) => `${compactCount('en-US', count)} Members`,
+    communityRole: { owner: 'Owner', moderator: 'Moderator' }
   },
   es: {
     dateLocale: 'es-ES',
@@ -131,6 +180,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: 'Cargando objetos equipados',
     equippedCount: (count) => (count === 1 ? '1 objeto equipado' : `${count} objetos equipados`),
     tryAgain: 'Reintentar',
+    view: 'Ver',
     moreActions: 'Más acciones',
     shareProfile: 'Compartir perfil',
     profileLinkCopied: 'Enlace del perfil copiado',
@@ -158,7 +208,29 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       profession: 'Profesión',
       real_name: 'Nombre real',
       favorite_hobby: 'Pasatiempo favorito'
-    }
+    },
+    communitiesUnavailable: 'Las comunidades no están disponibles en este momento.',
+    loadingCommunities: 'Cargando comunidades',
+    noCommunitiesTitle: 'Todavía no hay comunidades',
+    memberNoCommunities: 'Este miembro todavía no se unió a ninguna comunidad.',
+    communitiesEmptySubtitle:
+      'Entra a Decentraland y únete a la comunidad que más se parezca a ti. ¡También puedes crear la tuya!',
+    exploreCommunities: 'Explorar comunidades',
+    communityCount: (shown, total) => {
+      const noun = (n: number) => (n === 1 ? '1 comunidad' : `${n} comunidades`)
+      return total > shown ? `Mostrando ${shown} de ${noun(total)}` : noun(shown)
+    },
+    joined: 'Te uniste',
+    public: 'Pública',
+    private: 'Privada',
+    joinedCommunity: (name) => `Te uniste a ${name}`,
+    viewCommunity: (name) => `Ver ${name}`,
+    communityLinkCopied: 'Enlace de la comunidad copiado.',
+    communityLinkCopyFailed: 'No se pudo copiar el enlace de la comunidad.',
+    copyCommunityLink: (name) => `Copiar el enlace de ${name}`,
+    communityMembers: (count) =>
+      `${compactCount('es-ES', count)} ${count === 1 ? 'miembro' : 'miembros'}`,
+    communityRole: { owner: 'Propietario', moderator: 'Moderador' }
   },
   fr: {
     dateLocale: 'fr-FR',
@@ -185,6 +257,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: 'Chargement des objets équipés',
     equippedCount: (count) => (count === 1 ? '1 objet équipé' : `${count} objets équipés`),
     tryAgain: 'Réessayer',
+    view: 'Voir',
     moreActions: "Plus d'actions",
     shareProfile: 'Partager le profil',
     profileLinkCopied: 'Lien du profil copié',
@@ -213,7 +286,29 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       profession: 'Profession',
       real_name: 'Vrai nom',
       favorite_hobby: 'Loisir préféré'
-    }
+    },
+    communitiesUnavailable: 'Les communautés sont indisponibles pour le moment.',
+    loadingCommunities: 'Chargement des communautés',
+    noCommunitiesTitle: 'Aucune communauté pour le moment',
+    memberNoCommunities: "Ce membre n'a encore rejoint aucune communauté.",
+    communitiesEmptySubtitle:
+      'Entrez dans Decentraland et rejoignez la communauté qui vous ressemble le plus. Vous pouvez aussi créer la vôtre !',
+    exploreCommunities: 'Explorer les communautés',
+    communityCount: (shown, total) => {
+      const noun = (n: number) => (n === 1 ? '1 communauté' : `${n} communautés`)
+      return total > shown ? `${shown} affichées sur ${noun(total)}` : noun(shown)
+    },
+    joined: 'Membre',
+    public: 'Publique',
+    private: 'Privée',
+    joinedCommunity: (name) => `Membre de ${name}`,
+    viewCommunity: (name) => `Voir ${name}`,
+    communityLinkCopied: 'Lien de la communauté copié.',
+    communityLinkCopyFailed: 'Impossible de copier le lien de la communauté.',
+    copyCommunityLink: (name) => `Copier le lien de ${name}`,
+    communityMembers: (count) =>
+      `${compactCount('fr-FR', count)} ${count < 2 ? 'membre' : 'membres'}`,
+    communityRole: { owner: 'Propriétaire', moderator: 'Modérateur' }
   },
   zh: {
     dateLocale: 'zh-CN',
@@ -240,6 +335,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: '正在加载已装备的物品',
     equippedCount: (count) => `${count} 件已装备的物品`,
     tryAgain: '重试',
+    view: '查看',
     moreActions: '更多操作',
     shareProfile: '分享个人资料',
     profileLinkCopied: '已复制个人资料链接',
@@ -267,7 +363,25 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       profession: '职业',
       real_name: '真实姓名',
       favorite_hobby: '爱好'
-    }
+    },
+    communitiesUnavailable: '社区暂时无法显示。',
+    loadingCommunities: '正在加载社区',
+    noCommunitiesTitle: '暂无社区',
+    memberNoCommunities: '该成员尚未加入任何社区。',
+    communitiesEmptySubtitle: '进入 Decentraland，加入最适合你的社区。你也可以创建自己的社区！',
+    exploreCommunities: '探索社区',
+    communityCount: (shown, total) =>
+      total > shown ? `显示 ${shown} 个，共 ${total} 个社区` : `${shown} 个社区`,
+    joined: '已加入',
+    public: '公开',
+    private: '私密',
+    joinedCommunity: (name) => `已加入 ${name}`,
+    viewCommunity: (name) => `查看 ${name}`,
+    communityLinkCopied: '已复制社区链接。',
+    communityLinkCopyFailed: '无法复制社区链接。',
+    copyCommunityLink: (name) => `复制 ${name} 的链接`,
+    communityMembers: (count) => `${compactCount('zh-CN', count)} 位成员`,
+    communityRole: { owner: '所有者', moderator: '版主' }
   },
   ko: {
     dateLocale: 'ko-KR',
@@ -294,6 +408,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: '착용한 아이템을 불러오는 중',
     equippedCount: (count) => `착용한 아이템 ${count}개`,
     tryAgain: '다시 시도',
+    view: '보기',
     moreActions: '더 보기',
     shareProfile: '프로필 공유',
     profileLinkCopied: '프로필 링크를 복사했습니다',
@@ -321,7 +436,26 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       profession: '직업',
       real_name: '실명',
       favorite_hobby: '취미'
-    }
+    },
+    communitiesUnavailable: '지금은 커뮤니티를 볼 수 없습니다.',
+    loadingCommunities: '커뮤니티를 불러오는 중',
+    noCommunitiesTitle: '아직 커뮤니티가 없습니다',
+    memberNoCommunities: '이 멤버는 아직 어떤 커뮤니티에도 가입하지 않았습니다.',
+    communitiesEmptySubtitle:
+      'Decentraland에 접속해 나에게 가장 잘 맞는 커뮤니티에 가입해 보세요. 직접 만들 수도 있습니다!',
+    exploreCommunities: '커뮤니티 둘러보기',
+    communityCount: (shown, total) =>
+      total > shown ? `커뮤니티 ${total}개 중 ${shown}개 표시` : `커뮤니티 ${shown}개`,
+    joined: '가입함',
+    public: '공개',
+    private: '비공개',
+    joinedCommunity: (name) => `${name} 가입함`,
+    viewCommunity: (name) => `${name} 보기`,
+    communityLinkCopied: '커뮤니티 링크를 복사했습니다.',
+    communityLinkCopyFailed: '커뮤니티 링크를 복사할 수 없습니다.',
+    copyCommunityLink: (name) => `${name} 링크 복사`,
+    communityMembers: (count) => `멤버 ${compactCount('ko-KR', count)}명`,
+    communityRole: { owner: '소유자', moderator: '모더레이터' }
   },
   ja: {
     dateLocale: 'ja-JP',
@@ -348,6 +482,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: '装備中のアイテムを読み込み中',
     equippedCount: (count) => `装備中のアイテム ${count} 個`,
     tryAgain: '再試行',
+    view: '表示',
     moreActions: 'その他の操作',
     shareProfile: 'プロフィールを共有',
     profileLinkCopied: 'プロフィールのリンクをコピーしました',
@@ -375,7 +510,26 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       profession: '職業',
       real_name: '本名',
       favorite_hobby: '趣味'
-    }
+    },
+    communitiesUnavailable: 'コミュニティは現在表示できません。',
+    loadingCommunities: 'コミュニティを読み込み中',
+    noCommunitiesTitle: 'まだコミュニティがありません',
+    memberNoCommunities: 'このメンバーはまだどのコミュニティにも参加していません。',
+    communitiesEmptySubtitle:
+      'Decentraland に入って、自分にぴったりのコミュニティに参加しましょう。自分で作ることもできます！',
+    exploreCommunities: 'コミュニティを探す',
+    communityCount: (shown, total) =>
+      total > shown ? `${total} 件中 ${shown} 件のコミュニティを表示` : `コミュニティ ${shown} 件`,
+    joined: '参加中',
+    public: '公開',
+    private: '非公開',
+    joinedCommunity: (name) => `${name}に参加中`,
+    viewCommunity: (name) => `${name}を表示`,
+    communityLinkCopied: 'コミュニティのリンクをコピーしました。',
+    communityLinkCopyFailed: 'コミュニティのリンクをコピーできませんでした。',
+    copyCommunityLink: (name) => `${name}のリンクをコピー`,
+    communityMembers: (count) => `メンバー ${compactCount('ja-JP', count)} 人`,
+    communityRole: { owner: 'オーナー', moderator: 'モデレーター' }
   }
 }
 
