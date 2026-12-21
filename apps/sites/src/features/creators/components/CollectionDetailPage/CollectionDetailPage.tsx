@@ -67,7 +67,18 @@ import {
   useDiscountFlags
 } from '../../hooks/useCollectionDiscounts'
 import { useFeatureFlag } from '../../hooks/useFeatureFlag'
-import { useMediaQuery } from '@dcl/one-ui'
+import {
+  BackpackUpperBody,
+  Button,
+  Chip,
+  EditorEdit,
+  EmotesDance,
+  GeneralAdd,
+  GeneralSale,
+  Pager,
+  textClasses,
+  useMediaQuery
+} from '@dcl/one-ui'
 import { useItemSyncs } from '../../hooks/useItemSync'
 import {
   useCollectionValidation,
@@ -104,26 +115,19 @@ import { ITEM_EXTENSIONS, THUMBNAIL_PATH } from '@/data/lib/creators/itemFiles'
 import type { ItemListing } from '@/data/lib/creators/listings'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import { media } from '@/data/lib/creators/theme'
-import { Button } from '../Button'
 import { ConfirmModal } from '../ConfirmModal'
 import { NoteField } from '../NoteField'
 import { Tooltip } from '../Tooltip'
 import {
-  EmoteIcon,
-  OpenEditorIcon,
-  WearableIcon,
-  AddIcon,
   ArrowBackIosNewIcon as ArrowBackIcon,
   EditIcon,
   ForumOutlinedIcon as ForumIcon,
-  LocalOfferOutlinedIcon as DiscountIcon,
   PersonOutlineIcon,
   SyncIcon
 } from '../Icons'
 import { CollectionNameModal } from '../CollectionNameModal'
 import { CollectionRolePill } from '../CollectionRolePill'
 import { CollectionStatusPill } from '../CollectionStatusPill'
-import { Pagination } from '../Pagination'
 import { ValidationResultsModal, toValidationSubject } from '../ValidationBadge'
 import addItemsArt from '../../assets/add-items.png'
 import { CollectionActionsMenu } from '../CollectionActionsMenu'
@@ -213,6 +217,7 @@ const CollectionDetailPage = () => {
   })
   // Small screens are a viewer: the in-row edit shortcuts are desktop-only, like the menu's edit actions.
   const compact = useMediaQuery(media.noActions)
+  const isPhone = useMediaQuery(media.maxWidth('mobile'))
 
   const collection = collectionQuery.data
   // Linked collections are read-only here: none of the publishing, sales or sync machinery runs for them.
@@ -563,7 +568,7 @@ const CollectionDetailPage = () => {
             <PersonOutlineIcon />
           </div>
           <h2 className={shared.panelTitle}>{t('collection_detail_page.sign_in.title')}</h2>
-          <Button type="button" variant="primary" data-testid="sign-in" onClick={() => signIn()}>
+          <Button size="md" viewport="responsive" data-testid="sign-in" onClick={() => signIn()}>
             {t('collection_detail_page.sign_in.action')}
           </Button>
         </section>
@@ -601,7 +606,7 @@ const CollectionDetailPage = () => {
         <section className={shared.panel} data-testid="collection-not-found">
           <h2 className={shared.panelTitle}>{t('collection_detail_page.not_found.title')}</h2>
           <p className={shared.panelText}>{t('collection_detail_page.not_found.description')}</p>
-          <Button type="button" variant="secondary" onClick={() => navigate('/create/collections')}>
+          <Button variant="outline" size="md" viewport="responsive" onClick={() => navigate('/create/collections')}>
             {t('collection_detail_page.not_found.back')}
           </Button>
         </section>
@@ -613,8 +618,9 @@ const CollectionDetailPage = () => {
               t('collection_detail_page.error.description')}
           </p>
           <Button
-            type="button"
-            variant="secondary"
+            variant="outline"
+            size="md"
+            viewport="responsive"
             onClick={() => {
               void collectionQuery.refetch()
               void itemsQuery.refetch()
@@ -685,13 +691,13 @@ const CollectionDetailPage = () => {
               )}
               {showForumPost && !autoCuration && (
                 <Button
-                  type="button"
                   variant="dark"
+                  size="md"
+                  leadingIcon={<ForumIcon />}
                   data-desktop-only
                   data-testid="forum-post"
                   onClick={() => openForumPost(collection, 'detail')}
                 >
-                  <ForumIcon fontSize="small" />
                   {t('collection_detail_page.forum_post')}
                 </Button>
               )}
@@ -712,8 +718,7 @@ const CollectionDetailPage = () => {
                   testId="publish-blocker"
                 >
                   <Button
-                    type="button"
-                    variant="primary"
+                    size="md"
                     data-desktop-only
                     data-testid="publish-collection"
                     data-blocker={publishBlocker ?? undefined}
@@ -731,8 +736,8 @@ const CollectionDetailPage = () => {
               )}
               {canSend && (
                 <Button
-                  type="button"
                   variant="dark"
+                  size="md"
                   disabled={!hasItems}
                   data-desktop-only
                   data-testid="send-items"
@@ -743,13 +748,13 @@ const CollectionDetailPage = () => {
               )}
               {canCreateDiscount && (
                 <Button
-                  type="button"
                   variant="dark"
+                  size="md"
+                  leadingIcon={<GeneralSale />}
                   data-desktop-only
                   data-testid="create-discount"
                   onClick={() => openDiscount('header')}
                 >
-                  <DiscountIcon fontSize="small" />
                   {t('collection_discount.create')}
                 </Button>
               )}
@@ -767,8 +772,8 @@ const CollectionDetailPage = () => {
                   testId="push-changes-blocker"
                 >
                   <Button
-                    type="button"
                     variant={awaitsFixes ? 'dark' : 'primary'}
+                    size="md"
                     data-desktop-only
                     data-testid="push-changes"
                     aria-disabled={pushBlocked || undefined}
@@ -795,8 +800,7 @@ const CollectionDetailPage = () => {
                   testId="validate-again-tooltip"
                 >
                   <Button
-                    type="button"
-                    variant="primary"
+                    size="md"
                     data-desktop-only
                     data-testid="validate-again"
                     aria-disabled={!hasNewContent || undefined}
@@ -855,33 +859,41 @@ const CollectionDetailPage = () => {
           <div className={styles.subHeader}>
             <div className={styles.filterChips} data-testid="type-filters">
               {ITEM_TYPE_FILTERS.map(filter => (
-                <button
-                  className={styles.filterChip}
+                <Chip
                   key={filter}
-                  type="button"
-                  data-active={typeFilter === filter || undefined}
+                  variant="pill-text"
+                  selected={typeFilter === filter}
+                  icon={
+                    filter === ItemTypeFilter.WEARABLE ? (
+                      <BackpackUpperBody size={24} />
+                    ) : filter === ItemTypeFilter.EMOTE ? (
+                      <EmotesDance size={24} />
+                    ) : undefined
+                  }
                   data-testid={`type-filter-${filter}`}
+                  label={t(`collection_detail_page.filter.${filter}`, { count: counts[filter] })}
                   onClick={() => changeTypeFilter(filter)}
-                >
-                  {filter === ItemTypeFilter.WEARABLE && <WearableIcon />}
-                  {filter === ItemTypeFilter.EMOTE && <EmoteIcon />}
-                  {t(`collection_detail_page.filter.${filter}`, { count: counts[filter] })}
-                </button>
+                />
               ))}
             </div>
             <div className={styles.subActions}>
               <Button
-                variant="secondary"
-                type="button"
+                variant="outline"
+                size="md"
+                leadingIcon={<EditorEdit />}
                 data-testid="open-editor"
                 onClick={() => navigate(`/create/collections/editor?collection=${collection.id}`)}
               >
-                <OpenEditorIcon />
                 {t(canManage ? 'collection_detail_page.open_editor' : 'collection_detail_page.open_preview')}
               </Button>
               {canAddItems && (
-                <Button variant="secondary" type="button" data-testid="add-items" onClick={openFileBrowser}>
-                  <AddIcon fontSize="small" />
+                <Button
+                  variant="outline"
+                  size="md"
+                  leadingIcon={<GeneralAdd />}
+                  data-testid="add-items"
+                  onClick={openFileBrowser}
+                >
                   {t('collection_detail_page.add_items')}
                 </Button>
               )}
@@ -941,7 +953,7 @@ const CollectionDetailPage = () => {
             <>
               <div className={styles.list} data-testid="items-list">
                 <div
-                  className={cx(row.columns, styles.listHeader)}
+                  className={cx(row.columns, textClasses.labelXsCaps, styles.listHeader)}
                   data-with-play-mode={withPlayMode || undefined}
                   data-with-market={withMarket || undefined}
                   data-with-status={withStatus || undefined}
@@ -1007,14 +1019,28 @@ const CollectionDetailPage = () => {
                   />
                 ))}
               </div>
-              <div className={shared.footerRow}>
-                <span className={shared.showingCount} data-testid="items-showing">
+              <div className={styles.footer}>
+                <span className={cx(textClasses.bodySm, styles.showing)} data-testid="items-showing">
                   {t('collection_detail_page.showing', {
                     range: pageRangeLabel(page, ITEMS_PAGE_SIZE, results.length),
                     total: filteredTotal
                   })}
                 </span>
-                {pages > 1 && <Pagination page={page} pages={pages} onPageChange={goToPage} />}
+                {pages > 1 && (
+                  <Pager
+                    variant="catalogue"
+                    placement="footer"
+                    layout={isPhone ? 'counter' : undefined}
+                    className={styles.pager}
+                    page={page - 1}
+                    count={pages}
+                    onChange={next => goToPage(next + 1)}
+                    label={t('pagination.label')}
+                    previousLabel={t('pagination.previous')}
+                    nextLabel={t('pagination.next')}
+                    counterLabel={(current, count) => t('pagination.page_of', { page: current, count })}
+                  />
+                )}
               </div>
             </>
           )}

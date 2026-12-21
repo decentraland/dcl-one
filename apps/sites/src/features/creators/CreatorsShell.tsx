@@ -36,6 +36,8 @@ const STORIES: Record<CreatorsPage, string> = {
 
 // Pages that take the whole viewport, without the site's top bar and footer.
 const FULLSCREEN: readonly CreatorsPage[] = ['editor', 'livePreview']
+// Pages drawn over the collections background, with its two glows.
+const GLOW: readonly CreatorsPage[] = ['collections', 'collection']
 
 const Loading = () => (
   <div className={styles.loading} aria-busy="true">
@@ -77,7 +79,12 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   else content = <Page />
 
   const body = (
-    <div className={`${styles.root} ${sectionField}`} data-creators data-fullscreen={fullscreen || undefined}>
+    <div
+      className={`${styles.root} ${sectionField}`}
+      data-creators
+      data-fullscreen={fullscreen || undefined}
+      data-glow={GLOW.includes(page) || undefined}
+    >
       {!fullscreen && <SubNav />}
       <main className={styles.page}>
         <ErrorBoundary>
