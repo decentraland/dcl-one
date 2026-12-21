@@ -26,6 +26,7 @@ pub struct ScanWidth {
     width: u64,
     adaptive: bool,
     full: u8,
+    previous_short: bool,
 }
 
 impl ScanWidth {
@@ -36,6 +37,7 @@ impl ScanWidth {
             width: maximum,
             adaptive,
             full: 0,
+            previous_short: false,
         }
     }
 
@@ -43,18 +45,24 @@ impl ScanWidth {
         ScanRange::after(committed, target, self.width)
     }
 
-    /// Use only a verified, committed RPC prefix. Four consecutive full
-    /// windows earn a wider probe, so a persistent cap costs one refusal
-    /// per five windows and a transient limit is forgotten within a pass.
+    /// Confirm an initial limit on a second committed window. A single
+    /// dense interval can otherwise throttle the rest of the pass.
+    /// Once narrowed, probe a wider range after four full windows.
     pub fn committed(&mut self, range: ScanRange, reached: u64) {
         if !self.adaptive || !(range.from..=range.to).contains(&reached) {
             return;
         }
         let covered = (reached - range.from).saturating_add(1);
         if reached < range.to {
-            self.width = covered.min(self.maximum);
+            if self.previous_short || self.width < self.maximum {
+                self.width = covered.min(self.maximum);
+            }
+            self.previous_short = true;
             self.full = 0;
-        } else if covered == self.width && self.width < self.maximum {
+            return;
+        }
+        self.previous_short = false;
+        if covered == self.width && self.width < self.maximum {
             self.full += 1;
             if self.full == 4 {
                 self.width = self.width.saturating_mul(2).min(self.maximum);
@@ -77,14 +85,17 @@ mod tests {
             scan.committed(range, 101);
             assert_eq!(scan.after(0, 999), Some(range));
             scan.committed(range, 10);
+            assert_eq!(scan.after(10, 999).unwrap().to, 110);
+            let next = scan.after(10, 999).unwrap();
+            scan.committed(next, 20);
             assert_eq!(
-                scan.after(10, 999),
+                scan.after(20, 999),
                 Some(ScanRange {
-                    from: 11,
-                    to: if enabled { 20 } else { 110 }
+                    from: 21,
+                    to: if enabled { 30 } else { 120 }
                 })
             );
-            assert_eq!(scan.after(10, 12).unwrap().to, 12);
+            assert_eq!(scan.after(20, 22).unwrap().to, 22);
             assert_eq!(scan.after(12, 12), None);
             assert_eq!(ScanWidth::new(100, enabled).after(0, 999), Some(range));
         }
@@ -95,6 +106,9 @@ mod tests {
         let mut scan = ScanWidth::new(10, true);
         let mut cursor = -1;
         for (expected_width, accepted) in [
+            (10, 1),
+            (10, 10),
+            (10, 3),
             (10, 3),
             (3, 3),
             (3, 3),
@@ -121,6 +135,7 @@ mod tests {
         assert_eq!(ScanWidth::new(0, true).after(-1, 100).unwrap().to, 0);
         let mut wide = ScanWidth::new(u64::MAX, true);
         let range = wide.after(-1, u64::MAX).unwrap();
+        wide.committed(range, u64::MAX / 2);
         wide.committed(range, u64::MAX / 2);
         for _ in 0..4 {
             let full = wide.after(-1, u64::MAX).unwrap();

@@ -445,8 +445,10 @@ This is off by default. Compare sends per accepted window and tail latency
 before enabling it for workloads with concurrent timestamp fallbacks.
 
 With `MARKETPLACE_INDEX_ADAPTIVE_WINDOWS=true` a solo or grouped Shop
-walk asks for a smaller next window after committing a shortened RPC
-prefix. Four complete windows at that width let the next request try
+walk keeps its initial width through one shortened RPC prefix. Two
+consecutive shortened commits trigger a reduction to the latest prefix
+length. While reduced, a shorter commit lowers the width immediately.
+Four complete windows at that width let the next request try
 twice as many blocks, capped by `MARKETPLACE_INDEX_WINDOW_BLOCKS`.
 Every pass starts at the configured maximum and resumes from durable
 progress. Budget accounting, address splitting and verification stay
