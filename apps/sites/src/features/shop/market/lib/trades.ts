@@ -518,7 +518,7 @@ export async function ensureApproval(opts: {
 async function decidePermission(
   opts: Parameters<typeof ensureApproval>[0],
   owner: string,
-  operator: string,
+  operator: Hex,
   key: string,
   readTimeoutMs: number,
   release: () => void,
@@ -543,7 +543,7 @@ async function decidePermission(
   if (opts.shown === false) throw new ApprovalNotShownError();
   opts.onAsk?.();
   const data = encodeFunctionData({ abi: ERC721_ABI, functionName: "setApprovalForAll", args: [operator, true] });
-  let record: PendingPermission;
+  let record: PendingPermission & { hash: string };
   if (isPolygon(opts.chainId)) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
     const nonce = await bounded(readNonce(collection, owner), readTimeoutMs);

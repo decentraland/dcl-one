@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { decodeFunctionData, type Hex } from "viem";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -17,7 +18,7 @@ import { CHAIN } from "@shop/model/chain";
 import { reviewAttempt } from "@shop/model/review";
 import { BOOK } from "@shop/payment/fixtures";
 import { LEGACY_BID_ROW, MANA, nftRow, RECEIVED_BIDS } from "../fixtures";
-import { createBidTrade, type Trade } from "../lib/trades";
+import { createBidTrade, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
 import { WalletAccountChangedError, type WaitOptions } from "../lib/tx";
 import { acceptBid, cancelBid, OfferClosedError, OfferMismatchError } from "../purchase/bids";
 import { isOfferAcceptLocked, isOfferCancelled, isOfferCancelLocked, offerKey, reserveOfferAccept, reserveOfferCancel, resetCancelledOffersForTests, tokenKey } from "../store/cancelledOffers";
@@ -69,6 +70,11 @@ function setChain(over: Partial<Parameters<typeof fakeChain>[0]> = {}, more: Rec
   });
 }
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   [relay, posts, approved] = [took, 0, true];
   // The profiles of the dialog are asked through fetch too.

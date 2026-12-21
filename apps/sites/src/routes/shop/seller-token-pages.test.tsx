@@ -4,12 +4,13 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { reviewAttempt } from "@shop/model/review";
 import { decodeFunctionData, toFunctionSelector, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
 import { MANA, nftRow } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { createManaListing } from "@/features/shop/market/lib/trades";
+import { createManaListing, resetPendingPermissionsForTests } from "@/features/shop/market/lib/trades";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { setShopCapabilities } from "@dcl/one-ui/apps/shop/capabilities";
@@ -26,6 +27,11 @@ let relayed: Hex[] = [];
 /** Whether the Marketplace may already move the collection's items. */
 let approved = true;
 
+// A permission kept in page memory by one test is not the next one's.
+beforeEach(() => {
+  resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
+});
 beforeEach(() => {
   relayOk = true;
   approved = true;

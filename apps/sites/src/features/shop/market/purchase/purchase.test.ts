@@ -13,6 +13,7 @@ import type { Bid } from "@shop/market/lib/api";
 import { bid, LEGACY_BID_ROW, RECEIVED_BIDS, MANA } from "../fixtures";
 import { COLLECTION_V2_ABI, deployedOffChainMarketplaces, ERC20_ABI, ERC721_ABI, LEGACY_ACCEPT_BID_ABI, LEGACY_MARKETPLACE, LEGACY_MARKETPLACE_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { createBidTrade, createManaListing, createUsdPeggedListing, resetPendingPermissionsForTests, type Trade } from "../lib/trades";
+import { resetApprovalQueueForTests } from "@web-core/approvalQueue";
 import { fakeChain, fakeWallet, legacyBidStub, noWait, STALL, type FakeWallet } from "../testing";
 import { archiveBid, archivedBidIds, resetArchivedBidsForTests, unarchiveBid } from "../store/archivedBids";
 import { markOfferCancelled, resetCancelledOffersForTests } from "../store/cancelledOffers";
@@ -43,6 +44,7 @@ beforeEach(() => {
   withLocks(() => locks);
   resetUnconfirmedApprovalsForTests();
   resetPendingPermissionsForTests();
+  resetApprovalQueueForTests();
   relayed = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const u = String(url);
