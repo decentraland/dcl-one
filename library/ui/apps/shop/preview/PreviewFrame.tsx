@@ -450,7 +450,9 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
     }
   }, [handoff, mount, detailAccount, decorative]);
 
-  useEffect(() => {
+  // Listening starts in the commit that puts the iframe in the document, not one task later: from then on whatever the
+  // frame posts is heard, however long the page takes to run its passive effects.
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       // Another preview on the page speaks the same protocol: only this iframe's messages count.
       const now = live.current;

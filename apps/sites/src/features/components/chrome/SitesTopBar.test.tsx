@@ -27,6 +27,9 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import ChromeNavBridge from "./ChromeNavBridge";
 import SitesTopBar from "./SitesTopBar";
 import SitesLayout from "./SitesLayout";
+// The menu loads its portrait's stage lazily. Loaded with this file, the stage module is in the module cache before any
+// test runs, so a test's wait for the frame is not spent on the module's first load (seconds on a busy machine).
+import "../../shop/detail/components/AvatarStage";
 
 vi.hoisted(() => {
   Object.assign(window, {

@@ -34,6 +34,9 @@ import { emptyProfile, type ProfileVM } from "@/data/lib/catalyst/social/profile
 
 import { ProfileShell } from "./ProfileShell";
 import { ProfileOverviewScreen, ProfilePortrait } from "./ProfileOverviewScreen";
+// The page loads its stage lazily. Loaded with this file, the stage module is in the module cache before any test runs,
+// so a test's wait for the frame is not spent on the module's first load (seconds on a busy machine).
+import "../shop/detail/components/AvatarStage";
 
 const A = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
 const tabs = [

@@ -4,7 +4,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import PreviewFrame, { ItemPreviewSession, type PreviewFrameOptions } from "./PreviewFrame";
@@ -487,6 +487,40 @@ describe("ambient playback", () => {
     fromPreview({ type: "emote_event", payload: { type: "animation_end" } });
     expect(onLoad).toHaveBeenCalledWith("babylon");
     expect(controls(posted)).toEqual([]);
+  });
+});
+
+describe("a frame's first moments in the document", () => {
+  // Whatever mounts the frame, and whenever React gets round to the effects that follow, a message the frame posts once
+  // it is in the document is heard: here it posts from the same commit that inserts it, before any passive effect runs.
+  function PostsOnInsert({ data, origin }: { data: unknown; origin: string }) {
+    useLayoutEffect(() => {
+      const node = document.querySelector<HTMLIFrameElement>('iframe[title="3D preview"]')!;
+      window.dispatchEvent(new MessageEvent("message", { data, source: node.contentWindow, origin }));
+    }, []);
+    return null;
+  }
+
+  test("a `load` posted as the frame enters the document is heard", () => {
+    const onLoad = vi.fn();
+    render(
+      <>
+        <PreviewFrame options={{ urns: [HOODIE], bevy: true }} onLoad={onLoad} onError={vi.fn()} />
+        <PostsOnInsert data={{ type: "load", payload: { renderer: "bevy" } }} origin={window.location.origin} />
+      </>,
+    );
+    expect(onLoad).toHaveBeenCalledWith("bevy");
+  });
+
+  test("an `error` posted as the frame enters the document is heard", () => {
+    const onError = vi.fn();
+    render(
+      <>
+        <PreviewFrame options={{ urns: [HOODIE], bevy: true }} onLoad={vi.fn()} onError={onError} />
+        <PostsOnInsert data={{ type: "error", payload: { message: "no start" } }} origin={window.location.origin} />
+      </>,
+    );
+    expect(onError).toHaveBeenCalledWith("no start");
   });
 });
 
