@@ -65,11 +65,7 @@ It installs with pnpm as one workspace with a single lockfile
   `PROTOC`, which prost reads for the Rust crates. CI leaves it unset and uses the SDK's download
   of 3.20.1, so generated code in a PR comes from that version.
 - `.github/workflows/sdk.yml` runs lint, build, test, the CLI smoke test and `prepare` on pull
-  requests that change the SDK, the protocol or another path its `pull_request` trigger lists:
-  `library/js-sdk-toolchain`, `library/protocol`, `apps/dcl-scene-cli`,
-  `library/dcl-scene-build`, `library/hashing` with `tooling/check-local-hashing.mjs`, the
-  end-to-end environment scene (`apps/bevy-explorer/e2e/scenes/environment`),
-  `tooling/dev-fmt.sh`, `sdk.yml` and `sdk-release.yml`.
+  requests that change `library/js-sdk-toolchain` or `library/protocol`.
   `.github/workflows/sdk-release.yml` calls the same jobs on a push to `main` and, when the push
   changed `library/js-sdk-toolchain` or `library/protocol`, publishes `ecs`,
   `js-runtime`, `react-ecs`, `sdk-commands` and `sdk` (`playground-assets` is built and tested, not

@@ -8,7 +8,8 @@
 // the name comes off the list and the check holds from then on.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DUST, DUST_FRAMES, DUST_INTERVAL, FOOT_DUST, JOG_DUST, RING, ringSheet, RUN_DUST } from '../src/locomotion-vfx'
+import { DUST, DUST_INTERVAL, FOOT_DUST, JOG_DUST, RING, ringSheet, RUN_DUST } from '../src/locomotion-vfx'
+import { DUST_FRAMES } from '../src/lump-sheets'
 import { DUST_MELT, LUMP_EXTENT, Melt, RING_MELT } from '../tools/textures'
 import { FRAME_SPACING_MS, Range, REFERENCE, Stat } from './fixtures/reference-vfx'
 

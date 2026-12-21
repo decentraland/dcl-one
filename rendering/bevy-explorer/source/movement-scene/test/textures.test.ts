@@ -3,9 +3,9 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { type Mesh, readMesh } from '../tools/fbx'
+import { DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, RING_SIDES, ringFile } from '../src/lump-sheets'
 import {
-  decodePng, dust, DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, encodePng, Image, isLfsPointer, LUMP_EXTENT,
-  LUMP_OPACITY, LUMP_SIZE, LUMP_TILE, RING_SIDES, ringFile, srgb, textures,
+  decodePng, dust, encodePng, Image, isLfsPointer, LUMP_EXTENT, LUMP_OPACITY, LUMP_SIZE, LUMP_TILE, srgb, textures,
 } from '../tools/textures'
 
 const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)

@@ -120,10 +120,10 @@ life, in which the lump grows, holds and melts away, so it keeps its shape to it
 all but gone in the last two frames, so it melts at frame rates too low to draw the last one. The
 ring's lumps hold whole for longer and melt quickly at the end, on sheets of their own
 (`assets/textures/ring-0.png`, `ring-1.png`), so the ring stays a ring of lumps as it widens.
-`tools/textures.ts` bakes the sheets from the dust's mesh,
-`tools/dust-lump.fbx`: the mesh lit from above, a pale blue grey over a lilac underside, with a
-pale rim and a glint, a soft edge, and its clear texels in the lump's colour so its filtered edge
-has no dark fringe. Every lump is turned the same way, so a camera going round a
+`tools/textures.ts` bakes the sheets, laid out as the scene plays them (`src/lump-sheets.ts`), from
+the dust's mesh, `tools/dust-lump.fbx`: the mesh lit from above, a pale blue grey over a lilac
+underside, with a pale rim and a glint, a soft edge, and its clear texels in the lump's colour so
+its filtered edge has no dark fringe. Every lump is turned the same way, so a camera going round a
 puff sees the mesh's other sides; a camera-facing particle shows one picture from every side, so
 there are four sheets, `assets/textures/dust-0.png` to `dust-3.png`, the mesh from four sides a
 quarter turn apart. A sheet's frame follows a particle's age alone, so every lump of a burst shows

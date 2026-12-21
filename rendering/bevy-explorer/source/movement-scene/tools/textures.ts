@@ -1,6 +1,7 @@
 // The locomotion effects' textures, which `node tools/write-textures.ts` bakes to assets/textures. The tests check that
 // the committed textures are these.
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
+import { DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, RING_SIDES, ringFile } from '../src/lump-sheets.ts'
 import type { Mesh } from './fbx'
 
 export type Image = { width: number; height: number; rgba: Uint8Array }
@@ -8,17 +9,12 @@ export type Image = { width: number; height: number; rgba: Uint8Array }
 // ---------------------------------------------------------------- the dust's lump
 
 // The dust's and the air jump ring's particle: a lump of dust, a lit mesh (tools/dust-lump.fbx), baked into sprite
-// sheets, one for each of DUST_SIDES sides it is seen from. A sheet is the lump over a particle's life, DUST_FRAMES
-// frames in DUST_TILES columns and rows, each LUMP_TILE texels square, the first at the top left. The particle's colour
-// multiplies it. The ring's lumps hold for longer before they melt, on sheets of their own.
-export const DUST_TILES = { x: 4, y: 2 } as const
-export const DUST_FRAMES = DUST_TILES.x * DUST_TILES.y
+// sheets laid out as the scene plays them (src/lump-sheets.ts), each tile LUMP_TILE texels square. The particle's
+// colour multiplies it. The ring's lumps hold for longer before they melt, on sheets of their own. The dust's lumps are
+// all turned the same way, so a camera that goes round a puff sees a lump's other sides. A billboard shows the camera
+// one picture from every side, so each of the DUST_SIDES sheets is the lump from one side, a quarter turn from the
+// last, seen from a little above.
 export const LUMP_TILE = 128
-// The dust's lumps are all turned the same way, so a camera that goes round a puff sees a lump's other sides. A
-// billboard shows the camera one picture from every side, so each sheet is the lump from one side, a quarter turn from
-// the last, seen from a little above.
-export const DUST_SIDES = 4
-export const dustFile = (side: number) => `dust-${side}.png`
 
 // Frame by frame: the lump's size in its tile and its opacity. A lump shows whole from the first frame a puff is seen
 // and is gone a little before its particle's end, so the sheet's lump is grown at once, held, then shrinks while it is
@@ -30,8 +26,6 @@ export const LUMP_OPACITY = [1, 1, 1, 1, 1, 0.9, 0.2, 0]
 // away, faint by its last frames as the dust's is. Sheets for RING_SIDES sides.
 export const RING_SIZE = [0.9, 1, 1, 1, 1, 0.85, 0.3, 0.1]
 export const RING_OPACITY = [1, 1, 1, 1, 1, 0.9, 0.2, 0]
-export const RING_SIDES = 2
-export const ringFile = (side: number) => `ring-${side}.png`
 // a sheet's lump frame by frame: its size in its tile and its opacity
 export type Melt = { size: readonly number[]; opacity: readonly number[] }
 export const DUST_MELT: Melt = { size: LUMP_SIZE, opacity: LUMP_OPACITY }

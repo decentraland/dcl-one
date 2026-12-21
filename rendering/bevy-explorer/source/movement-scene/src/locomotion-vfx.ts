@@ -10,6 +10,7 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { LOCOMOTION } from './character-animator'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
+import { DUST_FRAMES, DUST_SIDES, DUST_TILES, dustFile, RING_SIDES, ringFile } from './lump-sheets'
 import {
   type AvatarSounds, type Foot, type Footstep, MARK_FEET, marksCrossed, STEP_MARKS, stepAllowed, STEPS, type SoundTick,
 } from './sounds'
@@ -174,25 +175,21 @@ const JUMP_UP_AND_BACK = Quaternion.fromEulerDegrees(-140, 0, 0);
 const LUMP_LIFE = 0.2;
 const JUMP_LUMP_LIFE = 0.3;
 const RING_LUMP_LIFE = 0.24;
-// The dust's and the ring's lump: a lit lump of dust over its life, a sprite sheet of DUST_FRAMES frames that
+// The dust's and the ring's lump: a lit lump of dust over its life, a sprite sheet (lump-sheets.ts) that
 // tools/textures.ts bakes from its mesh, one sheet for each of DUST_SIDES sides of the lump. It grows, holds, shrinks
 // and melts away within its square, so a lump keeps its shape to its end, which the SDK's linear colour and size over a
 // particle's life cannot give it. A sheet's frame follows a particle's age alone, so every lump of a burst shows the
 // same side, as lumps all turned the same way do; each emitter of a pool shows its own side (BurstEmitters). The engine
 // turns a camera-facing particle to the camera alone, so the lumps take no rotation.
-export const DUST_SHEET = { tilesX: 4, tilesY: 2 } as const;
-export const DUST_FRAMES = DUST_SHEET.tilesX * DUST_SHEET.tilesY;
-export const DUST_SIDES = 4;
 // the sheet of a side of the lump, any whole number of sides round from the first
-export const dustSheet = (side: number) => `assets/textures/dust-${side % DUST_SIDES}.png`;
+export const dustSheet = (side: number) => `assets/textures/${dustFile(side % DUST_SIDES)}`;
 // The ring's lump holds whole for longer, then melts away quickly, on a sheet of its own for each of RING_SIDES sides.
-export const RING_SIDES = 2;
-export const ringSheet = (side: number) => `assets/textures/ring-${side % RING_SIDES}.png`;
+export const ringSheet = (side: number) => `assets/textures/${ringFile(side % RING_SIDES)}`;
 // a lump that lives `lifetime` s, playing a sheet once over its life
 const lump = (lifetime: number, sheet = dustSheet) => ({
   lifetime,
   texture: { src: sheet(0) },
-  spriteSheet: { tilesX: DUST_SHEET.tilesX, tilesY: DUST_SHEET.tilesY, framesPerSecond: DUST_FRAMES / lifetime },
+  spriteSheet: { tilesX: DUST_TILES.x, tilesY: DUST_TILES.y, framesPerSecond: DUST_FRAMES / lifetime },
 });
 // the dust's: white, turning light blue as it goes
 const DUST_COLOUR = { start: Color4.White(), end: Color4.create(0.94, 0.97, 1, 1) };

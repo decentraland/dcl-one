@@ -7,20 +7,18 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { Gait, ModelState } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_FRAMES, DUST_INTERVAL, DUST_SIDES, DUST_TICK, dustSheet,
-  Emitter, FOOT_DUST, FootDust, JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING, RING_SIDES, ringSheet, RUN_DUST,
-  slotsFor, STEP_LEAD, StepGait, StepsAhead,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, dustSheet, Emitter, FOOT_DUST, FootDust,
+  JOG_DUST, LEAD_FRAME, LocomotionVfx, MovementEvents, RING, ringSheet, RUN_DUST, slotsFor, STEP_LEAD, StepGait,
+  StepsAhead,
 } from '../src/locomotion-vfx'
+import { DUST_FRAMES, DUST_SIDES, DUST_TILES, RING_SIDES } from '../src/lump-sheets'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, AvatarSounds, Foot, Footstep, SoundTick, STEP_MARKS, stepAllowed, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { noSlope, Slope } from '../src/slope'
 import { initialVState } from '../src/vertical'
-import {
-  DUST_SIDES as BAKED_SIDES, DUST_TILES, dustFile, LUMP_OPACITY, LUMP_SIZE, RING_OPACITY, RING_SIDES as BAKED_RING_SIDES,
-  RING_SIZE, ringFile,
-} from '../tools/textures'
+import { LUMP_OPACITY, LUMP_SIZE, RING_OPACITY, RING_SIZE } from '../tools/textures'
 import { DT, model, on, Player } from './player'
 import { seeded } from './random'
 import { Heard, name, Scene, STEP } from './scene'
@@ -455,10 +453,6 @@ test("a puff of dust: two or more lumps of unlike sizes thrown up and straight b
 })
 
 test("every lump plays a sheet once over its life, grown at once, held, then melting away: the dust's, and the ring's that holds for longer", () => {
-  assert.equal(DUST_SIDES, BAKED_SIDES, 'a sheet for each side the tool bakes')
-  assert.equal(RING_SIDES, BAKED_RING_SIDES, "a ring's sheet for each side the tool bakes")
-  for (let side = 0; side < DUST_SIDES; side++) assert.equal(dustSheet(side), `assets/textures/${dustFile(side)}`)
-  for (let side = 0; side < RING_SIDES; side++) assert.equal(ringSheet(side), `assets/textures/${ringFile(side)}`)
   assert.equal(dustSheet(DUST_SIDES + 1), dustSheet(1), 'the sides go round')
   assert.equal(ringSheet(RING_SIDES + 1), ringSheet(1))
   for (const { particles, sheet } of [DUST, RING, FOOT_DUST, JOG_DUST, RUN_DUST]) {

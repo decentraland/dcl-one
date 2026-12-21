@@ -16,17 +16,10 @@ export const TIME_TO_PHASE: readonly (readonly [number, number])[] = [
   [1, 1],
 ];
 
-// The tint at each phase, sRGB, fitted to frames of the reference client in the test scene (sdk7-test-scenes, parcel
-// 20,40) at 00:00, 06:30, 12:00 and 18:30, each on its phase's key: per channel, the tint that brings the p50 colour of
-// a lump's body here, a footstep's, a jump's and a landing's puff, to the reference's at that hour. At night the
-// reference's lumps are almost flat, their p90 luma a few levels over their p50, where ours keep the highlight and the
-// rim baked into the sheet: the night key is fitted to the reference's p90 instead, on a footstep's, a landing's and
-// the ring's lumps. It brings the landing's and the ring's within 1 of the reference's, leaves the footstep's 7 below,
-// and their p50 about a fifth darker than the reference's. A jump's lumps were left out of that fit: their p90 comes
-// out darker still, 11 below the reference's, and their p50 is 20 below it (decisions.md). The ring takes
-// the same tint: its own fit differs by at most 0.05 on a channel. A channel stops at 1, as the engine clamps a
-// particle's colour there, so at sunrise and sunset the lumps stay less red than the reference's (decisions.md).
-export const TINT_BY_PHASE: readonly (readonly [number, readonly [number, number, number]])[] = [
+// The tint at each phase, sRGB: per channel, the one that brings the lumps to the colour of the reference client's
+// at that phase's hour (decisions.md has the fit). The ring takes the dust's tint. A channel stops at 1, as the engine
+// clamps a particle's colour there.
+const TINT_BY_PHASE: readonly (readonly [number, readonly [number, number, number]])[] = [
   [0, [0.73, 0.74, 0.82]], // night: darker, bluish
   [0.25, [1, 0.92, 0.7]], // sunrise: warm
   [0.5, [1, 1, 1]], // day: the light the sheets are baked for
@@ -66,7 +59,7 @@ export type WorldTime = { seconds: number; locked?: boolean; speed?: number; fol
 
 // Whether `time` is the scene's own until the engine first sends the sky's time: a read then would tint the lumps for
 // midnight, and at any other hour they would flash to it once.
-export function unsent(time: WorldTime): boolean {
+function unsent(time: WorldTime): boolean {
   return time.seconds === 0 && !time.locked && !time.followsClock && !time.speed;
 }
 
