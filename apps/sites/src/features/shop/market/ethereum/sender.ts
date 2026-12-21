@@ -2,7 +2,7 @@
 // account's Ethereum purchase, already checked against the confirmed intent, is sent. Holding the account's send lock
 // (`lock.ts`), with a deadline on everything it waits for, it:
 //  1. checks that the confirmation is still live (the account didn't sign out or change) and reads the capability again
-//     (the switch, and this browser's in-app session for the account): waiting for the lock can take a while;
+//     (the switches, and this browser's thirdweb or Magic sign-in for the account): waiting for the lock can take a while;
 //  2. checks the step against the intent again, on this build's chain, with a trade's dates held against the chain's clock;
 //  3. reads the account's records. Under this confirmation, each step needs the one before it mined first (the reset, the
 //     approve) and is sent once; a purchase confirmed again starts its steps anew. A step of the same purchase still on
@@ -44,7 +44,7 @@ const REACHING_TRIES = 3;
 
 /**
  * Why a step was not sent. `pending`: a step of this purchase is still on its way, or one of the account's may be reaching
- * the network. `behind`: another purchase's step goes first (`nonceFor`). `capability`: the switch or the in-app session. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
+ * the network. `behind`: another purchase's step goes first (`nonceFor`). `capability`: the switches, or the thirdweb or Magic sign-in. `simulation`: the step would revert, or the venue no longer sells (`cause` when the chain proves
  * why). `fee`: its gas no longer fits what was confirmed. `pool`: the pool refused it outright. `signer`: the wallet
  * couldn't sign it, or signed something else. `storage`, `lock`: this browser can't keep it sent once.
  */
@@ -71,7 +71,7 @@ export type SenderDeps = {
   lock: SendLock;
   records: RecordStore;
   signer: SignerFactory;
-  /** The switch and this browser's in-app session for `account`, read again at each step. */
+  /** The switches and this browser's sign-in for `account` (thirdweb or Magic), read again at each step. */
   capable: (account: string) => boolean;
 };
 

@@ -14,7 +14,9 @@ import { SendLockUnavailableError } from "./lock";
 import { localRecordStore, type SendRecord } from "./records";
 import { LOST_AFTER_MS } from "./resolve";
 import { createEthereumSender, SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
-import { ERC20_READS, fakeChain, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { ERC20_READS, fakeChain, fakeMagic, installChain, memoryRecords, queueLock, scriptCall, testSigner, TEST_CHAIN, type FakeChain } from "./testing";
+import { magicSigner, resetMagicForTests, setMagicConnectForTests } from "./magic";
+import { createWalletSigner } from "./wallets";
 import { intentPurchaseKey, purchaseKey, tradeSignatureKeys, venueOf, type EthereumPurchase } from "./venue";
 
 const NOW = 1_800_000_000_000;
@@ -570,6 +572,70 @@ describe("the Ethereum purchase sender", () => {
       await expect(sender()(signer.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
       expect(chain.sent).toEqual([]);
       expect(records.read(signer.address)).toEqual([]);
+    });
+  });
+
+  describe("when the account's wallet is Magic", () => {
+    let magic: ReturnType<typeof fakeMagic>;
+
+    beforeEach(() => {
+      magic = fakeMagic();
+      setMagicConnectForTests(async () => magic.client);
+    });
+    afterEach(() => {
+      resetMagicForTests();
+      setMagicConnectForTests(null);
+    });
+
+    /** The sender as the site makes it for a Magic account. */
+    const magicSender = () =>
+      createEthereumSender({
+        buildChainId: () => TEST_CHAIN,
+        now: () => clock,
+        sleep: async () => {},
+        lock: queueLock(),
+        records,
+        signer: createWalletSigner({ wallet: () => ({ kind: "magic", key: "pk_example_magic" }), thirdweb: async () => Promise.reject(new Error("not thirdweb")), magic: magicSigner }),
+        capable: () => capable,
+      });
+
+    it("should have Magic sign it only, keep its record, then broadcast exactly what Magic signed", async () => {
+      const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
+      let recordedFirst = false;
+      chain.broadcast = (raw) => {
+        recordedFirst = records.read(magic.state.address).some((r) => r.hash === keccak256(raw));
+        return keccak256(raw);
+      };
+      const hash = await magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE);
+      expect(recordedFirst).toBe(true);
+      expect(hash).toBe(keccak256(chain.sent[0]!));
+      expect(records.read(magic.state.address)).toEqual([expect.objectContaining({ step: "approve", hash, nonce: 4 })]);
+      expect(magic.state.asked.filter((method) => method === "eth_signTransaction")).toHaveLength(1);
+      expect(magic.state.asked).not.toContain("eth_sendTransaction");
+    });
+
+    it("should broadcast nothing and keep no record when Magic signs something else", async () => {
+      magic.state.tamper = (request) => ({ ...request, maxFeePerGas: "0x1" });
+      const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
+      await expect(magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
+      expect(chain.sent).toEqual([]);
+      expect(records.read(magic.state.address)).toEqual([]);
+    });
+
+    it("should broadcast nothing and keep no record when Magic answers with a hash", async () => {
+      magic.state.answer = () => `0x${"ab".repeat(32)}`;
+      const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
+      await expect(magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
+      expect(chain.sent).toEqual([]);
+      expect(records.read(magic.state.address)).toEqual([]);
+    });
+
+    it("should broadcast nothing when Magic logged out", async () => {
+      magic.state.loggedIn = false;
+      const intent = intentFor(magic.state.address, nameVenue, NAME_PRICE_WEI);
+      await expect(magicSender()(magic.state.address, requestOf(intent, "approve"), confirmIntent(intent), "approve", LIVE)).rejects.toMatchObject({ reason: "signer" });
+      expect(magic.state.asked).not.toContain("eth_signTransaction");
+      expect(chain.sent).toEqual([]);
     });
   });
 

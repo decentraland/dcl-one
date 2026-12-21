@@ -175,3 +175,53 @@ export function pageTurn(): Turn {
 }
 
 export const TEST_CHAIN: EthereumChainId = 1;
+
+/** What a test's Magic answers a signature with: its raw bytes, the object Magic's SDK answers with, or something else. */
+export type MagicAnswer = (raw: Hex, request: Record<string, string>) => unknown;
+
+/**
+ * A Magic client for a key made now, as Magic's SDK answers: logged in as that key's address on `chainId`, signing what it
+ * is asked (`tamper` changes what it signs, `answer` how it answers), and recording every method asked. `gate` holds a
+ * signature until the test lets it go.
+ */
+export function fakeMagic(chainId: EthereumChainId = TEST_CHAIN) {
+  const key = privateKeyToAccount(generatePrivateKey());
+  const state = {
+    address: key.address.toLowerCase(),
+    loggedIn: true,
+    accounts: [key.address] as string[],
+    chainId: `0x${chainId.toString(16)}` as unknown,
+    asked: [] as string[],
+    requests: [] as Record<string, string>[],
+    answer: ((raw) => ({ raw, tx: {} })) as MagicAnswer,
+    tamper: (tx: Record<string, string>) => tx,
+    gate: null as Promise<void> | null,
+  };
+  const client = {
+    user: { isLoggedIn: async () => state.loggedIn, logout: async () => undefined, getIdToken: async () => "" },
+    oauth2: { loginWithRedirect: async () => undefined, getRedirectResult: async () => ({}) },
+    rpcProvider: {
+      async request({ method, params = [] }: { method: string; params?: unknown[] }): Promise<unknown> {
+        state.asked.push(method);
+        if (method === "eth_accounts") return state.accounts;
+        if (method === "eth_chainId") return state.chainId;
+        if (method === "eth_signTransaction") {
+          const request = params[0] as Record<string, string>;
+          state.requests.push(request);
+          if (state.gate) await state.gate;
+          const t = state.tamper(request);
+          const raw = await key.signTransaction({ type: "eip1559", chainId: Number(t.chainId), nonce: Number(t.nonce), to: t.to as Hex, data: t.data as Hex, value: BigInt(t.value!), gas: BigInt(t.gas!), maxFeePerGas: BigInt(t.maxFeePerGas!), maxPriorityFeePerGas: BigInt(t.maxPriorityFeePerGas!) });
+          return state.answer(raw, request);
+        }
+        if (method === "eth_signTypedData_v4") {
+          if (state.gate) await state.gate;
+          const typed = JSON.parse(params[1] as string) as { types: Record<string, unknown> } & Record<string, unknown>;
+          const { EIP712Domain: _domain, ...types } = typed.types;
+          return key.signTypedData({ ...typed, types } as never);
+        }
+        throw new Error(`fake Magic: ${method} isn't answered`);
+      },
+    },
+  };
+  return { state, client };
+}

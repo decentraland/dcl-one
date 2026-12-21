@@ -26,8 +26,17 @@ owner has to reclaim the NAME's ENS record in another transaction. The Shop
 doesn't send it yet, and an email account sends only what the Shop's screens
 confirm.
 
-The account qualifies while the switch is on and this browser holds its in-app
-session. Accounts whose wallet cannot send here never qualify.
+The account qualifies while the switch is on and this browser holds its
+sign-in:
+- its thirdweb in-app session;
+- or its Magic sign-in (Google, Apple, Discord, X), with
+  `dapps-shop-ethereum-by-magic` on too.
+
+When this browser holds the account's thirdweb session, thirdweb signs. Each
+signature asks only the wallet that was picked when it started; if that wallet
+fails, the other one is never tried. A change of wallet or sign-in in the
+meantime drops the signature. Accounts whose wallet cannot send here never
+qualify.
 
 ## Why no server rule changes
 
@@ -96,3 +105,13 @@ it sends nothing.
 - The in-app wallet comes from `thirdweb`, pinned to one exact version. No bot
   updates it. A person bumps it by hand and checks it against its
   [pin test](../../apps/sites/src/features/shop/market/ethereum/thirdweb.pin.test.ts).
+- A Magic account signs through `magic-sdk`, at the version Sites signs in with:
+  - A client of its own is made per chain, as decentraland.org does, through
+    Decentraland's RPC for Magic. Magic's frame refuses RPCs it doesn't allow.
+  - Before each signature, Magic must still be logged in as the account, on
+    that chain.
+  - It is asked only to sign (`eth_signTransaction`), and the Shop broadcasts
+    what it signed, as with thirdweb. It opens no window of its own for that.
+  - The Shop checks the bytes Magic signs, as it checks thirdweb's.
+  - Magic's own switch stays off until a purchase and an offer have gone
+    through with a Magic account.

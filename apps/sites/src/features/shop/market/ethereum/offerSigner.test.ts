@@ -1,7 +1,7 @@
 // The whole way of an offer's signature: the offer's own builder, the confirmed intent's wrapper, the in-app wallet and
 // this signer, with a key made per test run.
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { landNetwork } from "@shop/land/contracts";
 import { CHAIN } from "@shop/model/chain";
@@ -9,7 +9,10 @@ import { confirmIntent, intentProvider } from "@shop/market/lib/intentProvider";
 import type { BidIntent } from "@shop/market/lib/signingIntent";
 import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { createBidTrade } from "../lib/trades";
+import { magicSignTypedData, resetMagicForTests, setMagicConnectForTests } from "./magic";
 import { createOfferSigner } from "./offerSigner";
+import { fakeMagic } from "./testing";
+import { createOfferSign } from "./wallets";
 
 const { land, estate } = landNetwork(CHAIN.ETHEREUM);
 const FINGERPRINT = `0x${"f0".repeat(32)}` as const;
@@ -126,5 +129,56 @@ describe("an email account's offer on Ethereum", () => {
     ).rejects.toThrow("Polygon only");
     expect(signOffer).not.toHaveBeenCalled();
     expect(asked).not.toHaveBeenCalled();
+  });
+});
+
+describe("an offer on Ethereum signed through Magic", () => {
+  let magic: ReturnType<typeof fakeMagic>;
+  const asked = vi.fn();
+  const everyday = vi.fn(async () => {
+    throw new Error("Polygon only");
+  });
+
+  beforeEach(() => {
+    magic = fakeMagic(CHAIN.ETHEREUM);
+    setMagicConnectForTests(async () => magic.client);
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    resetMagicForTests();
+    setMagicConnectForTests(null);
+  });
+
+  /** Signs the trade the offer dialog builds for `account`, with its Magic sign-in picked as the site picks it. */
+  const make = (account: string) => {
+    const expiresAtMs = Math.floor(Date.now() / 1000) * 1000 + WEEK;
+    const intent: BidIntent = { kind: "bid", account, chainId: CHAIN.ETHEREUM, asset: { kind: "token", contract: land, tokenId: 7n }, priceWei: PRICE, expiresAtMs };
+    const signOffer = createOfferSigner({
+      buildChainId: () => CHAIN.ETHEREUM,
+      capable: () => true,
+      sign: createOfferSign({ wallet: () => ({ kind: "magic", key: "pk_example_magic" }), buildChainId: () => CHAIN.ETHEREUM, thirdweb: () => null, magic: magicSignTypedData }),
+    });
+    return createBidTrade(
+      {
+        provider: intentProvider(managedShopProvider(account, asked, everyday, undefined, signOffer), confirmIntent(intent), () => true),
+        review: REVIEW,
+        asset: { contractAddress: land, chainId: CHAIN.ETHEREUM, tokenId: "7" },
+        priceWei: PRICE,
+        expiresAtMs,
+      },
+      { readIndexes: async () => ({ contractSignatureIndex: 0, signerSignatureIndex: 0 }) },
+    );
+  };
+
+  it("should be signed by the account's Magic client on Ethereum", async () => {
+    await expect(make(magic.state.address)).resolves.toMatchObject({ signer: magic.state.address, type: "bid", chainId: CHAIN.ETHEREUM });
+    expect(magic.state.asked).toContain("eth_signTypedData_v4");
+    expect(everyday).not.toHaveBeenCalled();
+  });
+
+  it("should not be handed back when Magic is logged in as another account", async () => {
+    const other = privateKeyToAccount(generatePrivateKey()).address.toLowerCase();
+    await expect(make(other)).rejects.toMatchObject({ reason: "signer" });
+    expect(magic.state.asked).not.toContain("eth_signTypedData_v4");
   });
 });

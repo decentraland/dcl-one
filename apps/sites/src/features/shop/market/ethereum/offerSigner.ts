@@ -13,7 +13,7 @@ import { SendRefusedError, SIGNER_DEADLINE_MS } from "./sender";
 
 export type OfferSignerDeps = {
   buildChainId: () => EthereumChainId;
-  /** The switch and this browser's in-app session for `account`. */
+  /** The switches and this browser's sign-in for `account`: its thirdweb session, or its Magic sign-in. */
   capable: (account: string) => boolean;
   /** Signs with that session; null when there is none. */
   sign: (typedData: unknown, account: string) => Promise<string | null>;
