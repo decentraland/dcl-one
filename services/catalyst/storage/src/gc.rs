@@ -1383,7 +1383,7 @@ impl UnlinkBatch<'_> {
     /// A later failure revokes this hold even if the mount recovers.
     /// Never start a blocking filesystem probe under the exclusive lock.
     fn validate(&self) -> Result<(), StorageError> {
-        if !self.storage().storage_ready() || self.storage().probe_failures() != self.failures {
+        if !self.storage().batch_valid(self.failures) {
             return Err(StorageError::Unavailable);
         }
         Ok(())
@@ -1467,11 +1467,18 @@ pub async fn unlink_orphans_on(
             continue;
         }
         if let Err(error) = batch.delete(key).await {
-            if batch.failures.is_some() {
+            if !matches!(error, StorageError::Io(_)) {
                 return Err(error.into());
             }
+            batch.validate()?;
             tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
             unlinked.failed.insert(key.clone());
+            // The caller owns the lock. Retain the failed key and hand back
+            // the tail for a new admission instead of probing under the lock.
+            if batch.failures.is_some() {
+                batch.storage().forget_probe_success();
+                break;
+            }
         }
     }
     unlinked.unsettled = held[settled..].iter().chain(beyond).cloned().collect();
@@ -1516,6 +1523,7 @@ pub async fn collect(
             let next = ids.next().await?;
             if let Some(id) = &next {
                 report.scanned += 1;
+                let failures = tree.probe_failures();
                 match aged(tree, id, now, options.min_age).await {
                     Ok(Some(aged)) => {
                         if aged && !fixed.contains(id) {
@@ -1525,10 +1533,8 @@ pub async fn collect(
                         }
                     }
                     Ok(None) => {}
-                    // Only unguarded stores treat an I/O fault as local to one candidate.
-                    Err(e @ (GcError::Io(..) | GcError::Store(StorageError::Io(_))))
-                        if tree.probe_failures().is_none() =>
-                    {
+                    Err(e @ (GcError::Io(..) | GcError::Store(StorageError::Io(_)))) => {
+                        recheck_after_fault(tree, failures).await?;
                         report.failed += 1;
                         tracing::warn!(key = %id, error = %e, "blob store collector: could not read a candidate's age");
                     }
@@ -1592,6 +1598,17 @@ async fn unlink_collected(
     Ok(())
 }
 
+// A per-key fault may be the first symptom of a lost mount. Ask again
+// outside the exclusive lock and reject even a failure followed by recovery.
+async fn recheck_after_fault(storage: &Storage, failures: Option<u64>) -> Result<(), StorageError> {
+    storage.forget_probe_success();
+    storage.require_available().await?;
+    if !storage.batch_valid(failures) {
+        return Err(StorageError::Unavailable);
+    }
+    Ok(())
+}
+
 /// One hold of the exclusive store lock: the re-check of `survivors` and their unlinks, until
 /// `budget` has gone on them. Answers how many of `survivors` it settled, at least one; the rest
 /// are the next hold's.
@@ -1610,6 +1627,7 @@ async fn unlink_held(
     let started = std::time::Instant::now();
     let referenced_now = referenced_since(&mut lock, pins, survivors, fence).await?;
     let mut settled = 0;
+    let failed_before = report.failed;
     for id in survivors {
         if settled > 0 && started.elapsed() >= budget {
             break;
@@ -1624,13 +1642,16 @@ async fn unlink_held(
         let meta = match storage.stored_metadata(id).await {
             Ok(Some(meta)) => meta,
             Ok(None) => continue,
-            Err(e) if batch.failures.is_some() => return Err(e.into()),
-            Err(e) => {
+            Err(e @ StorageError::Io(_)) => {
                 // Kept, but counted: a pass during an outage is not a clean run.
                 report.failed += 1;
                 tracing::warn!(key = %id, error = %e, "blob store collector: could not recheck a candidate's age");
+                if batch.failures.is_some() {
+                    break;
+                }
                 continue;
             }
+            Err(e) => return Err(e.into()),
         };
         if !meta
             .modified()
@@ -1647,14 +1668,20 @@ async fn unlink_held(
                 report.removed += 1;
                 report.removed_bytes += size;
             }
-            Err(e) if batch.failures.is_some() => return Err(e.into()),
-            Err(e) => {
+            Err(e @ StorageError::Io(_)) => {
                 report.failed += 1;
                 tracing::warn!(key = %id, error = %e, "blob store collector: could not remove an unreferenced file");
+                if batch.failures.is_some() {
+                    break;
+                }
             }
+            Err(e) => return Err(e.into()),
         }
     }
     lock.commit().await?;
+    if report.failed != failed_before {
+        recheck_after_fault(storage, batch.failures).await?;
+    }
     Ok(settled)
 }
 

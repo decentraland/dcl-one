@@ -291,6 +291,20 @@ impl Storage {
         self.availability.as_ref().map(|guard| guard.failures())
     }
 
+    pub(crate) fn batch_valid(&self, failures: Option<u64>) -> bool {
+        match (&self.availability, failures) {
+            (Some(guard), Some(previous)) => guard.batch_valid(previous),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn forget_probe_success(&self) {
+        if let Some(guard) = &self.availability {
+            guard.forget_success();
+        }
+    }
+
     /// This tree with `unlink` in place of `std::fs::remove_file`.
     #[cfg(test)]
     pub(crate) fn with_unlink(mut self, unlink: fn(&Path) -> std::io::Result<()>) -> Self {

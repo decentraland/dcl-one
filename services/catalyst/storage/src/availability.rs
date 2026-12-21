@@ -86,13 +86,34 @@ impl Availability {
     // Mutations always join a fresh flight or reuse at most RECHECK.
     pub(super) fn recent_pass(&self) -> bool {
         let state = self.state.lock();
-        state.last_pass.is_some_and(|at| {
-            at.elapsed() < PERIOD + Duration::from_millis(JITTER_MS.into()) + self.timeout
-                && !state
-                    .flight
-                    .as_ref()
-                    .is_some_and(|f| !f.recorded && f.started.elapsed() >= self.timeout)
-        })
+        self.usable(&state)
+            && state.last_pass.is_some_and(|at| {
+                at.elapsed() < PERIOD + Duration::from_millis(JITTER_MS.into()) + self.timeout
+            })
+    }
+
+    fn usable(&self, state: &State) -> bool {
+        state.last_pass.is_some()
+            && !state
+                .flight
+                .as_ref()
+                .is_some_and(|f| !f.recorded && f.started.elapsed() >= self.timeout)
+    }
+
+    // A CLI collector has no monitor. Waiting for a store lock can outlast
+    // the routing TTL without invalidating a successful admission.
+    pub(super) fn batch_valid(&self, failures: u64) -> bool {
+        let state = self.state.lock();
+        state.failures == failures && self.usable(&state)
+    }
+
+    // A blob I/O error warrants another check even inside RECHECK. Leave
+    // pending probes and negative results alone so callers cannot pile up.
+    pub(super) fn forget_success(&self) {
+        let mut state = self.state.lock();
+        if state.last_pass.is_some() && state.flight.as_ref().is_some_and(|f| f.recorded) {
+            state.flight = None;
+        }
     }
 
     pub(super) fn failures(&self) -> u64 {
@@ -219,6 +240,17 @@ mod tests {
         assert!(guard.check(|| true).await);
         guard.state.lock().last_pass = Some(Instant::now() - Duration::from_secs(4));
         assert!(!guard.recent_pass());
+        assert!(
+            guard.batch_valid(1),
+            "an admitted CLI batch survives TTL expiry"
+        );
+        assert!(
+            !guard.batch_valid(0),
+            "a recovered fault still revokes older batches"
+        );
+        guard.forget_success();
+        assert!(!guard.check(|| false).await);
+        assert!(!guard.batch_valid(1));
     }
 
     #[tokio::test]

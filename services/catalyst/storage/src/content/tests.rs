@@ -2780,6 +2780,46 @@ async fn a_rekey_keeps_an_intact_file_under_the_new_key() {
 }
 
 #[tokio::test]
+async fn guarded_collection_keeps_a_faulty_blob_and_collects_the_next_one() {
+    let Some(pool) = crate::db::scratch::pool(4).await else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("guarded-fault-{}", uuid::Uuid::new_v4()));
+    let layout = StorageLayout::legacy(&root);
+    for tree in [layout.content(), layout.item_files()] {
+        std::fs::create_dir_all(&tree.dir).unwrap();
+    }
+    let storage = Storage::open_layout(layout, true)
+        .await
+        .unwrap()
+        .with_unlink(|path| {
+            if path.ends_with(HASH.min(OTHER)) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            std::fs::remove_file(path)
+        });
+    for key in [HASH, OTHER] {
+        storage
+            .store(key, Bytes::from_static(b"orphan"))
+            .await
+            .unwrap();
+    }
+    let options = crate::gc::GcOptions {
+        dry_run: false,
+        min_age: std::time::Duration::ZERO,
+        allow_empty_reference_set: true,
+    };
+    let report = crate::gc::collect(&pool, &storage, &[], options)
+        .await
+        .unwrap();
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.removed, 1);
+    assert!(storage.exist(HASH.min(OTHER)).await.unwrap());
+    assert!(!storage.exist(HASH.max(OTHER)).await.unwrap());
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
 async fn guarded_writes_and_collection_require_all_provisioned_trees_and_recover() {
     let root = std::env::temp_dir().join(format!("guarded-{}", uuid::Uuid::new_v4()));
     let evidence = root.join("evidence");

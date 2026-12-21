@@ -83,9 +83,15 @@ referencing write and verify the outcome before retrying.
 Probe before each exclusive garbage collection hold. Under the PostgreSQL
 lock, retain the reference and age checks. Validate the batch before each
 delete or eviction. A failed probe revokes outstanding grants even across
-recovery. Stop on uncertain metadata or unlink errors. Release the hold
-before probing again. An operation already inside the kernel may still
-finish. No health check makes filesystem and database changes atomic.
+recovery. Expiration of an HTTP readiness sample leaves an admitted
+batch valid unless a probe failed or exceeded its deadline. This also
+works for command-line collectors that have no background monitor.
+
+For a file-specific I/O error, keep the key and count a failure. A guarded
+collector ends that hold and probes again outside the lock before continuing.
+Staged cleanup returns the failed key and any unsettled tail to the caller
+for a new admission. A failed mount check stops collection. An operation
+already inside the kernel may still finish. No health check makes filesystem and database changes atomic.
 
 ## Operations and trade-offs
 

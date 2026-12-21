@@ -149,26 +149,10 @@ impl Checks {
         let snapshots = Arc::new(TtlMap::new(SNAPSHOT_TTL));
         let admitted = Arc::new(AtomicBool::new(false));
         let storage = checks.clone();
-        let mut app = Router::new()
-            .route(
-                "/health/live",
-                get(|| async { ([(header::CACHE_CONTROL, "no-store")], "alive") }),
-            )
-            .route(
-                "/health/storage",
-                get(move || {
-                    let checks = storage.clone();
-                    async move {
-                        let ok = checks.storage_pass().await;
-                        let status = if ok {
-                            StatusCode::OK
-                        } else {
-                            StatusCode::SERVICE_UNAVAILABLE
-                        };
-                        (status, [(header::CACHE_CONTROL, "no-store")])
-                    }
-                }),
-            );
+        let mut app = Router::new().route(
+            "/health/live",
+            get(|| async { ([(header::CACHE_CONTROL, "no-store")], "alive") }),
+        );
         // The required server check reads listener readiness. Recheck it
         // after asynchronous work so withdrawal takes effect immediately.
         for (path, probe) in [
@@ -258,6 +242,33 @@ impl Checks {
                 report
             }
         };
+        let diagnostic = snapshot.clone();
+        app = app.route(
+            "/health/storage",
+            get(move || {
+                let checks = storage.clone();
+                let snapshot = diagnostic.clone();
+                async move {
+                    let ok = if matches!(checks.0.get("storage"), Some((Diagnostic, _))) {
+                        // Share the bounded listing with /health and concurrent diagnostics.
+                        snapshot()
+                            .await
+                            .details
+                            .get("storage")
+                            .is_some_and(|s| s.status == Status::Pass)
+                    } else {
+                        // Guarded storage always reads the current in-memory verdict.
+                        checks.storage_pass().await
+                    };
+                    let status = if ok {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    };
+                    (status, [(header::CACHE_CONTROL, "no-store")])
+                }
+            }),
+        );
         let rollout = snapshot.clone();
         app.route(
             "/health/rollout",
@@ -461,6 +472,30 @@ mod tests {
             .unwrap();
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         response.status()
+    }
+
+    #[tokio::test]
+    async fn overlapping_storage_diagnostics_share_the_health_listing() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut checks = Checks::default();
+        checks.register("storage", Diagnostic, {
+            let calls = calls.clone();
+            move || {
+                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    tokio::task::yield_now().await;
+                    first
+                }
+            }
+        });
+        let app = checks.router(|| true, || ready(false));
+        let codes = tokio::join!(
+            status(&app, "/health"),
+            status(&app, "/health/storage"),
+            status(&app, "/health/storage")
+        );
+        assert_eq!(codes, (StatusCode::OK, StatusCode::OK, StatusCode::OK));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
