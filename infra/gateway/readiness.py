@@ -216,12 +216,17 @@ class Membership:
             return
         if any(results.get(old) is not False for old in connectors & self.admitted):
             return
-        timeout = min(CONNECTOR_CONFIRM_TIMEOUT, deadline - time.monotonic())
-        if timeout > 0:
+        now = time.monotonic()
+        cutoff = min(deadline, now + CONNECTOR_CONFIRM_TIMEOUT)
+        if cutoff > now:
             # Advance only this candidate's sample history. A timeout or
             # refusal on the second request breaks the consecutive passes.
             self.previous[key] = results[key]
-            results[key] = samples.collect([key], probe, timeout, partial=True).get(key)
+            results[key] = samples.collect([key], probe, cutoff - now, partial=True).get(key)
+            # The supervisor may resume after the wait and find a completed
+            # request even though its confirmation window has closed.
+            if results[key] is True and time.monotonic() > cutoff:
+                results[key] = None
             if results[key] is not True:
                 self.failed_confirmations.add(key)
 

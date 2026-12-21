@@ -322,6 +322,15 @@ With a single destination the client must retry. Existing
 connections still require client reconnection when the owner exits.
 Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
 
+For each active gateway process, use the timestamps on `gateway revision`
+log entries. The supervisor logs each revision after nginx confirms it.
+After a nonzero connector count, measure from the first `connector=0`
+entry until the next nonzero count. Repeated zeros belong to the same
+interval. Exclude cold starts and intervals cut short by a restart, missing
+revisions or the edges of the log window. Report these durations separately
+from HTTP 5xx responses on WebSocket handshakes and the time clients take
+to reconnect after disconnection.
+
 On a planned withdrawal, measure the interval from readiness loss to the
 last new assignment at every gateway. Allow for probe intervals, discovery
 propagation and DNS caching before closing listeners. Verify a fresh upgrade

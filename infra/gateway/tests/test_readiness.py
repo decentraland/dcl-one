@@ -371,6 +371,30 @@ class ReadinessTest(unittest.TestCase):
             self.assertEqual(results[new], False)
             self.assertEqual(membership.select({"a:1": A, "b:1": B}, results)["connector"], [])
 
+    def test_confirmation_observed_after_either_deadline_needs_two_regular_passes(self):
+        old, new = (A, health.CONNECTOR), (B, health.CONNECTOR)
+        addresses = {"a:1": A, "b:1": B}
+        for deadline, resumed in ((1.125, 1.2), (2, 1.32)):
+            with self.subTest(deadline=deadline), patch.object(health.time, "monotonic", return_value=1) as clock:
+                membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
+                membership.previous = {old: True, new: False}
+                membership.admitted.add(old)
+                samples = Mock()
+
+                def delayed_reply(*args, **kwargs):
+                    clock.return_value = resumed
+                    return {new: True}
+
+                samples.collect.side_effect = delayed_reply
+                results = {old: False, new: True}
+                membership.confirm_handoff(samples, {old, new}, results, deadline)
+                self.assertEqual(membership.select(addresses, results)["connector"], [])
+                for expected in ([], [B]):
+                    results = {old: False, new: True}
+                    membership.confirm_handoff(samples, {old, new}, results, resumed + 1)
+                    self.assertEqual(membership.select(addresses, results)["connector"], expected)
+                samples.collect.assert_called_once()
+
     def test_late_confirmation_preserves_other_refusals_and_allows_normal_admission(self):
         old, new, api = (A, health.CONNECTOR), (B, health.CONNECTOR), (A, health.READY)
         membership = health.Membership(config(GATEWAY_CONNECTOR_UPSTREAMS="a:1,b:1"))
