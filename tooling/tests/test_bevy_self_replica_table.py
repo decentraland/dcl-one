@@ -1,7 +1,7 @@
 """The self-replica table: the same output for a self-replica matrix, live two-client input, event metrics.
 
 The analyzer needs numpy (`uv run` reads it from the script's header); without numpy these tests are skipped,
-except in the dev shell (`nix develop`, which the tooling CI job runs them in), whose Python carries numpy: there
+except where SELF_REPLICA_REQUIRE_NUMPY is set (the tooling CI job, whose dev shell's Python carries numpy): there
 a missing numpy fails them, so they never pass by skipping.
 """
 import importlib.util
@@ -225,7 +225,7 @@ def assert_close(case, got, want, where='json'):
         case.assertEqual(got, want, where)
 
 
-@unittest.skipUnless(HAVE_NUMPY or os.environ.get('IN_NIX_SHELL'), 'the analyzer needs numpy')
+@unittest.skipUnless(HAVE_NUMPY or os.environ.get('SELF_REPLICA_REQUIRE_NUMPY'), 'the analyzer needs numpy')
 class SelfReplicaTableTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -403,6 +403,19 @@ class SelfReplicaTableTest(unittest.TestCase):
         assert_close(self, got, want)
         self.assertEqual(rec.live['otherPeerFrames'], len(extra))
 
+    def test_live_observer_without_the_sources_ghost_says_why(self):
+        _, a, b = self.split()
+        lines = read_jsonl(b)
+        drawn = 0
+        for d in lines:
+            if d.get('type') == 'frame' and d.get('ghost'):
+                d['ghost']['wallet'] = OTHER
+                drawn += 1
+        write_jsonl(b, lines)
+        code, _, err = run_full('--live', a, b)
+        self.assertNotEqual(code, 0)
+        self.assertIn(f'{drawn} ghost frames name another `ghost.wallet` or none, 0 play outside'.encode(), err)
+
     def test_live_wall_clock_at_zero(self):
         frames = [{'wz': 10.0}, {'wz': 10.2}, {'wz': 10.1}, {'wz': True}, {'wz': 'x'}]
         self.assertEqual(srt.wall_zero({'footer': {'wallAtZero': 5.0}, 'frames': frames}), 5.0)
@@ -417,6 +430,48 @@ class SelfReplicaTableTest(unittest.TestCase):
         path = self.dir / 'custom__ledge.jsonl'
         write_perfect(path, at, 4.0)
         self.assertEqual(srt.measure(str(path), with_events=True)[2]['jumps'], [])
+
+    def test_a_jump_whose_first_frames_are_still_grounded(self):
+        # the recorder's `grounded` holds while the feet are within 0.2 m of the ground: one frame into a 1 m jump
+        # (g 10 m/s²) the feet are 7 cm up at 60 fps and 3 cm at 144 fps. A stair step of 15 cm at 3 s never
+        # leaves the ground
+        v0 = math.sqrt(20.0)
+
+        def at(t):
+            s = t - 1.0
+            y = v0 * s - 5 * s * s if 0 < s < 2 * v0 / 10 else 0.0
+            floor = 0.15 if t >= 3.0 else 0.0
+            return 0.0, max(y, floor), 0.0, 0.0, max(y, floor) - floor < srt.LANDED
+        for fps in (60, 144):
+            with self.subTest(fps=fps):
+                path = self.dir / f'custom__jump{fps}.jsonl'
+                write_perfect(path, at, 5.0, fps=fps)
+                (jump,) = srt.measure(str(path), with_events=True)[2]['jumps']
+                self.assertAlmostEqual(jump['t'], 1.0, delta=1 / fps)
+                self.assertAlmostEqual(jump['height_m'], 1.0, delta=0.01)
+                # back within 0.2 m on the way down: (v0 + sqrt(v0² - 4)) / 10 s after the take-off
+                self.assertAlmostEqual(jump['air_s'], (v0 + 4.0) / 10, delta=1 / fps + 1e-6)
+                self.assertAlmostEqual(jump['apex_cm'], 0.0, delta=0.3)
+                self.assertAlmostEqual(jump['g_ratio'], 1.0, delta=0.01)
+
+    def test_g_ratio_of_a_jump_played_slower_is_on_the_observers_clock(self):
+        # the ghost plays the arc at rate 0.85: it draws the player's parabola over its playhead, and 0.85² of its
+        # gravity over the observer's clock
+        def at(t):
+            s = t - 1.0
+            y = 5 * s - 10 * s * s if 0 < s < 0.5 else 0.0
+            return 0.0, y, 0.0, 0.0, y < srt.LANDED
+
+        def tau_of(t):
+            base = t - 0.2
+            if base < 1.0:
+                return base
+            slow = 1.0 + 0.85 * (base - 1.0)
+            return slow if slow < 1.5 else base - (0.5 / 0.85 - 0.5)
+        path = self.dir / 'custom__slow.jsonl'
+        write_perfect(path, at, 3.0, tau_of=tau_of)
+        (jump,) = srt.measure(str(path), with_events=True)[2]['jumps']
+        self.assertAlmostEqual(jump['g_ratio'], 0.85 ** 2, delta=0.01)
 
     def test_an_air_jumps_first_apex_counts(self):
         def y_of(t):
@@ -473,6 +528,40 @@ class SelfReplicaTableTest(unittest.TestCase):
         ctx['use'] = ctx['use'] & ~((ctx['tau'] >= 2.65) & (ctx['tau'] < 2.75))
         (stop,) = srt.recording_events(rec, ctx)['stops']
         self.assertAlmostEqual(stop['over_ms'], 167, delta=1000 / 60 + 1)
+
+    def test_rest_drift_counts_no_step_across_frames_left_out(self):
+        # the standing ghost moves 5 cm more at the playhead 4 s; with the frames around it left out, the step
+        # spans the gap and is neither a move nor drift
+        path = self.dir / 'custom__events.jsonl'
+        srt.synthetic_events(path)
+        (calm,) = srt.measure(str(path), with_events=True)[2]['stops']
+        for gap, more in ((False, (1, 5.0)), (True, (0, 0.0))):
+            with self.subTest(gap=gap):
+                rec, ctx = srt.Recording(str(path)), {}
+                srt.analyze(rec, ctx)
+                rec.g_pos[ctx['tau'] >= 4.0, 0] += 0.05
+                if gap:
+                    ctx['use'] = ctx['use'] & ~((ctx['tau'] >= 3.95) & (ctx['tau'] < 4.05))
+                (stop,) = srt.recording_events(rec, ctx)['stops']
+                self.assertEqual(stop['ghost_move'], calm['ghost_move'] + more[0])
+                self.assertAlmostEqual(stop['rest_drift_cm'], calm['rest_drift_cm'] + more[1], delta=1e-6)
+
+    def test_an_event_is_played_where_the_playhead_first_reaches_it(self):
+        # a playhead out of order: bisection would land on the frame of 3.0, after the first to reach 3 s
+        tau = [0.0, 1.0, 5.0, 2.0, 3.0, 4.0, 6.0]
+        self.assertEqual(srt.first_at(srt.np.array(tau), 3.0), 2)
+        self.assertEqual(srt.first_at(srt.np.array(tau), 7.0), 6)
+
+    def test_perception_rows_join_the_g_ratio_by_its_extremes(self):
+        cells = [{'-': {'m7_g_min': g_min, 'm7_g_max': g_max, 'm7_frame_ms': 1000 / 60}}
+                 for g_min, g_max in ((0.5, 1.0), (1.0, 1.4), (1.0, 1.0))]
+        row = srt.perception_rows(cells)['-']
+        self.assertEqual((row['m7_g_min'], row['m7_g_max']), (0.5, 1.4))
+
+    def test_a_missing_recording_is_a_usage_error(self):
+        code, _, err = run_full(self.dir / 'missing.jsonl')
+        self.assertEqual(code, 2)
+        self.assertIn(b'missing.jsonl: no such file or dir', err)
 
     def test_matrix_events_before_reach_the_json(self):
         after, before = self.dir / 'after', self.dir / 'before'

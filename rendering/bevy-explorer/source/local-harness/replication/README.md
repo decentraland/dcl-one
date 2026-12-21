@@ -123,15 +123,17 @@ playhead, each defined exactly in `--help`:
 - **Turns**: the player's facing turning faster than 90°/s. Yaw overshoot past the final facing,
   yaw lag (when the ghost's facing crosses the turn's middle, less when the player's does, on the
   playhead) and the largest position error during the turn.
-- **Jumps**: each take-off of the player, a jump or an air jump, found as the rig finds it (its
-  climb grows upward by more than 2 m/s from one frame to the next, the next frame off the ground),
-  up to the next take-off or 0.2 s past the landing. Apex error (the ghost's highest point less the
+- **Jumps**: each take-off of the player, a jump or an air jump: its climb grows upward by more
+  than 2 m/s from one frame to the next, as the rig's take-off, and the climb leaves the ground
+  (`grounded` false, the feet more than 0.2 m up), so a step up a stair is none. A jump runs up to
+  the next take-off or 0.2 s past the landing. Apex error (the ghost's highest point less the
   player's, cm, below zero when lower) and apex time error (ms).
 
 It prints a summary row per recording (with `--before`, `before → after`) and one row per event.
 Stops also give the ghost's fastest speed back (`v_back`) and, once it has settled, how often it
 moves and how far it drifts while the player stands; jumps give the take-off's lag, the dip under
-it and the ghost's gravity against the player's.
+it and the ghost's gravity against the player's. The ghost's gravity is fitted on the observer's
+clock, so a ghost that plays the arc slower than the player shows a lower gravity.
 
 `--perception` adds the perception metrics M1–M13 with their bars. Each column is one edges
 mode (`/remote_playback edges`, from the recording's `playback`), so `shared` and `two-piece` stand

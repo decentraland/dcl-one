@@ -98,10 +98,11 @@ window. Times are the player's clock, s.
                              the turn is seen
              E max, cm       the largest E (as E P95) over the playheads from the turn's start to 0.3 s past
                              its end
-  Jump     a take-off of the player, a jump or an air jump, as the rig's `peak_cm` (metrics.rs
-           TAKE_OFF): its climb from one frame to the next grows upward by more than 2 m/s over the
-           climb before, and the next frame is off the ground (`grounded` false). The jump runs to the
-           next take-off, or to 0.2 s after its landing (the first frame back on the ground) if sooner.
+  Jump     a take-off of the player, a jump or an air jump: its climb from one frame to the next grows
+           upward by more than 2 m/s over the climb before (metrics.rs TAKE_OFF, as the rig's `peak_cm`),
+           and the climb leaves the ground (`grounded` false, the feet more than 0.2 m up) before it
+           ends, so a step up a stair is none. The jump runs to the next take-off, or to 0.2 s after its
+           landing (the first frame back on the ground once it has left it) if sooner.
              airtime, s      from the take-off to the landing; none when the next take-off comes first
              height, m       the player's apex over its height at the take-off
              apex error, cm  the ghost's highest point over the playheads in the jump, less the player's
@@ -116,13 +117,16 @@ window. Times are the player's clock, s.
                              floor height, so it holds on a level floor only)
              g ratio         the ghost's g over the player's: each side's height over the arc (take-off to
                              landing or the next take-off, 50 ms in from each end) fitted by a parabola,
-                             g = -2 c
+                             g = -2 c; the player's on its clock, the ghost's on the observer's clock over
+                             the frames whose playhead lies in the arc, so a ghost that plays the arc at a
+                             rate r draws r² g
 
 `--perception` adds the perception metrics M1-M13 and their bars, a column per edges mode: the
 header's `playback.edges`, then each `playback` line's (`-`, `edges not recorded`, without one).
 With `--before` the two runs' columns stand side by side. A matrix gives a table per profile, each
-row joining its scenarios as the row says (median, largest or sum). A value past its bar is marked ✗ where the bar holds (some hold at N0-N1 or N0-N2
-only; `clean` is N0, `n<k>-...` N<k>, any other profile every level).
+row joining its scenarios as the row says (median, smallest, largest or sum). A value past its bar
+is marked ✗ where the bar holds (some hold at N0-N1 or N0-N2 only; `clean` is N0, `n<k>-...` N<k>,
+any other profile every level).
 Ghost frames split into the start (its first second, and the second after a gap of more than 0.3 s
 in its frames or a hard reset) and the steady frames (the frames kept, above, past the start).
 Steady frames split again into the events' windows (0.15 s each way of a take-off, a landing, a
@@ -206,6 +210,7 @@ TURN_RATE, TURN_HOLD, TURN_TAIL = 90.0, 0.05, 10.0   # a turn: > TURN_RATE deg/s
 TURN_BEFORE = 0.3        # a turn's ghost frames start this long before it, so the ghost's facing before it is seen, s
 TURN_AFTER, TURN_E_AFTER = 0.5, 0.3        # yaw overshoot and E max windows past a turn's end, s
 TAKE_OFF = 2.0           # a take-off: the climb grows upward by more than this from one frame to the next, m/s
+LANDED = 0.2             # the recorder's `grounded`: the feet within this of the ground (PLAYER_LANDED_THRESHOLD), m
 APEX_AFTER = 0.2         # a jump's ghost apex window ends this long after the landing, s
 JUMP_NEAR = 0.15         # a take-off's lag and dip are read this close to it, s
 ARC_TRIM = 0.05          # g_eff: the parabola leaves out this much at each end of the arc, s
@@ -639,7 +644,7 @@ def find_stops(rec, ctx, ts, sps, smask):
             if ri.size >= 2:
                 steps = hnorm(go[ri[1:]] - go[ri[:-1]])
                 moves = len(runs((steps / np.diff(gt[ri]) > GHOST_MOVE) & (np.diff(ri) == 1)))
-                drift = float(steps.sum()) * 100
+                drift = float(steps[np.diff(ri) == 1].sum()) * 100
         out.append({"t": tau_s, "stand_s": tau_end - tau_s, "over_cm": max(0.0, float(along.max())) * 100,
                     "over_ms": float(dur[along > NEAR].sum()) * 1000,
                     "return_cm": max(0.0, float(along.max() - along[-1])) * 100,
@@ -718,14 +723,23 @@ def find_turns(rec, ctx, ts, smask):
 
 def take_offs(rec):
     """The player's take-offs, jumps and air jumps, as indices of its frames: its climb between two frames
-    grows upward by more than TAKE_OFF m/s over the one before (metrics.rs TAKE_OFF), and the frame after
-    is off the ground, so a step up a stair is none and walking off a ledge has no climb."""
+    grows upward by more than TAKE_OFF m/s over the one before (metrics.rs TAKE_OFF), and a frame of the climb
+    that follows is off the ground. `grounded` holds while the feet are within LANDED of the ground, so a jump
+    leaves it some frames into its climb, a step up a stair never, and walking off a ledge has no climb."""
     t, y = rec.p_t, rec.p_pos[:, 1]
     if t.size < 3:
         return np.array([], int)
     c = np.diff(y) / np.diff(t)
     k = np.flatnonzero((c[1:] > 0) & (c[1:] - c[:-1] > TAKE_OFF)) + 1
-    return k[~rec.p_grounded[k + 1]]
+
+    def leaves(a):
+        j = a + 1
+        while j < t.size and y[j] > y[j - 1]:
+            if not rec.p_grounded[j]:
+                return True
+            j += 1
+        return False
+    return np.array([a for a in k if leaves(a)], int)
 
 
 def find_jumps(rec, ctx):
@@ -734,7 +748,9 @@ def find_jumps(rec, ctx):
     ks = take_offs(rec)
     for n, a in enumerate(ks):
         nxt = int(ks[n + 1]) if n + 1 < ks.size else rec.p_t.size
-        land = next((j for j in range(a + 2, nxt) if rec.p_grounded[j]), None)
+        # the landing: the first frame back on the ground once the jump has left it
+        air = next((j for j in range(a + 1, nxt) if not rec.p_grounded[j]), None)
+        land = None if air is None else next((j for j in range(air + 1, nxt) if rec.p_grounded[j]), None)
         b = nxt if land is None else land + 1
         t_to = float(rec.p_t[a])
         t_end = float(rec.p_t[nxt]) if nxt < rec.p_t.size else math.inf
@@ -766,7 +782,8 @@ def find_jumps(rec, ctx):
         around = use & (np.abs(tau - t_to) <= JUMP_NEAR)
         if rec.p_grounded[a] and around.any():
             dip = max(0.0, float(py[a] - go[around, 1].min())) * 100
-        # g_eff: a parabola through each side's height over the airborne arc, 50 ms in from each end
+        # g_eff: a parabola through each side's height over the airborne arc, 50 ms in from each end; the
+        # ghost's on the observer's clock, so a ghost that plays the arc slower than the player draws a lower g
         g_ratio = NAN
         arc_end = float(pt[land]) if land is not None else (float(pt[nxt]) if nxt < pt.size else NAN)
         lo, hi = t_to + ARC_TRIM, arc_end - ARC_TRIM
@@ -775,7 +792,7 @@ def find_jumps(rec, ctx):
             gs = use & (tau >= lo) & (tau <= hi)
             if ps.sum() >= 6 and gs.sum() >= 6:
                 g_src = -2 * np.polyfit(pt[ps], py[ps], 2)[0]
-                g_obs = -2 * np.polyfit(tau[gs], go[gs, 1], 2)[0]
+                g_obs = -2 * np.polyfit(gt[gs], go[gs, 1], 2)[0]
                 g_ratio = float(g_obs / g_src) if g_src > 0 else NAN
         out.append({"t": t_to, "air_s": float(rec.p_t[land]) - t_to if land is not None else NAN,
                     "height_m": float(rec.p_pos[k, 1] - rec.p_pos[a, 1]),
@@ -970,6 +987,13 @@ def perception_frames(rec, ctx):
                 tangent=v_s / np.maximum(sp_s, 1e-9)[:, None], err=go - src.at(tau), dur=np.append(np.diff(gt), 0.0))
 
 
+def first_at(tau, t):
+    """The first ghost frame whose playhead reaches `t`, the last frame when none does. The playhead is not
+    sorted (its arrivals jitter, a hard reset moves it back), so it is searched in order, not by bisection."""
+    reached = np.flatnonzero(tau >= t)
+    return int(reached[0]) if reached.size else tau.size - 1
+
+
 def _most(rows, k, size=False):
     vals = [abs(r[k]) if size else r[k] for r in rows if math.isfinite(r[k])]
     return max(vals) if vals else NAN
@@ -1028,7 +1052,7 @@ def perception_values(rec, ctx, F, ev, sel, mode):
 
     # M6, M7, M9: the events whose playhead first falls on a ghost frame of this mode
     def played(t):
-        return rec.g_mode[int(np.clip(np.searchsorted(tau, t), 0, tau.size - 1))] == mode
+        return rec.g_mode[first_at(tau, t)] == mode
 
     st = [r for r in ev["stops"] if played(r["t"])]
     ju = [r for r in ev["jumps"] if played(r["t"])]
@@ -1178,8 +1202,8 @@ PERCEPTION = (
     ("m7_jumps", "M7 jumps", 0, "sum", "", None, None),
     ("m7_lag_ms", "M7 take-off lag max size, ms", 0, "max", "≤ 1 frame", "frame", None),
     ("m7_dip_cm", "M7 dip at take-off max, cm (level floor)", 1, "max", "≤ 1", _le(1), None),
-    ("m7_g_min", "M7 g_eff ratio min", 2, "med", "≥ 0.92", _ge(0.92), None),
-    ("m7_g_max", "M7 g_eff ratio max", 2, "med", "≤ 1.30", _le(1.30), None),
+    ("m7_g_min", "M7 g_eff ratio min", 2, "min", "≥ 0.92", _ge(0.92), None),
+    ("m7_g_max", "M7 g_eff ratio max", 2, "max", "≤ 1.30", _le(1.30), None),
     ("m7_peak_cm", "M7 peak_cm", 1, "max", "", None, None),
     ("m8_backward", "M8 backward", 0, "sum", "0 (N0–N2)", _le(0), 2),
     ("m8_freeze", "M8 freeze ≥ 100 ms", 0, "sum", "0 (N0–N2)", _le(0), 2),
@@ -1225,7 +1249,8 @@ def perception_rows(cells):
             if key is None:
                 continue
             xs = [v[key] for v in vals if v.get(key) is not None and math.isfinite(v[key])]
-            row[key] = NAN if not xs else max(xs) if agg == "max" else sum(xs) if agg == "sum" else median(xs)
+            row[key] = (NAN if not xs else max(xs) if agg == "max" else min(xs) if agg == "min"
+                        else sum(xs) if agg == "sum" else median(xs))
         row["m7_frame_ms"] = median([v["m7_frame_ms"] for v in vals])
         out[mode] = row
     return out
@@ -1339,7 +1364,9 @@ def merge_live(src_path, obs_path, label="live"):
                        "ghost": dict(g, play=dict(play, tSrc=round(t_src, 4), tSent=None)),
                        "io": _obj(f.get("io")) or no_io})
     if not drawn:
-        raise SystemExit(f"{obs_path}: no frame draws the source playing within the source's recording")
+        raise SystemExit(f"{obs_path}: no frame draws the source playing within the source's recording; "
+                         f"{others} ghost frames name another `ghost.wallet` or none, {outside} play outside "
+                         f"the source's recording (the arguments swapped, or the wall clocks disagree)")
     frames.sort(key=lambda f: f["t"])
     header = {"type": "header", "format": "dcl-self-replica/2",
               "clock": "real seconds since the source's recording started", "offsetEast": 0,
@@ -1580,7 +1607,7 @@ def synthetic_events(path, delay=0.2, run=(4.0, 0.0), turn=90.0, yaw_lag=0.0):
         t = i / fps
         x, z, y, yaw = player(t)
         frame = {"type": "frame", "i": i, "t": t, "dt": 1 / fps, "ghost": None, "io": {},
-                 "player": {"pos": [x, y, z], "yaw": yaw, "grounded": y <= 0.0}}
+                 "player": {"pos": [x, y, z], "yaw": yaw, "grounded": y < LANDED}}
         tau = t - delay
         if tau >= 0:
             gx, gz, gy, _ = player(tau)
@@ -1590,7 +1617,7 @@ def synthetic_events(path, delay=0.2, run=(4.0, 0.0), turn=90.0, yaw_lag=0.0):
                 gx, gz = gx + over * ux, gz + over * uz
             if t_turn + yaw_lag <= tau <= t_turn + yaw_lag + 0.3:
                 gyaw += math.copysign(5.0, turn) * math.sin(math.pi * (tau - t_turn - yaw_lag) / 0.3)
-            frame["ghost"] = {"pos": [gx, 0.9 * gy, gz], "yaw": gyaw, "grounded": gy <= 0.0,
+            frame["ghost"] = {"pos": [gx, 0.9 * gy, gz], "yaw": gyaw, "grounded": gy < LANDED,
                               "play": {"d": delay, "tSrc": tau + ow / 1000, "tSent": tau, "extrapolating": False}}
         lines.append(frame)
     lines.append({"type": "footer", "frames": int(6.5 * fps), "dropped": 0})
@@ -1698,6 +1725,9 @@ def main():
         return 0 if selftest() else 1
     if a.live and a.matrix:
         ap.error("give a matrix dir, a recording or --live, not two of them")
+    for path in (a.matrix, a.before, *(a.live or ())):
+        if path and not os.path.exists(path):
+            ap.error(f"{path}: no such file or dir")
     if a.merged_out and not a.live:
         ap.error("--merged-out needs --live")
     if a.cells and (a.live or (a.matrix and os.path.isfile(a.matrix))):
