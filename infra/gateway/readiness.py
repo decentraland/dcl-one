@@ -242,8 +242,10 @@ class Membership:
 
 def confirm(sock_path, revision, nginx, stopped):
     """A successful HUP signal alone does not mean nginx accepted the config."""
-    deadline = time.monotonic() + 5
-    while not stopped.is_set() and time.monotonic() < deadline and nginx.poll() is None:
+    slow = time.monotonic() + 5
+    deadline = slow + 5
+    warned = False
+    while not stopped.is_set() and nginx.poll() is None:
         conn = HTTPConnection("localhost")
         try:
             conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -256,6 +258,15 @@ def confirm(sock_path, revision, nginx, stopped):
             pass
         finally:
             conn.close()
+        # Check the revision before enforcing the deadline. A scheduling
+        # pause can outlast the retry interval even when the new workers
+        # are already serving. Never count an old worker's reply as success.
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        if now >= slow and not warned:
+            print(f"warning: still waiting for nginx revision {revision}", file=sys.stderr, flush=True)
+            warned = True
         stopped.wait(0.05)
     if not stopped.is_set():
         raise RuntimeError("nginx did not activate the updated readiness configuration")

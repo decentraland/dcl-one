@@ -177,8 +177,9 @@ Sites and scene insights continue to use nginx DNS and passive failover.
   to stdout under `gateway dispatch`. Only the outer hop applies public
   limits and headers.
 - Existing upgraded connections can finish on the old workers. The
-  supervisor verifies each revision over a private socket and stops a
-  gateway that cannot apply the revision. On SIGQUIT it waits for nginx
+  supervisor verifies each revision over a private socket. It warns after
+  five seconds and retries for up to another five seconds. A failed check
+  after that deadline stops the gateway. On SIGQUIT it waits for nginx
   to drain even during confirmation. Nginx closes remaining connections
   after `GATEWAY_WORKER_DRAIN_SECONDS`.
   Allow enough time for the longest expected upload. Clients with longer

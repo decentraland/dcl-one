@@ -38,12 +38,24 @@ def records(*ips):
 class ReadinessTest(unittest.TestCase):
     def test_reload_rejects_stale_worker_revision(self):
         with patch.object(health, "HTTPConnection") as client, patch.object(socket, "socket"), \
-                patch.object(health.time, "monotonic", side_effect=[0, 1, 6]), \
+                patch.object(health.time, "monotonic", side_effect=[0, 1, 11]), \
                 patch.object(health.subprocess, "Popen") as nginx:
             nginx.return_value.poll.return_value = None
             client.return_value.getresponse.return_value.getheader.return_value = "1"
             with self.assertRaisesRegex(RuntimeError, "did not activate"):
                 health.confirm("/gateway/status.sock", 2, nginx.return_value, threading.Event())
+
+    def test_slow_reload_needs_a_matching_reply_even_after_a_scheduling_pause(self):
+        with patch.object(health, "HTTPConnection") as client, patch.object(socket, "socket"), \
+                patch.object(health.time, "monotonic", side_effect=[0, 6]), \
+                patch.object(health.sys, "stderr", new_callable=io.StringIO) as log:
+            nginx = Mock()
+            nginx.poll.return_value = None
+            reply = client.return_value.getresponse.return_value.getheader
+            reply.side_effect = ["1", "2"]
+            health.confirm("/gateway/status.sock", 2, nginx, threading.Event())
+            self.assertEqual(reply.call_count, 2)
+            self.assertIn("still waiting for nginx revision 2", log.getvalue())
 
     def test_quit_during_reload_confirmation_waits_for_draining_workers(self):
         handlers = {}
