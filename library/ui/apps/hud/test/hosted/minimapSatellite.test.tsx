@@ -78,6 +78,10 @@ async function renderMinimap(session = fakeSession()): Promise<ReturnType<typeof
   return renderSettled(<Minimap minimap={session.minimap} map={session.map} sceneTitle="Genesis Plaza" setEngineViewport={vi.fn()} />)
 }
 
+function installFrameClock(): void {
+  vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+}
+
 let pixelRatio: PropertyDescriptor | undefined
 beforeEach(() => {
   localStorage.clear()
@@ -136,9 +140,11 @@ describe('the minimap base chunks', () => {
 
 describe('the minimap satellite detail', () => {
   it('asks for finer levels as it zooms in', async () => {
+    installFrameClock()
     await renderMinimap()
+    act(() => vi.advanceTimersByTime(100))
     // the default 256 m over 240 px: 15 px a parcel, the base level
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(15))
+    expect(lastView()?.pxPerParcel).toBe(15)
     expect(levelFor(lastView()!.pxPerParcel)).toBe(DETAIL_BASE_LEVEL)
     expect(width(lastView())).toBeCloseTo(reach(256), 6)
 
@@ -148,12 +154,13 @@ describe('the minimap satellite detail', () => {
     for (let steps = 0; !zoomIn.disabled && steps < 10; steps++) {
       const before = loadZoom()
       fireEvent.click(zoomIn)
-      await waitFor(() => expect(loadZoom()).not.toBe(before))
+      act(() => vi.advanceTimersByTime(300))
+      expect(loadZoom()).toBeLessThan(before)
       settled.push(loadZoom())
     }
     expect(zoomIn.disabled).toBe(true)
     // 64 m over 240 px is 60 px a parcel, two levels finer
-    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(60))
+    expect(lastView()?.pxPerParcel).toBe(60)
     expect(levelFor(60)).toBe(DETAIL_BASE_LEVEL + 2)
     expect(width(lastView())).toBeCloseTo(reach(64), 6)
     // an ease asks for nothing on its way: every view is one a step settled on
@@ -165,7 +172,7 @@ describe('the minimap satellite detail', () => {
 
   it('pressed again while it eases, commits one zoom and asks for no level on the way', async () => {
     // the frame clock is fake, so the second press lands at a known point of the first ease
-    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+    installFrameClock()
     // 150 m is 25.6 px a parcel, the base level
     saveZoom(150)
     await renderMinimap()
@@ -229,7 +236,7 @@ describe('the minimap satellite detail', () => {
   })
 
   it('mounted before it is laid out, asks for nothing until it is, then at the HUD scale', async () => {
-    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+    installFrameClock()
     // a hidden ancestor: no width yet
     let laidOut = 0
     layOut(

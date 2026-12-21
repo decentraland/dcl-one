@@ -3656,3 +3656,20 @@ async fn native_aggregate_limit_disconnect_releases_preauth_and_reuses_slot() {
     assert_eq!(server.pre_auth.in_flight(), 1);
     assert!(server.ip_limiter.contains_peer(0));
 }
+
+#[tokio::test(start_paused = true)]
+async fn simulation_ticker_runs_one_pass_after_an_overrun() {
+    use std::time::Duration;
+
+    let period = Duration::from_millis(50);
+    let mut ticker = PulseServer::simulation_ticker(50);
+    ticker.tick().await;
+
+    tokio::time::advance(period * 4 + Duration::from_millis(10)).await;
+    let stalled = tokio::time::Instant::now();
+    ticker.tick().await;
+    assert_eq!(stalled.elapsed(), Duration::ZERO);
+
+    ticker.tick().await;
+    assert_eq!(stalled.elapsed(), period);
+}
