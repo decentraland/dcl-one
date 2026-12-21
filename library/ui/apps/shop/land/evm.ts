@@ -117,6 +117,8 @@ export type TxRequest = {
   value?: bigint;
   /** The confirmation this transaction is for (`@shop/model/review`): read right before the wallet is asked. */
   review: ReviewToken;
+  /** How long each read before the wallet is asked may take (ReadTimeoutError); unbounded when unset. Never the prompt itself. */
+  readTimeoutMs?: number;
 };
 
 /**
@@ -125,8 +127,9 @@ export type TxRequest = {
  * with, so an account switch mid-flow cannot send from someone else.
  */
 export async function sendTransaction(provider: Eip1193Provider, tx: TxRequest): Promise<string> {
-  await requireChain(provider, tx.chainId);
-  const accounts = await provider.request({ method: "eth_accounts" });
+  const read = <T>(answer: Promise<T>) => (tx.readTimeoutMs === undefined ? answer : bounded(answer, tx.readTimeoutMs));
+  await read(requireChain(provider, tx.chainId));
+  const accounts = await read(provider.request({ method: "eth_accounts" }));
   const current = Array.isArray(accounts) ? String(accounts[0] ?? "").toLowerCase() : "";
   if (current !== tx.from.toLowerCase()) throw new AccountChangedError(tx.from, current || null);
   const params: Record<string, string> = { from: tx.from, to: tx.to, data: tx.data };
@@ -163,12 +166,13 @@ type Receipt = { status?: string | number } | null;
 
 /**
  * Waits for `hash` to mine. Resolves on success, throws TxRevertedError on a revert and TxPendingError
- * when the wait runs out: the transaction may still land, so the caller must not treat it as failed.
+ * when the wait runs out: the transaction may still land, so the caller must not treat it as failed. A receipt read that
+ * doesn't answer within `readTimeoutMs` counts as no receipt yet, so a wallet that stops answering still ends the wait.
  */
 export async function waitForReceipt(
   provider: Eip1193Provider,
   hash: string,
-  opts: { pollMs?: number; timeoutMs?: number; signal?: AbortSignal; now?: () => number } = {},
+  opts: { pollMs?: number; timeoutMs?: number; readTimeoutMs?: number; signal?: AbortSignal; now?: () => number } = {},
 ): Promise<void> {
   const now = opts.now ?? Date.now;
   const deadline = now() + (opts.timeoutMs ?? 300_000);
@@ -176,7 +180,7 @@ export async function waitForReceipt(
     opts.signal?.throwIfAborted();
     let receipt: Receipt;
     try {
-      receipt = (await provider.request({ method: "eth_getTransactionReceipt", params: [hash] })) as Receipt;
+      receipt = (await bounded(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), opts.readTimeoutMs ?? READ_TIMEOUT_MS)) as Receipt;
     } catch {
       receipt = null;
     }
@@ -200,14 +204,49 @@ export type ApprovalStage = "checking" | "clearing" | "awaiting-approval" | "app
  */
 const unconfirmedApprovals = new Map<string, { hash: string; clears: boolean; allows: bigint }>();
 
+/** One approval decision at a time per key: what the next decision on that key waits for. */
+const approvalQueue = new Map<string, Promise<unknown>>();
+
+/** How long a decision waits for an earlier one on the same key, which may hold a wallet prompt or a confirmation. */
+const QUEUE_WAIT_MS = 60_000;
+
 export function resetUnconfirmedAllowancesForTests(): void {
   unconfirmedApprovals.clear();
+  approvalQueue.clear();
+}
+
+/** An earlier approval decision for the same account and spender hasn't ended. Nothing was asked of the wallet. */
+export class ApprovalBusyError extends Error {
+  override name = "ApprovalBusyError";
+  constructor() {
+    super("Another MANA approval for this account is still in progress. Try again after it finishes. This attempt sent nothing.");
+  }
+}
+
+/**
+ * Runs `decide` once every decision already queued on `key` has ended, queued at once so that two never interleave: both
+ * would read the same allowance and send an approval each, and on Ethereum the second reverts. One that waits longer than
+ * `waitMs` ends with ApprovalBusyError, unsent; the decisions after it still wait for the earlier ones. A decision's reads
+ * are bounded, so a wallet that stops answering doesn't hold the key; its prompt isn't, as freeing the key while the
+ * prompt is open would let a second approval through.
+ */
+function serialized<T>(key: string, decide: () => Promise<T>, waitMs: number): Promise<T> {
+  const prior = approvalQueue.get(key) ?? Promise.resolve();
+  const mine = bounded(prior, waitMs).then(decide, () => {
+    throw new ApprovalBusyError();
+  });
+  const tail = Promise.all([prior, mine.catch(() => {})]);
+  approvalQueue.set(key, tail);
+  void tail.then(() => {
+    if (approvalQueue.get(key) === tail) approvalQueue.delete(key);
+  });
+  return mine;
 }
 
 /** Whether a transaction is over: it has a receipt, good or bad, or it can't run any more. A read that fails says no. */
-export async function hasEnded(provider: Eip1193Provider, hash: string): Promise<boolean> {
+export async function hasEnded(provider: Eip1193Provider, hash: string, readTimeoutMs = READ_TIMEOUT_MS): Promise<boolean> {
   // A wallet that doesn't answer, such as a sleeping WalletConnect session, doesn't hold the purchase here.
-  const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, READ_TIMEOUT_MS).catch(() => otherwise);
+  const answered = <T>(read: Promise<T>, otherwise: T) => bounded(read, readTimeoutMs).catch(() => otherwise);
   const receipt = (await answered(provider.request({ method: "eth_getTransactionReceipt", params: [hash] }), null)) as Receipt;
   return receipt != null || answered(nonceUsed(asking(provider), hash), false);
 }
@@ -217,7 +256,7 @@ export async function hasEnded(provider: Eip1193Provider, hash: string): Promise
  * asks the wallet for one approval of exactly `required` and waits for it. On Ethereum one that is set but short is
  * cleared first (`@shop/market/lib/allowance`), and what stops it after that throws `AllowanceClearedError`. While one it sent
  * before hasn't ended, it throws `TxPendingError` with that one's hash and asks for nothing. The allowance says that it ended
- * too (`tookEffect`).
+ * too (`tookEffect`). Decisions for one chain, token, owner and spender run one after another (`serialized`).
  */
 export async function ensureAllowance(
   provider: Eip1193Provider,
@@ -232,18 +271,32 @@ export async function ensureAllowance(
     wait?: Parameters<typeof waitForReceipt>[2];
     /** The confirmation the approval is for: read right before the wallet is asked. */
     review: ReviewToken;
+    /**
+     * What must still hold for the approval to be wanted, checked once this decision's turn comes, right before each
+     * approval prompt, within the decision's read limit. What it throws ends the decision, with nothing more asked.
+     */
+    beforePrompt?: () => Promise<void>;
+    /** How long to wait behind an earlier decision on the same key; tests shorten it. */
+    queueTimeoutMs?: number;
+    /** How long each read of the decision may take, receipts included; tests shorten it. */
+    readTimeoutMs?: number;
   },
 ): Promise<string | null> {
-  const reader = opts.reader ?? walletReader(provider, opts.chainId);
-  opts.onStage?.("checking");
   const key = [opts.chainId, opts.token, opts.owner, opts.spender].join(":").toLowerCase();
+  return serialized(key, () => decideAllowance(provider, opts, key), opts.queueTimeoutMs ?? QUEUE_WAIT_MS);
+}
+
+async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeof ensureAllowance>[1], key: string): Promise<string | null> {
+  const reader = opts.reader ?? walletReader(provider, opts.chainId);
+  const readMs = opts.readTimeoutMs ?? READ_TIMEOUT_MS;
+  opts.onStage?.("checking");
   const earlier = unconfirmedApprovals.get(key);
-  const ended = !earlier || (await hasEnded(provider, earlier.hash));
+  const ended = !earlier || (await hasEnded(provider, earlier.hash, readMs));
   const settled = async (hash: string, allows: bigint) => {
     const clears = allows === 0n;
     unconfirmedApprovals.set(key, { hash, clears, allows });
     try {
-      await waitForReceipt(provider, hash, opts.wait);
+      await waitForReceipt(provider, hash, { readTimeoutMs: readMs, ...opts.wait });
     } catch (e) {
       if (e instanceof TxPendingError) throw new TxPendingError(hash, clears, allows);
       unconfirmedApprovals.delete(key);
@@ -251,7 +304,7 @@ export async function ensureAllowance(
     }
     unconfirmedApprovals.delete(key);
   };
-  const allowance = await readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]);
+  const allowance = await bounded(readContract<bigint>(reader, opts.token, erc20Abi, "allowance", [opts.owner, opts.spender]), readMs);
   if (earlier && !ended && !tookEffect(opts.chainId, earlier.clears, allowance)) {
     // What an unfinished clearing is about to take away covers nothing.
     if (!earlier.clears && allowance >= opts.required) return null;
@@ -259,8 +312,10 @@ export async function ensureAllowance(
   }
   unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
-  const approve = (amount: bigint) =>
-    sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review });
+  const approve = async (amount: bigint) => {
+    if (opts.beforePrompt) await bounded(opts.beforePrompt(), readMs);
+    return sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review, readTimeoutMs: readMs });
+  };
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     opts.onStage?.("clearing");
