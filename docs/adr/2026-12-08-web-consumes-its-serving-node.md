@@ -24,7 +24,8 @@ The decision follows the Shop: `/create` consumes only the node serving the page
 2. `/create` reaches `/builder-api/v1`, `/transactions-api/v1`,
    `/marketplace-api`, `/credits`, `/content`, `/lambdas` (signing clock, base
    wearables, profiles, and the token metadata base under the `lambdas.publicUrl`
-   the node publishes in `/about`) and `/social-rpc` on that base.
+   the node publishes in `/about`), `/shop-api/v1/profiles/faces` and `/v2/friends`
+   on that base.
 3. The chain environment is the node's network (`/about`
    `configurations.networkId`: 1 selects the production contracts, 11155111 the
    development ones). While it is unknown, signing is held. A local, private or

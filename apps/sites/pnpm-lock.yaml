@@ -196,9 +196,6 @@ importers:
       '@dcl/schemas':
         specifier: 26.5.0
         version: 26.5.0
-      '@dcl/social-rpc-client':
-        specifier: 2.0.1
-        version: 2.0.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)
       '@fontsource-variable/inter':
         specifier: 5.3.0
         version: 5.3.0
@@ -539,29 +536,17 @@ packages:
   '@dcl-regenesislabs/wearable-validator@file:../../library/wearable-validator':
     resolution: {directory: ../../library/wearable-validator, type: directory}
     engines: {node: '>=22.19'}
-    hasBin: true
     peerDependencies:
       '@earendil-works/pi-ai': 0.84.1
     peerDependenciesMeta:
       '@earendil-works/pi-ai':
         optional: true
 
-  '@dcl/crypto@3.9.0':
-    resolution: {integrity: sha512-ZMDTfkkEHEGCujtg5jNnpjyHu7+PUvBb0XWBPVftgWVJDoUNlVIGpbOZk4lP42hXIUrv5zLbodkMVI5lLRrx+g==}
-    engines: {node: '>=22.0.0'}
-
-  '@dcl/rpc@1.1.2':
-    resolution: {integrity: sha512-HgZe9umoD48ZQRaiKTss+vj/War/HjH/DBnb6pzd5fx2OMInaB1YYso3OZ4dCT/OC0AtNny8Tkb3CUJdYAvj/w==}
-
   '@dcl/schemas@26.5.0':
     resolution: {integrity: sha512-R7/IXI3g4SFGsVKtsLzwUk7romfV9vxWtI0A7pbwlNEyfPtIVgdIqpgHAXD06vDTAyrEZAWMyzhHxcBEoIXniQ==}
 
   '@dcl/schemas@27.4.0':
     resolution: {integrity: sha512-UoY1BjnK5Kwc1MsWnyN3nyhtAnkSNOfVg4UtVTQg0IhDhJNj7q6SOMYVQocRh/RwKYqGw8fsE32/FOr/MElNkA==}
-
-  '@dcl/social-rpc-client@2.0.1':
-    resolution: {integrity: sha512-0tKy+DC4Qx50/KsgD9PsUHYcocCuQRAzsTxR2YikOuyT6klhL0u6f2IZOwiBx9mXOWfMOQUiKlD+Tc8/bPPqaA==}
-    engines: {node: '>=22.0.0'}
 
   '@dimforge/rapier3d-compat@0.12.0':
     resolution: {integrity: sha512-uekIGetywIgopfD97oDL5PfeezkFpNhwlzlaEYNOA0N6ghdsOvh/HYjSMek5Q2O1PYvRSDFcqFVJl4r4ZBwOow==}
@@ -2901,10 +2886,6 @@ packages:
   caniuse-lite@1.0.30001816:
     resolution: {integrity: sha512-+8Yx7BXCoqk6IF8yTicjfUR6D/ldJzdlsodlEOiOSPmhK844WIgk67/zIQaGAOxNkZyyvBlrRFnLvqKIoqbAFw==}
 
-  case-anything@2.1.13:
-    resolution: {integrity: sha512-zlOQ80VrQ2Ue+ymH5OuM/DlDq64mEm+B9UTdHULv5osUMD6HalNTblf2b1u/m6QecjsnOkBpqVZ+XPwIVsy7Ng==}
-    engines: {node: '>=12.13'}
-
   chai@6.3.0:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
     engines: {node: '>=18'}
@@ -3089,10 +3070,6 @@ packages:
     resolution: {integrity: sha512-z2S+W9X73hAUUki+N+9Za2lBlun89zigOyGrsax+KUQ6wKW4ZoWpEYBkGhQjwAjjDCkWxhY0VKEhk8wzY7F5cA==}
     engines: {node: '>=0.10.0'}
 
-  decentraland-crypto-fetch@3.0.2:
-    resolution: {integrity: sha512-v3NDIoes6NR/RmyeQbGU08s8KTi36N1EkjJ7XhM2RHrSm8ZyhVex5mMo7hu1PXBV+pfriEAE8Mn4przyYYunWA==}
-    engines: {node: '>=22.0.0'}
-
   decimal.js@10.6.0:
     resolution: {integrity: sha512-YpgQiITW3JXGntzdUmyUR1V812Hn8T1YVXhCu+wO3OpS4eU9l4YdD3qjyiKdV6mvV29zapkMeD390UVEf2lkUg==}
 
@@ -3154,11 +3131,6 @@ packages:
   detect-browser@5.3.0:
     resolution: {integrity: sha512-53rsFbGdwMwlF7qvCt0ypLM5V5/Mbl0szB7GPN8y9NCcbknYOeVVXdrXEq+90IwAfrrzt6Hd+u2E2ntakICU8w==}
 
-  detect-libc@1.0.3:
-    resolution: {integrity: sha512-pGjwhsmsp4kL2RTz08wcOlGN83otlqHeD/Z5T8GXZB+/YcpQ/dgo+lbU8ZsGxV0HIvqqxo9l7mqYwyYMD9bKDg==}
-    engines: {node: '>=0.10'}
-    hasBin: true
-
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
@@ -3174,9 +3146,6 @@ packages:
 
   dom-accessibility-api@0.6.3:
     resolution: {integrity: sha512-7ZgogeTnjuHbo+ct10G9Ffp0mif17idi0IyWNVA/wcwcm7NPOD/WEHVP3n7n3MhXqxoIYm8d6MuZohYWIZ4T3w==}
-
-  dprint-node@1.0.8:
-    resolution: {integrity: sha512-iVKnUtYfGrYcW1ZAlfR/F59cUVL8QIhWoBJoSjkkdua/dkWIgjZfiLMeTjiB06X0ZLkQ0M2C1VbUj/CxkIf1zg==}
 
   dunder-proto@1.0.1:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
@@ -3279,9 +3248,6 @@ packages:
   eth-block-tracker@7.1.0:
     resolution: {integrity: sha512-8YdplnuE1IK4xfqpf4iU7oBxnOYAc35934o083G8ao+8WM8QQtt/mVlAY6yIAdY1eMeLqg4Z//PZjJGmWGPMRg==}
     engines: {node: '>=14.0.0'}
-
-  eth-connect@6.4.0:
-    resolution: {integrity: sha512-lbuFFE0qNvGutNH4CiP/fvlbIawK0DARNdmG7qoyOclFMSt1EzqvaLHxpLcx5Gjk/7TDMrguDTHjZQM/6Xt77Q==}
 
   eth-json-rpc-filters@6.0.1:
     resolution: {integrity: sha512-ITJTvqoCw6OVMLs7pI8f4gG92n/St6x80ACtHodeS+IXmO0w+t1T5OOzfSt7KLSMLRkVUoexV7tztLgDxg+iig==}
@@ -3623,11 +3589,6 @@ packages:
   isbot@5.2.2:
     resolution: {integrity: sha512-iQcBXcd+Rv/pkubRyGh2utW2j1oPG5hZY6TUhVPpqK4G+o3IbxpJNx04hgksjc/N7GK5pEorUxDeg31cFgEk/w==}
     engines: {node: '>=18'}
-
-  isomorphic-ws@5.0.0:
-    resolution: {integrity: sha512-muId7Zzn9ywDsyXgTIafTry2sV3nySZeUDe6YedVd1Hvuuep5AsIlqK+XefWpYTyJG5e503F2xIuT2lcU6rCSw==}
-    peerDependencies:
-      ws: '*'
 
   isows@1.0.6:
     resolution: {integrity: sha512-lPHCayd40oW98/I0uvgaHKWCSvkzY27LjWLbtzOm64yQ+G3Q5npjjbdppU65iZXkK1Zt+kH9pfegli0AYfwYYw==}
@@ -4836,16 +4797,6 @@ packages:
     resolution: {integrity: sha512-BcDSDW+SIGWVOns1Zm6Yg91q9AEj7eaID0QDY9oIqJD1A8dscNwMcl9Sms2DeuWCNov1X0/oXanHGYQBSLwZsg==}
     engines: {node: ^22.14.0 || >=24.0.0}
 
-  ts-poet@6.12.0:
-    resolution: {integrity: sha512-xo+iRNMWqyvXpFTaOAvLPA5QAWO6TZrSUs5s4Odaya3epqofBu/fMLHEWl8jPmjhA0s9sgj9sNvF1BmaQlmQkA==}
-
-  ts-proto-descriptors@1.16.0:
-    resolution: {integrity: sha512-3yKuzMLpltdpcyQji1PJZRfoo4OJjNieKTYkQY8pF7xGKsYz/RHe3aEe4KiRxcinoBmnEhmuI+yJTxLb922ULA==}
-
-  ts-proto@1.181.2:
-    resolution: {integrity: sha512-knJ8dtjn2Pd0c5ZGZG8z9DMiD4PUY8iGI9T9tb8DvGdWRMkLpf0WcPO7G+7cmbZyxvNTAG6ci3fybEaFgMZIvg==}
-    hasBin: true
-
   tslib@1.14.1:
     resolution: {integrity: sha512-Xni35NKzjgMrwevysHTCArtLDpPvye8zV/0E4EyYn43P7/7qvQwPh9BGkHewbMulVntbigmcT7rdX3BNo9wRJg==}
 
@@ -5676,17 +5627,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@dcl/crypto@3.9.0':
-    dependencies:
-      '@dcl/schemas': 27.4.0
-      eth-connect: 6.4.0
-      ethereum-cryptography: 2.2.1
-
-  '@dcl/rpc@1.1.2':
-    dependencies:
-      mitt: 3.0.1
-      ts-proto: 1.181.2
-
   '@dcl/schemas@26.5.0':
     dependencies:
       ajv: 8.20.0
@@ -5700,20 +5640,6 @@ snapshots:
       ajv-errors: 3.0.0(ajv@8.20.0)
       ajv-keywords: 5.1.0(ajv@8.20.0)
       mitt: 3.0.1
-
-  '@dcl/social-rpc-client@2.0.1(bufferutil@4.1.0)(utf-8-validate@5.0.10)':
-    dependencies:
-      '@dcl/rpc': 1.1.2
-      cross-fetch: 4.1.0
-      decentraland-crypto-fetch: 3.0.2
-      isomorphic-ws: 5.0.0(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@5.0.10))
-      mitt: 3.0.1
-      tslib: 2.8.1
-      ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@5.0.10)
-    transitivePeerDependencies:
-      - bufferutil
-      - encoding
-      - utf-8-validate
 
   '@dimforge/rapier3d-compat@0.12.0': {}
 
@@ -9184,8 +9110,6 @@ snapshots:
 
   caniuse-lite@1.0.30001816: {}
 
-  case-anything@2.1.13: {}
-
   chai@6.3.0: {}
 
   chalk@5.6.2: {}
@@ -9343,10 +9267,6 @@ snapshots:
 
   decamelize@1.2.0: {}
 
-  decentraland-crypto-fetch@3.0.2:
-    dependencies:
-      '@dcl/crypto': 3.9.0
-
   decimal.js@10.6.0: {}
 
   decode-uri-component@0.2.2: {}
@@ -9388,8 +9308,6 @@ snapshots:
 
   detect-browser@5.3.0: {}
 
-  detect-libc@1.0.3: {}
-
   detect-libc@2.1.2: {}
 
   detect-node-es@1.1.0: {}
@@ -9399,10 +9317,6 @@ snapshots:
   dom-accessibility-api@0.5.16: {}
 
   dom-accessibility-api@0.6.3: {}
-
-  dprint-node@1.0.8:
-    dependencies:
-      detect-libc: 1.0.3
 
   dunder-proto@1.0.1:
     dependencies:
@@ -9533,8 +9447,6 @@ snapshots:
       pify: 3.0.0
     transitivePeerDependencies:
       - supports-color
-
-  eth-connect@6.4.0: {}
 
   eth-json-rpc-filters@6.0.1:
     dependencies:
@@ -9881,10 +9793,6 @@ snapshots:
   isarray@2.0.5: {}
 
   isbot@5.2.2: {}
-
-  isomorphic-ws@5.0.0(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@5.0.10)):
-    dependencies:
-      ws: 8.23.0(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
   isows@1.0.6: {}
 
@@ -11176,22 +11084,6 @@ snapshots:
   tr46@7.0.0:
     dependencies:
       punycode: 2.3.1
-
-  ts-poet@6.12.0:
-    dependencies:
-      dprint-node: 1.0.8
-
-  ts-proto-descriptors@1.16.0:
-    dependencies:
-      long: 5.3.2
-      protobufjs: 7.6.6
-
-  ts-proto@1.181.2:
-    dependencies:
-      case-anything: 2.1.13
-      protobufjs: 7.6.6
-      ts-poet: 6.12.0
-      ts-proto-descriptors: 1.16.0
 
   tslib@1.14.1: {}
 

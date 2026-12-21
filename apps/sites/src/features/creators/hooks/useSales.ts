@@ -315,7 +315,7 @@ export function useManaUsdRate(enabled: boolean) {
 export function useFriends(session: Session | null, enabled: boolean) {
   return useQuery({
     queryKey: privateKey(session?.address, 'friends'),
-    queryFn: () => fetchFriends(session!.address),
+    queryFn: ({ signal }) => fetchFriends(session!.address, { signal }),
     enabled: !!session && enabled,
     staleTime: 5 * 60_000
   })
