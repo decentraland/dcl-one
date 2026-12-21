@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use crate::connection::{ConnectError, Stage};
 use crate::shared::message_router::{
     self as contract, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, TOKEN_PATH, TokenRequest,
     TokenResponse,
@@ -21,13 +22,39 @@ pub struct TokenClient {
     replica: u16,
 }
 
+impl From<reqwest::Error> for ConnectError {
+    fn from(error: reqwest::Error) -> Self {
+        // Only transport reads go through reqwest. Complete JSON is decoded separately.
+        let cause = if error.is_timeout() {
+            "timeout"
+        } else if error.is_dns() {
+            "DNS"
+        } else if error.is_connect() {
+            "connection"
+        } else if error.is_body() || error.is_decode() {
+            "interrupted response"
+        } else if error.is_request() {
+            "request interrupted"
+        } else {
+            return Self::permanent(Stage::Request, "invalid request");
+        };
+        Self {
+            stage: Stage::Request,
+            cause,
+            status: None,
+            transient: true,
+        }
+    }
+}
+
 impl TokenClient {
     /// `url` is the gatekeeper's token route ([`check_url`]).
     pub fn new(url: url::Url, key: [u8; 32], replica: u16) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .build()
+            .map_err(|_| ConnectError::permanent(Stage::Setup, "HTTP client initialization"))?;
         Ok(Self {
             client,
             url,
@@ -36,19 +63,22 @@ impl TokenClient {
         })
     }
 
-    pub async fn fetch(&self) -> anyhow::Result<TokenResponse> {
+    pub async fn fetch(&self) -> Result<TokenResponse, ConnectError> {
         let body = serde_json::to_vec(&TokenRequest {
             replica: self.replica,
-        })?;
+        })
+        .map_err(|_| ConnectError::permanent(Stage::Setup, "request serialization"))?;
         let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("nonce: {e}"))?;
+        getrandom::fill(&mut nonce)
+            .map_err(|_| ConnectError::permanent(Stage::Setup, "nonce generation"))?;
         let nonce = contract::nonce(nonce);
         let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ConnectError::permanent(Stage::Setup, "clock before Unix epoch"))?
             .as_secs()
             .to_string();
         let signature = contract::sign(&self.key, &timestamp, &nonce, &body);
-        let response = self
+        let mut response = self
             .client
             .post(self.url.clone())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -58,24 +88,31 @@ impl TokenClient {
             .body(body)
             .send()
             .await?;
-        // Keep HTTP status typed for the retry policy. Never echo a response body into logs.
-        let response = response.error_for_status()?;
-        let status = response.status();
-        anyhow::ensure!(
-            status == reqwest::StatusCode::OK,
-            "the token route answered {status}"
-        );
-        let bytes = response.bytes().await?;
-        anyhow::ensure!(
-            bytes.len() <= MAX_RESPONSE,
-            "the token route answered {} bytes",
-            bytes.len()
-        );
-        let answer: TokenResponse = serde_json::from_slice(&bytes)?;
-        anyhow::ensure!(
-            !answer.token.is_empty() && !answer.url.is_empty() && !answer.identity.is_empty(),
-            "the token route answered an empty token, URL or identity"
-        );
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(ConnectError::http(
+                Stage::Request,
+                "unexpected status",
+                response.status(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > MAX_RESPONSE - bytes.len() {
+                return Err(ConnectError::permanent(
+                    Stage::Validation,
+                    "oversized response",
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let answer: TokenResponse = serde_json::from_slice(&bytes)
+            .map_err(|_| ConnectError::permanent(Stage::Validation, "invalid JSON"))?;
+        if answer.token.is_empty() || answer.url.is_empty() || answer.identity.is_empty() {
+            return Err(ConnectError::permanent(
+                Stage::Validation,
+                "empty token, URL or identity",
+            ));
+        }
         Ok(answer)
     }
 }
@@ -135,8 +172,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retries_interrupted_responses_but_rejects_complete_invalid_json() {
-        use crate::connection::Retry;
+    async fn only_interrupted_responses_are_transient() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -148,7 +184,14 @@ mod tests {
                 identity: "router".into(),
             })
             .unwrap();
-            for body in [None, Some("{"), Some(valid.as_str()), Some("bad")] {
+            let oversized = "x".repeat(MAX_RESPONSE + 1);
+            for body in [
+                None,
+                Some("{"),
+                Some(valid.as_str()),
+                Some(r#""secret body""#),
+                Some(&oversized),
+            ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 while !request.ends_with(b"}") {
@@ -165,21 +208,19 @@ mod tests {
         });
         let url = check_url(&format!("http://{address}{TOKEN_PATH}")).unwrap();
         let client = TokenClient::new(url, [5; 32], 0).unwrap();
-        let retry = Retry {
-            attempts: 1,
-            delay: Duration::ZERO,
-        };
-        let result = tokio::time::timeout(Duration::from_secs(12), retry.run(|_| client.fetch()))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(result.identity, "router");
-        let invalid = tokio::time::timeout(Duration::from_secs(5), retry.run(|_| client.fetch()))
-            .await
-            .expect("a complete invalid response must terminate the retry")
-            .err()
-            .unwrap();
-        assert!(invalid.to_string().contains("token validation failed"));
+        for _ in 0..2 {
+            let error = client.fetch().await.unwrap_err();
+            assert!(error.transient, "{error}");
+            assert_eq!(error.stage, Stage::Request);
+            assert!(!format!("{error:?} {error}").contains(&address.to_string()));
+        }
+        assert_eq!(client.fetch().await.unwrap().identity, "router");
+        for cause in ["invalid JSON", "oversized response"] {
+            let error = client.fetch().await.unwrap_err();
+            assert!(!error.transient);
+            assert_eq!((error.stage, error.cause), (Stage::Validation, cause));
+            assert!(!format!("{error:?} {error}").contains("secret body"));
+        }
         server.await.unwrap();
     }
 
@@ -226,13 +267,13 @@ mod tests {
             .unwrap();
         assert_eq!(answer.identity, "message-router-dev-2");
         assert_eq!(answer.room, "private-messages");
-        // a request the gatekeeper refuses is an error
-        assert!(
-            TokenClient::new(url, [6; 32], 0)
-                .unwrap()
-                .fetch()
-                .await
-                .is_err()
-        );
+        let denied = TokenClient::new(url, [6; 32], 0)
+            .unwrap()
+            .fetch()
+            .await
+            .unwrap_err();
+        assert_eq!(denied.stage, Stage::Request);
+        assert_eq!(denied.status, Some(reqwest::StatusCode::UNAUTHORIZED));
+        assert!(!denied.transient);
     }
 }

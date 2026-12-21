@@ -76,8 +76,6 @@ impl Router {
                 let answer = self.tokens.fetch().await?;
                 let url = self.livekit_url.clone().unwrap_or(answer.url);
                 tracing::info!(
-                    identity = %answer.identity,
-                    room = %answer.room,
                     attempt,
                     fast_attempts = self.retry.attempts,
                     "connecting to the LiveKit room"
@@ -86,7 +84,7 @@ impl Router {
                 // the router reads data packets only
                 options.auto_subscribe = false;
                 let (room, events) = Room::connect(&url, &answer.token, options).await?;
-                Ok::<_, anyhow::Error>((Arc::new(LiveRoom(room)), events, answer.identity))
+                Ok((Arc::new(LiveRoom(room)), events, answer.identity))
             })
             .await
     }
@@ -196,12 +194,10 @@ impl Router {
         let mut in_flight = InFlight::new(self.max_in_flight);
         loop {
             let (room, events, identity) = tokio::select! {
-                connected = self.connect() => connected.map_err(|e| {
-                    anyhow::anyhow!("failed to connect to the LiveKit room: {e}")
-                })?,
+                connected = self.connect() => connected?,
                 _ = &mut shutdown => return Ok(()),
             };
-            tracing::info!(%identity, "connected to the LiveKit room");
+            tracing::info!("connected to the LiveKit room");
             self.connection.set(true);
             let ended = tokio::select! {
                 reason = self.serve(room.clone(), events, &identity, &mut in_flight) => Some(reason),
@@ -227,6 +223,73 @@ impl Router {
                     tracing::warn!(?reason, "disconnected from the LiveKit room; reconnecting");
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared::message_router::TOKEN_PATH;
+    use crate::token::check_url;
+    use axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn shutdown_cancels_an_in_flight_token_request_and_a_retry_wait() {
+        for reply in [false, true] {
+            let recorder = metrics::prometheus_builder().build_recorder();
+            let handle = recorder.handle();
+            let _local = dcl_metrics::set_default_local_recorder(&recorder);
+            let requested = Arc::new(tokio::sync::Notify::new());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let url = check_url(&format!("http://{address}{TOKEN_PATH}")).unwrap();
+            let received = requested.clone();
+            let app = axum::Router::new().route(
+                TOKEN_PATH,
+                axum::routing::post(move || async move {
+                    received.notify_one();
+                    if !reply {
+                        std::future::pending::<()>().await;
+                    }
+                    StatusCode::SERVICE_UNAVAILABLE
+                }),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let connection = Connection::default();
+            let router = Arc::new(Router {
+                tokens: TokenClient::new(url, [5; 32], 0).unwrap(),
+                livekit_url: None,
+                retry: Retry {
+                    attempts: 1,
+                    delay: Duration::from_secs(60),
+                },
+                max_packet_size_bytes: 8192,
+                max_in_flight: 1,
+                members: Arc::new(PgMembership::new(sqlx::PgPool::connect_lazy_with(
+                    Default::default(),
+                ))),
+                limiter: Arc::new(RateLimiter::new(1, Duration::from_secs(1))),
+                connection: connection.clone(),
+            });
+            let shutdown = async {
+                requested.notified().await;
+                if reply {
+                    // The retry loop records the failure before yielding in the backoff.
+                    while !handle
+                        .render()
+                        .contains(r#"connect_failures_total{stage="token_request",status="503"} 1"#)
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), router.run(shutdown))
+                .await
+                .expect("shutdown must interrupt the request or retry wait")
+                .unwrap();
+            assert!(!connection.get());
+            server.abort();
         }
     }
 }

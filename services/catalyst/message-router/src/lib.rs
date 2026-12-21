@@ -12,7 +12,7 @@
 //! - [`in_flight`]: the packets routed at once, dropped `overloaded` beyond the limit;
 //! - [`token`]: the join token, asked of the gatekeeper (`shared::message_router`), so this
 //!   process holds no LiveKit secret;
-//! - [`metrics`]: the delivery counter, latency histogram and connection gauge;
+//! - [`metrics`]: delivery and connection counters, latency histogram and connection gauge;
 //! - [`config`]: the environment it reads, and the per-sender token bucket
 //!   (`shared::limits::RateLimiter`);
 //! - `participant` (feature `livekit`): the LiveKit room and its event loop.

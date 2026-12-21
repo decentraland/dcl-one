@@ -46,8 +46,11 @@ are external. Explorer images: pipeline.
   with `--features livekit`, from the same patched SDK and libwebrtc as `cast-bot`, its notices
   at `share/doc/catalyst-message-router/libwebrtc-LICENSE.md`). `serve` does not start it: run
   one container of the same digest with the entrypoint `/bin/catalyst-message-router` and no
-  command, one replica, restarted whenever it exits (it exits non-zero when it cannot stay in the
-  room). It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
+  command, one replica, restarted whenever it exits. During token or signaling outages the
+  router retries with backoff. Use `/health/live` for liveness and `/health/ready` for room
+  membership. Alert on sustained `livekit_connection_status == 0` and inspect
+  `connect_failures_total{stage,status}` to locate the failure. Terminal failures still
+  exit non-zero. It needs `DATABASE_URL` (after `schema`), `MESSAGE_ROUTER_TOKEN_URL`
   (`<serve>/internal/message-router/token/v1` at serve's private address: https, or http to a
   private IP or loopback), `MESSAGE_ROUTER_KEY` or `MESSAGE_ROUTER_KEY_FILE`,
   `MESSAGE_ROUTER_REPLICA=0`, and `MESSAGE_ROUTER_LIVEKIT_URL` when the SFU has a private

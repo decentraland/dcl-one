@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use reqwest::StatusCode;
+
 /// LiveKit's `DisconnectReason`, by its protocol number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -81,56 +83,107 @@ impl Default for Retry {
     }
 }
 
-fn retry_status(status: reqwest::StatusCode) -> bool {
-    status.is_server_error() || matches!(status.as_u16(), 408 | 429)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Setup,
+    Request,
+    Validation,
+    #[cfg(feature = "livekit")]
+    LiveKit,
 }
 
-/// Only transport failures and temporary HTTP failures keep a disconnected router alive.
-/// Unknown failures, malformed responses and bad credentials retain the finite budget.
-fn transient(error: &anyhow::Error) -> bool {
-    if let Some(e) = error.downcast_ref::<reqwest::Error>() {
-        // In this client reqwest only sends the request and reads bytes. A reset
-        // before headers is a request error and a short body can be a decode
-        // error. Complete JSON is parsed separately by serde_json.
-        return e.is_request()
-            || e.is_decode()
-            || e.is_timeout()
-            || e.is_connect()
-            || e.is_body()
-            || e.status().is_some_and(retry_status);
+impl Stage {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Setup => "token_setup",
+            Self::Request => "token_request",
+            Self::Validation => "token_validation",
+            #[cfg(feature = "livekit")]
+            Self::LiveKit => "livekit",
+        }
     }
-    #[cfg(feature = "livekit")]
-    if let Some(livekit::prelude::RoomError::Engine(e)) = error.downcast_ref() {
+}
+
+/// Keep only safe diagnostic fields. The original errors can contain URLs, credentials
+/// or arbitrary response bodies, including in their source chains.
+#[derive(Debug, thiserror::Error)]
+#[error("{} failed ({cause}{})", .stage.label(), .status.map(|s| format!(", HTTP {s}")).unwrap_or_default())]
+pub struct ConnectError {
+    pub(crate) stage: Stage,
+    pub(crate) cause: &'static str,
+    pub(crate) status: Option<StatusCode>,
+    pub(crate) transient: bool,
+}
+
+impl ConnectError {
+    pub(crate) fn permanent(stage: Stage, cause: &'static str) -> Self {
+        Self {
+            stage,
+            cause,
+            status: None,
+            transient: false,
+        }
+    }
+
+    pub(crate) fn http(stage: Stage, cause: &'static str, status: StatusCode) -> Self {
+        Self {
+            stage,
+            cause,
+            status: Some(status),
+            transient: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
+        }
+    }
+}
+
+#[cfg(feature = "livekit")]
+impl From<livekit::prelude::RoomError> for ConnectError {
+    fn from(error: livekit::prelude::RoomError) -> Self {
+        use livekit::prelude::RoomError;
         use livekit::rtc_engine::EngineError;
         use livekit_signaling::SignalError;
-        return match e {
-            EngineError::Connection(_) => true,
-            EngineError::Signal(signal) => match signal {
-                SignalError::Connection(_)
-                | SignalError::Timeout(_)
-                | SignalError::Closed
-                | SignalError::SendError => true,
-                SignalError::Client(status, _)
-                | SignalError::Server(status, _)
-                | SignalError::Handshake { status } => retry_status(*status),
-                _ => false,
-            },
-            _ => false,
-        };
-    }
-    false
-}
 
-// LiveKit validation errors can contain arbitrary response bodies.
-fn failure_stage(error: &anyhow::Error) -> &'static str {
-    #[cfg(feature = "livekit")]
-    if error.is::<livekit::prelude::RoomError>() {
-        return "LiveKit signaling";
-    }
-    if error.is::<reqwest::Error>() {
-        "token request"
-    } else {
-        "token validation"
+        let (cause, transient) = match error {
+            RoomError::Engine(EngineError::Connection(_)) => ("engine connection", true),
+            RoomError::Engine(EngineError::Signal(signal)) => match signal {
+                // An upgrade can report 401/403 during an outage. Only /rtc/validate
+                // can establish an authorization failure.
+                SignalError::Handshake { status } => {
+                    return Self {
+                        stage: Stage::LiveKit,
+                        cause: "handshake",
+                        status: Some(status),
+                        transient: true,
+                    };
+                }
+                SignalError::Client(status, _) => {
+                    return Self::http(Stage::LiveKit, "validate client", status);
+                }
+                SignalError::Server(status, _) => {
+                    return Self::http(Stage::LiveKit, "validate server", status);
+                }
+                SignalError::Connection(_) => ("connection", true),
+                SignalError::Timeout(_) => ("timeout", true),
+                SignalError::Closed => ("closed", true),
+                SignalError::SendError => ("send", true),
+                SignalError::UrlParse(_) => ("invalid URL", false),
+                SignalError::TokenFormat => ("invalid token format", false),
+                SignalError::TransportNotConfigured => ("transport not configured", false),
+                SignalError::ProtoParse(_) => ("protocol decode", false),
+                SignalError::InvalidState(_) => ("invalid state", false),
+                SignalError::RegionError(_) => ("region lookup", false),
+                SignalError::LeaveRequest { .. } => ("leave request", false),
+                _ => ("unknown signal error", false),
+            },
+            RoomError::Engine(EngineError::Internal(_)) => ("internal engine error", false),
+            RoomError::Rtc(_) | RoomError::Engine(EngineError::Rtc(_)) => ("WebRTC", false),
+            _ => ("room error", false),
+        };
+        Self {
+            stage: Stage::LiveKit,
+            cause,
+            status: None,
+            transient,
+        }
     }
 }
 
@@ -140,7 +193,7 @@ impl Retry {
     pub async fn run<T, F, Fut>(&self, mut attempt: F) -> anyhow::Result<T>
     where
         F: FnMut(u32) -> Fut,
-        Fut: std::future::Future<Output = anyhow::Result<T>>,
+        Fut: std::future::Future<Output = Result<T, ConnectError>>,
     {
         let mut n = 1;
         let mut ceiling_ms = 2_000u64;
@@ -149,25 +202,24 @@ impl Retry {
                 Ok(value) => return Ok(value),
                 Err(e) => e,
             };
+            crate::metrics::connect_failed(error.stage, error.status);
             let delay = if n < self.attempts {
                 self.delay
-            } else if transient(&error) {
+            } else if error.transient {
                 // Equal jitter keeps the wait positive even with a zero fast delay.
                 let half = ceiling_ms / 2;
                 let jitter = getrandom::u64().unwrap_or(0) % (half + 1);
                 ceiling_ms = (ceiling_ms * 2).min(30_000);
                 self.delay.max(Duration::from_millis(half + jitter))
             } else {
-                anyhow::bail!("{} failed after {n} attempts", failure_stage(&error));
+                return Err(error.into());
             };
             tracing::warn!(
                 attempt = n,
                 ?delay,
-                stage = failure_stage(&error),
-                status = error
-                    .downcast_ref::<reqwest::Error>()
-                    .and_then(|e| e.status())
-                    .map(|s| s.as_u16()),
+                stage = error.stage.label(),
+                cause = error.cause,
+                status = error.status.map(|s| s.as_u16()),
                 "router connection failed, retrying"
             );
             tokio::time::sleep(delay).await;
@@ -193,44 +245,100 @@ mod tests {
         }
     }
 
-    fn http_error(status: u16) -> anyhow::Error {
-        let response = axum::http::Response::builder()
-            .status(status)
-            .body("")
-            .unwrap();
-        reqwest::Response::from(response)
-            .error_for_status_ref()
-            .unwrap_err()
-            .into()
+    fn http_error(status: u16) -> ConnectError {
+        ConnectError::http(
+            Stage::Request,
+            "unexpected status",
+            StatusCode::from_u16(status).unwrap(),
+        )
     }
 
     #[test]
-    fn only_temporary_statuses_keep_retrying() {
-        for status in [400, 401, 403, 404, 409, 422] {
-            assert!(!transient(&http_error(status)));
+    fn only_temporary_token_statuses_keep_retrying() {
+        for status in [302, 400, 401, 403, 404, 409, 422] {
+            assert!(!http_error(status).transient);
         }
         for status in [408, 429, 500, 502, 503, 504] {
-            assert!(transient(&http_error(status)));
+            assert!(http_error(status).transient);
         }
     }
 
     #[cfg(feature = "livekit")]
     #[test]
-    fn signaling_transport_failures_retry_but_auth_and_configuration_failures_do_not() {
+    fn signaling_diagnostics_discard_response_bodies_and_urls() {
         use livekit::prelude::RoomError;
         use livekit::rtc_engine::EngineError;
         use livekit_signaling::SignalError;
-        let retry = |signal| transient(&RoomError::Engine(EngineError::Signal(signal)).into());
-        assert!(retry(SignalError::Connection("unreachable".into())));
-        assert!(retry(SignalError::Closed));
-        assert!(retry(SignalError::Handshake {
-            status: reqwest::StatusCode::BAD_GATEWAY
-        }));
-        assert!(!retry(SignalError::Client(
-            reqwest::StatusCode::UNAUTHORIZED,
-            String::new()
-        )));
-        assert!(!retry(SignalError::TransportNotConfigured));
+        let classify = |signal| ConnectError::from(RoomError::Engine(EngineError::Signal(signal)));
+        let secret = "wss://private.example.org/?access_token=secret";
+        for (signal, cause, transient) in [
+            (SignalError::Connection(secret.into()), "connection", true),
+            (SignalError::Closed, "closed", true),
+            (SignalError::UrlParse(secret.into()), "invalid URL", false),
+            (
+                SignalError::TransportNotConfigured,
+                "transport not configured",
+                false,
+            ),
+            (
+                SignalError::Server(StatusCode::BAD_GATEWAY, secret.into()),
+                "validate server",
+                true,
+            ),
+        ] {
+            let error = classify(signal);
+            assert_eq!(
+                (error.stage, error.cause, error.transient),
+                (Stage::LiveKit, cause, transient)
+            );
+            assert!(!format!("{error:?} {error}").contains("secret"));
+        }
+    }
+
+    #[cfg(feature = "livekit")]
+    #[tokio::test(start_paused = true)]
+    async fn raw_upgrade_denials_retry_until_validate_rejects_the_grant() {
+        use livekit::prelude::RoomError;
+        use livekit::rtc_engine::EngineError;
+        use livekit_signaling::SignalError;
+
+        let retry = Retry {
+            attempts: 1,
+            delay: Duration::ZERO,
+        };
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let recorder = crate::metrics::prometheus_builder().build_recorder();
+            let _local = dcl_metrics::set_default_local_recorder(&recorder);
+            let mut calls = 0;
+            let result: anyhow::Result<()> = retry
+                .run(|n| {
+                    calls += 1;
+                    async move {
+                        let signal = match n {
+                            1 | 2 => SignalError::Handshake { status },
+                            3 => SignalError::Client(status, "secret response".into()),
+                            _ => panic!("validated denial was retried"),
+                        };
+                        Err(RoomError::Engine(EngineError::Signal(signal)).into())
+                    }
+                })
+                .await;
+            assert_eq!(calls, 3);
+            let samples = recorder.handle().render();
+            assert!(
+                samples.contains(&format!(
+                    r#"connect_failures_total{{stage="livekit",status="{}"}} 3"#,
+                    status.as_u16()
+                )),
+                "{samples}"
+            );
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("livekit failed (validate client, HTTP {status})")
+            );
+            assert!(!format!("{error:?}").contains("secret response"));
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -265,20 +373,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_zero_fast_delay_cannot_spin_and_shutdown_cancels_the_backoff() {
+    async fn a_zero_fast_delay_cannot_spin() {
         let retry = Retry {
             attempts: 1,
             delay: Duration::ZERO,
         };
-        let mut calls = 0;
-        tokio::select! {
-            _ = retry.run(|_| {
-                calls += 1;
-                async { Err::<(), _>(http_error(429)) }
-            }) => panic!("temporary outage ended the process"),
-            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-        }
-        assert_eq!(calls, 1);
+        let started = tokio::time::Instant::now();
+        retry
+            .run(|n| async move { if n == 1 { Err(http_error(429)) } else { Ok(()) } })
+            .await
+            .unwrap();
+        assert!((Duration::from_secs(1)..=Duration::from_secs(2)).contains(&started.elapsed()));
     }
 
     #[test]
@@ -295,13 +400,7 @@ mod tests {
         let result = retry
             .run(|n| {
                 tried.push(n);
-                async move {
-                    if n == 3 {
-                        Ok(n)
-                    } else {
-                        Err(anyhow::anyhow!("down"))
-                    }
-                }
+                async move { if n == 3 { Ok(n) } else { Err(http_error(401)) } }
             })
             .await;
         assert_eq!((result.unwrap(), tried.as_slice()), (3, &[1, 2, 3][..]));
@@ -311,12 +410,12 @@ mod tests {
         let result: anyhow::Result<()> = retry
             .run(|_| {
                 count += 1;
-                async { Err(anyhow::anyhow!("down")) }
+                async { Err(http_error(401)) }
             })
             .await;
         assert_eq!(
             (result.unwrap_err().to_string(), count),
-            ("token validation failed after 5 attempts".to_owned(), 5)
+            (http_error(401).to_string(), 5)
         );
         // four sleeps of one second between five attempts
         assert_eq!(started.elapsed(), Duration::from_secs(4));
