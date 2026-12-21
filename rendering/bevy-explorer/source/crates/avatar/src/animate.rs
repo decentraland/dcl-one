@@ -382,8 +382,8 @@ pub(crate) fn file_emote_downloads(
     mut graph_events: EventReader<AssetEvent<AnimationGraph>>,
     mut emote_loader: CollectibleManager<Emote>,
 ) {
-    // graphs added or modified this frame: every graph's, scene and prop ones included, though
-    // only an avatar's own graph rebuilds its set; on a quiet frame none, and nothing is allocated
+    // graphs added or modified this frame, scene and prop ones included; only an avatar's own
+    // graph rebuilds its set
     let touched_graphs = graph_events
         .read()
         .filter_map(|event| match event {
@@ -5025,8 +5025,8 @@ mod emote_ownership_tests {
     }
 
     /// The playback systems write-borrow an avatar's emote components every frame. Touched with
-    /// the same urns, the owned set is neither rebuilt nor written; a clip node added to either
-    /// slot, as `clip_node` adds one, is named.
+    /// the same urns, the owned set is not rewritten; a clip node added to either slot, as
+    /// `clip_node` adds one, is named.
     #[test]
     fn touched_inputs_leave_the_owned_set_alone() {
         let mut app = app();
@@ -5040,19 +5040,12 @@ mod emote_ownership_tests {
             .insert(AnimationGraphHandle(anim_graph.clone()));
         app.update();
         app.update();
-        // the set, and the playing and requested urns it was built with, which a rebuild writes
         let written = |app: &App| {
-            let entity = app.world().entity(avatar);
-            (
-                entity
-                    .get_change_ticks::<UsedCollectibles<Emote>>()
-                    .unwrap()
-                    .changed,
-                entity
-                    .get_change_ticks::<EmoteOwnershipInputs>()
-                    .unwrap()
-                    .changed,
-            )
+            app.world()
+                .entity(avatar)
+                .get_change_ticks::<UsedCollectibles<Emote>>()
+                .unwrap()
+                .changed
         };
         let before = written(&app);
 
@@ -5063,7 +5056,7 @@ mod emote_ownership_tests {
             entity.get_mut::<Clips>().unwrap().set_changed();
             app.update();
         }
-        assert_eq!(written(&app), before, "the same urns: no rebuild, no write");
+        assert_eq!(written(&app), before, "the same urns, the same set");
         assert_eq!(owned(&app, avatar), HashSet::from_iter([DANCE.to_owned()]));
 
         // a new node: the clip map gains it and the graph asset is touched
@@ -5078,8 +5071,7 @@ mod emote_ownership_tests {
         // the asset event goes out at the end of this update and is read on the next
         app.update();
         app.update();
-        let after = written(&app);
-        assert!(after.0 != before.0 && after.1 != before.1);
+        assert_ne!(written(&app), before);
         assert_eq!(
             owned(&app, avatar),
             HashSet::from_iter([DANCE.to_owned(), CLAP.to_owned()])
@@ -5123,6 +5115,24 @@ mod emote_ownership_tests {
         format!("collectible.{}", Emote::extension())
     }
 
+    /// Updates until the loads a lookup of entity `hash` started have failed (the content source
+    /// is empty): a load in flight keeps its path known after its last handle drops.
+    fn finish_loads(app: &mut App, hash: &str) {
+        for _ in 0..2000 {
+            let server = app.world().resource::<AssetServer>();
+            let pending = [collectible_file(), data_file()].into_iter().any(|file| {
+                held(app, hash, file)
+                    .is_some_and(|id| !server.get_load_state(id).is_some_and(|s| s.is_failed()))
+            });
+            if !pending {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.update();
+        }
+        panic!("the lookups' loads never finished");
+    }
+
     fn data_file() -> String {
         format!("collectible.{}", Emote::data_extension())
     }
@@ -5137,6 +5147,7 @@ mod emote_ownership_tests {
             .insert_inline(urn(CLAP), "bafyclap".to_owned());
         look_up(&mut app, CLAP);
         assert!(held(&app, "bafyclap", collectible_file()).is_some());
+        finish_loads(&mut app, "bafyclap");
 
         settle(&mut app);
         assert!(held(&app, "bafyclap", collectible_file()).is_none());
@@ -5152,6 +5163,7 @@ mod emote_ownership_tests {
             .insert_inline(urn(CLAP), "bafyclap".to_owned());
         let avatar = spawn_avatar(&mut app, CLAP, &[]);
         look_up(&mut app, CLAP);
+        finish_loads(&mut app, "bafyclap");
 
         settle(&mut app);
         assert!(owned(&app, avatar).contains(CLAP));

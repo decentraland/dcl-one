@@ -92,8 +92,7 @@ pub struct UsedCollectibles<T: CollectibleType>(pub HashSet<CollectibleUrn<T>>);
 /// Releases the loaded collectibles no [`UsedCollectibles`] names a few frames after their last
 /// ask, and their metadata and resolutions `POINTER_RETAIN_TICKS` frames after theirs (see
 /// [`Collectibles::retain`]). Runs only when an entity's set changed or when an
-/// entry may have expired. [`CollectiblesTypePlugin`] schedules it; public for a harness that sets
-/// up [`Collectibles`] without that plugin, which also starts the content-server requests.
+/// entry may have expired. [`CollectiblesTypePlugin`] schedules it.
 pub fn retain_collectibles<T: CollectibleType>(
     used: Query<&UsedCollectibles<T>>,
     changed: Query<(), Changed<UsedCollectibles<T>>>,
@@ -319,18 +318,6 @@ impl<T: CollectibleType> Collectibles<T> {
             );
         }
     }
-
-    /// Whether `urn` has a resolution: a pointer, missing or found, or an alias.
-    #[cfg(test)]
-    fn is_resolved(&self, urn: &CollectibleUrn<T>) -> bool {
-        self.pointers.contains_key(urn) || self.aliases.contains_key(urn)
-    }
-
-    /// Whether the collectible or the metadata of `urn` is held, loaded or loading.
-    #[cfg(test)]
-    fn is_held(&self, urn: &CollectibleUrn<T>) -> bool {
-        self.cache.contains_key(urn) || self.data_cache.contains_key(urn)
-    }
 }
 
 impl<T: CollectibleType> Default for Collectibles<T> {
@@ -372,11 +359,9 @@ pub enum CollectibleError {
 const RETAIN_TICKS: u32 = 3;
 
 /// Frames a resolution (a urn's hash, or the content server's answer that it has none) stays
-/// after the last ask once its collectible is released, and a collectible's metadata after its
-/// last ask: both small, and asked again soon by readers nothing owns them for (the emote report
-/// queue on a server without avatars). Counted in frames, like `RETAIN_TICKS`
-/// and every other expiry here, so its length in time follows the frame rate: five minutes at
-/// 60 fps, 75 s at 240 fps, ten minutes at 30 fps.
+/// after the later of its last ask and its collectible's release, and a collectible's metadata
+/// after its last ask: both small, and asked again soon by readers nothing owns them for (the
+/// emote report queue on a server without avatars). Five minutes at 60 fps, 75 s at 240 fps.
 const POINTER_RETAIN_TICKS: u32 = 18_000;
 
 impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
@@ -738,15 +723,36 @@ fn source_urns<T: CollectibleType>(
 #[cfg(test)]
 mod retain_tests {
     use super::*;
+    use bevy::{
+        asset::io::memory::{Dir, MemoryAssetReader},
+        ecs::system::RunSystemOnce,
+    };
+    use ipfs::{IpfsIo, IpfsResource};
+    use std::sync::Arc;
 
     const DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
+    const HASH: &str = "bafydance";
 
+    /// The emote tables and their sweep, with an empty content source: lookups start loads that
+    /// never finish, which is enough to hold and drop their handles.
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Collectible<Emote>>()
             .init_asset::<CollectibleData<Emote>>()
             .init_resource::<Collectibles<Emote>>()
+            .insert_resource(IpfsResource {
+                inner: Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
             .add_systems(Update, retain_collectibles::<Emote>);
         app.update();
         app
@@ -765,141 +771,152 @@ mod retain_tests {
         EmoteUrn::new(urn).unwrap()
     }
 
-    /// A urn's hash outlives its loaded emote: the emote goes `RETAIN_TICKS` frames after the
-    /// last ask, the hash and an alias to it `POINTER_RETAIN_TICKS` frames after its release, so a
-    /// replay soon after asks the content server nothing.
+    /// The content server's answer that `urn` is entity `hash`, as `request_collectibles` records
+    /// it.
+    fn reply(app: &mut App, urn: &EmoteUrn, hash: &str) {
+        let frame = frame(app);
+        app.world_mut()
+            .resource_mut::<Collectibles<Emote>>()
+            .resolve(urn.clone(), PointerResult::Hash(hash.to_owned()), frame);
+    }
+
+    /// As a player does: look up `urn`'s emote and its metadata.
+    fn look_up(app: &mut App, urn: &'static str) {
+        app.world_mut()
+            .run_system_once(move |mut emotes: CollectibleManager<Emote>| {
+                let _ = emotes.get_representation(self::urn(urn), "body");
+                let _ = emotes.get_data(self::urn(urn));
+            })
+            .unwrap();
+    }
+
+    /// `urn`'s hash as a lookup gets it now, and whether that asked the content server for it.
+    fn hash_of(app: &mut App, urn: &'static str) -> (Option<String>, bool) {
+        let hash = app
+            .world_mut()
+            .run_system_once(move |mut emotes: CollectibleManager<Emote>| {
+                emotes.get_hash(self::urn(urn)).ok()
+            })
+            .unwrap();
+        let mut emotes = app.world_mut().resource_mut::<Collectibles<Emote>>();
+        let asked = emotes.pointer_request.remove(&self::urn(urn));
+        (hash, asked)
+    }
+
+    fn collectible_file() -> String {
+        format!("collectible.{}", Emote::extension())
+    }
+
+    fn data_file() -> String {
+        format!("collectible.{}", Emote::data_extension())
+    }
+
+    /// Whether a handle to content file `file` of entity `hash` is held.
+    fn held(app: &App, file: String) -> bool {
+        let path = IpfsPath::new(IpfsType::new_content_file(HASH.to_owned(), file));
+        app.world()
+            .resource::<AssetServer>()
+            .get_path_id(PathBuf::from(&path))
+            .is_some()
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..RETAIN_TICKS + 4 {
+            app.update();
+        }
+    }
+
+    /// Updates until the loads the lookups started have failed (the content source is empty):
+    /// a load in flight keeps its path known to the asset server after its last handle drops.
+    fn finish_loads(app: &mut App) {
+        for _ in 0..2000 {
+            let server = app.world().resource::<AssetServer>();
+            let pending = [collectible_file(), data_file()].into_iter().any(|file| {
+                let path = IpfsPath::new(IpfsType::new_content_file(HASH.to_owned(), file));
+                server
+                    .get_path_id(PathBuf::from(&path))
+                    .is_some_and(|id| !server.get_load_state(id).is_some_and(|s| s.is_failed()))
+            });
+            if !pending {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.update();
+        }
+        panic!("the lookups' loads never finished");
+    }
+
+    /// A urn's hash outlives its loaded emote: the emote goes a few frames after the last ask,
+    /// while the hash answers lookups without asking the content server until
+    /// `POINTER_RETAIN_TICKS` frames after the last ask, the release of the emote or that of its
+    /// metadata, whichever is latest.
     #[test]
     fn a_resolution_outlives_its_collectible_then_goes() {
         let mut app = app();
-        let bare = urn("dance");
+        reply(&mut app, &urn(DANCE), HASH);
+        look_up(&mut app, DANCE);
+        assert!(held(&app, collectible_file()) && held(&app, data_file()));
+        finish_loads(&mut app);
+
+        settle(&mut app);
+        assert!(!held(&app, collectible_file()), "the emote is released");
+        assert!(held(&app, data_file()), "its metadata stays");
         let asked = frame(&app);
-        {
-            let world = app.world_mut();
-            let handle = world
-                .resource_mut::<Assets<Collectible<Emote>>>()
-                .add(Collectible {
-                    representations: HashMap::new(),
-                    data: CollectibleData {
-                        hash: "bafydance".to_owned(),
-                        urn: DANCE.to_owned(),
-                        thumbnail: String::new(),
-                        available_representations: HashSet::new(),
-                        name: String::new(),
-                        description: String::new(),
-                        extra_data: EmoteExtraData::default(),
-                    },
-                });
-            let mut emotes = world.resource_mut::<Collectibles<Emote>>();
-            emotes.resolve(
-                urn(DANCE),
-                PointerResult::Hash("bafydance".to_owned()),
-                asked,
-            );
-            emotes.resolve(
-                bare.clone(),
-                PointerResult::Hash("bafydance".to_owned()),
-                asked,
-            );
-            emotes.aliases.insert(bare.clone(), urn(DANCE));
-            // the loaded emote, as `get_representation` leaves it
-            emotes.expires_at(asked + RETAIN_TICKS);
-            emotes
-                .cache
-                .insert(urn(DANCE), (asked + RETAIN_TICKS, handle));
-        }
+        assert_eq!(hash_of(&mut app, DANCE), (Some(HASH.to_owned()), false));
 
-        // one update more: the asset store frees a dropped handle's asset on the next one
-        for _ in 0..=RETAIN_TICKS + 2 {
-            app.update();
-        }
-        let emotes = app.world().resource::<Collectibles<Emote>>();
-        assert!(!emotes.is_held(&urn(DANCE)), "the emote is released");
-        assert!(app
-            .world()
-            .resource::<Assets<Collectible<Emote>>>()
-            .is_empty());
-        assert!(emotes.is_resolved(&urn(DANCE)), "its hash stays");
-        assert!(emotes.is_resolved(&bare));
-
-        // the sweep that released it ran at `asked + RETAIN_TICKS + 1`; the hash counts from there
-        jump_to(&mut app, asked + RETAIN_TICKS + 1 + POINTER_RETAIN_TICKS);
+        // the metadata goes a horizon after its ask; the hash counts on from there
+        let released = asked + POINTER_RETAIN_TICKS + 1;
+        jump_to(&mut app, released);
+        // the sweep drops the handle; the asset server forgets the path on the next update
         app.update();
-        assert!(app
-            .world()
-            .resource::<Collectibles<Emote>>()
-            .is_resolved(&urn(DANCE)));
-
         app.update();
-        let emotes = app.world().resource::<Collectibles<Emote>>();
-        assert!(!emotes.is_resolved(&urn(DANCE)), "then its hash goes");
-        assert!(!emotes.is_resolved(&bare), "with the alias to it");
-        assert!(emotes.aliases.is_empty());
+        assert!(!held(&app, data_file()), "the metadata is released");
+
+        jump_to(&mut app, released + POINTER_RETAIN_TICKS);
+        app.update();
+        jump_to(&mut app, released + POINTER_RETAIN_TICKS + 1);
+        app.update();
+        assert_eq!(
+            hash_of(&mut app, DANCE),
+            (None, true),
+            "then its hash goes, and a lookup asks the content server again"
+        );
     }
 
     /// A collectible owned for longer than the pointer horizon since its last lookup keeps its
-    /// hash for that horizon after its release, not just until then.
+    /// hash for that horizon after its release.
     #[test]
     fn a_resolution_outlives_a_long_owned_collectible() {
         let mut app = app();
+        reply(&mut app, &urn(DANCE), HASH);
+        look_up(&mut app, DANCE);
+        let owner = app
+            .world_mut()
+            .spawn(UsedCollectibles::<Emote>(HashSet::from_iter([urn(DANCE)])))
+            .id();
+        finish_loads(&mut app);
         let asked = frame(&app);
-        let owner = {
-            let world = app.world_mut();
-            let handle = world
-                .resource_mut::<Assets<Collectible<Emote>>>()
-                .add(Collectible {
-                    representations: HashMap::new(),
-                    data: CollectibleData {
-                        hash: "bafydance".to_owned(),
-                        urn: DANCE.to_owned(),
-                        thumbnail: String::new(),
-                        available_representations: HashSet::new(),
-                        name: String::new(),
-                        description: String::new(),
-                        extra_data: EmoteExtraData::default(),
-                    },
-                });
-            let mut emotes = world.resource_mut::<Collectibles<Emote>>();
-            emotes.resolve(
-                urn(DANCE),
-                PointerResult::Hash("bafydance".to_owned()),
-                asked,
-            );
-            emotes.expires_at(asked + RETAIN_TICKS);
-            emotes
-                .cache
-                .insert(urn(DANCE), (asked + RETAIN_TICKS, handle));
-            world
-                .spawn(UsedCollectibles::<Emote>(HashSet::from_iter([urn(DANCE)])))
-                .id()
-        };
 
         // owned, with no lookup, well past the pointer horizon
         jump_to(&mut app, asked + POINTER_RETAIN_TICKS + 600);
         app.update();
-        let emotes = app.world().resource::<Collectibles<Emote>>();
-        assert!(emotes.is_held(&urn(DANCE)), "its owner keeps it");
+        assert!(held(&app, collectible_file()), "its owner keeps it");
 
         app.world_mut().despawn(owner);
         let released = frame(&app);
         app.update();
-        let emotes = app.world().resource::<Collectibles<Emote>>();
-        assert!(!emotes.is_held(&urn(DANCE)), "released with its owner");
-        assert!(
-            emotes.is_resolved(&urn(DANCE)),
-            "its hash stays after the release"
-        );
+        app.update();
+        assert!(!held(&app, collectible_file()), "released with its owner");
 
-        jump_to(&mut app, released + POINTER_RETAIN_TICKS);
+        // near the end of the horizon counted from the release, long after the last ask's
+        jump_to(&mut app, released + POINTER_RETAIN_TICKS - 1);
         app.update();
-        assert!(app
-            .world()
-            .resource::<Collectibles<Emote>>()
-            .is_resolved(&urn(DANCE)));
+        let checked = frame(&app);
+        assert_eq!(hash_of(&mut app, DANCE), (Some(HASH.to_owned()), false));
+
+        jump_to(&mut app, checked + POINTER_RETAIN_TICKS + 1);
         app.update();
-        assert!(!app
-            .world()
-            .resource::<Collectibles<Emote>>()
-            .is_resolved(&urn(DANCE)));
+        assert_eq!(hash_of(&mut app, DANCE), (None, true));
     }
 
     /// A reply never replaces what the engine supplied, and a miss never replaces a hash: a late
@@ -908,56 +925,71 @@ mod retain_tests {
     #[test]
     fn a_reply_keeps_a_supplied_collectible_and_a_known_hash() {
         let mut app = app();
-        let world = app.world_mut();
-        let handle = world
-            .resource_mut::<Assets<Collectible<Emote>>>()
-            .add(Collectible {
-                representations: HashMap::new(),
-                data: CollectibleData {
-                    hash: String::new(),
-                    urn: String::new(),
-                    thumbnail: String::new(),
-                    available_representations: HashSet::new(),
-                    name: String::new(),
-                    description: String::new(),
-                    extra_data: EmoteExtraData::default(),
-                },
-            });
         let scene = urn("urn:decentraland:off-chain:scene-emote:bafyscene-bafyfile-false");
-        let mut emotes = world.resource_mut::<Collectibles<Emote>>();
-        emotes.pointers.insert(
-            scene.clone(),
-            Pointer::resolved(PointerResult::Builtin(handle), 0),
-        );
-        emotes.resolve(scene.clone(), PointerResult::Missing, 0);
-        emotes.resolve(
-            scene.clone(),
-            PointerResult::Hash("bafyother".to_owned()),
-            0,
-        );
-        assert!(matches!(
-            emotes.pointers[&scene].result,
-            PointerResult::Builtin(_)
-        ));
-
-        // an inline item, which can't be fetched again, keeps its hash and its pin
         let inline = urn("urn:decentraland:matic:collections-v2:0xabc:9");
-        emotes.insert_inline(inline.clone(), "bafylocal".to_owned());
-        emotes.resolve(
-            inline.clone(),
-            PointerResult::Hash("bafyother".to_owned()),
-            0,
-        );
-        let pointer = &emotes.pointers[&inline];
-        assert!(pointer.pinned);
-        assert!(matches!(&pointer.result, PointerResult::Hash(hash) if hash == "bafylocal"));
+        let supplied = scene.clone();
+        app.world_mut()
+            .run_system_once(move |mut emotes: CollectibleManager<Emote>| {
+                emotes.add_releasable(
+                    supplied.clone(),
+                    Collectible {
+                        representations: HashMap::new(),
+                        data: CollectibleData {
+                            hash: String::new(),
+                            urn: supplied.as_str().to_owned(),
+                            thumbnail: String::new(),
+                            available_representations: HashSet::new(),
+                            name: String::new(),
+                            description: String::new(),
+                            extra_data: EmoteExtraData::default(),
+                        },
+                    },
+                );
+            })
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<Collectibles<Emote>>()
+            .insert_inline(inline.clone(), "bafylocal".to_owned());
+        {
+            let frame = frame(&app);
+            let mut emotes = app.world_mut().resource_mut::<Collectibles<Emote>>();
+            emotes.resolve(scene.clone(), PointerResult::Missing, frame);
+            emotes.resolve(
+                scene.clone(),
+                PointerResult::Hash("bafyother".to_owned()),
+                frame,
+            );
+            emotes.resolve(
+                inline.clone(),
+                PointerResult::Hash("bafyother".to_owned()),
+                frame,
+            );
+            emotes.resolve(urn(DANCE), PointerResult::Hash(HASH.to_owned()), frame);
+            emotes.resolve(urn(DANCE), PointerResult::Missing, frame);
+        }
 
-        emotes.resolve(urn(DANCE), PointerResult::Hash("bafydance".to_owned()), 0);
-        emotes.resolve(urn(DANCE), PointerResult::Missing, 0);
-        assert!(matches!(
-            &emotes.pointers[&urn(DANCE)].result,
-            PointerResult::Hash(hash) if hash == "bafydance"
-        ));
+        let (scene_data, inline_hash, dance_hash) = app
+            .world_mut()
+            .run_system_once(move |mut emotes: CollectibleManager<Emote>| {
+                (
+                    emotes
+                        .get_data(scene.clone())
+                        .map(|data| data.urn.clone())
+                        .ok(),
+                    emotes.get_hash(inline.clone()).ok(),
+                    emotes.get_hash(urn(DANCE)).ok(),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            scene_data.as_deref(),
+            Some("urn:decentraland:off-chain:scene-emote:bafyscene-bafyfile-false"),
+            "the scene emote is still the one its scene supplied"
+        );
+        assert_eq!(inline_hash.as_deref(), Some("bafylocal"));
+        assert_eq!(dance_hash.as_deref(), Some(HASH));
+
+        let scene = urn("urn:decentraland:off-chain:scene-emote:bafyscene-bafyfile-false");
         assert!(
             !Emote::resolves_by_pointer(&scene),
             "a scene emote is never requested"
