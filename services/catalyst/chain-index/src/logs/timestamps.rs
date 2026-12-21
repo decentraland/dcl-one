@@ -17,31 +17,68 @@ pub struct TimestampFlights {
     active: Mutex<HashMap<Key, broadcast::Sender<Headers>>>,
 }
 
-fn key(url: &str, heights: &[u64], logs: &[RpcLog]) -> Option<Key> {
-    if heights.is_empty() || heights.len() > HEADER_BATCH {
-        return None;
-    }
-    let mut hashes = vec![None; heights.len()];
-    for log in logs {
-        let number = u64::try_from(hex_to_i64(&log.block_number)?).ok()?;
-        if let Ok(i) = heights.binary_search(&number) {
-            let hash = log.block_hash.as_deref()?;
-            let hex = hash.strip_prefix("0x")?;
-            if hex.len() != 64
-                || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-                || hashes[i].is_some_and(|previous| previous != hash)
+#[derive(Default)]
+pub(super) struct Pins<'a> {
+    hashes: HashMap<u64, &'a str>,
+}
+
+impl<'a> Pins<'a> {
+    pub(super) fn collect(logs: &'a [RpcLog], wanted: &[u64]) -> Result<Self, RpcError> {
+        let mut pins = Self::default();
+        for log in logs {
+            let Some(hash) = log.block_hash.as_deref() else {
+                continue;
+            };
+            let Some(number) = hex_to_i64(&log.block_number).and_then(|n| u64::try_from(n).ok())
+            else {
+                continue;
+            };
+            if wanted.binary_search(&number).is_ok()
+                && pins
+                    .hashes
+                    .insert(number, hash)
+                    .is_some_and(|old| !old.eq_ignore_ascii_case(hash))
             {
-                return None;
+                return Err(RpcError::Rpc(format!("conflicting log hashes at {number}")));
             }
-            hashes[i] = Some(hash);
         }
+        Ok(pins)
     }
-    let blocks = heights
-        .iter()
-        .zip(hashes)
-        .map(|(&n, hash)| Some((n, hash?.to_owned())))
-        .collect::<Option<_>>()?;
-    Some(Arc::new((url.to_owned(), blocks)))
+
+    fn key(&self, url: &str, heights: &[u64]) -> Option<Key> {
+        if heights.is_empty() || heights.len() > HEADER_BATCH {
+            return None;
+        }
+        let blocks = heights
+            .iter()
+            .map(|&n| {
+                let hash = self.hashes.get(&n)?;
+                let hex = hash.strip_prefix("0x")?;
+                (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| (n, hash.to_ascii_lowercase()))
+            })
+            .collect::<Option<_>>()?;
+        Some(Arc::new((url.to_owned(), blocks)))
+    }
+
+    pub(super) fn checked(&self, heights: &[u64], (headers, sends): (Headers, usize)) -> Reply {
+        if headers.len() != heights.len()
+            || heights.iter().any(|n| {
+                headers.get(n).is_none_or(|h| {
+                    h.number != *n
+                        || self
+                            .hashes
+                            .get(n)
+                            .is_some_and(|hash| !h.hash.eq_ignore_ascii_case(hash))
+                })
+            })
+        {
+            return Err(RpcError::Rpc(
+                "timestamp header height or hash mismatch".into(),
+            ));
+        }
+        Ok((headers, sends))
+    }
 }
 
 // A dropped leader (including a lease cancellation) closes the channel.
@@ -66,10 +103,11 @@ impl TimestampFlights {
         &self,
         url: &str,
         heights: &[u64],
-        logs: &[RpcLog],
+        pins: &Pins<'_>,
         request: impl Future<Output = Reply>,
     ) -> Reply {
-        let Some(key) = key(url, heights, logs) else {
+        let request = async { pins.checked(heights, request.await?) };
+        let Some(key) = pins.key(url, heights) else {
             return request.await;
         };
         let receiver = {
@@ -91,12 +129,6 @@ impl TimestampFlights {
         }
         let leader = Leader { table: self, key };
         let (headers, sends) = request.await?;
-        if headers.len() == heights.len()
-            && leader.key.1.iter().all(|(height, hash)| {
-                headers
-                    .get(height)
-                    .is_some_and(|h| h.number == *height && h.hash.eq_ignore_ascii_case(hash))
-            })
         {
             let active = self.active.lock().expect("timestamp flights");
             if let Some(sender) = active.get(&leader.key)
@@ -140,10 +172,27 @@ mod tests {
         )
     }
 
+    #[test]
+    fn direct_reads_require_the_exact_heights_and_available_hashes() {
+        let logs = [log(A)];
+        let pins = Pins::collect(&logs, &[9]).unwrap();
+        assert!(pins.checked(&[9], reply(B)).is_err());
+        assert!(pins.checked(&[9, 10], reply(A)).is_err());
+        assert!(pins.checked(&[], reply(A)).is_err());
+        let mut wrong = reply(A);
+        wrong.0.get_mut(&9).unwrap().number = 8;
+        assert!(pins.checked(&[9], wrong).is_err());
+        let legacy = Pins::default();
+        assert!(legacy.key("a", &[9]).is_none());
+        assert!(legacy.checked(&[9], reply(A)).is_ok());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn matching_batches_send_once_then_read_fresh() {
         let table = TimestampFlights::default();
-        let logs = [log(A)];
+        let logs = Pins {
+            hashes: HashMap::from([(9, A)]),
+        };
         let call = || {
             table.read("a", &[9], &logs, async {
                 tokio::task::yield_now().await;
@@ -162,11 +211,20 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn different_endpoints_hashes_or_wrong_branch_never_supply_a_result() {
         let table = TimestampFlights::default();
-        let logs = [log(A)];
-        let different = [log(B)];
-        assert!(key("a", &[9], &[log(A), log(B)]).is_none());
-        assert!(key("a", &[9], &[log("")]).is_none());
-        assert!(key("a", &[9, 10], &logs).is_none());
+        let logs = Pins {
+            hashes: HashMap::from([(9, A)]),
+        };
+        let different = Pins {
+            hashes: HashMap::from([(9, B)]),
+        };
+        assert!(Pins::collect(&[log(A), log(B)], &[9]).is_err());
+        assert!(
+            Pins::collect(&[log("")], &[9])
+                .unwrap()
+                .key("a", &[9])
+                .is_none()
+        );
+        assert!(logs.key("a", &[9, 10]).is_none());
         for (url, peer, returned) in [("b", &logs, A), ("a", &different, A), ("a", &logs, B)] {
             let (first, second) = tokio::join!(biased;
                 table.read("a", &[9], &logs, async {
@@ -175,15 +233,17 @@ mod tests {
                 }),
                 table.read(url, &[9], peer, async { Ok(reply(C)) }),
             );
-            assert_eq!(first.unwrap().1, 1);
-            assert_eq!(second.unwrap(), reply(C));
+            assert_eq!(first.is_ok(), returned == A);
+            assert!(second.is_err());
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn failure_cancellation_and_delay_leave_followers_independent() {
         let table = TimestampFlights::default();
-        let logs = [log(A)];
+        let logs = Pins {
+            hashes: HashMap::from([(9, A)]),
+        };
         let call = || table.read("a", &[9], &logs, async { Ok(reply(A)) });
         let (error, other) = tokio::join!(biased;
             table.read("a", &[9], &logs, async {

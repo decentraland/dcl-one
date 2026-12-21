@@ -434,9 +434,10 @@ authorization decision unavailable.
 ## Performance and alternatives
 
 With `MARKETPLACE_INDEX_SHARE_TIMESTAMPS=true` a Shop supervisor can
-share a single in-flight batch of up to 100 missing timestamps between
+share each in-flight batch of up to 100 missing timestamps independently between
 walks on the same endpoint. Every height and log hash must match and the
-returned headers must confirm those hashes. Only the sender counts the RPC.
+returned headers must confirm those hashes. Direct reads and fallback retries
+also verify the requested heights and every available log hash. Only the sender counts the RPC.
 A second walk waits up to 250 ms before using its own provider request.
 Cancellation or an error also releases waiters. No completed result is
 cached. Each walk reads its own opening, checkpoint and closing evidence.

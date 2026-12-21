@@ -8032,9 +8032,9 @@ async fn the_window_end_supplies_only_missing_times_for_its_own_hash() {
 }
 
 #[tokio::test]
-async fn concurrent_timestamp_fallbacks_share_one_http_batch_only_when_enabled() {
+async fn concurrent_timestamp_fallbacks_share_multiple_http_batches_only_when_enabled() {
     let http = crate::http::Outbound::for_tests();
-    for (enabled, expected) in [(false, 3), (true, 1)] {
+    for (enabled, expected) in [(false, 6), (true, 2)] {
         let chain = FakeChain::new(110, vec![], 1000, 100);
         let url = serve(chain.clone()).await;
         let flights = enabled.then(crate::chain_index::logs::TimestampFlights::default);
@@ -8046,20 +8046,26 @@ async fn concurrent_timestamp_fallbacks_share_one_http_batch_only_when_enabled()
             hash: chain.hash_of(101),
             timestamp: time_of(101),
         };
-        let mut log = log_at(ALICE, vec![], vec![], 100, 0);
-        log.block_timestamp = None;
-        log.block_hash = Some(chain.hash_of(100));
-        let read = || walker::window_times(&source, std::slice::from_ref(&log), &header);
+        let logs: Vec<_> = (0..=100)
+            .map(|height| {
+                let mut log = log_at(ALICE, vec![], vec![], height, 0);
+                log.block_timestamp = None;
+                log.block_hash = Some(chain.hash_of(height));
+                log
+            })
+            .collect();
+        let read = || walker::window_times(&source, &logs, &header);
         let (a, b, c) = tokio::join!(read(), read(), read());
         let mut sends = 0;
         for times in [a, b, c] {
             let times = times.unwrap();
+            assert_eq!(times.value.len(), 101);
             assert_eq!(times.value[&100], time_of(100));
             sends += times.requests;
         }
         assert_eq!(sends, expected);
         assert_eq!(chain.batches.load(Ordering::SeqCst), expected);
-        assert_eq!(read().await.unwrap().requests, 1);
+        assert_eq!(read().await.unwrap().requests, 2);
     }
 }
 
@@ -8077,12 +8083,12 @@ async fn a_window_timestamp_requires_the_right_block_and_never_overrides_a_suppl
     let mut log = log_at(ALICE, vec![], vec![], 101, 0);
     log.block_timestamp = None;
     log.block_hash = Some(chain.hash_of(100));
-    let read = walker::window_times(&source, std::slice::from_ref(&log), &header)
-        .await
-        .unwrap();
-    assert_eq!((read.requests, read.value[&101]), (1, time_of(101)));
+    assert!(
+        walker::window_times(&source, std::slice::from_ref(&log), &header)
+            .await
+            .is_err()
+    );
 
-    log.block_hash = Some(header.hash.clone());
     log.block_number = "0x64".into();
     let shorter = walker::window_times(&source, std::slice::from_ref(&log), &header)
         .await
@@ -8091,6 +8097,7 @@ async fn a_window_timestamp_requires_the_right_block_and_never_overrides_a_suppl
     assert!(!shorter.value.contains_key(&101));
 
     log.block_number = "0x65".into();
+    log.block_hash = Some(header.hash.clone());
     let mut supplied = log.clone();
     supplied.block_timestamp = Some("0x2a".into());
     log.log_index = "0x1".into();
