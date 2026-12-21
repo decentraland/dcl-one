@@ -68,7 +68,7 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 ## Rebuilding on demand
 
-The `places-derive` job rebuilds every derived row on each full pass, every `PLACES_DERIVE_INTERVAL_SECS` (300 s by default), and rewrites the listing of a world this node publishes within about two seconds of a committed edit to that world. An operator who needs either sooner asks through the operator console (`/admin`): the routes below take the console session, need `OPS_WRITES_ENABLED` for the two requests, answer the console envelope `{ok, status, body}`, and record each request in the audit log under the signed-in wallet.
+The `places-derive` job checks every active deployment every `PLACES_DERIVE_INTERVAL_SECS` (300 s by default). It leaves matching scene rows untouched. A scene deployment can wake the job early to process small changes, at most once every 30 s. A missed wake or a large batch waits for the regular check. A requested full rebuild still rewrites every derived scene. The job also rewrites the listing of a world this node publishes within about two seconds of a committed edit to that world. An operator who needs either sooner asks through the operator console (`/admin`): the routes below take the console session, need `OPS_WRITES_ENABLED` for the two requests, answer the console envelope `{ok, status, body}`, and record each request in the audit log under the signed-in wallet.
 
 | Route | What it does |
 | --- | --- |

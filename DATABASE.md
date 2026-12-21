@@ -2365,6 +2365,25 @@ upserts of worlds share an advisory transaction lock. The mirror checks for
 local authority after acquiring the lock, so it cannot reinsert a world
 displaced by the local projection. The lock also orders work during lease changes.
 
+A regular scene reconciliation still scans the active deployments in key
+order. It can leave a matching catalogue row untouched. A bounded list
+of skipped IDs protects those rows from the final prune. Above 65,536
+skipped IDs the walk stamps subsequent rows as before. For these scenes
+`fetched_at` records the last write, so freshness of the job comes from
+the completed pass. Startup and operator rebuilds rewrite all scenes.
+
+The current owner also keeps a bounded map of active deployment IDs to
+place IDs. A scene hint on the shared deployment listener can bring a
+small edit forward. The worker compares the eligible IDs, reads metadata
+for additions and removes only departed content places with no surviving
+deployment. A replacement at the same base keeps its row. One transaction
+writes the changed rows and their notices, rechecks eligibility and the
+lease, and commits. Duplicate bases, failed reads or more than 128 added
+and removed IDs defer to normal reconciliation. A wake can never complete
+an operator request, postpone reconciliation or prune the whole catalogue.
+The source tables recover missed hints, in-place corrections and changes
+that send no hint. No extra database connection is reserved per handler.
+
 The `poi` category of a derived place (`explore.place.categories`, rows with
 `raw.source = 'content'`) has one source, the served points-of-interest list
 (`explore_api.lists` united with the `explore_api.lists_local` overlay), and one
