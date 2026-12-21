@@ -17,6 +17,11 @@
   opacity: 0;
 }
 
+/* A decorative frame not shown yet takes no pointer: a press on the picture under it would turn an unseen avatar. */
+.frame[data-concealed][aria-hidden='true'] {
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .frame {
     transition: none;

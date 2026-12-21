@@ -83,8 +83,10 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
 
 /**
  * The preview's view of the aside's avatar: the size and place the body snapshot shows it at, turned by dragging only
- * (no zoom, pan or turning on its own), with no floor shadow, which the frame's edge would cut. `zoom` is calibrated for Bevy; under the Unity fallback the same value travels
- * in the mount URL and may frame the avatar differently.
+ * (no zoom, pan or turning on its own), with no floor shadow, which the frame's edge would cut. `zoom` is calibrated for
+ * Bevy; under the Unity fallback the same value travels in the mount URL and may frame the avatar differently. Unity's
+ * frame is on another origin, so two things hold for Bevy only: the wheel and vertical swipes over the avatar scroll the
+ * page (`lockRadius`, read by this site's preview page), and focus returns to the page after a drag (`decorative`).
  */
 const PROFILE_AVATAR_VIEW = {
   urns: [],

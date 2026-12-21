@@ -296,7 +296,8 @@ type Props = {
   concealed?: boolean;
   /**
    * The frame shows an avatar for the eye only: it takes no Tab stop and is hidden from assistive technology, while a
-   * pointer can still turn the avatar. Focus a click or a drag gives the frame goes back to the page when the pointer is released.
+   * pointer can still turn the avatar. Focus a click or a drag gives the frame goes back to the page when the pointer is
+   * released. While concealed it takes no pointer, so a press on the picture under it does nothing.
    */
   decorative?: boolean;
 };
@@ -400,14 +401,6 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       node.src = mount.src;
       target.append(node);
     }
-    // A reused frame carries this host's attributes, not the last one's.
-    if (decorative) {
-      node.tabIndex = -1;
-      node.setAttribute("aria-hidden", "true");
-    } else {
-      node.removeAttribute("tabindex");
-      node.removeAttribute("aria-hidden");
-    }
     frame.current = node;
     return () => {
       frame.current = null;
@@ -439,7 +432,21 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       }, duration);
       stash.parked = { node, mount, deadline: performance.now() + duration, held: live.current.held, account: detailAccount, scenes, timer };
     };
-  }, [handoff, mount, origin, detailAccount, decorative]);
+  }, [handoff, mount, origin, detailAccount]);
+
+  useLayoutEffect(() => {
+    // A frame built or reused by hand carries this host's attributes, not the last one's; a change to them leaves it in
+    // place. The iframe React renders takes them as props.
+    const node = frame.current;
+    if (!handoff || !node) return;
+    if (decorative) {
+      node.tabIndex = -1;
+      node.setAttribute("aria-hidden", "true");
+    } else {
+      node.removeAttribute("tabindex");
+      node.removeAttribute("aria-hidden");
+    }
+  }, [handoff, mount, detailAccount, decorative]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -557,17 +564,14 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       else node.blur();
     };
     const onBlur = () => {
+      // Every time: `contentWindow` stays the same object across the pages the frame loads, but a listener lives on the
+      // page shown when it was added (the blank one, before the preview's page loads), and adding it again is a no-op.
       const inner = frame.current?.contentWindow ?? null;
-      if (!inner || inner === watched) return;
+      if (!inner) return;
       try {
         inner.addEventListener("pointerup", handBack);
       } catch {
         return;
-      }
-      try {
-        watched?.removeEventListener("pointerup", handBack);
-      } catch {
-        // a frame that has navigated away
       }
       watched = inner;
     };

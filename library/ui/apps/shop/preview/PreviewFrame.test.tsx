@@ -2,6 +2,8 @@
 // mount may stay silent.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { useEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -801,6 +803,66 @@ describe("a decorative frame", () => {
     pressed();
     released();
     expect(document.activeElement).toBe(frame());
+  });
+
+  test("watches the page the frame shows when pressed, not a page it showed before (the blank one before Bevy loads)", () => {
+    render(
+      <div tabIndex={-1} data-testid="menu">
+        <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />
+      </div>,
+    );
+    // contentWindow is one proxy for every page the frame loads; listeners live on the page loaded at the time.
+    let page = new EventTarget();
+    const proxy = {
+      addEventListener: (...a: Parameters<EventTarget["addEventListener"]>) => page.addEventListener(...a),
+      removeEventListener: (...a: Parameters<EventTarget["removeEventListener"]>) => page.removeEventListener(...a),
+    };
+    Object.defineProperty(frame(), "contentWindow", { configurable: true, get: () => proxy });
+    // The window blurs while the blank page is up (the visitor switched tabs), then the preview's page loads.
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    page = new EventTarget();
+    pressed();
+    act(() => {
+      page.dispatchEvent(new Event("pointerup"));
+    });
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+  });
+
+  test("a concealed decorative frame takes no pointer, so a press on the picture under it does nothing; a concealed Shop frame keeps it", () => {
+    // jsdom applies no CSS modules: the rule is read from the stylesheet
+    const css = readFileSync(join(__dirname, "PreviewFrame.module.css"), "utf8");
+    expect(css).toMatch(/\.frame\[data-concealed\]\[aria-hidden=['"]true['"]\]\s*\{[^}]*pointer-events:\s*none\b/);
+    expect(/\.frame\[data-concealed\]\s*\{([^}]*)\}/.exec(css)?.[1]).not.toMatch(/pointer-events/);
+  });
+
+  test("turning decorative on or off keeps the mounted frame where it is, with no pause and no update", () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+    Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: Node.prototype.insertBefore });
+    try {
+      const host = (decorative: boolean) => (
+        <ItemPreviewSession>
+          <PreviewFrame detailAccount={null} options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative={decorative} />
+        </ItemPreviewSession>
+      );
+      const view = render(host(true));
+      const first = frame();
+      fromPreview({ type: "ready" }, BEVY());
+      fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
+      const parent = first.parentElement;
+      const posted = vi.spyOn(first.contentWindow!, "postMessage");
+      view.rerender(host(false));
+      expect(frame()).toBe(first);
+      expect(first.parentElement).toBe(parent);
+      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden")]).toEqual([false, false]);
+      view.rerender(host(true));
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden")]).toEqual(["-1", "true"]);
+      expect(posted).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "moveBefore", original);
+      else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    }
   });
 
   test("a parked frame taken over by the next host carries that host's attributes, decorative or not", () => {
