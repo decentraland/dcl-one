@@ -138,7 +138,7 @@ class ConfigurationTest(unittest.TestCase):
         cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1"})
         table = {"sites": files, "internal": [], "node": [], "deploy": [], "aliases": []}
         text = gateway.render(table, cfg, "/mime.types")
-        for location in ("= /press", "/press/"):
+        for location in ("= /press", "/press/", "= /storage", "/storage/"):
             with self.subTest(location=location):
                 self.assertTrue(f"location {location} {{\nproxy_pass http://sites;" in text)
         self.assertNotIn("location /press {", text)

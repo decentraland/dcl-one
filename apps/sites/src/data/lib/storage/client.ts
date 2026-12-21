@@ -1,0 +1,176 @@
+import { queryOptions } from "@tanstack/react-query";
+import { z } from "zod";
+
+import { signedFetch } from "../auth/signer";
+import type { AuthIdentity } from "../auth/types";
+import { worldsContentServerUrl } from "../catalyst/bases";
+import { catalystBase, getJSON } from "../catalyst/client";
+import { fetchDestinations } from "../catalyst/places/destinations";
+
+export const limit = 20;
+export type Target = { realmName: string; parcel: string };
+export type Scope = "scene" | "env" | "players";
+export type Selection = Target & { scope: Scope; player?: string };
+export const address = /^0x[0-9a-f]{40}$/i;
+export const parcel = /^-?\d{1,10},-?\d{1,10}$/;
+export const world = /^[^\s/?#\\]+\.eth$/i;
+
+export function locationFor({ realmName, parcel, scope, player }: Selection) {
+  return "/storage/" + scope + (player ? "/" + player : "") + "?" +
+    new URLSearchParams({ realm: realmName, position: parcel });
+}
+
+function paths({ scope, player }: Selection) {
+  if (player && !address.test(player)) throw new Error("Invalid player address.");
+  if (scope === "scene") return { items: "/values", usage: "/usage/world" };
+  if (scope === "env") return { items: "/env", usage: "/usage/env" };
+  return player ? { items: "/players/" + player + "/values", usage: "/usage/players/" + player }
+    : { items: "/players", usage: null };
+}
+
+async function request(id: AuthIdentity, target: Target | null, path: string, init: RequestInit = {}) {
+  if (target && (!parcel.test(target.parcel) || (target.realmName !== "main" && !world.test(target.realmName)))) {
+    throw new Error("Choose a world or LAND parcel.");
+  }
+  const response = await signedFetch(id, catalystBase() + "/world-storage" + path, {
+    ...init, cache: "no-store", redirect: "error",
+    metadata: target ? { realmName: target.realmName, parcel: target.parcel } : {},
+  });
+  if (!response.ok) {
+    if ([401, 403].includes(response.status)) throw new Error("Your account cannot perform this action. Check permissions or sign in again.");
+    if (response.status === 429) throw new Error("Too many requests. Try again later.");
+    if (response.status === 413) throw new Error("The data exceeds the storage limit.");
+    throw new Error("Storage request failed (" + response.status + "). Check the scene and try again.");
+  }
+  return response;
+}
+
+const pagination = z.object({ total: z.number() });
+const usage = z.object({ usedBytes: z.number(), maxTotalSizeBytes: z.number() });
+const row = z.object({ key: z.string(), value: z.unknown() });
+const strings = z.object({ data: z.array(z.string()), pagination });
+const entries = z.object({ data: z.array(row), pagination });
+export type Entry = { key: string; value?: unknown };
+
+export const storageKey = (id: AuthIdentity) => ["storage", id.signer.toLowerCase()] as const;
+export function entriesQuery(id: AuthIdentity, selection: Selection, offset: number) {
+  return queryOptions({
+    queryKey: [...storageKey(id), "entries", selection, offset],
+    gcTime: 0, staleTime: 0,
+    queryFn: async ({ signal }): Promise<{ rows: Entry[]; total: number }> => {
+      const result = await request(id, selection, paths(selection).items + `?limit=${limit}&offset=${offset}`, { signal });
+      const body = await result.json();
+      if (selection.scope === "env" || (selection.scope === "players" && !selection.player)) {
+        const page = strings.parse(body);
+        if (selection.scope === "players" && page.data.some(wallet => !address.test(wallet))) {
+          throw new Error("Unexpected player address.");
+        }
+        return { rows: page.data.map(key => ({ key })), total: page.pagination.total };
+      }
+      const page = entries.parse(body);
+      return { rows: page.data, total: page.pagination.total };
+    },
+  });
+}
+
+export function usageQuery(id: AuthIdentity, selection: Selection) {
+  const path = paths(selection).usage;
+  return queryOptions({
+    queryKey: [...storageKey(id), "usage", selection],
+    enabled: !!path, gcTime: 0, staleTime: 0,
+    queryFn: async ({ signal }) => usage.parse(await (await request(id, selection, path!, { signal })).json()),
+  });
+}
+
+function itemPath(selection: Selection, key: string) {
+  if (!key || key === "." || key === ".." || key.includes("\0") || [...key].length > 255) throw new Error("Enter a valid key of up to 255 characters.");
+  if (selection.scope === "players" && !selection.player) throw new Error("Choose a player first.");
+  return paths(selection).items + "/" + encodeURIComponent(key);
+}
+
+export async function save(id: AuthIdentity, selection: Selection, key: string, text: string) {
+  const path = itemPath(selection, key);
+  const secret = selection.scope === "env";
+  if (!secret) {
+    try { JSON.parse(text); } catch { throw new Error("Enter valid JSON. Wrap strings in double quotes."); }
+  }
+  await request(id, selection, path, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: '{"value":' + (secret ? JSON.stringify(text) : text) + '}',
+  });
+}
+
+export async function removeKeys(id: AuthIdentity, selection: Selection, keys: string[], signal: AbortSignal) {
+  const failed: string[] = [];
+  for (const key of keys) {
+    signal.throwIfAborted();
+    try { await request(id, selection, itemPath(selection, key), { method: "DELETE", signal }); }
+    catch { signal.throwIfAborted(); failed.push(key); }
+  }
+  return failed;
+}
+
+export async function exportData(id: AuthIdentity, target: Target, format: "json" | "csv", signal: AbortSignal) {
+  const result = await request(id, target, "/exports?format=" + format, { method: "POST", signal });
+  const file = await result.blob();
+  signal.throwIfAborted();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = "storage-export." + format;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+const collaborations = z.object({
+  data: z.array(z.object({ worldName: z.string(), baseParcel: z.string(), title: z.string().nullable(), realmKind: z.enum(["world", "genesis"]) })),
+  pagination,
+});
+const worlds = z.object({ worlds: z.array(z.object({ name: z.string() })), total: z.number() });
+export type Source = "Worlds" | "LAND" | "Shared";
+type Destination = { title: string; realm: string; position?: string };
+
+export function directoryQuery(id: AuthIdentity, source: Source, offset: number) {
+  return queryOptions({
+    queryKey: [...storageKey(id), "directory", source, offset], gcTime: 0,
+    queryFn: async ({ signal }): Promise<{ rows: Destination[]; total: number }> => {
+      if (source === "Worlds") {
+        const page = worlds.parse(await getJSON("/worlds", { base: worldsContentServerUrl(), signal,
+          query: { limit, offset, authorized_deployer: id.signer, has_deployed_scenes: true } }));
+        return { rows: page.worlds.map(w => ({ title: w.name, realm: w.name })), total: page.total };
+      }
+      if (source === "LAND") {
+        const page = await fetchDestinations({ owner: id.signer, limit, offset }, { signal });
+        return { rows: page.data.filter(p => !p.world && p.base_position).map(p => ({
+          title: p.title || p.base_position!, realm: "main", position: p.base_position!,
+        })), total: page.total };
+      }
+      const res = await request(id, null, `/collaborator?limit=${limit}&offset=${offset}`, { signal });
+      const page = collaborations.parse(await res.json());
+      return { rows: page.data.map(s => ({ title: s.title || s.worldName, position: s.baseParcel,
+        realm: s.realmKind === "genesis" ? "main" : s.worldName })), total: page.pagination.total };
+    },
+  });
+}
+
+const scenes = z.object({ total: z.number(), scenes: z.array(z.object({
+  parcels: z.array(z.string()),
+  entity: z.object({ metadata: z.object({
+    scene: z.object({ base: z.string() }).optional(),
+    display: z.object({ title: z.string().optional() }).optional(),
+  }) }),
+})) });
+
+export function scenesQuery(name: string, offset: number) {
+  return queryOptions({
+    queryKey: ["storage-scenes", name, offset],
+    queryFn: async ({ signal }) => {
+      const page = scenes.parse(await getJSON("/world/" + encodeURIComponent(name) + "/scenes", {
+        base: worldsContentServerUrl(), signal, query: { offset, limit },
+      }));
+      return { total: page.total, rows: page.scenes.map(({ entity, parcels }) => ({
+        realm: name, position: entity.metadata.scene?.base ?? parcels[0],
+        title: entity.metadata.display?.title || name,
+      })) };
+    },
+  });
+}
