@@ -2,7 +2,7 @@
 import "../test-setup";
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ALLOWANCE_UNREAD } from "@shop/market/lib/allowance";
 import { resetSentForTests } from "@shop/market/lib/sent";
@@ -176,11 +176,17 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
     state.stalled = true;
     state.heads = 0;
 
-    await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
-    // Each read waits its whole limit (200 ms here): two of them spend the time of one whole try, and what timers leave
-    // over gets a last read of a millisecond. Without that bound all five tries would wait.
-    expect(state.heads).toBeGreaterThanOrEqual(2);
-    expect(state.heads).toBeLessThanOrEqual(3);
+    // On a fake clock each read waits exactly its limit (200 ms here), whatever else the machine is doing.
+    vi.useFakeTimers();
+    try {
+      const unread = expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await unread;
+    } finally {
+      vi.useRealTimers();
+    }
+    // Two reads spend the time of one whole try. Without that bound all five tries would wait.
+    expect(state.heads).toBe(2);
     expect(wallet.sent).toHaveLength(1);
   });
 
