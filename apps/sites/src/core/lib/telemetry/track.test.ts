@@ -152,6 +152,30 @@ describe("track (fetch mocked)", () => {
     });
   });
 
+  it("sends a minimal-context event with its properties and the library only: no page, campaign or browser fields", async () => {
+    vi.stubGlobal("window", {
+      location: {
+        href: "https://sites.example/shop/contracts/0x1111111111111111111111111111111111111111/tokens/4242?utm_content=owner@example.com&utm_source=mail",
+        pathname: "/shop/contracts/0x1111111111111111111111111111111111111111/tokens/4242",
+        search: "?utm_content=owner@example.com&utm_source=mail",
+      },
+      __DCL_PUBLIC__: { SHOP_SEGMENT_WRITE_KEY: "shop-key" },
+    });
+    vi.stubGlobal("document", { referrer: "https://ref.example/from/0x2222222222222222222222222222222222222222", title: "Token 4242 of 0x1111" });
+    vi.stubGlobal("navigator", { userAgent: BROWSER_UA, language: "en" });
+    trackAny("evt", { flow: "put_on_sale" }, { sid: "sid-123", source: "shop", minimalContext: true });
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = init.body as string;
+    const sent = JSON.parse(body);
+    expect(sent.context).toEqual({ library: { name: "dcl-sites-beacon", version: "1.0.0" } });
+    expect(sent.anonymousId).toBe("sid-123");
+    expect(sent.userId).toBeUndefined();
+    expect(sent.properties).toEqual({ flow: "put_on_sale" });
+    for (const leak of ["0x1111", "0x2222", "4242", "owner@example.com", "utm", "Token", BROWSER_UA]) expect(body).not.toContain(leak);
+  });
+
   it("never sends a Cast streaming key, which is the stream link's path", async () => {
     vi.stubGlobal("window", {
       location: {

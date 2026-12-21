@@ -4,7 +4,6 @@ import { useMemo } from 'react';
 import { useRef } from 'react';
 import { useState } from 'react';
 import { AiOutlinePlus } from 'react-icons/ai';
-import { IoClose } from 'react-icons/io5';
 import { IoCubeOutline } from 'react-icons/io5';
 import { IoOptionsOutline } from 'react-icons/io5';
 import { IoPhoneLandscapeOutline } from 'react-icons/io5';
@@ -24,7 +23,7 @@ import { WIDGET_ICONS } from '../../shared/widget-catalog';
 import type { UiScreenInset } from '../../code/aggregator';
 import type { UINodeType } from '../../shared/tree-model';
 import { Pill } from '../../../ui/Pill';
-import { Modal } from '../../../Modal';
+import { ConfirmModal } from '../../../Modal';
 import type { InteractionStateKey } from '../../code/interaction-convention';
 import { INTERACTION_STATES } from '../../code/interaction-convention';
 import { EmptyState } from '../../EmptyState';
@@ -323,44 +322,18 @@ const VariantsBar: React.FC<{
           </p>
         </>
       ) : null}
-      <Modal
+      <ConfirmModal
         isOpen={confirmOpen}
-        onRequestClose={() => setConfirmOpen(false)}
-        className="ui-designer-variant-remove-modal"
+        title={`Delete ${platform === 'mobile' ? 'Mobile' : 'Desktop'} Variant`}
+        confirmLabel={`Delete ${platform === 'mobile' ? 'Mobile' : 'Desktop'}`}
+        destructive
+        onConfirm={confirmDelete}
+        onCancel={() => setConfirmOpen(false)}
       >
-        <button
-          type="button"
-          className="close ui-designer-icon-btn"
-          aria-label="Close"
-          onClick={() => setConfirmOpen(false)}
-        >
-          <IoClose />
-        </button>
-        <div className="content">
-          <h2 className="title">Delete {platform === 'mobile' ? 'Mobile' : 'Desktop'} Variant</h2>
-          <div className="description">
-            Deleting the {platform === 'mobile' ? 'Mobile' : 'Desktop'} layout will delete its
-            device specific settings. Your {other === 'mobile' ? 'Mobile' : 'Desktop'} layout will
-            remain unchanged.
-          </div>
-        </div>
-        <div className="actions">
-          <button
-            type="button"
-            className="ui-designer-modal-btn"
-            onClick={() => setConfirmOpen(false)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="ui-designer-modal-btn danger"
-            onClick={confirmDelete}
-          >
-            Delete {platform === 'mobile' ? 'Mobile' : 'Desktop'}
-          </button>
-        </div>
-      </Modal>
+        Deleting the {platform === 'mobile' ? 'Mobile' : 'Desktop'} layout will delete its device
+        specific settings. Your {other === 'mobile' ? 'Mobile' : 'Desktop'} layout will remain
+        unchanged.
+      </ConfirmModal>
     </div>
   );
 };

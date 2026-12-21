@@ -1482,8 +1482,12 @@ async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
         "UPDATE shop.land_listing_state SET refreshed_at = refreshed_at - interval '10 seconds'",
     )
     .await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
     let before = state().await;
-    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
     assert_eq!(state().await, before, "a fresh heartbeat is not rewritten");
 
     fx.sql(&format!(
@@ -1491,7 +1495,11 @@ async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
         heartbeat + 5.0
     ))
     .await;
-    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
     let quiet: f64 = sqlx::query_scalar(
         "SELECT extract(epoch FROM timezone('UTC', clock_timestamp()) - refreshed_at)::float8 \
          FROM shop.land_listing_state",
@@ -1508,6 +1516,7 @@ async fn an_idle_refresh_records_itself_at_most_every_heartbeat() {
         heartbeat * 1.5
     ))
     .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
     assert_eq!(fx.refresh().await, Refreshed::StoodDown, "a newer refresh");
     fx.sql(&format!(
         "UPDATE shop.land_listing_state SET version = {}; \
@@ -3162,5 +3171,87 @@ async fn the_mint_time_step_upgrades_the_offers() {
     ));
     assert_eq!(mint_times(&fx.pool).await, vec![minted]);
     fx.compare_shapes("recreated", newest, fx.now, None).await;
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn land_idle_probe_rechecks_journal_and_fold_even_without_a_new_order() {
+    let Some(fx) = Fixture::new("landlistingprobe", 4).await else {
+        return;
+    };
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.settle().await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    for change in [
+        "INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')",
+        "UPDATE land_authz.index_cursor SET rewrites=rewrites+1",
+        "UPDATE shop.land_listing_state SET land_stamp=land_stamp+1",
+        "UPDATE shop.land_listing_state SET land_stamp=0",
+        "UPDATE shop.land_listing_state SET served_chain_id=42",
+    ] {
+        fx.sql(change).await;
+        assert!(!land_listing::can_skip(&fx.pool).await.unwrap(), "{change}");
+        fx.refresh().await;
+        assert!(land_listing::can_skip(&fx.pool).await.unwrap(), "{change}");
+    }
+    fx.sql("UPDATE shop.trade_listing_state SET predicate_version=predicate_version+1 WHERE network='ethereum'").await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn land_probe_waits_for_publication_and_clears_withdrawn_state() {
+    let Some(fx) = Fixture::new("landlistingmissing", 4).await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(&format!(
+        "INSERT INTO land_authz.authz_event(block_number,log_index,block_time,token_address,kind,token_id,account)
+         VALUES (1001,0,1600001001,'{LAND}','transfer',3,'{A}')"
+    )).await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET last_block=1001,folded_block=1001")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=NULL")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Cleared
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("UPDATE land_authz.index_cursor SET folded_block=1001")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("DELETE FROM land_authz.index_cursor").await;
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+        .await;
+    assert!(!land_listing::can_skip(&fx.pool).await.unwrap());
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
+    fx.drop().await;
+}
+
+#[tokio::test]
+async fn irrelevant_land_backlog_drains_without_a_rebuild() {
+    let Some(fx) = Fixture::new("landlistingbacklog", 4).await else {
+        return;
+    };
+    fx.settle().await;
+    fx.sql(
+        "INSERT INTO shop.land_listing_dirty (kind,trade_id)
+            SELECT 'trade',gen_random_uuid() FROM generate_series(1,10001)",
+    )
+    .await;
+    assert_eq!(
+        land_listing::refresh(&fx.pool).await.unwrap(),
+        Refreshed::Idle
+    );
+    assert!(land_listing::can_skip(&fx.pool).await.unwrap());
     fx.drop().await;
 }

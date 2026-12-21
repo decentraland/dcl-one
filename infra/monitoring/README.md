@@ -78,8 +78,9 @@ scraped standby's first deferral counts immediately. If the first scrape
 comes after a deferral, the next increase starts the timer, typically one
 retry interval later. A handover that leaves a full window without a visible
 increase resets the timer. A single burst clears before the warning fires.
-Check provider batch refusals, sales transaction duration and the oldest
-unread receipt in `shop.sale_execution`. The counter includes work from rolled-back folds.
+Check provider batch refusals, provider latency and the oldest unread receipt
+in `shop.sale_execution`. Receipt collection precedes the publication transaction.
+The counter covers work from cancelled and rolled-back folds.
 
 An unavailable height or age is `NaN`. A configured source with no row or
 usable head, including an enabled index missing its RPC, sets

@@ -1,6 +1,7 @@
 import { redirect, useFetcher, useLocation, useNavigate, useNavigation } from "react-router";
 
 import { Button, PlaceDetail, showsLiveScene } from "@dcl/one-ui";
+import { isPlaceholderThumbnail } from "@web-core/place-view";
 import SitesLayout from "@/features/components/chrome/SitesLayout";
 
 import UpstreamUnavailable from "@/features/components/UpstreamUnavailable";
@@ -63,9 +64,10 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const travel = retry.data?.place && retry.data.place.id === place?.id
     ? retry.data.travel
     : loaderData.travel;
-  const { image, jumpHref, scenePicker } = usePlaceScenes(
-    place?.world_name, scenes, place?.image, travel?.jumpHref, travel?.playBase,
-  );
+  const { jumpHref, scenePicker } = usePlaceScenes({
+    world: place?.world_name, scenes, entryHref: travel?.jumpHref, playBase: travel?.playBase,
+  });
+  const image = isPlaceholderThumbnail(place?.image) ? undefined : place?.image;
   const live = place?.live === true;
   // It reads as a guest: the visitor's signer is for the like and favorite writes only. A world place never joins:
   // the node counts each participant of a world's scene rooms against the world's player limit.

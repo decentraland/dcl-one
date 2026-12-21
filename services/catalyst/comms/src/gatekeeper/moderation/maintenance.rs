@@ -514,22 +514,33 @@ pub(crate) async fn refresh(state: &CommsState) -> Result<(), ApiError> {
     if !state.livekit.configured {
         return Ok(());
     }
+    let listing = state.background_room().await;
     let rooms = state
         .room_service()
         .list_rooms()
         .await
         .map_err(|_| ApiError::http(503, "LiveKit room listing failed"))?;
+    drop(listing);
     let after = state.metadata_cursor.lock().clone();
     let (rooms, next) = metadata_batch(rooms, after.as_deref());
     // Advance even across an unavailable room, so one room cannot starve later
     // rooms. A new process starts a fresh bounded pass over this derived state.
     *state.metadata_cursor.lock() = next;
     use futures::StreamExt;
-    futures::stream::iter(rooms).for_each_concurrent(4, |room| async move {
-        if let Err(error) = refresh_room(state, &room).await {
-            tracing::warn!(room, error = %error.message, "room metadata refresh retained for the next pass");
-        }
-    }).await;
+    futures::stream::iter(rooms)
+        .for_each_concurrent(
+            crate::gatekeeper::INVENTORY_CONCURRENCY,
+            |room| async move {
+                let _permit = state.background_room().await;
+                if let Err(error) = refresh_room(state, &room).await {
+                    tracing::warn!(
+                        room, error = %error.message,
+                        "room metadata refresh retained for the next pass"
+                    );
+                }
+            },
+        )
+        .await;
     Ok(())
 }
 

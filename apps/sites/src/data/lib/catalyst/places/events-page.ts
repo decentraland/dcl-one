@@ -23,7 +23,7 @@ export const RECURRING_PAGE_LIMIT = 25;
 /** Each later page starts this many rows early: rows that end between two reads shift none past it unread. */
 export const PAGE_OVERLAP = 5;
 /**
- * The most pages one dated page request reads of each list, so a crafted `?from=&to=` costs the events API at most
+ * The most pages one dated page request reads of each list, so a dated link costs the events API at most
  * DATED_MAX_READS + RECURRING_MAX_READS calls (about 1,985 one-time and 165 recurring events). A list with more
  * fails the read, so the page shows the calendar unavailable rather than an incomplete one.
  */

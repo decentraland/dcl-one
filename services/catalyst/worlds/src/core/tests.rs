@@ -2013,12 +2013,12 @@ async fn eviction_pass_yields_after_a_thousand_scenes_and_idles_when_drained() {
     let week = Duration::from_secs(7 * 24 * 3600);
     assert_eq!(
         super::eviction_pass(&pool, week).await.unwrap(),
-        Duration::from_millis(10)
+        crate::jobs::RetentionBatch::More
     );
     assert_eq!(retired_ids_for_pool(&pool, &world).await.len(), 1);
     assert_eq!(
         super::eviction_pass(&pool, week).await.unwrap(),
-        Duration::from_secs(3600)
+        crate::jobs::RetentionBatch::Idle(Duration::from_secs(3600))
     );
     assert!(retired_ids_for_pool(&pool, &world).await.is_empty());
 }
@@ -8935,7 +8935,14 @@ async fn owner_reconciliation_registers_only_with_a_reader() {
             let jobs = super::Jobs::new().with_fleet_jobs(fleet);
             state.spawn_jobs(&jobs);
             let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
-            assert_eq!(registered("worlds-owner-reconcile"), enabled);
+            let handlers = jobs.group_reports();
+            let handler = |name: &str| handlers.iter().find(|job| job.name == name);
+            assert_eq!(handler("worlds-owner-reconcile").is_some(), enabled);
+            assert!(handler("worlds-quota").is_some());
+            assert!(handlers.iter().all(|job| job.fleet_wide));
+            assert_eq!(registered("worlds-maintenance"), fleet);
+            assert!(!registered("worlds-owner-reconcile"));
+            assert!(!registered("worlds-quota"));
             assert!(!registered("worlds-scene-eviction"));
             assert!(
                 jobs.expiry_names()
@@ -9772,4 +9779,185 @@ async fn deploy_form_and_auth_chain_refusals_answer_upstreams_texts() {
         post(bytes, content_type).await,
         refused("Deployment failed: must be equal to one of the allowed values".into())
     );
+}
+
+#[tokio::test]
+async fn owner_reconcile_shares_only_matching_lookups_and_recovers_after_cancellation() {
+    let Some(f) = fixture().await else { return };
+    let world = world_name();
+    let live = Wallet::random().address;
+    f.names.set(&live, world.label());
+    let candidates = [(world.clone(), None)];
+    let mut leader = Box::pin(super::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut leader).is_pending());
+    let mut pending = Box::pin(super::owners::resolve(&f.state, &candidates));
+    assert!(futures::poll!(&mut pending).is_pending());
+    let other = super::owners::resolve(&f.state, &[(world.clone(), Some(live.clone()))]).await;
+    assert_eq!(other[world.key()], Ok(Some(live.clone())));
+    assert_eq!(
+        f.state.owner_lookups.lock().values().next().unwrap().len(),
+        1
+    );
+    drop(leader);
+    assert!(f.state.owner_lookups.lock().is_empty());
+    assert_eq!(pending.await[world.key()], Ok(Some(live)));
+    assert!(f.state.owner_lookups.lock().is_empty());
+}
+
+#[tokio::test]
+async fn owner_reconcile_pages_preserve_quota_and_local_scene_filters() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds (name, mirror_source)
+        SELECT 'w'||i::text||'.dcl.eth', CASE WHEN i=258 THEN 'remote' END FROM generate_series(1,259) i")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size,mirror_source)
+        SELECT name,name,'[]','{}','deployer',ARRAY['0,0'],1,CASE WHEN name='w259.dcl.eth' THEN 'remote' END FROM worlds.worlds")
+        .execute(&pool).await.unwrap();
+    use super::owners::Inventory;
+    for inventory in [Inventory::All, Inventory::Quota] {
+        let quota = matches!(inventory, Inventory::Quota);
+        let mut after = String::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = 0;
+        while let Some(rows) = super::owners::page(&pool, &mut after, inventory)
+            .await
+            .unwrap()
+        {
+            pages += 1;
+            assert!(pages <= 2);
+            for (world, _) in rows {
+                assert!(seen.insert(world.key().to_owned()));
+            }
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(seen.len(), if quota { 257 } else { 258 });
+        assert_eq!(seen.contains("w258.dcl.eth"), !quota);
+        assert!(!seen.contains("w259.dcl.eth"));
+    }
+}
+
+#[tokio::test]
+async fn owner_reconcile_cannot_hold_a_quota_lookup_behind_ens() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let resolver = crate::ens::EnsResolver::new(
+        crate::http::Outbound::for_tests(),
+        &format!("http://{}/", listener.local_addr().unwrap()),
+        crate::ens::test_support::contracts(),
+    );
+    let Some(f) = fixture_full(
+        PersonalWorldsPolicy::disabled(),
+        Some((Arc::new(resolver), 1024)),
+        test_settings(),
+    )
+    .await
+    else {
+        return;
+    };
+    let dcl = world_name();
+    let wallet = Wallet::random().address;
+    f.names.set(&wallet, dcl.label());
+    let page = [(dcl.clone(), None), (ens_world_name(), None)];
+    let owner = super::owners::resolve(&f.state, &page);
+    tokio::pin!(owner);
+    // Keep the RPC open. A concurrent quota lookup for the DCL name
+    // must be able to finish while the mixed page remains pending.
+    let _rpc = tokio::select! {
+        _ = &mut owner => panic!("owner lookup should be waiting for ENS"),
+        stream = listener.accept() => stream.unwrap(),
+    };
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        super::owners::resolve(&f.state, &page[..1]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer[dcl.key()], Ok(Some(wallet)));
+}
+
+#[tokio::test]
+async fn quota_pass_rechecks_a_blocked_wallet_that_moves_behind_the_cursor() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let f = fixture_on_pool(
+        pool,
+        PersonalWorldsPolicy::disabled(),
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    let earlier = WorldName::parse("aaa.dcl.eth").unwrap();
+    let later = WorldName::parse("zzz.dcl.eth").unwrap();
+    let blocked = Wallet::random().address;
+    let other = Wallet::random().address;
+    f.names.set(&other, earlier.label());
+    f.names.set(&blocked, later.label());
+    sized_scene(&f, &earlier, &other, 'a', &["0,0"], 250).await;
+    sized_scene(&f, &later, &blocked, 'z', &["0,0"], 250).await;
+    f.allowance.set(&blocked, Some(100));
+    sqlx::query(
+        "INSERT INTO worlds.worlds (name)
+        SELECT 'middle'||i::text||'.dcl.eth' FROM generate_series(1,255) i",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size)
+        SELECT name,name,'[]','{}','deployer',ARRAY['0,0'],1 FROM worlds.worlds WHERE name LIKE 'middle%'")
+        .execute(&f.pool).await.unwrap();
+    let old = chrono::Utc::now().naive_utc() - chrono::TimeDelta::days(10);
+    sqlx::query(
+        "INSERT INTO worlds.quota_blocks (wallet, created_at, updated_at) VALUES ($1, $2, $2)",
+    )
+    .bind(&blocked)
+    .bind(old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    // Pause the first page after its inventory read, then finish its
+    // outstanding lookup with the answer from before the transfer.
+    let key = (earlier.key().to_owned(), Some(other.clone()));
+    f.state.owner_lookups.lock().insert(key.clone(), vec![]);
+    let pass = f.state.quota_pass();
+    tokio::pin!(pass);
+    tokio::select! {
+        _ = &mut pass => panic!("expected a pending owner resolution"),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("first page not reached"),
+        _ = async {
+            while f.state.owner_lookups.lock()[&key].is_empty() {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    f.names.forget(&other);
+    f.names.forget(&blocked);
+    f.names.set(&blocked, earlier.label());
+    f.names.set(&other, later.label());
+    sqlx::query("UPDATE worlds.worlds SET owner = CASE WHEN name=$1 THEN $2 ELSE $3 END WHERE name IN ($1,$4)")
+        .bind(earlier.key()).bind(&blocked).bind(&other).bind(later.key())
+        .execute(&f.pool).await.unwrap();
+    f.state
+        .owner_lookups
+        .lock()
+        .remove(&key)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .send(Some(Ok(Some(other))))
+        .unwrap();
+    pass.await.unwrap();
+    let created_at: chrono::NaiveDateTime =
+        sqlx::query_scalar("SELECT created_at FROM worlds.quota_blocks WHERE wallet=$1")
+            .bind(&blocked)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        created_at.and_utc().timestamp_micros(),
+        old.and_utc().timestamp_micros()
+    );
+    assert!(notices_of(&f, super::notices::ACCESS_RESTORED, &blocked).is_empty());
 }
