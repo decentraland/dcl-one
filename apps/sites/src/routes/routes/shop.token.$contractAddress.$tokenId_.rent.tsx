@@ -11,11 +11,12 @@ export const clientLoader = shopClientLoader;
 export const meta = shopMeta("tokenRent");
 export const headers = shopHeaders;
 
-export default function ShopTokenRentRoute() {
+export default function ShopTokenRentRoute({ params }: Route.ComponentProps) {
   return (
     <ShopPage>
       <MarketplaceGate audience="web3">
-        <Page />
+        {/* Another LAND's rental starts with a page of its own: nothing chosen or sent for one carries over to the next. */}
+        <Page key={`${params.contractAddress.toLowerCase()}/${params.tokenId}`} />
       </MarketplaceGate>
     </ShopPage>
   );

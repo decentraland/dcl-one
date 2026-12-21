@@ -39,10 +39,16 @@ function chain(opts: { start?: bigint; lag?: number; catchUpAfter?: number; pinn
     walletCalls: [] as string[],
     /** No receipt is shown yet for what mined. */
     hold: false,
+    /** The relay takes each read of its newest block and never answers it. */
+    stalled: false,
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const answer = (block: bigint) => encodeFunctionResult({ abi: erc20Abi, functionName: "allowance", result: allowanceAt(block) }) as Hex;
   const nodeHead = () => {
+    if (state.stalled) {
+      state.heads += 1;
+      return new Promise<bigint>(() => {});
+    }
     const node = state.head - state.lag;
     state.heads += 1;
     if (opts.catchUpAfter !== undefined && state.heads >= opts.catchUpAfter) state.lag = 0n;
@@ -162,6 +168,20 @@ describe("a rental's allowance read once an approval this page sent confirmed", 
 
     expect(await ask()).toMatch(/^0x/);
     expect([state.approved, state.reverted]).toEqual([[PRICE, PRICE], []]);
+  });
+
+  it("gives up within two read limits in all, unsent, when the relay stops answering", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.stalled = true;
+    state.heads = 0;
+
+    await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+    // Each read waits its whole limit (200 ms here): two of them spend the time of one whole try, and what timers leave
+    // over gets a last read of a millisecond. Without that bound all five tries would wait.
+    expect(state.heads).toBeGreaterThanOrEqual(2);
+    expect(state.heads).toBeLessThanOrEqual(3);
+    expect(wallet.sent).toHaveLength(1);
   });
 
   it("reads through the wallet when the relay can't read as of a block", async () => {

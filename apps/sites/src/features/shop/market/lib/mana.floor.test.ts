@@ -2,7 +2,7 @@
 import "../../test-setup";
 import { decodeFunctionData, encodeFunctionResult, type Hex } from "viem";
 import { reviewAttempt } from "@shop/model/review";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { ALLOWANCE_UNREAD } from "@shop/market/lib/allowance";
@@ -51,6 +51,8 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
     failCallsAt: 0,
     /** No receipt is shown yet for what mined. */
     hold: false,
+    /** The node takes each read of its newest block and never answers it. */
+    stalled: false,
   };
   const allowanceAt = (block: bigint) => [...state.history].reverse().find((h) => h.block <= block)!.allowance;
   const mine = (allowance: bigint) => {
@@ -83,6 +85,7 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
       }
       case "eth_blockNumber": {
         state.heads += 1;
+        if (state.stalled) return new Promise(() => {});
         if (opts.catchUpAfter !== undefined && state.heads >= opts.catchUpAfter) state.lag = 0n;
         return hex(node);
       }
@@ -102,7 +105,7 @@ function chain(opts: { lag?: number; catchUpAfter?: number } = {}) {
         throw new Error(`unexpected ${method}`);
     }
   });
-  const ask = (amount = PRICE, w: WaitOptions = wait) => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address });
+  const ask = (amount = PRICE, w: WaitOptions = wait, queueTimeoutMs?: number) => ensureManaAllowance({ review: reviewAttempt(), provider, chainId: CHAIN.ETHEREUM, spender: SPENDER, amount, wait: w, owner: wallet.address, queueTimeoutMs });
   return { state, ask, mine, wallet };
 }
 
@@ -145,6 +148,20 @@ describe("an allowance read once an approval this page sent confirmed", () => {
     expect(wallet.sent).toHaveLength(1);
   });
 
+  it("gives up within two read limits in all, unsent, when the node stops answering", async () => {
+    const { state, ask, wallet } = chain();
+    await ask();
+    state.stalled = true;
+    state.heads = 0;
+
+    await expect(ask()).rejects.toThrow(ALLOWANCE_UNREAD);
+    // Each read waits its whole limit (200 ms here): two of them spend the time of one whole try, and what timers leave
+    // over gets a last read of a millisecond. Without that bound all five tries would wait.
+    expect(state.heads).toBeGreaterThanOrEqual(2);
+    expect(state.heads).toBeLessThanOrEqual(3);
+    expect(wallet.sent).toHaveLength(1);
+  });
+
   it("asks again when the node it reached hasn't got the block it named yet", async () => {
     const { state, ask } = chain();
     await ask();
@@ -173,5 +190,39 @@ describe("an allowance read once an approval this page sent confirmed", () => {
 
     expect(await ask()).toBeNull();
     expect([state.calls, state.heads]).toEqual([["latest"], 0]);
+  });
+});
+
+describe("the next purchase's approval decision while an earlier approval confirms", () => {
+  /** Polls that take real time, until the test shows the receipt. */
+  const patient: WaitOptions = { pollMs: 5, timeoutMs: 10_000, readTimeoutMs: 200, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
+
+  it("runs at once, without waiting for that approval's receipt", async () => {
+    const { state, ask, wallet } = chain();
+    state.hold = true;
+    const first = ask(PRICE, patient);
+    await vi.waitFor(() => expect(wallet.sent).toHaveLength(1));
+    // The allowance already shows it, so the next purchase needs no approval of its own.
+    await expect(ask(PRICE, wait, 500)).resolves.toBeNull();
+    state.hold = false;
+    await expect(first).resolves.toMatch(/^0x/);
+    expect(state.approved).toEqual([PRICE]);
+  });
+
+  it("keeps it waiting while a cleared allowance's new approval is still to be signed", async () => {
+    const { state, ask, wallet } = chain();
+    state.history[0]!.allowance = PRICE / 2n;
+    const request = wallet.request.bind(wallet);
+    let sends = 0;
+    let sign = () => {};
+    // The second prompt, the approval after the clearing, stays open until the test signs it.
+    wallet.request = (args) => (args.method === "eth_sendTransaction" && ++sends === 2 ? new Promise((resolve) => (sign = () => resolve(request(args)))) : request(args));
+    const first = ask(PRICE, patient);
+    await vi.waitFor(() => expect(sends).toBe(2));
+    await expect(ask(PRICE, wait, 100)).rejects.toMatchObject({ name: "ApprovalBusyError" });
+    expect(state.approved).toEqual([0n]);
+    sign();
+    await expect(first).resolves.toMatch(/^0x/);
+    expect(state.approved).toEqual([0n, PRICE]);
   });
 });
