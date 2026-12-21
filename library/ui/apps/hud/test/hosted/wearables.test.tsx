@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { act } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { BackpackPage } from '../../features/backpack/BackpackPage'
+import { SessionProvider } from '../../features/session/SessionContext'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { renderSession, enterAsGuest } from '../harness'
 
@@ -51,6 +54,61 @@ describe('wearables domain', () => {
     // Equipped set is decoupled from the grid (drives the per-category slots).
     h.driver.emit({ kind: 'wearables', equipped: [wearable('urn:mask', true)] })
     expect(h.session().backpack.equipped.map((w) => w.urn)).toEqual(['urn:mask'])
+  })
+
+  it.each(['EQUIP', 'double-click'])('%s waits for the full look when the first page arrives early', async (action) => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    const page = () => {
+      const session = h.session()
+      return (
+        <SessionProvider value={session}>
+          <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={() => {}} setEngineViewport={() => {}} />
+        </SessionProvider>
+      )
+    }
+    const view = render(page())
+    const hat = wearable('urn:hat', true)
+    const glasses = { ...wearable('urn:glasses'), category: 'eyewear', name: 'Sunglasses' }
+    h.driver.emit({
+      kind: 'catalogPage', catalog: 'wearables', items: [hat, glasses], total: 42, failed: false,
+      requestId: h.driver.last('catalogQuery')!.requestId
+    })
+    view.rerender(page())
+    expect(screen.queryByRole('button', { name: 'Sunglasses' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Unequip Hat' })).toBeNull()
+    expect(h.driver.sentOf('equip')).toHaveLength(0)
+
+    // The shirt and old glasses are on other pages. Only the glasses should be replaced.
+    const shirt = { ...wearable('urn:shirt', true), category: 'upper_body' }
+    const oldGlasses = { ...wearable('urn:old', true), category: 'eyewear' }
+    h.driver.emit({ kind: 'wearables', equipped: [hat, shirt, oldGlasses] })
+    view.rerender(page())
+    const card = screen.getByRole('button', { name: 'Sunglasses' })
+    if (action === 'EQUIP') {
+      await userEvent.hover(card)
+      await userEvent.click(screen.getByRole('button', { name: 'EQUIP' }))
+    } else await userEvent.dblClick(card)
+    expect(h.driver.sentOf('equip')).toEqual([{ kind: 'equip', urns: [hat.urn, shirt.urn, glasses.urn] }])
+  })
+
+  it('retries a failed first look and accepts an empty equipped set', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().backpack.toggle())
+    act(() => h.session().backpack.query({ page: 0, pageSize: 16 }))
+    h.driver.emit({
+      kind: 'catalogPage', catalog: 'wearables', items: [wearable('urn:hat')], total: 1, failed: false,
+      requestId: h.driver.last('catalogQuery')!.requestId
+    })
+    h.driver.emit({ kind: 'requestFailed', request: 'getWearables', error: 'timeout' })
+    expect(h.session().backpack).toMatchObject({ loading: false, failed: true, list: [] })
+    act(() => h.session().backpack.retry())
+    expect(h.driver.sentOf('getWearables')).toHaveLength(2)
+    expect(h.session().backpack.loading).toBe(true)
+    h.driver.emit({ kind: 'wearables', equipped: [] })
+    expect(h.session().backpack).toMatchObject({ loading: false, failed: false, list: [wearable('urn:hat')] })
   })
 
   it('preview posts previewAvatar; null clears it', async () => {

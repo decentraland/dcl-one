@@ -2027,6 +2027,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [catalogFailed, setCatalogFailed] = useState(false)
   const catalogReqId = useRef(0)
   const lastCatalogQuery = useRef<CatalogQuery | null>(null)
+  // Equip and unequip send the entire look. Keep both the grid and category slots waiting
+  // for the first equipped set, even when the catalog page has already arrived.
+  const [lookRequest, setLookRequest] = useState<'loading' | 'failed' | null>(null)
   const [equippedWearables, setEquippedWearables] = useState<Wearable[]>([])
   const [bodyShape, setBodyShape] = useState<string | undefined>(undefined)
   const [forceRender, setForceRenderState] = useState<string[]>([])
@@ -2818,6 +2821,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           fetchedRef.current.delete(msg.request)
           console.error(`[bridge] ${msg.request} failed:`, msg.error)
           if (msg.request === 'getCommunities') setCommunitiesFailed(true)
+          if (msg.request === 'getWearables') setLookRequest('failed')
           if (msg.request === 'saveProfile' && profileSubmit.current) settleProfileSave({ ok: false, requestId: msg.profileSaveId })
           if (msg.request === 'getUserProfile' && msg.profileRead != null) {
             profileReadFailed(msg.profileRead.address, msg.profileRead.requestId)
@@ -2833,6 +2837,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           track('avatar_changed', { source: msg.source })
           break
         case 'wearables':
+          setLookRequest(null)
           setEquippedWearables(msg.equipped)
           if (msg.bodyShape) setBodyShape(msg.bodyShape)
           if (msg.forceRender) setForceRenderState(msg.forceRender)
@@ -3907,6 +3912,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (kind: 'getSettings' | 'getProfile' | 'getEmotes' | 'getWearables' | 'getOutfits' | 'getCommunities') => {
       if (fetchedRef.current.has(kind)) return
       fetchedRef.current.add(kind)
+      if (kind === 'getWearables') setLookRequest('loading')
       if (kind === 'getCommunities') requestCommunities()
       else driverRef.current?.send({ kind })
     },
@@ -5104,8 +5110,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ kind: 'catalogQuery', catalog: 'wearables', requestId: catalogReqId.current, ...q })
   }, [])
   const retryCatalog = useCallback(() => {
+    if (lookRequest === 'failed') {
+      ensure('getWearables')
+      if (!catalogFailed) return
+    }
     if (lastCatalogQuery.current != null) queryCatalog(lastCatalogQuery.current)
-  }, [queryCatalog])
+  }, [catalogFailed, ensure, lookRequest, queryCatalog])
   // A page the bridge never answers (or no engine) reads as a failed one.
   const queryGifting = useCallback(
     async (q: GiftingQuery): Promise<GiftingPageMessage> =>
@@ -5597,6 +5607,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setProfileSaving(false)
     setProfileSaveError(null)
     setSaveError(null)
+    setLookRequest(null)
     setEquippedWearables([])
     setBodyShape(undefined)
     setForceRenderState([])
@@ -6705,7 +6716,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     emotes: { list: emotes, open: emotesOpen, toggle: toggleEmotes, play: playEmote, equip: equipEmote },
     queryGifting,
     backpack: {
-      list: catalogItems, total: catalogTotal, loading: catalogLoading, failed: catalogFailed, query: queryCatalog, retry: retryCatalog,
+      list: lookRequest == null ? catalogItems : [], total: catalogTotal,
+      loading: catalogLoading || lookRequest === 'loading', failed: catalogFailed || lookRequest === 'failed',
+      query: queryCatalog, retry: retryCatalog,
       equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
