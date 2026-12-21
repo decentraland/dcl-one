@@ -11,10 +11,12 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     window::PrimaryWindow,
+    winit::{EventLoopProxyWrapper, UpdateMode, WakeUp, WinitSettings},
 };
 use collectibles::{
     urn::CollectibleUrn, wearables::Wearable, CollectibleType, Collectibles, Emote,
 };
+use common::runtime_analytics::AvatarLoadStage;
 use common::sets::SceneSets;
 use common::structs::{EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteMask};
 use dcl_component::proto_components::{
@@ -27,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::PreviewAvatar;
 
 thread_local! {
+    static WAKE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     static COMMANDS: RefCell<VecDeque<Command>> = const { RefCell::new(VecDeque::new()) };
     #[cfg(target_arch = "wasm32")]
     static ON_EVENT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
@@ -42,13 +45,25 @@ static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 pub fn preview_command(json: String) -> Result<(), wasm_bindgen::JsValue> {
     let command: Command = serde_json::from_str(&json)
         .map_err(|e| wasm_bindgen::JsValue::from_str(&format!("preview_command: {e}")))?;
+    let resume = matches!(command, Command::Resume);
     COMMANDS.with(|queue| queue.borrow_mut().push_back(command));
+    if resume {
+        if let Some(wake) = WAKE.take() {
+            wake();
+        }
+    }
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn set_event_callback(callback: js_sys::Function) {
     ON_EVENT.with(|slot| *slot.borrow_mut() = Some(callback));
+}
+
+fn timing(flags: &crate::StageFlags, name: &'static str) {
+    if flags.timings {
+        emit(&Event::Timing { name });
+    }
 }
 
 /// Hands an event to the page.
@@ -84,6 +99,10 @@ pub enum Command {
     /// The avatar: body shape and wearables by urn, colours as `#rrggbb`.
     #[serde(rename_all = "camelCase")]
     Outfit {
+        #[serde(default)]
+        marketplace: bool,
+        /// Optional result of the page's lookup for the requested wearable.
+        resolved: Option<serde_json::Value>,
         body_shape: Option<String>,
         #[serde(default)]
         wearables: Vec<String>,
@@ -216,6 +235,9 @@ pub enum Command {
         item: bool,
     },
     StopEmote,
+    /// Suspend a completed preview until the host updates it.
+    Park,
+    Resume,
     /// Hold the emote where it is, or let it run on.
     PauseEmote,
     ResumeEmote,
@@ -292,6 +314,10 @@ pub enum Command {
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    /// A local User Timing mark consumed by the preview page.
+    Timing {
+        name: &'static str,
+    },
     /// The engine is up: its render device exists and its frames run. Sent once, from the first
     /// frame, before any other event.
     Started,
@@ -777,6 +803,7 @@ pub struct PreviewItem {
 #[derive(Resource, Default)]
 pub struct LoadGate {
     armed: bool,
+    marketplace: bool,
     avatar_framed: bool,
     avatar_failed: bool,
     item_wanted: bool,
@@ -917,6 +944,11 @@ fn apply_commands(
         Res<Assets<Mesh>>,
         Res<Assets<SceneMaterial>>,
     ),
+    (mut settings, proxy, mut parked): (
+        ResMut<WinitSettings>,
+        Res<EventLoopProxyWrapper<WakeUp>>,
+        Local<bool>,
+    ),
     (items, mut gate, mut face, failures): (
         Query<Entity, With<PreviewItem>>,
         ResMut<LoadGate>,
@@ -947,7 +979,40 @@ fn apply_commands(
             continue;
         }
         match command {
+            Command::Park => {
+                sound.stop();
+                sound.held = true;
+                if !*parked {
+                    *parked = true;
+                    let mode = UpdateMode::Reactive {
+                        // A finite deadline keeps Winit in WaitUntil across redraws.
+                        // The Shop drops the frame after 15 seconds.
+                        wait: std::time::Duration::from_secs(60),
+                        react_to_user_events: true,
+                        react_to_window_events: false,
+                        react_to_device_events: false,
+                    };
+                    settings.focused_mode = mode;
+                    settings.unfocused_mode = mode;
+                    let proxy = (**proxy).clone();
+                    WAKE.set(Some(Box::new(move || {
+                        let _ = proxy.send_event(WakeUp);
+                    })));
+                }
+            }
+            Command::Resume => {
+                if *parked {
+                    // Restoring the unfocused reactive timer counts from the parked
+                    // deadline and can stall the next item for a minute.
+                    settings.focused_mode = UpdateMode::Continuous;
+                    settings.unfocused_mode = UpdateMode::Continuous;
+                    // Park and resume can arrive in the same frame.
+                    WAKE.set(None);
+                }
+            }
             Command::Outfit {
+                marketplace,
+                resolved,
                 body_shape,
                 wearables,
                 skin,
@@ -957,10 +1022,27 @@ fn apply_commands(
                 hide_face,
                 requested,
             } => {
+                if std::mem::take(&mut *parked) {
+                    // Keep the previous emote silent while the new outfit resolves.
+                    sound.held = false;
+                }
+                timing(&flags, "outfit");
+                if let (true, Some(result), [urn]) = (marketplace, resolved, requested.as_slice()) {
+                    // An unchanged worn URN can reuse the built avatar. Keep its
+                    // pointer intact until the avatar and its bounds are replaced.
+                    if can_supply_wearable(&gate, &wearables, urn)
+                        && !avatars
+                            .iter()
+                            .any(|(_, selection, _)| wears(&selection.shape.0, urn))
+                    {
+                        inline.use_resolved_wearable(urn, result);
+                    }
+                }
                 face.0 = hide_face;
                 gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
                 gate.armed = true;
+                gate.marketplace = marketplace;
                 gate.avatar_framed = false;
                 gate.avatar_failed = false;
                 gate.watched_emote = None;
@@ -1237,12 +1319,7 @@ fn apply_commands(
                     // wearing it builds again with them, also when its model failed before (the
                     // avatar code leaves a failed urn out until told otherwise)
                     for (entity, selection, _) in avatars.iter() {
-                        let worn = selection
-                            .shape
-                            .0
-                            .wearables
-                            .iter()
-                            .any(|worn| worn.eq_ignore_ascii_case(&urn));
+                        let worn = wears(&selection.shape.0, &urn);
                         let failed = failures.get(entity).ok().map(|f| f.sorted());
                         match after_registration(worn, failed.as_ref(), &urn) {
                             Some(Registered::Rebuild) => {
@@ -1522,7 +1599,90 @@ pub struct InlineCollectibles<'w, 's> {
     next: Local<'s, u32>,
 }
 
+// A superseded outfit can still have a pointer lookup in flight. Leave
+// resolution to the collectible loader until that outfit has finished.
+fn can_supply_wearable(gate: &LoadGate, wearables: &[String], urn: &str) -> bool {
+    !gate.armed
+        && wearables
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(urn))
+}
+
+fn wears(shape: &PbAvatarShape, urn: &str) -> bool {
+    shape
+        .wearables
+        .iter()
+        .any(|worn| worn.eq_ignore_ascii_case(urn))
+}
+
+// A missing or malformed hint falls back to normal pointer resolution.
+fn resolved_wearable(
+    urn: &str,
+    mut result: serde_json::Value,
+    content_url: &str,
+) -> Option<(String, ipfs::ContentMap, String)> {
+    let peer = result.get("peer")?.as_str()?;
+    if format!("{peer}/content") != content_url {
+        return None;
+    }
+    let entity = result.get_mut("entity")?.take();
+    if entity.get("type")? != "wearable" {
+        return None;
+    }
+    let entity: ipfs::EntityDefinitionJson = serde_json::from_value(entity).ok()?;
+    let id = entity.id?;
+    let metadata = entity.metadata?;
+    let hash = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    if entity.pointers.len() != 1
+        || !entity.pointers[0].eq_ignore_ascii_case(urn)
+        || !metadata.get("id")?.as_str()?.eq_ignore_ascii_case(urn)
+        || !hash(&id)
+        || entity.content.is_empty()
+        || entity
+            .content
+            .iter()
+            .any(|f| f.file.is_empty() || !hash(&f.hash))
+    {
+        return None;
+    }
+    let files =
+        ipfs::ContentMap::from_content(entity.content.into_iter().map(|f| (f.file, f.hash)));
+    Some((id, files, metadata.to_string()))
+}
+
 impl InlineCollectibles<'_, '_> {
+    fn use_resolved_wearable(&mut self, urn: &str, result: serde_json::Value) {
+        use collectibles::base_wearables;
+        let Some((id, files, metadata)) =
+            resolved_wearable(urn, result, &base_wearables::base_url())
+        else {
+            return;
+        };
+        let Ok(urn) = CollectibleUrn::<Wearable>::new(urn) else {
+            return;
+        };
+        // Keep the content-addressed paths, aliases and variants used by the
+        // collectible loader so existing asset handles still resolve to the same files.
+        let files = Wearable::with_content_aliases(files)
+            .with(format!("collectible.{}", Wearable::extension()), id.clone())
+            .with(
+                format!("collectible.{}", Wearable::data_extension()),
+                id.clone(),
+            );
+        self.ipfs.add_collection(
+            id.clone(),
+            files,
+            Some(ipfs::IpfsModifier {
+                base_url: Some(base_wearables::content_url()),
+            }),
+            Some(metadata),
+        );
+        self.ipfs
+            .inner
+            .request_bevy_variants(&id, Wearable::variant_entity_kind());
+        self.wearables.insert_inline(urn, id);
+    }
+
     fn register(
         &mut self,
         kind: &str,
@@ -1683,6 +1843,7 @@ fn zoom_scale_of(v: f32) -> f32 {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fit_to_bounds(
     time: Res<Time>,
+    flags: Res<crate::StageFlags>,
     mut orbit: ResMut<OrbitCamera>,
     mut avatars: Query<
         (
@@ -1694,6 +1855,7 @@ fn fit_to_bounds(
         With<PreviewAvatar>,
     >,
     playback: Query<(&AnimationPlayer, &AnimationTransitions)>,
+    processed: Query<&InheritedVisibility, With<avatar::AvatarProcessed>>,
     surfaces: Surfaces,
     windows: Query<&Window, With<PrimaryWindow>>,
     (mut reports, mut emote_events): (
@@ -1723,12 +1885,25 @@ fn fit_to_bounds(
         // now (a registration of a worn item with other files does bring one)
         if outfit_already_built(&built, &gate, &selection.shape.0) {
             state.loaded = Some(now - 1.0);
+            timing(&flags, "avatar-reused");
             // a requested item whose model failed before is still left out
             note_item_failure(&mut gate, failures.get(root).ok());
         }
     }
     for report in reports.read() {
         if report.owner == root {
+            timing(
+                &flags,
+                match report.stage {
+                    AvatarLoadStage::Resolving => "avatar-resolving",
+                    AvatarLoadStage::Loading { .. } => "avatar-building",
+                    AvatarLoadStage::Finished { .. } => "avatar-built",
+                    AvatarLoadStage::Failed { .. } => "avatar-failed",
+                    AvatarLoadStage::Unchanged => "avatar-unchanged",
+                    AvatarLoadStage::Retry { .. } => "avatar-retry",
+                    AvatarLoadStage::Cancelled => "avatar-cancelled",
+                },
+            );
             // `loaded` and `failed`; the timing-only stages change nothing
             state.observe_load(report, now);
             match report.scene_state() {
@@ -1743,7 +1918,6 @@ fn fit_to_bounds(
                 Some((LoadingState::Loading, _)) => {
                     // a build is under way after all: wait for its report
                     built.building = true;
-                    state.loaded = None;
                 }
                 _ => {}
             }
@@ -1779,9 +1953,13 @@ fn fit_to_bounds(
     };
 
     if state.samples.is_none() {
-        // measure the finished outfit once it plays what the host asked for; the page shows the
-        // canvas only on `load`, so the wait is behind the loading spinner (a lost report or an
-        // emote that never starts gives up after 10 s)
+        // The build is hidden while its meshes are attached. Its inherited visibility
+        // changes in PostUpdate, after the new hierarchy has been installed.
+        let visible = state.finished_build.is_some_and(|build| {
+            processed
+                .get(build)
+                .is_ok_and(|visibility| visibility.get())
+        });
         let settled = fit_settled(
             &state,
             &built,
@@ -1789,6 +1967,7 @@ fn fit_to_bounds(
             &selection.shape.0,
             control.duration,
             now,
+            visible && control.seek.is_none(),
         );
         // An emote can arrive after the body settles. Its first poses would then
         // include the idle clip until the animation player finishes blending.
@@ -1800,6 +1979,7 @@ fn fit_to_bounds(
         if (!settled || blending) && now - state.changed_at < 10.0 {
             return;
         }
+        timing(&flags, "sampling");
         // hold the clip and its sound while the pose is stepped through it
         state.restore = Some((control.paused, sound.held));
         sound.held = true;
@@ -1846,6 +2026,7 @@ fn fit_to_bounds(
     control.seek = Some(0.0);
     sound.held = held;
     gate.avatar_framed = true;
+    timing(&flags, "sampled");
     gate.avatar_failed = state.failed;
     let Some((min, max)) = state.seen else {
         return;
@@ -1869,6 +2050,26 @@ fn fit_to_bounds(
         .single()
         .map(|w| w.width() / w.height().max(1.0))
         .unwrap_or(1.0);
+    fit_avatar(
+        &mut orbit,
+        gate.marketplace && gate.item_wanted,
+        min,
+        max,
+        radius,
+        reach,
+        aspect,
+    );
+}
+
+fn fit_avatar(
+    orbit: &mut OrbitCamera,
+    marketplace_wearable: bool,
+    min: Vec3,
+    max: Vec3,
+    radius: f32,
+    reach: f32,
+    aspect: f32,
+) {
     let tan_v = (orbit.fov_degrees.to_radians() / 2.0).tan();
     let tan_h = tan_v * aspect;
     // the distance that keeps a body in view looking at a height: up and down from it, nearer by
@@ -1879,6 +2080,8 @@ fn fit_to_bounds(
         tall.max(wide)
     };
     let ordinary = needs(0.0, ORDINARY_TOP, ORDINARY_REACH, orbit.target.y);
+    let tall_item =
+        marketplace_wearable && orbit.auto_center && !orbit.boundaries && max.y > ORDINARY_TOP;
     if orbit.fixed {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -1891,14 +2094,19 @@ fn fit_to_bounds(
         let middle = (min.y + max.y) / 2.0;
         let distance = ((max.y - min.y) / 2.0 / tan_v).max(radius / tan_h) * MARGIN;
         orbit.fit = distance / orbit.radius.max(0.01);
-        orbit.fit_target = centre_on(&orbit, middle);
-    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary {
-        // too big for the default view: look at its middle, from as far as that needs, with a
-        // little room around it as the Unity renderer's fit keeps
+        orbit.fit_target = centre_on(orbit, middle);
+    } else if needs(min.y, max.y, reach, orbit.target.y) > ordinary || tall_item {
+        // Centre oversized outfits and leave room around the measured poses.
         const MARGIN: f32 = 1.1;
         let middle = (min.y + max.y) / 2.0;
         orbit.fit = (needs(min.y, max.y, reach, middle) * MARGIN / ordinary).max(1.0);
-        orbit.fit_target = centre_on(&orbit, middle);
+        // A tall, narrow hat can exceed the camera's height while staying inside
+        // the ordinary avatar's reach. Keep the same margin above and below it.
+        if tall_item {
+            let half_height = (max.y - min.y) / 2.0;
+            orbit.fit = orbit.fit.max(half_height * MARGIN / (tan_v * orbit.radius));
+        }
+        orbit.fit_target = centre_on(orbit, middle);
     } else {
         orbit.fit = 1.0;
         orbit.fit_target = Vec3::ZERO;
@@ -2062,6 +2270,7 @@ impl Surfaces<'_, '_> {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fit_item(
     time: Res<Time>,
+    flags: Res<crate::StageFlags>,
     mut orbit: ResMut<OrbitCamera>,
     items: Query<(Entity, Ref<AvatarSelection>), With<PreviewItem>>,
     surfaces: Surfaces,
@@ -2108,6 +2317,7 @@ fn fit_item(
     }
     state.done = true;
     gate.item_framed = true;
+    timing(&flags, "item-fit");
     let mut seen: Option<(Vec3, Vec3)> = None;
     surfaces.measure(item, false, &mut |point: Vec3| {
         let (min, max) = seen.get_or_insert((point, point));
@@ -2422,6 +2632,8 @@ fn blend(matrices: &[Mat4], index: &[u16; 4], weight: &[f32; 4]) -> Mat4 {
 struct FitState {
     changed_at: f32,
     loaded: Option<f32>,
+    expected_build: Option<Entity>,
+    finished_build: Option<Entity>,
     failed: bool,
     emote_wanted: bool,
     emote_started: bool,
@@ -2488,10 +2700,22 @@ impl FitState {
     }
 
     fn observe_load(&mut self, report: &AvatarLoadReport, now: f32) {
-        match report.scene_state() {
-            Some((LoadingState::Finished, _)) => self.loaded = Some(now),
+        match report.stage {
+            AvatarLoadStage::Loading { build, .. } => {
+                self.expected_build = Some(build);
+                self.loaded = None;
+                self.finished_build = None;
+            }
+            AvatarLoadStage::Finished { build, .. } => {
+                self.loaded = Some(now);
+                // An earlier outfit can finish just as the host changes the selection.
+                // Only a build started for this outfit can bypass the settling interval.
+                self.finished_build = self.expected_build.filter(|id| *id == build);
+            }
             // the error is the host's answer; the fit still frames what did load
-            Some((LoadingState::FinishedWithError, _)) => {
+            AvatarLoadStage::Failed { .. } => {
+                self.expected_build = None;
+                self.finished_build = None;
                 self.loaded = Some(now);
                 self.failed = true;
             }
@@ -2511,8 +2735,9 @@ struct AvatarBuilt {
     retry_seen: bool,
 }
 
-/// Whether the avatar can be measured for its framing: its outfit loaded a moment ago and plays
-/// the emote the host asked for. An update that leaves the outfit as it was brings no new build,
+/// The marketplace can sample a visible build as soon as its clip plays. Keep the settling
+/// interval for other hosts and as a fallback when a build has no visibility signal.
+/// An update that leaves the outfit as it was brings no new build,
 /// so no report: once the emote has failed (it never starts, and the avatar waits on its clip
 /// with none playing) the avatar is measured as soon as it shows this outfit.
 fn fit_settled(
@@ -2522,9 +2747,12 @@ fn fit_settled(
     shape: &PbAvatarShape,
     duration: f32,
     now: f32,
+    pose_ready: bool,
 ) -> bool {
     let emote_failed = gate.emote_failed.is_some();
-    (state.loaded.is_some_and(|at| now - at > 0.3)
+    (state
+        .loaded
+        .is_some_and(|at| (gate.marketplace && pose_ready) || now - at > 0.3)
         || (emote_failed && outfit_already_built(built, gate, shape)))
         && (!state.emote_wanted || state.emote_started || emote_failed)
         && (duration > 0.0 || emote_failed)
@@ -3020,6 +3248,92 @@ mod tests {
     }
 
     #[test]
+    fn a_worn_pointer_stays_in_use_even_when_the_urn_changes_case() {
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let shape = PbAvatarShape {
+            wearables: vec![urn.to_uppercase()],
+            ..Default::default()
+        };
+        assert!(wears(&shape, urn));
+        assert!(!wears(&shape, &format!("{urn}0")));
+    }
+
+    #[test]
+    fn a_replacement_during_loading_keeps_normal_pointer_resolution() {
+        let worn = ["urn:decentraland:matic:collections-v2:0xAbCd:3".to_owned()];
+        let urn = worn[0].to_ascii_lowercase();
+        let mut gate = LoadGate::default();
+        assert!(can_supply_wearable(&gate, &worn, &urn));
+        assert!(!can_supply_wearable(&gate, &worn, "other"));
+        gate.armed = true;
+        assert!(!can_supply_wearable(&gate, &worn, &urn));
+    }
+
+    #[test]
+    fn only_a_matching_published_wearable_can_supply_its_files() {
+        let peer = "https://peer.example.org";
+        let content = format!("{peer}/content");
+        let urn =
+            "urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3";
+        let result = serde_json::json!({
+            "peer": peer,
+            "entity": {
+                "type": "wearable", "id": "bafkreientity", "pointers": [urn],
+                "metadata": {"id": urn},
+                "content": [{"file": "hat.glb", "hash": "bafkreimodel"}]
+            }
+        });
+        let (id, files, _) =
+            resolved_wearable(&urn.to_ascii_uppercase(), result.clone(), &content).unwrap();
+        assert_eq!(id, "bafkreientity");
+        assert_eq!(files.hash("hat.glb").as_deref(), Some("bafkreimodel"));
+        assert!(resolved_wearable(urn, result.clone(), "https://other.invalid/content").is_none());
+        assert!(resolved_wearable("other", result.clone(), &content).is_none());
+        for path in [
+            "/entity/type",
+            "/entity/id",
+            "/entity/pointers/0",
+            "/entity/metadata/id",
+            "/entity/content/0/hash",
+        ] {
+            let mut bad = result.clone();
+            *bad.pointer_mut(path).unwrap() = serde_json::json!("/bad");
+            assert!(resolved_wearable(urn, bad, &content).is_none());
+        }
+    }
+
+    #[test]
+    fn tall_marketplace_items_fit_even_with_a_narrow_footprint() {
+        let mut orbit = OrbitCamera::default();
+        let top = 2.15;
+        let bounds = |orbit: &mut OrbitCamera, marketplace, height| {
+            fit_avatar(
+                orbit,
+                marketplace,
+                Vec3::ZERO,
+                Vec3::Y * height,
+                0.3,
+                0.3,
+                1.4,
+            );
+        };
+        bounds(&mut orbit, false, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = true;
+        bounds(&mut orbit, true, top);
+        assert_eq!(orbit.fit, 1.0);
+        orbit.boundaries = false;
+        bounds(&mut orbit, true, top);
+        let half_height = orbit.distance() * (orbit.fov_degrees.to_radians() / 2.0).tan();
+        assert!(half_height > top / 2.0);
+        assert_eq!(orbit.pivot().y, top / 2.0);
+        bounds(&mut orbit, true, 1.9);
+        assert_eq!(orbit.fit, 1.0);
+        assert_eq!(orbit.fit_target, Vec3::ZERO);
+    }
+
+    #[test]
     fn the_zoom_scale_brings_a_fitted_view_closer_and_leaves_the_zoom_steps_alone() {
         let mut orbit = OrbitCamera {
             fit_subject: true,
@@ -3285,6 +3599,101 @@ mod tests {
         );
     }
 
+    fn loading_report(build: Entity) -> AvatarLoadReport {
+        AvatarLoadReport::now(
+            Entity::from_raw(1),
+            AvatarLoadStage::Loading {
+                build,
+                outfit_key: None,
+                body_shape: String::new(),
+                wearables_count: 0,
+                visible_wearables_count: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn only_a_matching_build_for_this_outfit_can_skip_settling() {
+        let old = Entity::from_raw(2);
+        let new = Entity::from_raw(3);
+        let finished = |build| {
+            AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Finished {
+                    build,
+                    body_shape: String::new(),
+                },
+            )
+        };
+        let mut state = FitState::default();
+        state.observe_load(&loading_report(old), 0.0);
+        state.outfit_changed(1.0, None, &mut false);
+        state.observe_load(&finished(old), 1.0);
+        assert_eq!(state.finished_build, None);
+        assert_eq!(state.loaded, Some(1.0));
+        state.observe_load(&loading_report(new), 1.1);
+        assert_eq!(state.loaded, None);
+        state.observe_load(&finished(old), 1.2);
+        assert_eq!(state.finished_build, None);
+        state.observe_load(&finished(new), 1.4);
+        assert_eq!(state.finished_build, Some(new));
+        state.observe_load(&loading_report(old), 1.5);
+        assert_eq!(state.finished_build, None);
+        assert_eq!(state.loaded, None);
+        state.observe_load(
+            &AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Failed {
+                    body_shape: String::new(),
+                },
+            ),
+            1.6,
+        );
+        assert!(state.failed);
+        assert_eq!(state.expected_build, None);
+        assert_eq!(state.finished_build, None);
+    }
+
+    #[test]
+    fn marketplace_fit_waits_for_the_finished_build_and_requested_clip() {
+        let shape = PbAvatarShape::default();
+        let built = AvatarBuilt::default();
+        let mut gate = LoadGate {
+            marketplace: true,
+            ..default()
+        };
+        let mut state = FitState::default();
+        let build = Entity::from_raw(2);
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.0, true));
+        state.observe_load(&loading_report(build), 0.9);
+        state.observe_load(
+            &AvatarLoadReport::now(
+                Entity::from_raw(1),
+                AvatarLoadStage::Finished {
+                    build,
+                    body_shape: String::new(),
+                },
+            ),
+            1.0,
+        );
+        assert_eq!(state.finished_build, Some(build));
+        assert!(!fit_settled(
+            &state, &built, &gate, &shape, 1.0, 1.01, false
+        ));
+        assert!(!fit_settled(&state, &built, &gate, &shape, 0.0, 1.01, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.01, true));
+        state.emote_changed(1.01);
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        state.emote_started = true;
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.31, false));
+        gate.marketplace = false;
+        assert!(!fit_settled(&state, &built, &gate, &shape, 1.0, 1.02, true));
+        assert!(fit_settled(&state, &built, &gate, &shape, 1.0, 1.31, true));
+        state.outfit_changed(2.0, None, &mut false);
+        assert_eq!(state.finished_build, None);
+    }
+
     #[test]
     fn a_failed_emote_frames_the_avatar_only_once_it_shows_the_new_outfit() {
         let old = PbAvatarShape {
@@ -3308,7 +3717,7 @@ mod tests {
             ..default()
         };
         // the new outfit's wearables are still being fetched: no report, no build yet
-        assert!(!fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+        assert!(!fit_settled(&state, &built, &gate, &new, 0.0, 5.0, false));
         // nothing built at all yet (the first outfit)
         assert!(!fit_settled(
             &state,
@@ -3316,14 +3725,15 @@ mod tests {
             &gate,
             &new,
             0.0,
-            5.0
+            5.0,
+            false
         ));
         // the outfit as the avatar already shows it
-        assert!(fit_settled(&state, &built, &gate, &old, 0.0, 5.0));
+        assert!(fit_settled(&state, &built, &gate, &old, 0.0, 5.0, false));
         // the new outfit's build reported
         built.shape = Some(new.clone());
         state.loaded = Some(4.0);
-        assert!(fit_settled(&state, &built, &gate, &new, 0.0, 5.0));
+        assert!(fit_settled(&state, &built, &gate, &new, 0.0, 5.0, false));
     }
 
     #[test]

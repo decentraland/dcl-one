@@ -5,10 +5,14 @@
 // the members, the Members tab's sections, the photos and the events are read a page at a time.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirmation, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
+import deleteImage from '../../assets/modal/illustration-delete.png'
+import kickIcon from '../../assets/confirmation/kick-icon.png'
+import banIcon from '../../assets/confirmation/ban-icon.png'
+import transferIcon from '../../assets/confirmation/transfer-icon.png'
 import listeningIcon from '../../assets/voice/stream-listening.png'
 import chatIcon from '../../assets/communities/chat-icn.png'
 import menuIcon from '../../assets/communities/menu-vertical-icn.png'
@@ -461,23 +465,28 @@ export function communityLink(id: string): string {
   return `${siteUrl(`/social/communities/${encodeURIComponent(id)}`)}?utm_org=dcl&utm_source=${utmSource()}&utm_medium=organic&utm_campaign=communities`
 }
 
+const confirmationPicture = (community: Community): string => (community.thumbnail != null && community.thumbnail !== '' ? community.thumbnail : defaultThumbnail)
+
 /** The question before leaving, from the card's Joined button and its menu. */
 export function confirmLeave(community: Community): Promise<boolean> {
-  return showConfirm({
-    title: `Are you sure you want to leave '${community.name}'?`,
-    body: community.thumbnail != null && community.thumbnail !== '' ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
-    confirmLabel: 'YES',
-    cancelLabel: 'NO'
+  return showConfirmation({
+    text: `Are you sure you want to leave ${community.name}?`,
+    image: confirmationPicture(community),
+    imageRim: true,
+    quitBadge: true,
+    confirmLabel: 'LEAVE',
+    cancelLabel: 'CANCEL'
   })
 }
 
-/** The question before rejecting an invite, on the card and on a browse card. */
+/** The question before rejecting an invite. */
 export function confirmRejectInvite(community: Community): Promise<boolean> {
-  return showConfirm({
-    title: `Are you sure you want to delete your invitation to the [${community.name}] Community?`,
-    body: community.thumbnail != null && community.thumbnail !== '' ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
-    confirmLabel: 'YES',
-    cancelLabel: 'NO'
+  return showConfirmation({
+    text: `Are you sure you want to delete your invitation to ${community.name}?`,
+    image: confirmationPicture(community),
+    imageRim: true,
+    confirmLabel: 'DELETE INVITE',
+    cancelLabel: 'CANCEL'
   })
 }
 
@@ -678,28 +687,22 @@ export function CommunityModal({
   // a transfer, a kick or a ban is asked first; promoting and demoting run at once
   const askMemberAction = (member: CommunityMember, action: CommunityMemberAction): void => {
     const name = splitName(member.name).base
-    const face = <Avatar src={member.picture} name={name} color={knownUserColor(member.address, member.name)} size={64} />
+    const user = { name, picture: member.picture, color: knownUserColor(member.address, member.name) }
     const confirm =
       action === 'transfer'
-        ? showConfirm({
-            title: `Transferring Community Ownership to ${name}`,
-            body: (
-              <div className={styles.confirmTransfer}>
-                <div className={styles.confirmFaces}>
-                  {me != null && <Avatar src={me.picture} name={splitName(me.name).base} color={knownUserColor(me.address, me.name)} size={64} />}
-                  <MenusTransferCommunity size={24} />
-                  {face}
-                </div>
-                <p>Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you.</p>
-              </div>
-            ),
+        ? showConfirmation({
+            text: `Transferring Community Ownership to ${name}`,
+            subText: 'Once you transfer ownership of a Community, you will be demoted from Owner to Moderator. This action cannot be undone by you.',
+            image: transferIcon,
+            user,
+            fromUser: me != null ? { name: splitName(me.name).base, picture: me.picture, color: knownUserColor(me.address, me.name) } : undefined,
             confirmLabel: 'TRANSFER',
             cancelLabel: 'CANCEL'
           })
         : action === 'kick'
-          ? showConfirm({ title: `Are you sure you want to remove [${name}] from the [${community.name}] Community?`, body: face, confirmLabel: 'KICK', cancelLabel: 'CANCEL' })
+          ? showConfirmation({ text: `Are you sure you want to remove ${name} from ${community.name}?`, image: kickIcon, user, confirmLabel: 'REMOVE', cancelLabel: 'CANCEL' })
           : action === 'ban'
-            ? showConfirm({ title: `Are you sure you want to ban [${name}] from the [${community.name}] Community?`, body: face, confirmLabel: 'BAN', cancelLabel: 'CANCEL' })
+            ? showConfirmation({ text: `Are you sure you want to ban ${name} from ${community.name}?`, image: banIcon, user, confirmLabel: 'BAN', cancelLabel: 'CANCEL' })
             : Promise.resolve(true)
     void confirm.then((yes) => {
       if (yes) runMemberAction(member, action)
@@ -719,10 +722,10 @@ export function CommunityModal({
     onMemberMenu(member, anchor, actions, () => setMenuFor(null))
   }
   const confirmDelete = (): void => {
-    void showConfirm({
-      title: `Are you sure you want to delete [${community.name}] Community?`,
-      body: showCover ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
-      confirmLabel: 'CONTINUE',
+    void showConfirmation({
+      text: `Are you sure you want to delete ${community.name}?`,
+      image: deleteImage,
+      confirmLabel: 'DELETE',
       cancelLabel: 'CANCEL'
     }).then((yes) => {
       if (yes) onDelete?.(community.id)
@@ -755,9 +758,10 @@ export function CommunityModal({
     return () => observer.disconnect()
   }, [showPlacesPlus])
   const confirmRemovePlace = (place: CommunityPlace): void => {
-    void showConfirm({
-      title: `Are you sure you want to delete [${place.title}] from [${community.name}]'s Places?`,
-      body: "Photos and events associated with this Place won't appear on the Community's profile anymore.",
+    void showConfirmation({
+      text: `Are you sure you want to remove ${place.title} from ${community.name}’s Places?`,
+      subText: "Photos and events associated with this Place won't appear on the Community's profile anymore.",
+      image: deleteImage,
       confirmLabel: 'DELETE',
       cancelLabel: 'CANCEL'
     }).then((yes) => {

@@ -97,6 +97,19 @@ async fn handle_connection(state: Arc<State>, paths: Vec<String>, socket: WebSoc
     // Transport attach runs later on the server loop; its callback order
     // must not decide authentication-time eviction.
     let address_key = address.to_string();
+    let membership = match state
+        .ctx
+        .enter_voice_presence(&address_key, &slot.close)
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error,"Social socket registration failed");
+            dcl_metrics::counter!("ws_close_codes","code"=>"1013").increment(1);
+            let _ = socket.send(close_message((1013, "Please retry"))).await;
+            return Ok(());
+        }
+    };
     state
         .ctx
         .admission()
@@ -119,6 +132,7 @@ async fn handle_connection(state: Arc<State>, paths: Vec<String>, socket: WebSoc
         let (code, reason) = RPC_TRANSPORT_CLOSED;
         slot.close.end(code, reason);
         state.ctx.admission().release(&address_key, &slot.close);
+        state.ctx.leave_voice_presence(membership).await;
         return Err(anyhow!("attach transport: {e:?}"));
     }
     // The socket keeps its place in the pool until its close frame is out.
@@ -126,6 +140,7 @@ async fn handle_connection(state: Arc<State>, paths: Vec<String>, socket: WebSoc
     // The server's close handler also frees it; writer completion releases
     // admission even when the server has not processed transport cleanup yet.
     state.ctx.admission().release(&address_key, &slot.close);
+    state.ctx.leave_voice_presence(membership).await;
     Ok(())
 }
 

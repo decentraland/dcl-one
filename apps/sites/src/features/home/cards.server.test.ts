@@ -30,6 +30,11 @@ describe("when building a Home live event card", () => {
     };
   });
 
+  it("omits both the count and its label when the event has no scene reading", () => {
+    const [item] = whatsOnCards([{ ...card, users: undefined }], profiles, now);
+    expect(item).toMatchObject({ users: undefined, usersLabel: undefined });
+  });
+
   it("should floor elapsed minutes and use the available RSVP face", () => {
     expect(whatsOnCards([card], profiles, now)[0]).toMatchObject({
       started: {

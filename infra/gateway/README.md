@@ -6,7 +6,9 @@ On the apex, a top-level browser navigation to an unclaimed page receives the Si
 
 The exact `/places/place?position=...` and `/places/world?name=...` endpoints, including their trailing-slash forms, stay backend social cards; `/places/place/<position>`, `/places/world/<name>` and their `.data` requests go to Sites, and the JSON catalogue stays under `/places/api`.
 
-The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. The bundled image uses the `/events` mount; `EVENTS_BASE_URL` remains the legacy website origin used by sitemaps, world-event default posters and Slack links. Notification page links use the independent `EVENTS_SITE_URL` Sites origin (default `https://decentraland.org`).
+The exact `/events/assets/event-default.webp` path serves Catalyst's bundled event image. Event uploads and mirrored posters use the node's `PUBLIC_URL` plus the `/events-assets-099ac00` mount. `EVENTS_BASE_URL` selects the website base for sitemaps and Slack links. Both legacy bases use the bundled World-event default, and a custom base supplies its own at `/images/event-default.jpg`.
+
+On `island` and `journey`, set `PUBLIC_URL` to the gateway that serves Sites. Event notification page links then use `PUBLIC_URL` and travel links use `PUBLIC_URL/jump`. See the [event deployment settings](../../services/catalyst/docs/events.md#public-urls-and-image-paths) for overrides and the published link policy.
 
 ## Event poster conversion
 
@@ -66,7 +68,7 @@ unlisted private gateway, without a peer address, or when the trusted proxy
 forwards no public address, relay requests get no burst limit and only the per-wallet daily quota applies;
 the API logs one warning naming `HTTP_TRUSTED_PROXY_CIDRS`.
 
-Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, the node uses its bind address (for example `http://0.0.0.0:<port>`), which is only a local fallback and cannot provide public image or notification links. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
+Set `PUBLIC_URL` to the externally reachable node base URL, including its port and any deployment prefix. Without it, event responses use root-relative paths for local posters and the bundled default. Notices need a public base to include the bundled image. See [event client and deployment guidance](../../services/catalyst/docs/events.md).
 
 ```sh
 nix build .#image-gateway --out-link .cache/gateway-image
@@ -82,8 +84,14 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_DOMAIN` | `localhost` | Base domain |
 | `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations. Requests are spread over them, except `/auth-api/socket.io` and `/social-rpc`, which reach one of them by client address |
+| `GATEWAY_ACTIVE_READINESS` | `false` | Probe individually addressable Catalyst processes and use only admitted addresses in the full gateway |
+| `GATEWAY_HEADLESS_APIS` | `false` | Discover the API and connector pods of one headless Service. Requires active readiness and a separate presenter |
+| `GATEWAY_WORKER_DRAIN_SECONDS` | `600` | Maximum time for old nginx workers to finish requests after an active membership change |
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
-| `GATEWAY_PRIMARY_UPSTREAMS` | empty | The one API process that runs with `FLEET_JOBS_ENABLED=true`. It takes `/ws`, `/archipelago-ea-ws-connector/ws`, `/archipelago-ea-stats/ws` and `/cast-presenter-service`, whose state that process holds for the node. Empty, they take `GATEWAY_APIS_UPSTREAMS`: set it as soon as the node runs more than one API process |
+| `GATEWAY_PRIMARY_UPSTREAMS` | empty | One API process serving Cast presentations. Also handles connector sockets unless overridden. Falls back to the API pool when unset, so set it when running multiple API processes |
+| `GATEWAY_CONNECTOR_UPSTREAMS` | empty | One filtered service or two stable connector candidates (`host:port`). Requires a separate primary setting. Available on the full gateway only |
+| `GATEWAY_DNS_VALID_SECONDS` | `10` | Positive integer seconds for nginx to cache upstream DNS answers |
+| `GATEWAY_CAST_DNS_GRACE_SECONDS` | `60` | Positive integer seconds an active gateway may keep probing a cached Cast primary during temporary DNS failures |
 | `GATEWAY_SCENE_INSIGHTS_UPSTREAMS` | empty | Scene insights API destinations (its port 5000); empty leaves `/multiplayer-scenes-insights-service/` and its host unrouted |
 | `GATEWAY_ADMIN_CIDRS` | empty | Operator networks; empty denies all |
 | `GATEWAY_TRUSTED_PROXY_CIDRS` | empty | Proxies trusted for client IP and scheme |
@@ -96,6 +104,220 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_CONTENT_DIR` | `<GATEWAY_STORAGE_ROOT>/contents` when set | Content tree mounted read-only; API sets `STORAGE_X_ACCEL_BASE=/__protected_storage` |
 | `GATEWAY_MODE` | empty | Empty renders the full gateway; `scene-storage` renders only [scene storage](#scene-storage-mode). Any other value fails at startup |
 
+### Active readiness
+
+Keep the default when service discovery already filters by readiness. For
+two individually addressable replicas, configure each gateway identically.
+Choose one Cast primary. Both connector candidates must support the leased
+role described below.
+
+```sh
+GATEWAY_ACTIVE_READINESS=true
+GATEWAY_APIS_UPSTREAMS=api-a:5210,api-b:5210
+GATEWAY_PRIMARY_UPSTREAMS=api-a:5210
+GATEWAY_CONNECTOR_UPSTREAMS=api-a:5210,api-b:5210
+```
+
+Use a literal IP or a stable name for each process.
+A load-balanced service address could send a probe and a request to
+different processes. The supervisor uses the container's system resolver
+and pins traffic to the address it probed. It accepts one address per
+family and prefers IPv4 when both are present. If the name disappears or
+returns multiple distinct addresses in one family, the supervisor logs
+the exclusion and drops the address. During a slow lookup or a temporary
+resolver failure, it keeps probing the last address. Cast accepts a lookup
+from the current sampling round or a cached answer no older than
+`GATEWAY_CAST_DNS_GRACE_SECONDS` (default 60). An expired cached answer
+withdraws only Cast at the next membership update, even
+when a single API serves all roles. A changed address
+must qualify before it can receive traffic.
+Use at most 32 distinct destinations across these three settings.
+Sites and scene insights continue to use nginx DNS and passive failover.
+
+- Use `/_gateway/healthz` for gateway liveness and `/_gateway/ready` for
+  ordinary API traffic. The latter returns 503 until an API qualifies.
+  Keep the gateway reachable for socket admission independently. Removing
+  it from a shared listener on API readiness loss also removes that path
+  to the connector.
+- The API and Cast pools require `/health/ready`. Socket.IO and Social RPC
+  keep their client affinity across the eligible API addresses. The three
+  connector paths use only `/health/connector`. Without an explicit connector
+  list the gateway probes the primary or, for a single API, that process.
+  A non-200 response or a refused connection removes the address for
+  that role on the first check. Two consecutive timeouts also remove it.
+  Admission takes two consecutive passes. A route without an eligible
+  process returns 503.
+- The gateway also reads `/health`. After two consecutive diagnostic failures
+  it prefers API peers with working PostgreSQL and, when configured, NATS.
+  Two consecutive passes end that preference. If every ready replica has
+  failing diagnostics, all HTTP-ready processes remain eligible. Cast stays
+  on its single primary. These probes never trigger process restarts.
+- Sampling starts at most once per second. Each round waits up to one second
+  for DNS and 2.5 seconds for concurrent HTTP checks. The supervisor applies
+  the latest membership through graceful nginx reloads at least two seconds
+  apart. When the only change adds peers to pools that can still serve
+  traffic, it waits at least ten seconds after the last reload. Sampling
+  continues during both intervals.
+- Buffered POST, PUT, PATCH and DELETE requests to the ordinary API pool
+  select a replica after the gateway has received the entire body. The
+  receiving worker applies the public route, limits and trusted headers.
+  It then opens a fresh connection to a private nginx Unix socket. A
+  serving worker forwards the body directly to an admitted replica, or
+  returns 503 when the API pool is empty. Keep
+  `/tmp/gateway` private to the gateway user (mode 0700). Content
+  deployments and Builder videos stream directly to the original replica.
+  Connector, Cast and client-affinity routes retain their own selection.
+- Budget four connection slots per dispatched write across the workers
+  (client, both ends of the Unix connection and upstream). A worker has
+  1,024 slots. At perfect balance, 256 writes per worker is a theoretical
+  ceiling before listeners, idle connections and other requests. Leave
+  headroom in the file descriptor limit for upload files and logs. A full
+  socket backlog can return 502. Each private dispatch logs the HTTP method,
+  upstream address, status, upstream response time and public request ID
+  to stdout under `gateway dispatch`. Only the outer hop applies public
+  limits and headers.
+- Existing upgraded connections can finish on the old workers. The
+  supervisor verifies each revision over a private socket. It warns after
+  five seconds and retries for up to another five seconds. A failed check
+  after that deadline stops the gateway. On SIGQUIT it waits for nginx
+  to drain even during confirmation. Nginx closes remaining connections
+  after `GATEWAY_WORKER_DRAIN_SECONDS`.
+  Allow enough time for the longest expected upload. Clients with longer
+  sessions should reconnect.
+- Alert on `gateway nginx worker count high` in the supervisor log. On Linux
+  with procfs available, the supervisor warns once when the nginx master's
+  child count reaches eight times the startup count. It counts serving and
+  draining workers together and rearms below that threshold. Check for
+  flapping peers and long-lived sockets before shortening the drain time.
+  If procfs is unavailable or the initial worker count is zero, the supervisor
+  logs `gateway nginx worker monitoring disabled` once at startup. Use
+  external worker monitoring in that case.
+
+During rollout, send continuous reads and uniquely identifiable writes
+through each gateway. Pause a Worlds deployment partway through its upload.
+Withdraw A, confirm new requests go to B, then finish the upload and check
+that B received it once. Restore A and repeat in reverse. Measure the
+interval from withdrawal to the last new assignment under peak load,
+including the overlap of serving and retiring nginx workers. Set `SERVE_DRAIN_DELAY_MS`
+above it on every replica. Its default of zero provides no propagation
+time. Repeat with a stopped process and a lost mount. A hard failure can
+interrupt an in-flight request. Active mode sends each Catalyst request
+to at most one destination, including buffered PUTs and DELETEs. Clients
+can retry reads and should reconnect and re-establish
+their subscriptions. Reconcile a write whose result is unknown before
+resubmitting it.
+
+When replacing an active gateway, withdraw it from the external load balancer
+and send SIGQUIT to the supervisor. It reloads nginx without public listeners.
+Workers receiving bodies can still dispatch writes through the private socket
+while the supervisor continues checking replica readiness. After the public
+workers have exited, the supervisor sends SIGQUIT to nginx. Without Linux
+procfs the supervisor allows the full `GATEWAY_WORKER_DRAIN_SECONDS` interval.
+The first SIGQUIT starts that deadline. Sending it again leaves the deadline
+unchanged. The retiring nginx workers start their own timers at the later
+reload. During that difference of a few seconds, a slow upload can finish
+buffering after the supervisor closes the private dispatch listener. The
+gateway can return 502 without reaching an API. Budget for probe rounds and
+reload confirmation within the drain interval and allow additional time for
+process exit. SIGTERM interrupts the drain.
+Allow the destination API time to finish requests it has already received.
+
+### Rolling pods with a headless Service
+
+Use this configuration when every API pod can hold the connector lease and
+the deployment replaces pods under one DNS name.
+
+```sh
+GATEWAY_ACTIVE_READINESS=true
+GATEWAY_HEADLESS_APIS=true
+GATEWAY_APIS_UPSTREAMS=api-peers:5210
+GATEWAY_CONNECTOR_UPSTREAMS=api-peers:5210
+GATEWAY_PRIMARY_UPSTREAMS=cast-presenter:5210
+```
+
+Give `api-peers` a selector for the API pods, `clusterIP: None` and
+`publishNotReadyAddresses: true`. Use the pod port. Keep the ordinary
+Service for clients that need HTTP-ready peers only. The gateway probes
+each address directly, so a storage failure can withdraw a pod from the full API pool
+while it still owns the connector. Give Cast its own single-process name
+and keep it outside the selector. A virtual IP can send the probe and
+the subsequent request to different pods.
+
+The gateway sorts and deduplicates addresses and uses IPv4 when available.
+Use one common address family throughout the fleet. It withdraws a missing
+name or an answer with more than 31 pod addresses. A temporary resolver
+failure allows up to ten seconds of continued probing of the previous
+addresses. New addresses need two passing samples for each role.
+
+If the full API pool is empty, a 503 from `/health/ready` with
+`X-Catalyst-Core-Ready: 1` can keep selected requests on previously ready
+processes. This includes Places queries, content status and deployment
+listings, auth requests and auth Socket.IO. The same method and path
+rules apply after request buffering. File downloads, uploads and
+unclassified routes stay on the full pool and receive 503 when it is
+empty. A plain 503, a timeout or withdrawal of the listener cannot grant
+fallback. Keep `/_gateway/healthz` for the running gateway's own readiness
+and `/_gateway/ready` for startup. A restored peer needs two full passes
+to resume ordinary traffic. See the
+[storage fault isolation decision](../../docs/adr/2026-12-20-storage-fault-isolation.md).
+
+Check `GET /_gateway/rollout` separately from gateway readiness. It returns
+503 during a mixed release, a surge or an incomplete pool. A 200 response
+reports `commitHash` and `replicas` when all discovered APIs are admitted,
+their two latest healthy reports agree on the revision and process count,
+that count matches the pool size and one connector is admitted. The
+response reflects the last applied nginx configuration. Compare with the
+expected image revision and deployment size. An unpublished revision
+prevents verification. This check covers the API pool only.
+
+### Connector handoff
+
+Before setting `GATEWAY_CONNECTOR_UPSTREAMS`, deploy Catalyst with
+[leased candidate support](https://github.com/decentraland/dcl-one/pull/5112).
+Set `CONNECTOR_ENABLED=true` and `CONNECTOR_ROLE_LEASED=true` on both
+candidates with the same lease namespace. Verify one answers `/health/connector`
+with 200 and the other refuses WebSocket upgrades with 503. A candidate can also
+serve API traffic. Never use the address of a pool containing API-only replicas.
+
+Outside headless mode, choose one of two configurations for `GATEWAY_CONNECTOR_UPSTREAMS`.
+
+- With passive routing and role discovery, name one service that publishes only the candidate
+  passing `GET /health/connector` with HTTP 200. Probe each process directly.
+  Keep ordinary API readiness (`/health/ready`) independent of connector
+  readiness. A pod readiness probe shared by two Services cannot express both.
+- Without role discovery, name two candidates, for example
+  `connector-a:5210,connector-b:5210`. Each must resolve to a single stable,
+  distinct peer. In passive mode the gateway validates address syntax but
+  cannot detect DNS aliases or multiple records. Both must mount the socket routes and
+  compete for the same lease. A standby must answer 503 to an upgrade.
+  With passive routing a plain API replica returning 404 prevents retry. Standby responses never
+  quarantine the peer, so a new owner is eligible immediately. With two
+  healthy peers, round robin sends roughly half of new handshakes to the
+  standby first, adding a round trip to those requests.
+
+The connector pool receives `/ws`, `/archipelago-ea-ws-connector/ws`,
+`/archipelago-ea-stats/ws` and their subpaths. With passive routing a new handshake can try one
+other resolved peer after a connection error, timeout or 503. The 2 second
+connect timeout only covers TCP establishment. A peer that accepts TCP and
+stalls before sending headers can delay retry for the full 600 second
+`proxy_read_timeout`. Lowering that timeout would also shorten the idle life
+of established sockets. Use readiness-filtered discovery to remove stalled
+peers and bound the handshake wait in the client.
+
+With a single destination the client must retry. Existing
+connections still require client reconnection when the owner exits.
+Cast uploads and slides remain pinned to `GATEWAY_PRIMARY_UPSTREAMS`.
+
+On a planned withdrawal, measure the interval from readiness loss to the
+last new assignment at every gateway. Allow for probe intervals, discovery
+propagation and DNS caching before closing listeners. Verify a fresh upgrade
+through each socket alias on takeover and check that Cast still reaches the
+same process. To revert to an unleased connector, stop all leased candidates first.
+Restore the connector on the pinned primary and verify its admission before
+removing the override.
+
+### Content tree
+
 `GATEWAY_CONTENT_DIR` selects the content tree directly, for example
 `/shared/content`. It takes precedence over `GATEWAY_STORAGE_ROOT`, whose
 existing `<root>/contents` layout remains the default. Mount the content tree
@@ -103,6 +325,19 @@ read-only and keep `STORAGE_X_ACCEL_BASE=/__protected_storage` on the API.
 The application authorizes delivery before redirecting to that internal
 location; the gateway does not probe other trees. Do not mount private item
 files or report evidence beneath the content tree.
+
+The gateway advertises `X-Storage-Cache-Handoff: 1`. After authorization
+Catalyst sends the file's cache policy in `X-Storage-Cache-Control` and the
+gateway applies it to a successful transfer. Without this signal Catalyst
+sends ordinary `Cache-Control`, which nginx carries across the redirect.
+If the gateway cannot open the file, it returns 503 with `Retry-After: 5`
+and `Cache-Control: no-store`. With an API that always sends ordinary
+`Cache-Control`, nginx retains that policy alongside `no-store` on errors.
+Direct requests to the internal location receive 404.
+Check the bytes through each gateway after publication. If a
+gateway reads a separately replicated copy, include that copy in the
+[storage checks](../../services/catalyst/docs/storage.md)
+or turn off file handoff by unsetting `STORAGE_X_ACCEL_BASE`.
 
 - Publish only port 8080; keep APIs and Sites private; terminate TLS before it.
 - Operator paths (`/admin`, `/server`, `/metabase`, telemetry admin, and an `admin` segment directly under an API mount or its `/v1` or `/api`, such as `/rpc/admin` or `/shop-api/v1/admin`, and the worlds `/worlds-content-server/gc` and `/reprocess-ab`) are gated on the normalized path; an allowed network does not authenticate.
@@ -112,7 +347,7 @@ files or report evidence beneath the content tree.
 - `/internal/pulse`, `/internal/message-router` and `/metrics` are not public; internal callers use the APIs' private address.
 - Client affinity: `/auth-api/socket.io` and `/social-rpc` (the `rpc-social-service-ea` host included) reach one API process per client address, by a consistent hash over `GATEWAY_APIS_UPSTREAMS`. An Engine.IO session lives in one process, and so do the Social sockets' cap per account and subscription budget, which are then the client's as with one process. Two limits: every client behind one address (a carrier NAT, an office) shares a process, and a proxy in front of the gateway that is not in `GATEWAY_TRUSTED_PROXY_CIDRS` makes every client hash alike, so one process takes them all. A change of the replica set moves some clients to another process on their next connection.
 - Limits: bodies 1 MiB (content deployments 2,096, worlds deployments 360, world settings 12, world storage 529,408 bytes (the service's largest body plus slack), builder collection saves 2, item files 21 and validator verdicts 5, builder item videos 251,048,576 bytes streamed unbuffered, report evidence 5; `/_scene` is the node's and keeps the 1 MiB default); 100 r/s per client with a burst of 300 (`GATEWAY_READ_RATE`, `GATEWAY_READ_BURST`; content 100, worlds writes and admin routes 30, Segment webhooks under `/events-notifier` 300 with a burst of 600, deployments 5 with a burst of 200 for content and 4 for worlds); 10 deployment or report evidence uploads in flight per client, then 429; `%3F` in paths returns 400, except in a `/world-storage` path forwarded unrewritten.
-- Request bodies are buffered in `/tmp/gateway` before the APIs see them, except content deployments, which stream to the APIs, where they are spooled to the storage disk. With `--tmpfs /tmp` as above, that buffer is memory, and a body that does not fit fails with nginx's own 500. Size the tmpfs for the buffered uploads in flight (10 per client, worlds deployments up to 360 MiB each), or mount a disk volume at `/tmp`.
+- Request bodies are buffered in `/tmp/gateway` before the APIs see them, except content deployments and Builder videos, which stream to the APIs. With `--tmpfs /tmp` as above, that buffer is memory, and a body that does not fit fails with nginx's own 500. Size the tmpfs for the buffered uploads in flight (10 per client, worlds deployments up to 360 MiB each), or mount a disk volume at `/tmp`.
 - World storage keys: a `storage.<domain>`, `world-storage.<domain>` or `gateway.<domain>/storage` request is forwarded from the path as the client sent it, under `/world-storage`, so `%2F` and `%3F` in a key reach the service; a path with dot or empty segments takes the normalized rewrite instead. The storage body cap answers the service's JSON 413.
 - `/world-storage` (after host rewriting): reads 100 r/s per client (burst 400), writes also 30 r/s (burst 60). Each client address in `GATEWAY_STORAGE_TRUSTED_CIDRS` gets a separate 1000 r/s budget (burst 1000); the allowance is per address, not per CIDR, and never disables limiting. Startup rejects overlaps with `GATEWAY_TRUSTED_PROXY_CIDRS`.
 
@@ -176,3 +411,8 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 Both servers log each request to stdout in nginx's `combined` format followed by `$request_time` and
 `$upstream_response_time` (seconds; `-` when no upstream was asked, a comma-separated list after a retry).
 The scene storage server logs the connection's address and `-` for the referrer and the user agent.
+With active readiness enabled the public log appends `request_id=<id>`. Match this field
+to the private `gateway dispatch` line to identify the API replica that handled a write.
+The gateway generates the ID, replaces any client-supplied `X-Gateway-Dispatch-Id`
+on the private hop and removes the header before sending the request to an API.
+The private dispatch log omits the request path and query.

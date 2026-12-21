@@ -127,8 +127,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   one whose vertices are black would draw black, not its texture. An avatar drops the attribute
   from the meshes of a wearable unless its metadata sets `data.useVertexColor` to `true`; the
   body is a wearable and answers for its own meshes. The absent flag is compatibility for the
-  wearables published before it existed, not the default for new ones: the creator tools are to
-  set it to `true` on every new wearable, and do not write it yet. Unity does not read the flag.
+  wearables published before it existed, not the default for new ones: the item editor sets
+  it to `true` on every new wearable, with a switch to turn it off. Unity does not read the flag.
   Emote props keep their colours. See the
   [decision record](../../../../docs/adr/2026-11-30-wearable-vertex-colour-opt-in.md).
 - **A Material that names a glTF keeps the glTF's rules.** An SDK unlit material is opaque
@@ -466,9 +466,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The setting is the scene's request for the `DisableVoice` permission, asked once per visit.
     The permission allows by default; a player who refuses it for the scene, the realm or
     everywhere keeps nearby voice there, and the use shows in the HUD's permissions popover
-    like any other. Nothing is turned off while the player has not answered. A question the
-    player leaves the scene without answering is withdrawn, and records no use. A teleport
-    that lands in the same scene is the same visit.
+    like any other (while the popover is shown; see "The Scene permissions list is hidden").
+    Nothing is turned off while the player has not answered. A question the player leaves the
+    scene without answering is withdrawn, and records no use. A teleport that lands in the same
+    scene is the same visit.
   - Don't leave the mic open: entering closes it, the `Microphone` key and the HUD cannot open it,
     and leaving does not reopen it. Each refused open counts in `MicState.refusals`, and the HUD
     toasts "Nearby voice chat unavailable in this scene." when the count goes up.
@@ -644,13 +645,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   pending comes from the user's own join requests, read when the grid's first page loads and when a
   closed community's card opens, and kept from the request's answer, as unity-explorer's. The
   card always shows its member count; unity-explorer shows it only behind its members-counter
-  flag. Live streams show as a card's LIVE chip and the grid's Streaming filter, not as
+  flag. Live streams show as a card's stream tag and the title bar's Voice Streaming switch, not as
   unity-explorer's separate Voice Streaming section (for an invited card, see Community invites
   below). A failed read shows unity-explorer's error toast
   and leaves the grid empty, with no count, where unity-explorer leaves its spinner running. A
   card shows no spinner while its join or request runs. My Communities is every membership, read
   apart from the grid; when that read fails the list stays as it was and the page asks again the
-  next time it opens, without unity-explorer's "error loading My Communities" toast.
+  next time it opens, without unity-explorer's "error loading My Communities" toast. While it is
+  read the column shows placeholder rows, with no VIEW ALL and no Invites & Requests; a first read
+  that fails ends them, leaving the title over an empty list with Invites & Requests. VIEW ALL and
+  the My Communities title both show every membership in the main area and keep their labels; the
+  main area's Back returns to every community.
 - **Community invites and join requests.** As unity-explorer: the browser's Invites & Requests
   opens Invites, Requests Received (only for a user who owns or moderates a community; one group
   per community, each request with ACCEPT, REJECT and the member menu without owner actions) and
@@ -881,7 +886,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   The count is ENet's, so resyncs, a fragmented handshake and announcements count too: a burst of
   them holds a teleport or emote for a round trip, which ENet's acknowledgements, not tracked per
   message, cannot tell apart. A realm change withdraws a held teleport, as it does the pacer's.
-  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`).
+  WebTransport exposes no acknowledgements, so the web build has no such gate (`native.rs`). Its
+  outbound task never waits on a write: it keeps only the newest input, written once the datagram
+  writer has room, and a teleport drops one still waiting (`wasm.rs`). It closes the session, so
+  the client reconnects, past 1024 reliable writes queued in the stream writer, which only a server
+  that stops reading the stream reaches: Chrome first buffers about 1.3 MB of them, and a working
+  session queues tens. Pausing the outbound drain at the cap instead would hold inputs back too.
 - **The native uplink is probed every 250 ms, and inputs are spaced on a long round trip.**
   ENet's own ping waits 500 ms after the last acknowledgement and only while nothing reliable is
   in flight; probing only then as well keeps one probe out and an acknowledgement once per round
@@ -1166,7 +1176,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   hidden avatar or passport and changed movement all happen under a permission that allows by
   default, so nothing asks. The permissions popover lists them under "In force now" for the
   scene the player stands in, and each row opens that scene's rule, so the player can refuse
-  it there. There is no separate restrictions list.
+  it there. There is no separate restrictions list. While the popover is hidden (see "The
+  Scene permissions list is hidden"), these effects cannot be refused.
   - The engine reports a start and an end on the permission-used stream (`inForce`), read
     from the effect itself, not from the grant: a granted camera permission with no camera
     held lists nothing. A stream that attaches is sent everything in force.
@@ -1270,6 +1281,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     menu.
   - The list Invite to Community opens keeps the default menu surface.
   - The head shows no DCL Foundation mark: the card's data does not say whose wallet is official.
+  - The passport's options leave out Jump to Location, which is its header's button alone (below).
   - Which rows each list's menu offers is unchanged (a request's: View Profile, Block, Report;
     a blocked user's: View Profile), and so is where the menu opens.
 - **Where Gift is offered.** The profile card of chat names, nametags and the friend row (after
@@ -1523,9 +1535,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     mips is the intended format; its encoder was not available when they were added. Until then
     they sit uncompressed on the GPU (RGBA8 with mips, about 28 MB for the five), where Unity's
     import compresses them.
-  - Until a texture has loaded, and for good if it fails to decode, its one-texel stand-in is
-    drawn: the ground flat green, the rock grey. Unity has no such state; its textures ship in
-    the build.
+  - They are bound as the layers of two array textures, the splat and the ground and sand
+    colours in one and the cliff's colour and normal in the other, where Unity binds each on its
+    own: some devices let a pipeline's fragment stage bind 16 sampled textures, and the mesh view
+    and `StandardMaterial` take 15 of them. An array has one format, sRGB for the colours, so the
+    splat and the normal are stored through the inverse of the sRGB curve and a sample returns
+    the file's value to within 1.03 of its 255 steps.
+  - Until every file of an array has loaded or failed, the array's one-texel stand-ins are
+    drawn: the ground flat green, the rock grey. A file that fails to decode, or is not 1024
+    texels of 8-bit RGBA, stays a flat layer of its stand-in for good, and the other layers of
+    its array keep their files. Unity has no such state; its textures ship in the build.
 - **Grass, flowers and reeds** are placed by unity-explorer's scatter rules (its hash, its 16 by
   16 jittered grid of 256 grass instances a parcel, 16 flowers of each of two kinds where the
   ground is not sandy, 16 reeds shared out over the sandy 4 m cells), its 256-parcel limit and
@@ -1586,12 +1605,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   faces and its smoothness) is projected along the three world axes, at the texel density of
   Unity's cliff mesh (17.08 m per repeat). The rock's per-facet grey tint is gone; the sand
   below keeps bevy's colour and shore effects rather than Unity's beach material.
-- **Jump to Location closes the passport once it has somewhere to go.** unity-explorer's passport
-  closes when its header button is clicked, whatever the jump finds, and stays open after the same
-  entry of its options menu; here both close it once the friend's parcel or World is
-  known, as a photo's teleport does. A friend found nowhere leaves it open, and
-  nothing is shown, as there. The profile card offers the jump after Gift, where
-  unity-explorer's user menu has it.
+- **Jump to Location is the passport header's button alone, and closes the passport once it has
+  somewhere to go.** unity-explorer's passport closes when its header button is clicked, whatever
+  the jump finds, and repeats the jump in its options menu, where the passport stays open; here
+  the options menu has no such entry (it lists Gift, Invite to Community, then Report and Block),
+  and the header button closes the passport once the friend's parcel or World is known, as a
+  photo's teleport does. A friend found nowhere leaves it open, and nothing is shown, as there.
+  The profile card offers the jump after Gift, where unity-explorer's user menu has it.
 - **The passport offers no Call to a blocked user.** unity-explorer's passport shows Call
   whatever the block state; here Call follows Chat, hidden for a user you blocked and for one who
   blocked you.
@@ -1609,9 +1629,37 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the Shop's or the lobby's keeps its last frame under an open passport.
 - **ACCEPT FRIEND on the passport shows its result.** As in unity-explorer, the click accepts;
   here "Accepting Friend Request" and then the result show over the passport.
-- **The passport menu's profile entry is a row with no copy buttons.** unity-explorer's entry
-  centres a large picture over the name and the wallet, each with a copy button; here it is the
-  shared menu header, the picture beside the name and wallet, and the passport header copies both.
+- **The passport menu's profile entry shows the player's presence.** As in unity-explorer the
+  options menu starts with the player's picture over the name and the wallet, each with a copy
+  button; here the picture also carries the presence dot the header draws before the name.
+- **The passport's Overview has no Badges card, and always draws About and Links.**
+  unity-explorer's Overview ends with the latest badges, and writes "No intro." and "No links."
+  where the owner wrote none. Here badges are on their tab alone, and About and Links read "No
+  description yet" and "No links yet", on another player's passport as on your own; only the
+  owner's has the pencils. The profile fields follow one order in the read view and the editor:
+  Country, Language, Pronouns, Gender, Relationship Status, Sexual Orientation, Employment Status,
+  Profession, Birth Date, Real Name, Favorite Hobby.
+- **The passport's Creations are a paged row for each kind.** unity-explorer lists every wearable
+  and every emote in two grids. Here each kind has a card of its own with one row of
+  six: a longer list pages through the row with the design system's dots, whose arrows wrap round
+  from the last page to the first and back, and VIEW ALL replaces
+  the tab's content with that kind in full, under a Back button; opening another tab returns to
+  the rows. A list is not sorted here: it keeps the catalogue's order.
+- **An empty Photos or Creations tab offers where to go next.** unity-explorer's say "No photos
+  here yet!" and "There are no creations to show yet". Here the Photos tab reads "No photos yet",
+  and on your own passport it adds that public photos show on the profile and a GO TO GALLERY
+  button, which closes the passport for the Gallery page (asking first about unsaved edits). An
+  empty Creations tab has EXPLORE THE SHOP, which goes where the HUD's other Shop buttons go: the
+  in-world Shop in the passport's place where the HUD runs it, else the web Shop in a new tab.
+- **The copy notices and a photo's menu read as the design writes them.** The notices beside the
+  passport's copy buttons read "Name Copied!" and "Address Copied!", and a photo's menu on the
+  passport and the Gallery page starts with "Make public" and has "Copy link"; the opened photo
+  keeps "Set as Public" and "Copy Link".
+- **GET A NAME replaces the passport's CLAIM NAME, and the name dialog's banner says what a
+  NAME adds.** Beside an unclaimed name and at the foot of the name dialog the button reads GET A
+  NAME. The dialog is titled "Edit username", its second tab reads NON-UNIQUE NAME, and it has no
+  close button: CANCEL and Escape dismiss it. The tabs show only to a wallet that holds a NAME,
+  and a wallet without one keeps a pitch of its own in the banner.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
 - **The passport's badge categories come with the badges.** As in unity-explorer the Badges tab
@@ -1619,10 +1667,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   category), heads each category's cards under All, lists a category's cards in the badges
   service's order with the earned ones first, and names a tiered card with the tier reached. Two
   things differ. unity-explorer asks the service for its category list and drops a badge whose
-  category is not on it; here the five categories and their order are held in the HUD, so the tab
-  needs one request, and a badge of any other category is listed under its own heading after
-  them, and a badge that comes with no category among ones that do under Other, last. A source
-  that sends no category at all gets one grid with no pills.
+  category is not on it; here the five categories and their order (Explorer, Socializer,
+  Collector, Creator, Builder) are held in the HUD, so the tab needs one request, and a badge of
+  any other category is listed under its own heading after them, and a badge that comes with no
+  category among ones that do under Other, last. A source that sends no category at all gets one
+  grid with no pills. Beside a badge's bar the detail says how far along it is as a percentage,
+  and a tier's thumbnail shows the tier's name under the pointer or keyboard focus.
 - **The passport's badge hero is drawn in the HUD, lit by a fixed ambient, and a locked badge
   keeps the grid's locked style.** As in unity-explorer the selected badge or tier is drawn from
   its 3D textures on a plane under one point light, floats and turns in the idle loop while
@@ -1689,9 +1739,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The profile editor's fields are 40px tall, not unity-explorer's 36px.** They are the shared
   Dropdown control and the shared field in its size, so a field and a list in one row match and
   neither is restyled for this form.
-- **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
+- **Add link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
   passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
-  the focus trap from the popup layer rather than from code of its own.
+  the focus trap from the popup layer rather than from code of its own. It has no close button:
+  CANCEL and Escape dismiss it. In the links editor ADD stays at five links, disabled, and a line
+  names any link the passport leaves out (an address that is not http or https), kept until removed.
 - **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
   mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
   user: a typed field's border turns ruby, and a list and a button draw a ring.
@@ -1874,8 +1926,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A scene's `AvatarNametag` plate is bounded before it is laid out.** unity-explorer draws
   the label and the colours as the scene wrote them. Here the label is cut to its first 128
   characters, a control character in it reads as a space, and a colour channel is kept between
-  0 and 1 (one that is not a number reads 0), so no scene sets the cost of shaping its label or
-  draws outside the tag. Do not pass them through to match.
+  0 and 1 (one that isn't finite reads 0), so no scene sets the cost of shaping its label or
+  draws outside the tag. A system scene's tag colour reads by the same rule. Do not pass them
+  through to match.
 - **One scene entity plates an avatar.** In unity-explorer two entities can ask for a plate on
   the same avatar: the last write shows, and the plate goes when either entity does. Here a
   scene has one entity for each player id and only the scene the local player stands in plates
@@ -2142,17 +2195,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     Kept difference from unity-explorer, which eases the position with a smoothstep and picks
     the gait from each frame's speed: the speed here is constant, so one gait plays for the
     whole move.
-- **Scene pushes come in two styles: legacy pushes keep unity-explorer's rules, physics pushes
-  are physical.** `PhysicsCombinedImpulse` and `PhysicsCombinedForce` carry both: `vector`, the
-  legacy push that scenes built for unity-explorer write and the SDK helpers' default, and
-  `physics_vector`, which the helpers write with `{ legacy: false }`. The engine reports them
-  apart in `AvatarMovementInfo` (`avatar_movement.rs`); `external_velocity` keeps their total.
+- **Scene pushes support Physics 1 and Physics 2.** The movement scene calls Physics 1
+  pushes “legacy pushes” and Physics 2 pushes “physics pushes”.
+  For both `PhysicsCombinedImpulse`
+  and `PhysicsCombinedForce`, the SDK helpers write to `vector` by default or with
+  `{ physics: 1 }`. With `{ physics: 2 }`, they write to `vector_2`.
+  The engine reports the two versions separately in `AvatarMovementInfo`
+  (`avatar_movement.rs`). `external_velocity` keeps their total.
   unity-explorer applies only `vector`.
   - Legacy pushes (`movement-scene/src/legacy-push.ts`) follow unity-explorer's rules, so the
     scenes built for it behave as they do there. Impulses, and the horizontal part of forces,
     build a push velocity of their own that fades at 1.5/s (5.5/s on the ground), capped at 50 m/s
     as a whole vector, with its vertical part dropped on the ground. An upward impulse stops the
-    fall, leaves the ground and, within 1 m of it, gives the jumps back. A vertical force takes
+    fall, leaves the ground and, within 1 m of it, gives the jumps back as a landing does: the
+    jump count restarts and an air jump is cancelled, even mid-hover. A vertical force takes
     the vertical speed over from the physical model until the rise it gave ends: stepped on a
     fixed 50 Hz tick, the speed gains F − g per second while it does not rise and F − 4g while it
     rises, with no fade; gliding, the force is 1.5 times as strong and the speed falls no faster
@@ -2239,7 +2295,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   would off the ground, and while an air jump holds the height a push keeps its speed, as in the
   air. A fall of more than 8 m stuns where it reaches the face; the slide adds nothing to the
   drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
-  the glider stays closed. On the face the ground for the air jump is the walkable floor under
+  the glider does not open; one already open glides on along the face (next entry). On the face
+  the ground for the air jump is the walkable floor under
   the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
   Faces that hold it still, such as a groove, leave it stuck, which counts as ground for the
   jump, the fall and the pose, not for the horizontal move, which keeps the air's acceleration:
@@ -2284,6 +2341,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     the part up to g that pushes up. unity-explorer adds that force to gravity, so it speeds the
     slide up. A legacy force is outside this rule: while one acts, `legacy-push.ts` carries the
     vertical speed (above).
+- **The local player's glider stays open when it meets a wall or a face too steep to stand on.**
+  The glider's height above the ground counts from the ray straight down from the centre: it
+  closes within 0.12 m of what that ray finds, or on walkable ground (`vstep` in
+  `movement-scene/src/vertical.ts`). The capsule cast that finds the ground for the rest of the
+  model also hits a wall or a tree beside the body, the corner of a ledge under its rim and a
+  steep face the capsule rests on. Counted from that hit the height was about 0, so meeting any
+  of them closed the glider: the 72° cone of the Genesis Plaza Christmas tree, and the brick
+  facade on the plaza's west side, whose hit has a horizontal normal. On a steep face the avatar
+  is not stuck on, an open glider takes the face as air (`underGlider`): the move into the face
+  is cut, as for a slide, and the avatar sinks along it at the glide's sink speed, with no slide,
+  no landing stun and nothing sent along the face. Releasing the key closes the glider, and the
+  slide starts from the speed it sank at. Stuck on faces is ground, which closes it, and the
+  glider still does not open on a steep face. unity-explorer counts the height from a 0.1 m
+  sphere cast down from the feet (`GroundDistanceSystem`), so a face beside the body is not
+  under it there either. Its glider also closes whenever the character controller reports a
+  collision below (`ApplyGliding`, through `IsGrounded`), and PhysX's controller sets that flag
+  for any face its downward pass touches, steep or not (`eCOLLISION_DOWN` has no slope test); a
+  side contact with a vertical wall sets only `eCOLLISION_SIDES`. So by its code, read with the
+  PhysX 4.1 source and not seen in a build, Unity's glider also closes on the tree's cone. Don't
+  copy that close: a glide that grazes a slope drops into a slide, which players reported as the
+  glider disappearing.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
   `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
@@ -2445,6 +2523,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
 ## Deliberate choices that look like mistakes
 
+- **Blended emote props cast no shadow.** Shadow maps have no partial coverage, so translucent
+  flames would cast a solid shadow. Blended scene models and wearables can still cast shadows.
 - **The imposter debug tint wraps boimp's shaders at runtime.** Explorer owns the requested
   tile identity and sets the per-mesh color tag. Session-only forward wrappers delegate
   sampling, lighting and depth to boimp, keeping its render and bake shaders general-purpose.
@@ -2675,12 +2755,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   inputs cost every frame even while nothing records (process CPU per frame +2.1% with recording
   off, +9.8% with it on, native release on an Apple M4 Max), and a macOS build with the feature
   renders incorrectly, recording or not ([profiling](profiling.md)). Tracy covers native
-  profiling. A build with the feature, native or web, profiles Bevy's systems. On the web,
-  Bevy's `tracing-wasm` layer marks and measures every span on the page's performance timeline,
-  entries nothing clears, so a web build with the feature grows the page's memory and main-thread
-  time over the session; Bevy keeps that layer, since only profiling builds pay for
-  it. Recording stays a runtime switch within a `performance-profiler` build. See
+  profiling. A build with the feature, native or web, profiles Bevy's systems.
+  Recording stays a runtime switch within a `performance-profiler` build. See
   [profiling](profiling.md#profiler-profile_top-count---sort-metric-profile_enable-onoffreset).
+- **The web console layer writes no User Timing entries.** The browser retains these entries
+  for the lifetime of the page and each worker. In every web build, the layer disables event
+  timings and forwards only log events to `tracing-wasm`, which always marks and measures
+  spans it receives. The DevTools Performance panel shows none of these entries.
+  To inspect spans, use the [in-app profiler](profiling.md) in a `performance-profiler` build
+  or Tracy on native.
 - **The analytics performance event reads the sampler's snapshot.** `PerformanceMetrics` counts
   hiccups against the sampler's threshold (the larger of 50 ms and two target frames, so 66.7 ms
   at a 30 FPS cap), takes real frame times with no 250 ms cap, and is sent once per 15 s sample,
@@ -2705,14 +2788,23 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   when there is no other conversation, so the chat's controls stay reachable without first
   waking the panel. Only the title bar and its navigation wait for hover or focus.
 - **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
-  The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
-  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
-  engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
+  The "..." menu's Debug row stays, and so does the rail's Scene permissions button, though it
+  is hidden for now (see "The Scene permissions list is hidden"): they reach what unity-explorer
+  has no rail entry for. System's Mouse / Key Controls row draws no key, since the engine binds
+  no action to it, and opens Settings on its Controls tab, where the key bindings
   are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
   engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
   SFX its Avatar volume, which are the engine's names for unity-explorer's mixer groups. The
   minimap's online count is the engine's list of players nearby, without the player, where
   unity-explorer counts the remote participants of its island and scene rooms.
+- **The Scene permissions list is hidden.** The list has no design yet, so the rail does not
+  show its button (`PERMISSIONS_LIST_SHOWN` in
+  `library/ui/apps/hud/features/permissions/config.ts`, #5071). The prompt a scene raises when it
+  asks for a permission still shows, with all its choices. Accepted trade-off until the list
+  returns: a lasting answer (Always for Scene, Realm or Global) cannot be seen, changed or
+  reset; the count of requests a saved answer refused is not shown; and the effects listed under
+  "In force now" (a held camera, a hidden avatar, changed movement, voice turned off) cannot be
+  refused.
 - **Places is one grid.** The page has no separate Live Now or Featured sections: every
   destination appears once, in the order of the chosen sort, and a featured place carries a
   ribbon on its card. The layout is the Unity client's, so a place is found the same way in
@@ -2724,15 +2816,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
 - **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
-  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
-  Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
-  System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
-  sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
-  Events, Places and Communities, Events and Communities with their counts; System has Settings,
-  Mouse / Key Controls, Create, Report Bug and the help links. Shop opens its panel where the
-  Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens the AUDIO panel's
-  four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day controls are in the
-  minimap's footer, as unity-explorer's.
+  Shop, System, Notifications; Scene permissions (hidden for now), Volume, Emotes, Friends,
+  Camera, Nearby Voice, Chat, as unity-explorer's after its Backpack button (unity-explorer
+  #10750). Me, Discover and System open a panel of rows beside the rail: Me has Profile and
+  Badges, then Sign Out (a sign-in on the web, a guest's included) and Exit (where the page can
+  close); Discover has Events, Places and Communities, Events and Communities with their counts;
+  System has Settings, Mouse / Key Controls, Create, Report Bug and the help links. Shop opens
+  its panel where the Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens
+  the AUDIO panel's four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day
+  controls are in the minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the

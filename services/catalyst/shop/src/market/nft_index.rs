@@ -604,6 +604,21 @@ fn backfills_owed_sql() -> sqlx::AssertSqlSafe<String> {
     ))
 }
 
+/// Whether `net` owes a backfill or the refold of a completed one, on `conn`.
+pub(super) async fn backfill_owed_on(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<bool> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        // Match the two partial indexes so a rewind with no debt skips ordinary watches.
+        "SELECT EXISTS (SELECT 1 FROM shop.nft_contract
+                         WHERE network = $1 AND backfill_from_block IS NOT NULL
+                           AND (refold_owed OR ({BACKFILL_PENDING_SQL})))
+             OR EXISTS (SELECT 1 FROM shop.nft_contract
+                         WHERE network = $1 AND refold_owed AND backfill_from_block IS NULL)"
+    )))
+    .bind(net.db_name())
+    .fetch_one(conn)
+    .await
+}
+
 /// Clears `net`'s publish marker on `conn`, with the rows that are not yet a
 /// complete index.
 async fn withdraw_publication(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<()> {
@@ -1076,6 +1091,10 @@ pub(super) async fn mirror_complete(pool: &PgPool, net: ChainNet, chain_id: i64)
 
 #[async_trait::async_trait]
 impl ChainIndex for NftIndex {
+    fn cursor_only_publication(&self) -> bool {
+        true
+    }
+
     fn indexer(&self) -> &'static str {
         INDEXER_NFT
     }
@@ -1543,6 +1562,38 @@ pub(crate) mod tests {
     use alloy_primitives::{Address, FixedBytes, U256, keccak256};
     use alloy_sol_types::SolValue;
     use std::str::FromStr;
+
+    #[tokio::test]
+    async fn reversing_transfer_order_changes_the_observed_owner() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO shop.nft_event(network, block_number, log_index, block_time, kind, emitter,
+            contract_address, token_id, to_address)
+            SELECT 'ethereum', 10, i, 10, 'transfer', $1, $1, 1, addr
+            FROM unnest(ARRAY[$1::text,$2::text]) WITH ORDINALITY AS e(addr,i)")
+            .bind(LAND_REGISTRY_MAINNET).bind(ZERO_ADDRESS).execute(&mut *tx).await.unwrap();
+        let mutant = FOLD_NFT_SQL.replacen("e.log_index DESC", "e.log_index ASC", 1);
+        for (sql, expected) in [
+            (FOLD_NFT_SQL, None),
+            (&mutant, Some(LAND_REGISTRY_MAINNET.to_owned())),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+                .bind("ethereum")
+                .bind(0_i64)
+                .bind(Vec::<String>::new())
+                .bind(ZERO_ADDRESS)
+                .bind(TWO_POW_216)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM shop.nft WHERE network = 'ethereum' AND token_id = 1 AND contract_address = $1")
+                .bind(LAND_REGISTRY_MAINNET).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(owner, expected);
+        }
+        tx.rollback().await.unwrap();
+    }
 
     #[test]
     fn the_topics_are_the_keccak_of_their_signatures() {

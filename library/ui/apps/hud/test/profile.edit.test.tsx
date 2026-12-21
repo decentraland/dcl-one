@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProfilePassport, type PassportEditing } from '../features/profile/ProfilePassport'
 import { isValidLinkUrl, isValidName } from '@explorer-core/features/profile/profileFields'
@@ -9,6 +9,7 @@ import { applyProfileEdit } from '@explorer-core/engine/profileEdit'
 import { FIELD_OPTIONS } from '@explorer-core/features/profile/profileFieldOptions'
 import type { Profile, ProfileEdit } from '@explorer-core/engine/protocol'
 import { resetPopups, PopupHost } from '../design'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 const profile: Profile = {
   address: '0xme',
@@ -48,10 +49,10 @@ const linksEditor = (): HTMLElement => screen.getByRole('region', { name: 'Edit 
 const save = (editor: HTMLElement): HTMLElement => within(editor).getByRole('button', { name: 'SAVE' })
 const cancel = (editor: HTMLElement): HTMLElement => within(editor).getByRole('button', { name: 'CANCEL' })
 
-/** Fill the Add Link dialog and press its SAVE. */
+/** Fill the Add link dialog and press its SAVE. */
 const addLink = async (title: string, url: string): Promise<void> => {
   await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
-  const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+  const dialog = await screen.findByRole('dialog', { name: 'Add link' })
   await userEvent.type(within(dialog).getByLabelText('Link title'), title)
   await userEvent.type(within(dialog).getByLabelText('Link URL'), url)
   await userEvent.click(within(dialog).getByRole('button', { name: 'SAVE' }))
@@ -62,6 +63,14 @@ describe('editing About and the info fields', () => {
     const { unmount } = render(<ProfilePassport profile={profile} isSelf editing={editing()} onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Edit links' })).toBeInTheDocument()
+
+    // Each is the shared square button with the outlined edit icon, as the name's pencil is.
+    for (const name of ['Edit profile', 'Edit links', 'Edit name']) {
+      const pencil = screen.getByRole('button', { name })
+      expect(pencil).toHaveAttribute('data-variant', 'translucent')
+      expect(pencil).toHaveAttribute('data-square', 'md')
+      expect(pencil.querySelector('svg')).toHaveAttribute('fill', 'none')
+    }
     unmount()
 
     // Someone else's passport: same profile, isSelf false.
@@ -75,9 +84,11 @@ describe('editing About and the info fields', () => {
     render(<ProfilePassport profile={bare} isSelf editing={editing()} onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeInTheDocument()
 
-    // Someone else's empty profile says so instead.
+    // Someone else's empty profile draws the same card, with nothing to edit.
+    cleanup()
     render(<ProfilePassport profile={bare} onClose={vi.fn()} />)
-    expect(screen.getByText('This profile has no details to show yet.')).toBeInTheDocument()
+    expect(screen.getByText('No description yet')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit profile' })).toBeNull()
   })
 
   it('is not offered when the session has no edit plumbing (still loading)', () => {
@@ -107,9 +118,9 @@ describe('editing About and the info fields', () => {
     const labels = visible.map((l) => l.textContent)
     const grid = visible[0].parentElement!.parentElement!.parentElement!
     expect(labels).toEqual([
-      'Gender', 'Country', 'Birth Date', 'Pronouns',
-      'Relationship Status', 'Sexual Orientation', 'Language', 'Profession',
-      'Employment Status', 'Favorite Hobby', 'Real Name'
+      'Country', 'Language', 'Pronouns', 'Gender',
+      'Relationship Status', 'Sexual Orientation', 'Employment Status', 'Profession',
+      'Birth Date', 'Real Name', 'Favorite Hobby'
     ])
     expect(grid.className).not.toMatch(/infoGrid/)
   })
@@ -162,9 +173,25 @@ describe('editing About and the info fields', () => {
     expect(edit.save).toHaveBeenCalledWith({ infoPatch: { pronouns: 'They / Them' } })
   })
 
-  it('shows Select for a choice not made, with nothing to clear', async () => {
+  it("draws each choice as the compact white dropdown, and closes its open list on the engine's Cancel", async () => {
     await openEditor(editing())
-    expect(screen.getByRole('combobox', { name: 'Country' })).toHaveTextContent('Select')
+    const pronouns = screen.getByRole('combobox', { name: 'Pronouns' })
+    expect(pronouns.closest('[data-size]')).toHaveAttribute('data-size', 'compact')
+    await userEvent.click(pronouns)
+    expect(pronouns).toHaveAttribute('aria-expanded', 'true')
+    // native: the page sees the key before the engine's Cancel arrives, and must leave the list to it
+    await userEvent.keyboard('{Escape}')
+    act(() => {
+      expect(dispatchCancelLayer()).toBe(true)
+    })
+    expect(pronouns).toHaveAttribute('aria-expanded', 'false')
+    expect(infoEditor()).toBeInTheDocument()
+    expect(dispatchCancelLayer()).toBe(false)
+  })
+
+  it('shows Select an option for a choice not made, with nothing to clear', async () => {
+    await openEditor(editing())
+    expect(screen.getByRole('combobox', { name: 'Country' })).toHaveTextContent('Select an option')
     expect(screen.queryByRole('button', { name: 'Clear Country' })).toBeNull()
     // A typed field has no clear button either: its text is deleted in place.
     expect(screen.queryByRole('button', { name: 'Clear Real Name' })).toBeNull()
@@ -174,7 +201,7 @@ describe('editing About and the info fields', () => {
     const edit = editing()
     await openEditor(edit)
     await userEvent.click(screen.getByRole('button', { name: 'Clear Gender' }))
-    expect(screen.getByRole('combobox', { name: 'Gender' })).toHaveTextContent('Select')
+    expect(screen.getByRole('combobox', { name: 'Gender' })).toHaveTextContent('Select an option')
     expect(screen.queryByRole('button', { name: 'Clear Gender' })).toBeNull()
     await userEvent.click(save(infoEditor()))
     expect(edit.save).toHaveBeenCalledWith({ infoPatch: { gender: '' } })
@@ -218,7 +245,7 @@ describe('editing About and the info fields', () => {
     expect(edit.save).toHaveBeenCalledWith({ infoPatch: { gender: 'Bigender' } })
 
     await userEvent.click(screen.getByRole('button', { name: 'Clear Gender' }))
-    expect(screen.getByRole('combobox', { name: 'Gender' })).toHaveTextContent('Select')
+    expect(screen.getByRole('combobox', { name: 'Gender' })).toHaveTextContent('Select an option')
   })
 
   it('keeps a value the option list does not carry, as a typed field, rather than dropping it', async () => {
@@ -501,6 +528,20 @@ describe('editing the links', () => {
     expect(screen.getByRole('button', { name: 'Remove link x' })).toHaveFocus()
   })
 
+  it('names the links the passport does not show, and keeps them until they are removed', async () => {
+    const edit = editing()
+    const shown = { title: 'x', url: 'https://x.com/mojito' }
+    const mail = { title: 'Mail', url: 'mailto:gm@example.com' }
+    await openLinks(edit, { ...profile, links: [shown, mail, { title: '', url: 'twitter.com/me' }] })
+    expect(within(linksEditor()).getByText(/^Not shown on your passport.*: Mail, twitter\.com\/me$/)).toBeInTheDocument()
+    await userEvent.click(within(linksEditor()).getByRole('button', { name: 'Remove link 3' }))
+    expect(within(linksEditor()).getByText(/^Not shown on your passport.*: Mail$/)).toBeInTheDocument()
+    await userEvent.click(within(linksEditor()).getByRole('button', { name: 'Remove link Mail' }))
+    expect(within(linksEditor()).queryByText(/Not shown on your passport/)).toBeNull()
+    await userEvent.click(save(linksEditor()))
+    expect(edit.save).toHaveBeenCalledWith({ links: [shown] })
+  })
+
   it('keeps two links with the same title and address apart', async () => {
     const edit = editing()
     const twin = { title: 'x', url: 'https://x.com/mojito' }
@@ -522,12 +563,12 @@ describe('editing the links', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: 'Edit links' }))
     await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const dialog = await screen.findByRole('dialog', { name: 'Add link' })
     // not a link yet: Enter adds nothing, and is still the dialog's
     await userEvent.type(within(dialog).getByLabelText('Link title'), 'Docs{Enter}')
-    expect(screen.getByRole('dialog', { name: 'Add Link' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Add link' })).toBeInTheDocument()
     await userEvent.type(within(dialog).getByLabelText('Link URL'), 'https://docs.decentraland.org{Enter}')
-    expect(screen.queryByRole('dialog', { name: 'Add Link' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Add link' })).toBeNull()
     expect(within(linksEditor()).getByText('Docs')).toBeInTheDocument()
     expect(behind.mock.calls.filter(([e]) => (e as React.KeyboardEvent).key === 'Enter')).toHaveLength(0)
     act(() => resetPopups())
@@ -537,7 +578,7 @@ describe('editing the links', () => {
     act(() => resetPopups())
     await openLinks(editing())
     await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const dialog = await screen.findByRole('dialog', { name: 'Add link' })
     const url = within(dialog).getByLabelText('Link URL')
     expect(url).not.toHaveAttribute('aria-describedby')
     // half an address is not wrong yet
@@ -547,6 +588,8 @@ describe('editing the links', () => {
     await userEvent.click(within(dialog).getByLabelText('Link title'))
     expect(url).toHaveAttribute('aria-invalid', 'true')
     expect(url).toHaveAccessibleDescription('Enter a full address that starts with http:// or https://')
+    // leaving the field is what shows the reason, so it is also said as it appears
+    expect(within(dialog).getByText(/Enter a full address/).closest('[aria-live="polite"]')).not.toBeNull()
     await userEvent.clear(url)
     await userEvent.type(url, 'https://decentraland.org')
     expect(url).not.toHaveAttribute('aria-describedby')
@@ -558,7 +601,7 @@ describe('editing the links', () => {
     act(() => resetPopups())
     await openLinks(editing())
     await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const dialog = await screen.findByRole('dialog', { name: 'Add link' })
     await userEvent.type(within(dialog).getByLabelText('Link title'), 'Docs')
     await userEvent.type(within(dialog).getByLabelText('Link URL'), 'decentraland.org{Enter}')
     expect(within(dialog).getByLabelText('Link URL')).toHaveAccessibleDescription(/Enter a full address/)
@@ -569,7 +612,7 @@ describe('editing the links', () => {
     act(() => resetPopups())
     await openLinks(editing())
     await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const dialog = await screen.findByRole('dialog', { name: 'Add link' })
     const saves = screen.getAllByRole('button', { name: 'SAVE' })
     expect(saves).toHaveLength(2)
     expect(linksEditor()).toContainElement(saves[0]!)
@@ -582,7 +625,7 @@ describe('editing the links', () => {
     const edit = editing()
     await openLinks(edit)
     await addLink(' Docs ', ' https://docs.decentraland.org ')
-    expect(screen.queryByRole('dialog', { name: 'Add Link' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Add link' })).toBeNull()
     expect(within(linksEditor()).getByText('Docs')).toBeInTheDocument()
     expect(edit.save).not.toHaveBeenCalled()
 
@@ -600,7 +643,7 @@ describe('editing the links', () => {
     act(() => resetPopups())
     await openLinks(editing())
     await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const dialog = await screen.findByRole('dialog', { name: 'Add link' })
     const add = within(dialog).getByRole('button', { name: 'SAVE' })
     expect(add).toBeDisabled()
 
@@ -620,10 +663,10 @@ describe('editing the links', () => {
     act(() => resetPopups())
     await openLinks(editing())
     await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const dialog = await screen.findByRole('dialog', { name: 'Add link' })
     await userEvent.type(within(dialog).getByLabelText('Link title'), 'Docs')
     await userEvent.click(within(dialog).getByRole('button', { name: 'CANCEL' }))
-    expect(screen.queryByRole('dialog', { name: 'Add Link' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Add link' })).toBeNull()
     expect(within(linksEditor()).queryByText('Docs')).toBeNull()
     act(() => resetPopups())
   })
@@ -634,7 +677,9 @@ describe('editing the links', () => {
     await openLinks(editing(), many)
     await addLink('l4', 'https://e.com/4')
     expect(within(linksEditor()).getByText('l4')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Add link' })).not.toBeInTheDocument()
+    // ADD stays, disabled, so the limit is seen; the keyboard goes to the fifth link's remove mark.
+    expect(screen.getByRole('button', { name: 'Add link' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove link l4' })).toHaveFocus())
     act(() => resetPopups())
   })
 
@@ -660,7 +705,7 @@ describe('editing the links', () => {
     rerender(<ProfilePassport profile={profile} isSelf editing={editing({ saving: true })} onClose={vi.fn()} />)
     rerender(<ProfilePassport profile={{ ...profile, links: [] }} isSelf editing={editing()} onClose={vi.fn()} />)
     expect(screen.queryByRole('region', { name: 'Edit links' })).toBeNull()
-    expect(screen.getByText('No links.')).toBeInTheDocument()
+    expect(screen.getByText('No links yet')).toBeInTheDocument()
     expect(screen.getByLabelText('About me')).toBeInTheDocument()
   })
 })

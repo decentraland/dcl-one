@@ -6,6 +6,7 @@ import {
   getChildren,
   getEmptiedFolders,
   getTiles,
+  getUnpublishedNodes,
   ROOT,
 } from './tree';
 
@@ -155,5 +156,82 @@ describe('when filtering or searching the folder tree', () => {
       Models: 1,
       'Models/other': 1,
     });
+  });
+});
+
+describe('when the project has files at its top level', () => {
+  const project = buildAssetTree([
+    'assets/models/chair.glb',
+    'design/gdd.md',
+    'scene.json',
+    '.dclignore',
+  ]).children as Parameters<typeof generateAssetTree>[0];
+  const { tree } = generateAssetTree(project, new Set());
+
+  it('should list them beside the folders', () => {
+    expect(getChildren(ROOT, tree)).toEqual(
+      expect.arrayContaining(['assets', 'design', 'scene.json', '.dclignore']),
+    );
+  });
+
+  it('should show them as tiles of the root', () => {
+    expect(getTiles(ROOT, tree, '', Filter.All).map(node => node.name)).toEqual(
+      expect.arrayContaining(['scene.json', '.dclignore']),
+    );
+  });
+});
+
+describe('getUnpublishedNodes', () => {
+  const project = buildAssetTree([
+    'assets/models/chair.glb',
+    'prototypes/rock.glb',
+    'tools/htn-authoring/LICENSE',
+    'tools/htn-authoring/compiler.cjs',
+    'tools/README.md',
+    'design/gdd.md',
+    'docs/notes.txt',
+    'thumbnails/rock.png',
+    'thumbnails/chair.png',
+    'mixed/drafts/old.glb',
+    'mixed/keep.glb',
+  ]).children as Parameters<typeof generateAssetTree>[0];
+  const { tree } = generateAssetTree(project, new Set());
+  const leftOut = [
+    'prototypes/',
+    'tools/htn-authoring/',
+    'design/',
+    'thumbnails/',
+    'mixed/drafts/',
+  ];
+  const isUnpublished = (path: string) =>
+    path.endsWith('.md') || leftOut.some(folder => path === folder || path.startsWith(folder));
+  const greyed = getUnpublishedNodes(tree, isUnpublished);
+
+  it('should grey a folder the publish leaves out and the assets in it', () => {
+    for (const path of ['prototypes', 'prototypes/rock.glb', 'thumbnails', 'thumbnails/rock.png']) {
+      expect(greyed.has(path)).toBe(true);
+    }
+  });
+
+  it('should grey a folder whose every asset is left out, even when it is not', () => {
+    expect(greyed.has('tools/htn-authoring')).toBe(true);
+    expect(greyed.has('tools')).toBe(true);
+  });
+
+  it('should keep a folder bright while it publishes something', () => {
+    expect(greyed.has('mixed/drafts')).toBe(true);
+    expect(greyed.has('mixed')).toBe(false);
+    expect(greyed.has('assets')).toBe(false);
+  });
+
+  it('should never grey code, documents or pages', () => {
+    for (const path of ['design/gdd.md', 'tools/README.md', 'tools/htn-authoring/compiler.cjs']) {
+      expect(greyed.has(path)).toBe(false);
+    }
+  });
+
+  it('should not grey a folder that holds only code and documents, even when left out', () => {
+    expect(greyed.has('docs')).toBe(false);
+    expect(greyed.has('design')).toBe(false);
   });
 });

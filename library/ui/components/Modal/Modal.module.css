@@ -618,6 +618,12 @@
       padding: var(--dcl-space-24);
     }
 
+    /* actionsLayout="stack-on-phone": the actions one per row at full width, the main one first (the document puts it
+       there too). */
+    .root[data-actions-layout='stack-on-phone'] .buttons {
+      grid-auto-flow: row;
+    }
+
     .root[data-layout='titled'] {
       padding: 0;
     }

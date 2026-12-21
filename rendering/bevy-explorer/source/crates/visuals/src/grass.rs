@@ -111,19 +111,15 @@ pub(crate) type GrassMaterial = ExtendedMaterial<GrassExtension>;
 pub(crate) struct GrassExtension {
     #[texture(100, sample_type = "float", filterable = false, visibility(vertex))]
     terrain_steps: Handle<Image>,
-    #[uniform(101)]
+    #[uniform(101, visibility(vertex))]
     terrain: TerrainParams,
-    #[texture(102)]
-    #[sampler(103)]
-    ground_splat: Handle<Image>,
-    #[texture(104)]
-    #[sampler(105)]
-    ground_colour: Handle<Image>,
-    #[texture(106)]
-    #[sampler(107)]
-    sand_colour: Handle<Image>,
+    /// Read at the instance's root, by the vertex stage: with the blade mask it would be one
+    /// sampled texture more than a browser lets the fragment stage bind.
+    #[texture(102, dimension = "2d_array", visibility(vertex))]
+    #[sampler(103, visibility(vertex))]
+    ground_textures: Handle<Image>,
     /// x: 1 while the landscape sways, 0 while it is held still.
-    #[uniform(108)]
+    #[uniform(108, visibility(vertex))]
     wind: Vec4,
     #[texture(109)]
     #[sampler(110)]
@@ -135,9 +131,7 @@ impl GrassExtension {
         Self {
             terrain_steps: TERRAIN_TEXTURE,
             terrain,
-            ground_splat: textures.splat.clone(),
-            ground_colour: textures.ground.clone(),
-            sand_colour: textures.sand.clone(),
+            ground_textures: textures.ground.clone(),
             wind: wind_settings(wind),
             blade_mask: BLADE_MASK,
         }
@@ -176,7 +170,7 @@ impl MaterialExtension for GrassExtension {
         grass_shader()
     }
 
-    // the one file holds both stages, and the fragment stage imports the ground's colour
+    // the one file holds both stages, and the vertex stage imports the ground's colour
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,

@@ -1,3 +1,4 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { GeneralCopy, MenusShare } from '../../../foundations/icons'
@@ -71,6 +72,40 @@ describe('when the live event has a start and public attendees', () => {
       },
       viewAll: { label: 'View All', href: '/events' }
     }
+  })
+
+  it('should show a single event without duplicate side cards', () => {
+    render(<WhatsOn {...props} />)
+    const carousel = screen.getByRole('group', { name: props.title })
+    expect(within(carousel).getAllByText('Party')).toHaveLength(1)
+    expect(within(carousel).getByRole('group', { name: '1 of 1' })).toBeVisible()
+  })
+
+  it('should leave a single event in place on swipe and let arrow keys through', () => {
+    render(<WhatsOn {...props} />)
+    const carousel = screen.getByRole('group', { name: props.title })
+    const slide = within(carousel).getByRole('group', { name: '1 of 1' })
+    expect(fireEvent.keyDown(slide, { key: 'ArrowRight' })).toBe(true)
+    fireEvent.pointerDown(carousel, { button: 0, clientX: 100, clientY: 50 })
+    fireEvent.pointerMove(carousel, { buttons: 1, clientX: 10, clientY: 50 })
+    expect(carousel).not.toHaveAttribute('data-dragging', 'true')
+    fireEvent.pointerUp(carousel, { clientX: 10, clientY: 50 })
+    expect(within(carousel).getByRole('group', { name: '1 of 1' })).toBe(slide)
+  })
+
+  it('should cancel an active drag when only one event remains', () => {
+    const cards = [...props.cards, { id: 'other', title: 'Music', image: null, href: '/music' }]
+    const { rerender } = render(<WhatsOn {...props} cards={cards} />)
+    const carousel = screen.getByRole('group', { name: props.title })
+    expect(carousel).toHaveAttribute('data-dragging', 'false')
+    fireEvent.pointerDown(carousel, { button: 0, clientX: 100, clientY: 50 })
+    fireEvent.pointerMove(carousel, { buttons: 1, clientX: 10, clientY: 50 })
+    expect(carousel).toHaveAttribute('data-dragging', 'true')
+    rerender(<WhatsOn {...props} />)
+    const slide = within(carousel).getByRole('group', { name: '1 of 1' })
+    fireEvent.pointerUp(carousel, { clientX: 10, clientY: 50 })
+    expect(fireEvent.click(slide)).toBe(true)
+    expect(slide.parentElement?.style.getPropertyValue('--carousel-drag')).toBe('0px')
   })
 
   it('should expose the start, RSVP profile picture and copy-link action', () => {

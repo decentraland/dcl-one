@@ -27,7 +27,10 @@
 //!   or expired, one consumed near its MANA cap, and one its wallet cannot
 //!   cover each queue an alert (`alerts.rs`): the first two in the
 //!   settlement's transaction, the last once that rolled back.
-//! - **Revocation** ([`Revoker`], the `credits-settlement` job): the outbox
+//! - **Reporting** (`credits-settlement-report` in expiry dispatch): one
+//!   leased writer publishes the settlement gauges and checks daily for
+//!   stale processing orders, even when no revoker is configured.
+//! - **Revocation** ([`Revoker`], `credits-settlement` in `transaction-reconciliation`): the outbox
 //!   `credits.revocations` is drained with `revokeCredits(bytes32[])` from
 //!   the `CREDITS_REVOKER_KEY_FILE` signer when one is configured. Each
 //!   transaction is signed and recorded (`pending` to `sent`, with its hash
@@ -57,7 +60,7 @@ use super::store::{Credits, now};
 use crate::evm::chain::ChainComponent;
 use crate::evm::errors::ApiError as SendError;
 use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
-use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::jobs::{JobContext, Jobs, PeriodicCfg, PeriodicGroup};
 use crate::policy_entry::EXECUTOR_EXECUTE_SELECTOR;
 use crate::shared::cache::TtlMap;
 use crate::shared::writes::{PassGate, WRITES_DISABLED_MESSAGE};
@@ -177,6 +180,13 @@ pub trait IssuanceGate: Send + Sync {
         _periphery: Address,
     ) -> Result<(), String> {
         Err("this gate does not check NAME routes".to_string())
+    }
+
+    /// Whether `account` has code on the credits chain: a contract wallet, or
+    /// an account that delegates to one. `Err` when it cannot be read; a NAME
+    /// route then refuses.
+    async fn account_has_code(&self, _account: Address) -> Result<bool, String> {
+        Err("this gate does not read accounts".to_string())
     }
 }
 
@@ -516,6 +526,14 @@ impl IssuanceGate for ChainGate {
             .await;
         verdict.unwrap_or_else(|_| Err("gate unavailable".to_string()))
     }
+
+    async fn account_has_code(&self, account: Address) -> Result<bool, String> {
+        self.chain
+            .get_code(account)
+            .await
+            .map(|code| !code.is_empty())
+            .map_err(|e| redact(&e.to_string()))
+    }
 }
 
 /// No endpoint to read the manager from: issuance stays refused.
@@ -573,6 +591,11 @@ impl IssuanceGate for FixedGate {
         _periphery: Address,
     ) -> Result<(), String> {
         self.0.clone()
+    }
+
+    /// Every account is a plain one under the tests' gate.
+    async fn account_has_code(&self, _account: Address) -> Result<bool, String> {
+        self.0.clone().map(|()| false)
     }
 }
 
@@ -680,6 +703,62 @@ pub fn remainder_credits(
 /// The kind of a log left for later: an earlier use of its credit is not
 /// settled yet, and the purchase must be the credit's first use.
 pub const DEFERRED: &str = "deferred";
+
+/// The kind of a credit spent through a NAME route that was not issued for
+/// it: the chain does not bind a route to one credit, so a wallet that sends
+/// `useCredits` itself may pay a route this node co-signed for its NAME
+/// authorization with another credit of its own. The credit's cents are
+/// debited as its purchase or remainder would be, but no item is reported
+/// bought: no feed line, no purchase event, and an alert instead.
+pub const NAME_ROUTE_OTHER_CREDIT: &str = "name_route_other_credit";
+
+/// The kind of a credit spent on something other than what it was authorized
+/// for. Today only a NAME's credit can be told: its route hands it out signed,
+/// the chain does not bind it to that route, and a use of it with no
+/// `Executed` of the NAME executor registered no NAME. Debited as its purchase
+/// or remainder would be, with no feed line or purchase event, and an alert.
+pub const SPENT_ELSEWHERE: &str = "spent_elsewhere";
+
+/// The NAME executor's execution the CreditUsed log at `(block, log)` of
+/// `tx` was spent in, if any: an indexed `Executed` before it in the same
+/// `useCredits` (after it, the call's closing `CreditsUsed`). With the hash
+/// of the call's data, whether the routes this node issued for that call
+/// (stamped on the execution when it was indexed) name `$5` (the log's salt)
+/// as their authorization, and their NAME.
+const EXECUTION_SQL: &str = "SELECT e.data_hash, $5::text = ANY (e.route_authorizations) AS own, \
+        e.route_name AS name \
+     FROM credits.name_route_executions e \
+     WHERE e.chain_id = $1 AND e.block_number = $2 AND e.manager = $3 AND e.tx_hash = $4 \
+       AND e.log_index < $6 AND $6 < e.credits_used_log_index \
+     ORDER BY e.log_index DESC LIMIT 1";
+
+/// Whether the absence of an `Executed` proves that the credit `salt` was not
+/// spent through its NAME route: the registry pairs an executor with this
+/// manager, so the index asks for its logs, and no route this node issued for
+/// the credit calls another one (an executor the registry listed before, whose
+/// logs the index no longer reads). A purged route leaves it to the registry.
+async fn routes_are_read(
+    conn: &mut sqlx::PgConnection,
+    chain_id: i64,
+    contract: &str,
+    salt: &str,
+) -> Result<bool, ApiError> {
+    let executor = u64::try_from(chain_id)
+        .ok()
+        .zip(Address::from_str(contract).ok())
+        .and_then(|(chain, manager)| super::name_route::registry_executor(chain, manager));
+    let Some(executor) = executor else {
+        return Ok(false);
+    };
+    let another: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM credits.name_routes WHERE authorization_id = $1 AND target IS DISTINCT FROM $2)",
+    )
+    .bind(salt)
+    .bind(format!("{executor:#x}"))
+    .fetch_one(conn)
+    .await?;
+    Ok(!another)
+}
 
 /// One line of a settled credit, as its event reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -859,24 +938,30 @@ impl Credits {
         .bind(&c.salt)
         .fetch_one(&mut *tx)
         .await?;
-        let lines: Vec<GroupLineCharge> = sqlx::query(
-            "SELECT position, charged_cents, trade_id FROM credits.authorization_lines \
+        let line_rows = sqlx::query(
+            "SELECT position, charged_cents, trade_id, sale_kind, registered_name FROM credits.authorization_lines \
              WHERE authorization_id = $1 ORDER BY position",
         )
         .bind(&c.salt)
         .fetch_all(&mut *tx)
-        .await?
-        .iter()
-        .map(|r| GroupLineCharge {
-            position: r.get("position"),
-            charged_cents: r.get("charged_cents"),
-            trade_id: r.get("trade_id"),
-        })
-        .collect();
+        .await?;
+        let lines: Vec<GroupLineCharge> = line_rows
+            .iter()
+            .map(|r| GroupLineCharge {
+                position: r.get("position"),
+                charged_cents: r.get("charged_cents"),
+                trade_id: r.get("trade_id"),
+            })
+            .collect();
+        // The NAME the credit was authorized for, when it is a NAME's.
+        let for_name: Option<Option<String>> = line_rows
+            .iter()
+            .find(|r| r.get::<String, _>("sale_kind") == "primary_name_registration")
+            .map(|r| r.get("registered_name"));
         if c.sender != address {
             tracing::warn!(credit = %c.salt, %address, sender = %c.sender, "credits-settlement: a credit this node signed for one wallet was used by another; debiting the signer's wallet");
         }
-        let (kind, credits) = if settled == 0 {
+        let (paid_as, credits) = if settled == 0 {
             ("purchase", UsdCents::new(usd_cents).credits_ceil())
         } else {
             match remainder_credits(&c.value_wei, oracle_rate.as_deref(), oracle_decimals) {
@@ -888,10 +973,39 @@ impl Credits {
             }
         };
         let amount = credits.to_string();
-        let key = if kind == "purchase" {
+        let key = if paid_as == "purchase" {
             format!("credit-used:{}", c.salt)
         } else {
             format!("credit-used:{}:{}:{}", c.salt, c.block_number, c.log_index)
+        };
+        // Spent through a NAME route issued for another authorization, or by
+        // no route of this node's: debited as `paid_as`, recorded as what it is.
+        let route: Option<(String, bool, Option<String>)> = sqlx::query_as(EXECUTION_SQL)
+            .bind(chain_id)
+            .bind(c.block_number)
+            .bind(contract)
+            .bind(&c.tx_hash)
+            .bind(&c.salt)
+            .bind(c.log_index)
+            .fetch_optional(&mut *tx)
+            .await?;
+        // A NAME's credit used by no route at all paid for something else.
+        let elsewhere = match for_name {
+            Some(name)
+                if route.is_none()
+                    && routes_are_read(&mut tx, chain_id, contract, &c.salt).await? =>
+            {
+                Some(name)
+            }
+            _ => None,
+        };
+        let other_credit = route.filter(|(_, own, _)| !own);
+        let kind = if other_credit.is_some() {
+            NAME_ROUTE_OTHER_CREDIT
+        } else if elsewhere.is_some() {
+            SPENT_ELSEWHERE
+        } else {
+            paid_as
         };
         // Out of the held set before the debit: the wallet's held sum counts
         // `authorized` and `retired` pledges, and this credit's own pledge is
@@ -942,8 +1056,8 @@ impl Credits {
             }
         };
         sqlx::query(
-            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9)",
+            "INSERT INTO credits.usage_settlements (chain_id, block_number, log_index, authorization_id, address, kind, value_wei, debited_credits, tx_ref, route_name) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9, $10)",
         )
         .bind(chain_id)
         .bind(c.block_number)
@@ -954,8 +1068,45 @@ impl Credits {
         .bind(&c.value_wei)
         .bind(&amount)
         .bind(&key)
+        .bind(other_credit.as_ref().and_then(|(_, _, name)| name.as_deref()))
         .execute(&mut *tx)
         .await?;
+        if let Some((data_hash, _, name)) = &other_credit {
+            tracing::warn!(credit = %c.salt, %address, tx = %c.tx_hash, %data_hash, name = ?name, "credits-settlement: a credit was spent through a NAME route not issued for it; debited, not reported as bought");
+            alerts::record(
+                &mut tx,
+                alerts::NAME_ROUTE_OTHER_CREDIT,
+                &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
+                serde_json::json!({
+                    "salt": c.salt, "address": address, "txHash": c.tx_hash, "dataHash": data_hash,
+                    "name": name, "debitedCredits": amount, "valueWei": c.value_wei,
+                }),
+            )
+            .await?;
+        }
+        if let Some(name) = &elsewhere {
+            // Its route may have been paid first, whatever that use settled
+            // as: the purchase, or a remainder when another use came before.
+            let name_bought: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM credits.usage_settlements \
+                 WHERE authorization_id = $1 AND kind IN ('purchase', 'remainder'))",
+            )
+            .bind(&c.salt)
+            .fetch_one(&mut *tx)
+            .await?;
+            tracing::warn!(credit = %c.salt, %address, tx = %c.tx_hash, name = ?name, "credits-settlement: a NAME's credit was spent on something else; debited, not reported as bought");
+            alerts::record(
+                &mut tx,
+                alerts::SPENT_ELSEWHERE,
+                &format!("{chain_id}:{}:{}", c.block_number, c.log_index),
+                serde_json::json!({
+                    "salt": c.salt, "address": address, "txHash": c.tx_hash,
+                    "name": name, "nameBought": name_bought, "debitedCredits": amount,
+                    "valueWei": c.value_wei,
+                }),
+            )
+            .await?;
+        }
         if let Some(hash) = credit_hash {
             enqueue_revocation(&mut tx, &hash, &c.salt, chain_id, contract, "consumed").await?;
         }
@@ -996,6 +1147,7 @@ impl Credits {
                 })?;
         }
         tx.commit().await?;
+        crate::jobs::notify(&self.pool, alerts::WAKE).await;
         // This pass inserted the log's settlement row (its key), so the log
         // and the pledge's move are counted once, after the commit.
         metrics::settlement(kind, recovered);
@@ -1083,7 +1235,8 @@ fn leak(s: String) -> &'static str {
     }
 }
 
-/// Queues `credit_hash` for `revokeCredits`; a hash already queued keeps its row.
+/// Queue the hash once. Consumption supersedes an App Store refund
+/// so reversing that refund cannot withdraw a required revocation.
 pub async fn enqueue_revocation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     credit_hash: &str,
@@ -1094,13 +1247,15 @@ pub async fn enqueue_revocation(
 ) -> Result<bool, ApiError> {
     let res = sqlx::query(
         "INSERT INTO credits.revocations (credit_hash, authorization_id, chain_id, contract, reason) VALUES ($1, $2, $3, $4, $5) \
-         ON CONFLICT (credit_hash) DO NOTHING",
+         ON CONFLICT (credit_hash) DO UPDATE SET reason = EXCLUDED.reason \
+         WHERE EXCLUDED.reason = 'consumed' AND starts_with(credits.revocations.reason, $6)",
     )
     .bind(credit_hash)
     .bind(authorization_id)
     .bind(chain_id)
     .bind(contract)
     .bind(reason)
+    .bind(super::iap::revocation_reason(""))
     .execute(&mut **tx)
     .await?;
     Ok(res.rows_affected() == 1)
@@ -1562,83 +1717,93 @@ impl StaleProcessingReport {
     }
 }
 
-/// The `credits-settlement` job runs the revocation pass every `interval`
-/// when a revoker is configured. It writes local authority, so it runs only
-/// while `OPS_WRITES_ENABLED` is on. Each pass
-/// also reports, daily, the processing orders nothing moved
-/// ([`settlement_job_pass`]).
-pub fn spawn_settlement_job(
+fn schedule(interval: Duration) -> PeriodicCfg {
+    PeriodicCfg::every(interval)
+        .with_jitter(Duration::from_secs(5))
+        .with_error_backoff(Duration::from_secs(300))
+}
+
+/// Every writer can report, including fleets that queue revocations
+/// without a sender. The report stays on the expiry dispatcher.
+pub(super) fn register_report(
     jobs: &Jobs,
     credits: Credits,
-    revoker: Option<Arc<Revoker>>,
     writes_enabled: bool,
     interval: Duration,
 ) {
     if !writes_enabled {
         tracing::info!(
-            "OPS_WRITES_ENABLED=false: the credits settlement job (revocations, processing report) is not running"
+            "OPS_WRITES_ENABLED=false: skipping credit revocations and the processing report"
         );
         return;
     }
-    if revoker.is_none() {
-        tracing::info!(
-            "CREDITS_REVOKER_KEY_FILE unset: credit revocations queue in credits.revocations and are not sent"
-        );
-    }
-    let gate = Arc::new(PassGate::new(JOB_NAME));
+    const REPORT_JOB: &str = "credits-settlement-report";
     let report = Arc::new(StaleProcessingReport::default());
-    // The pass's gauges are cleared when the lease they were set under ends.
+    let gate = Arc::new(PassGate::new(REPORT_JOB));
     let gauges = Arc::new(metrics::LeaseGauges::settlement());
-    jobs.spawn_periodic_leased(
-        JOB_NAME,
-        PeriodicCfg::every(interval)
-            .with_jitter(Duration::from_secs(5))
-            .with_error_backoff(Duration::from_secs(300)),
-        move |ctx| {
-            let credits = credits.clone();
-            let revoker = revoker.clone();
-            let gate = gate.clone();
-            let report = report.clone();
-            gauges.arm(&ctx.cancel);
-            async move {
-                settlement_job_pass(
-                    &credits,
-                    revoker.as_deref(),
-                    &gate,
-                    writes_enabled,
-                    Some(&ctx),
-                    &report,
-                )
+    let shutdown = jobs.root_token();
+    // Both reads share the dispatcher's 60 s deadline. A timeout leaves
+    // an unfinished daily count due for the next report pass.
+    jobs.register_expiry(REPORT_JOB, schedule(interval), move |ctx| {
+        let credits = credits.clone();
+        let report = report.clone();
+        let gate = gate.clone();
+        // The dispatcher cancels the child token after every pass. A
+        // snapshot belongs to the whole lease (or the unleased process).
+        gauges.arm(
+            ctx.lease()
+                .map_or(&shutdown, crate::jobs::LeaseControl::lost),
+        );
+        async move {
+            settlement_job_pass(&credits, &gate, writes_enabled, Some(&ctx), &report)
                 .await
                 .map(|_| ())
-            }
-        },
-    );
+        }
+    });
 }
 
-/// One pass of the settlement job: [`settlement_pass`], then the daily
-/// report. The report only reads, so a pass whose revocations failed still runs it: an order stuck processing is not silenced by
-/// another failure. A pass with the switch off skips it, as it skips every
-/// write: this node does not speak for the ledger yet.
+/// Only writers with the revocation signer compete for this lease.
+pub(crate) fn register_revocations(group: &mut PeriodicGroup<'_>, state: &super::State) {
+    if !state.settings.writes_enabled {
+        return;
+    }
+    let Some(revoker) = state.revoker.clone() else {
+        tracing::info!(
+            "No credits revoker configured on this replica. Revocations remain available to configured senders."
+        );
+        return;
+    };
+    let cfg = schedule(state.settings.checkout_worker_interval);
+    group.register(JOB_NAME, cfg, move |ctx| {
+        let revoker = revoker.clone();
+        async move {
+            let outcome = revoker
+                .run_pass(Some(&ctx))
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
+            Ok(())
+        }
+    });
+}
+
+/// Keep the daily report independent of provider or gauge read failures.
 pub(super) async fn settlement_job_pass(
     credits: &Credits,
-    revoker: Option<&Revoker>,
     gate: &PassGate,
     writes_enabled: bool,
     ctx: Option<&JobContext>,
     report: &StaleProcessingReport,
 ) -> anyhow::Result<bool> {
-    let ran = settlement_pass(credits, revoker, gate, writes_enabled, ctx).await;
+    let ran = settlement_pass(credits, gate, writes_enabled, ctx).await;
     if !matches!(ran, Ok(false)) {
         report.run(credits, REPORT_STALE_PROCESSING_EVERY).await;
     }
     ran
 }
 
-/// One settlement pass; `false` when the switch is off and nothing was written.
 pub(super) async fn settlement_pass(
     credits: &Credits,
-    revoker: Option<&Revoker>,
     gate: &PassGate,
     writes_enabled: bool,
     ctx: Option<&JobContext>,
@@ -1649,24 +1814,12 @@ pub(super) async fn settlement_pass(
         }
         return Ok(false);
     }
-    let revoked = match revoker {
-        Some(revoker) => Some(revoker.run_pass(ctx).await),
-        None => None,
-    };
-    if let Some(Ok(outcome)) = &revoked {
-        metrics::revocations(outcome.sent, outcome.confirmed, outcome.failed);
-    }
-    // The settlement gauges, from one read per pass, taken whatever the
-    // revoker did (an RPC outage is when pending revocations matter); a
-    // failed read leaves them as they were and never fails the pass.
     match metrics::Snapshot::read(credits).await {
-        Ok(snapshot) => snapshot.record(),
+        Ok(snapshot) if !ctx.is_some_and(JobContext::is_cancelled) => snapshot.record(),
+        Ok(_) => return Ok(false),
         Err(e) => {
             tracing::warn!(error = %e, "credits metrics snapshot failed; gauges keep their last values")
         }
-    }
-    if let Some(Err(e)) = revoked {
-        return Err(anyhow::anyhow!("{e}"));
     }
     Ok(true)
 }
@@ -1923,6 +2076,11 @@ async fn revocation_batch(
     pool: &sqlx::PgPool,
     chain: i64,
 ) -> sqlx::Result<Vec<sqlx::postgres::PgRow>> {
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM credits.revocations WHERE status IN ('pending','sent') AND chain_id = $1 AND attempts < $2)"
+    ).bind(chain).bind(REVOCATION_MAX_ATTEMPTS).fetch_one(pool).await? {
+        return Ok(Vec::new());
+    }
     let mut sweep = crate::worker_progress::Sweep::begin(pool, "credit_revocations", chain).await?;
     let mut rows = Vec::new();
     for _ in 0..2 {
@@ -1958,6 +2116,9 @@ mod progress_tests {
             return;
         };
         sqlx::query("INSERT INTO credits.revocations (credit_hash, authorization_id, chain_id, contract, reason, status, tx_hash) SELECT '0x' || lpad(to_hex(n * 100), 64, '0'), n::text, 137, '0x0000000000000000000000000000000000000001', 'test', 'sent', CASE WHEN n = 21 THEN 'ready' ELSE 'pending' END FROM generate_series(1, 21) n").execute(&db.pool).await.unwrap();
+        assert!(revocation_batch(&db.pool, 1).await.unwrap().is_empty());
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM shop.worker_progress WHERE worker='credit_revocations' AND scope=1)")
+            .fetch_one(&db.pool).await.unwrap());
         let first = revocation_batch(&db.pool, 137).await.unwrap();
         assert_eq!(first.len(), 20);
         assert!(

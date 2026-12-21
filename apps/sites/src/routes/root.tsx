@@ -50,12 +50,13 @@ import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page
 import { sitesSegmentPublicConfig } from "@/core/lib/telemetry/public-config.server";
 import { installSigningIntentReporter } from "@/data/lib/auth/signing-intent-report";
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
-import { browserCatalystBase } from "@/data/lib/catalyst/bases";
+import { browserCatalystBase, playUrl } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
 import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
 import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { intercomAppId } from "@/data/lib/help/config.server";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
+import { documentScrollbarClass } from "./lib/document-scrollbar";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
 import { HolidayDecorationsServerContext, holidayDecorationsOffIn } from "./shop/frames/holidayDecorations";
@@ -78,6 +79,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const docsBase = (typeof process !== "undefined" && process.env.DOCS_BASE) || "";
   const commitHash = (typeof process !== "undefined" && process.env.COMMIT_HASH) || "";
   const pulseServer = (typeof process !== "undefined" && process.env.PUBLIC_PULSE_SERVER) || "";
+  // The base /play reads asset-bundle generator output from, for a deployment whose converter publishes under its own.
+  const abgenCdn = (typeof process !== "undefined" && process.env.PUBLIC_ABGEN_CDN) || "";
   const catalystBase = browserCatalystBase();
   const requestUrl = new URL(request.url);
   const forwardedScheme = request.headers.get("x-forwarded-proto");
@@ -104,6 +107,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     docsBase,
     commitHash,
     pulseServer,
+    abgenCdn,
     /** The Intercom workspace of the Create pages' help chat; empty when the deployment turned it off. */
     intercomAppId: intercomAppId(),
     /** The node's Ethereum network id, where the Creator Hub's environment follows it. */
@@ -111,6 +115,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     /** The address the node serves lambdas at, which a collection it publishes names as its token metadata base. */
     nodeLambdasUrl: about?.lambdasUrl,
     catalystBase,
+    playBase: playUrl(),
     publicPageBase: catalystBase || requestUrl.origin,
     shopApiMode,
     wallet,
@@ -221,7 +226,7 @@ export function RouteHeadScripts() {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale; holidayDecorationsOff?: boolean }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; abgenCdn?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale; holidayDecorationsOff?: boolean }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
@@ -242,6 +247,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     docsBase: data?.docsBase ?? "",
     commitHash: data?.commitHash ?? "",
     pulseServer: data?.pulseServer ?? "",
+    abgenCdn: data?.abgenCdn ?? "",
     nodeNetworkId: data?.nodeNetworkId,
     nodeLambdasUrl: data?.nodeLambdasUrl,
   }).replace(/</g, "\\u003c");
@@ -253,7 +259,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     // The docs theme boot script sets data-docs-theme* on <html> before hydration.
-    <html lang={localized ? locale : "en"} suppressHydrationWarning>
+    <html
+      lang={localized ? locale : "en"}
+      className={documentScrollbarClass(path)}
+      suppressHydrationWarning
+    >
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />

@@ -2112,6 +2112,46 @@ async fn only_a_video_the_videos_route_took_is_the_items_video() {
     super::support::off_chain(&node.pool, &contract).await;
 }
 
+/// A video another wallet named, whose bytes it never sent through the
+/// videos route, passes to the wallet that does.
+#[tokio::test]
+async fn a_video_upload_by_another_role_takes_over_the_name_nobody_backed() {
+    let Some(node) = node().await else { return };
+    let video = mp4("sent by another role");
+    let (collection, item) = smart_wearable(&node, &video).await;
+    sqlx::query("UPDATE builder.item_contents SET named_by = $2 WHERE item_id = $1")
+        .bind(item)
+        .bind(address(OTHER_KEY))
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE builder.items SET video_named_by = $2 WHERE id = $1")
+        .bind(item)
+        .bind(address(OTHER_KEY))
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    let sent = upload(&node, Some(OWNER_KEY), item, video_form(&video)).await;
+    assert_eq!(sent.0, 200);
+    let named: (String, String, String) = sqlx::query_as(
+        "SELECT v.named_by, m.named_by, i.video_named_by FROM builder.items i \
+         JOIN builder.item_contents v ON v.item_id = i.id AND v.file = 'video.mp4' \
+         JOIN builder.item_contents m ON m.item_id = i.id AND m.file = 'model.glb' WHERE i.id = $1",
+    )
+    .bind(item)
+    .fetch_one(&node.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        named,
+        (address(OWNER_KEY), address(OTHER_KEY), address(OWNER_KEY)),
+        "only the names of the video move"
+    );
+    let contract = on_chain(&node.pool, collection, true).await;
+    assert_eq!(read(&node, None, &hash(&video), None).await.0, 200);
+    super::support::off_chain(&node.pool, &contract).await;
+}
+
 /// A smart wearable's video counts as uploaded for publication only when the
 /// videos route stored it: the same bytes through `/files` under a second
 /// name of the item, or through a sibling item's files, leave it missing;

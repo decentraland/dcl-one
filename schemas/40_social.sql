@@ -178,7 +178,7 @@ CREATE INDEX friend_messages_pair_idx
 
 -- ── private voice calls ────────────────────────────────────────────────────
 
--- The call; its LiveKit room is 'voice-chat-private-' || id. A pending call (no
+-- The call uses voice-chat-private-<id>[:<generation>]. A pending call (no
 -- participant rows) keeps its parties busy until the expiry sweep deletes it,
 -- including after PRIVATE_VOICE_CHAT_EXPIRATION_TIME. An accepted call lives until ended.
 CREATE TABLE social.private_voice_chats (
@@ -186,6 +186,7 @@ CREATE TABLE social.private_voice_chats (
     caller_address text NOT NULL,
     callee_address text NOT NULL,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    room_generation uuid,
     CONSTRAINT private_voice_chats_pkey PRIMARY KEY (id),
     CONSTRAINT private_voice_chats_no_self_call_check CHECK (caller_address <> callee_address)
 );
@@ -196,6 +197,30 @@ CREATE TABLE social.private_voice_chats (
 
 -- The expiry sweep and the admin "active calls" read.
 CREATE INDEX private_voice_chats_created_idx ON social.private_voice_chats (created_at);
+
+-- A generation is never reactivated after its deadline.
+CREATE TABLE social.voice_generation (
+    id uuid PRIMARY KEY,
+    valid_until timestamp without time zone NOT NULL
+);
+
+-- One token per authenticated Social connection on a voice-capable server.
+CREATE TABLE social.voice_socket (
+    token uuid PRIMARY KEY,
+    address text NOT NULL,
+    valid_until timestamp without time zone NOT NULL
+);
+CREATE INDEX voice_socket_address ON social.voice_socket (address);
+
+-- Generation-backed tokens use this mapping. Unmapped tokens carry finite deadlines.
+CREATE TABLE social.voice_socket_owner (
+    token uuid PRIMARY KEY REFERENCES social.voice_socket (token) ON DELETE CASCADE,
+    -- Transactions protect the link under the generation advisory lock.
+    -- A foreign key here would take a tuple lock on every admission.
+    generation uuid NOT NULL
+);
+CREATE INDEX voice_socket_owner_generation ON social.voice_socket_owner (generation);
+
 
 -- Presence in the call room (the old comms voice_chat_users); follows the
 -- transport's lifecycle and the call row's.
@@ -960,8 +985,13 @@ CREATE TABLE social.community_thumbnails (
     CONSTRAINT community_thumbnails_pkey PRIMARY KEY (community_id)
 );
 
+-- One cluster-wide opt-in, installed empty. Enable only after draining legacy binaries.
+CREATE TABLE social.voice_room_generation_mode (
+    enabled boolean PRIMARY KEY CHECK (enabled)
+);
+
 -- Presence in the community voice room ('voice-chat-community-' ||
--- community_id); presence is not permission. Participant/moderator counts and
+-- community_id and optionally a generation UUID); presence is not permission. Participant/moderator counts and
 -- "has an active voice chat" derive from this table.
 CREATE TABLE social.community_voice_chat_users (
     community_id uuid NOT NULL REFERENCES social.communities (id) ON DELETE CASCADE,
@@ -973,10 +1003,25 @@ CREATE TABLE social.community_voice_chat_users (
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    room_generation uuid,
     CONSTRAINT community_voice_chat_users_pkey PRIMARY KEY (community_id, address),
     CONSTRAINT community_voice_chat_users_status_check
         CHECK (status IN ('connected', 'connection_interrupted', 'disconnected', 'not_connected'))
 );
+
+-- The expiry statement saves the provider obligation before forgetting the room.
+CREATE TABLE social.voice_room_cleanup (
+    community boolean NOT NULL,
+    room_id uuid NOT NULL,
+    revision uuid NOT NULL DEFAULT gen_random_uuid(),
+    due_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    -- Generated rooms use the immutable generation as room_id. Legacy rooms
+    -- and calls leave logical_scope null and retain their old key.
+    logical_scope uuid,
+    PRIMARY KEY (community, room_id)
+);
+CREATE INDEX voice_room_cleanup_due ON social.voice_room_cleanup (community, due_at, room_id);
+
 
 -- The sweep and the active-rooms/moderator-count aggregates.
 CREATE INDEX community_voice_chat_users_status_idx
@@ -2103,7 +2148,9 @@ CREATE TABLE social.community_seen_nonces (
     expires_at bigint NOT NULL,
     CONSTRAINT community_seen_nonces_pkey PRIMARY KEY (signer, nonce)
 );
--- The `community-nonce-sweep` job: DELETE ... WHERE expires_at < $1.
+-- The `community-nonce-sweep` handler uses this index every five minutes to
+-- select expires_at < $1 oldest first, skipping locked rows. Each pass
+-- deletes up to 100 batches of 1,000. The primary key serves replay checks.
 CREATE INDEX community_seen_nonces_expires_idx ON social.community_seen_nonces (expires_at);
 
 -- The post bodies of the federation (POST /federation/communities/content):
@@ -2143,14 +2190,14 @@ CREATE INDEX community_content_uploads_unposted_idx
 -- id (communities.origin = 'upstream'). No wallet owns or moderates it here:
 -- a join or leave is a local member row, every other community-scoped write
 -- answers 409 naming the upstream, and the pass only updates 'upstream'
--- communities. members_count and thumbnail_url are the
--- upstream's (the listing, detail and search add the local members to the
--- count and prefer the upstream thumbnail);
+-- communities. The listing, detail and search add the local members to
+-- the upstream members_count. The old thumbnail_url column is retained
+-- for rollback.
 -- fetched_at is the page time of the last pass that listed it: a complete
 -- pass deactivates (active = false, never deletes) the active mirrored rows
 -- older than its start minus the grace, keeping their local members (inert
 -- while inactive, deleted with the community). No index beyond the key: every read
--- is by community_id, and the sweep and thumbnail probe scan ~150 rows.
+-- is by community_id, and the sweep scans ~150 rows.
 CREATE TABLE social.community_mirror (
     community_id uuid NOT NULL REFERENCES social.communities (id) ON DELETE CASCADE,
     source_url text NOT NULL,
@@ -2373,6 +2420,9 @@ CREATE INDEX livekit_webhook_events_due_idx
     ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
 CREATE INDEX livekit_webhook_events_retention_idx
     ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
+CREATE INDEX livekit_webhook_events_room_sid_idx
+    ON social.livekit_webhook_events ((payload->>'room_sid'))
+    WHERE session IS NULL AND payload->>'kind' IN ('RoomStarted', 'RoomFinished');
 CREATE TABLE social.livekit_webhook_effects (
     event_id text NOT NULL REFERENCES social.livekit_webhook_events(event_id) ON DELETE CASCADE,
     effect text NOT NULL,
@@ -2965,4 +3015,16 @@ CREATE TABLE social.world_lobby_members (
     enabled boolean NOT NULL,
     explicit_at timestamp without time zone,
     PRIMARY KEY (room_name, field, address)
+);
+
+-- One shared, validated response per source URL digest and acceptance policy.
+-- A fixed 45-second claim covers up to 40 seconds of refresh work and never holds a database connection during HTTP.
+CREATE TABLE social.disposable_email_domains (
+    source text PRIMARY KEY,
+    body bytea,
+    fetched_at timestamptz,
+    owner uuid,
+    retry_at timestamptz NOT NULL,
+    CHECK ((body IS NULL) = (fetched_at IS NULL)),
+    CHECK (octet_length(body) <= 4194304)
 );

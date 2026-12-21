@@ -7,9 +7,12 @@ import { GeneralLink, GeneralLocalAssets } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
 
 import { getNode, DropTypesEnum, type LocalAssetDrop } from '../../lib/sdk/drag-drop';
-import { EXTENSIONS, withAssetDir } from '../../lib/data-layer/host/fs-utils';
+import { EXTENSIONS } from '../../lib/data-layer/host/fs-utils';
 import { isValidHttpsUrl } from '../../lib/utils/url';
 import { useAssetImport } from '../../hooks/useAssetImport';
+import { useUnpublishedAssetNotice } from '../../hooks/useUnpublishedAssetNotice';
+import { selectIsUnpublished } from '../../redux/app';
+import { useAppSelector } from '../../redux/hooks';
 
 import { isModel } from '../EntityInspector/GltfInspector/utils';
 import { isAudio } from '../EntityInspector/AudioSourceInspector/utils';
@@ -35,6 +38,12 @@ import {
 } from './types';
 
 import './ImportAsset.css';
+
+/** The heading of the error view: how many of the selected files cannot be imported. */
+function failedToImportMessage(assets: { error?: unknown }[]): string {
+  const failed = assets.filter($ => $.error).length;
+  return failed > 1 ? `${failed} assets failed to import` : 'Asset failed to import';
+}
 
 type NativeFileDrop = { files: File[] };
 
@@ -72,6 +81,8 @@ const FieldMode: React.FC<
   const [invalidDrop, setInvalidDrop] = useState<string | null>(null);
   const [isUrlModalOpen, setIsUrlModalOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const isUnpublished = useAppSelector(selectIsUnpublished);
+  const noticeIfUnpublished = useUnpublishedAssetNotice();
 
   useEffect(() => {
     setInvalidDrop(null);
@@ -87,8 +98,9 @@ const FieldMode: React.FC<
     (newValue: string) => {
       onDrop?.(newValue);
       onChange?.({ target: { value: newValue } } as React.ChangeEvent<HTMLInputElement>);
+      if (!isValidHttpsUrl(newValue)) noticeIfUnpublished(newValue);
     },
-    [onDrop, onChange],
+    [onDrop, onChange, noticeIfUnpublished],
   );
 
   const isValidNode = useCallback(
@@ -127,7 +139,7 @@ const FieldMode: React.FC<
         const element = getNode(node, context.tree, isValidNode);
 
         if (element) {
-          notifyChange(withAssetDir(element.asset.src));
+          notifyChange(element.asset.src);
           setInvalidDrop(null);
         } else {
           setInvalidDrop("This asset can't be used in this field.");
@@ -193,26 +205,28 @@ const FieldMode: React.FC<
     [notifyChange],
   );
 
-  // build dropdown options (include current URL value if applicable)
+  // build dropdown options, including the current value when the list can't have it: a URL, or a
+  // file outside the catalog that a publish leaves out (`.dclignore`)
   const dropdownOptions = useMemo(() => {
     let opts = options;
 
     const currentValue = value?.toString();
-    if (acceptURLs && currentValue && isValidHttpsUrl(currentValue)) {
-      const hasUrlOption = options.some(opt => opt.value === currentValue);
-      if (!hasUrlOption) {
-        opts = [{ label: currentValue, value: currentValue }, ...options];
-      }
+    const isUrl = !!currentValue && isValidHttpsUrl(currentValue);
+    const showValue = isUrl ? acceptURLs : !!currentValue && isUnpublished(currentValue);
+    if (currentValue && showValue && !options.some(opt => opt.value === currentValue)) {
+      opts = [{ label: currentValue, value: currentValue }, ...options];
     }
 
     return opts.map(formatPathOption);
-  }, [acceptURLs, value, options]);
+  }, [acceptURLs, value, options, isUnpublished]);
 
   const currentValueStr = value?.toString();
   const initialUrlValue =
     currentValueStr && isValidHttpsUrl(currentValueStr) ? currentValueStr : '';
   // A refused drop is the latest thing that happened to the field, so its error shows first.
   const errorText = invalidDrop ?? error;
+  const unpublished =
+    !!currentValueStr && !isValidHttpsUrl(currentValueStr) && isUnpublished(currentValueStr);
 
   return (
     <>
@@ -276,6 +290,12 @@ const FieldMode: React.FC<
           <Message
             text={errorText}
             type={MessageType.ERROR}
+          />
+        )}
+        {!errorText && unpublished && (
+          <Message
+            text="Left out of the published scene: players won't see this file."
+            type={MessageType.WARNING}
           />
         )}
       </div>
@@ -368,6 +388,7 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
     pendingAssets,
     areAssetsValid,
     importError,
+    textureToolsDownloadMb,
     startImport,
     submitImport,
     cancelImport,
@@ -401,20 +422,22 @@ const ImportAsset = React.forwardRef<InputRef, ImportAssetProps>((props, ref) =>
       <Modal
         isOpen={isModalOpen}
         onRequestClose={cancelImport}
-        className="ImportAssetModal"
+        className="ImportAssetModal Modal--glow"
         overlayClassName="ImportAssetModalOverlay"
       >
         {areAssetsValid ? (
           <Slider
             assets={pendingAssets}
             onSubmit={submitImport}
+            onCancel={cancelImport}
             isNameAvailable={isNameAvailable}
             isImporting={isImporting}
+            textureToolsDownloadMb={textureToolsDownloadMb}
           />
         ) : (
           <Error
             assets={pendingAssets}
-            errorMessage={importError ?? 'Asset failed to import'}
+            errorMessage={importError ?? failedToImportMessage(pendingAssets)}
             primaryAction={{ name: 'OK', onClick: cancelImport }}
           />
         )}

@@ -1,11 +1,16 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { configureStore } from '@reduxjs/toolkit';
+import { Provider } from 'react-redux';
 import { DndProvider } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 
 import type { FieldModeProps } from './types';
 import ImportAsset from './ImportAsset';
+
+import appReducer from '../../redux/app';
+import uiReducer from '../../redux/ui';
 
 const mocks = vi.hoisted(() => ({ startImport: vi.fn() }));
 
@@ -23,20 +28,25 @@ vi.mock('../../hooks/useAssetImport', () => ({
   }),
 }));
 
+// The field reads `.dclignore` from the store to flag a file left out of the published scene.
+const store = configureStore({ reducer: { app: appReducer, ui: uiReducer } });
+
 const REFUSED = "notes.txt can't be used here. Use PNG files.";
 
 type FieldProps = Omit<FieldModeProps, 'mode'>;
 
 function Field(props: FieldProps) {
   return (
-    <DndProvider backend={HTML5Backend}>
-      <ImportAsset
-        mode="field"
-        label="Path"
-        accept={['.png']}
-        {...props}
-      />
-    </DndProvider>
+    <Provider store={store}>
+      <DndProvider backend={HTML5Backend}>
+        <ImportAsset
+          mode="field"
+          label="Path"
+          accept={['.png']}
+          {...props}
+        />
+      </DndProvider>
+    </Provider>
   );
 }
 

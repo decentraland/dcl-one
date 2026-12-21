@@ -22,7 +22,7 @@ pub mod upscale;
 
 use bevy::{
     core_pipeline::dof::{DepthOfField, DepthOfFieldMode},
-    pbr::{wireframe::WireframePlugin, DirectionalLightShadowMap},
+    pbr::DirectionalLightShadowMap,
     prelude::*,
     render::view::{Layer, RenderLayers},
 };
@@ -114,9 +114,13 @@ impl Plugin for VisualsPlugin {
         app.insert_resource(DirectionalLightShadowMap { size: 2048 })
             .init_resource::<SceneGlobalLight>()
             .init_resource::<FogDensity>()
-            .init_resource::<CloudCover>()
-            .add_plugins(WireframePlugin::default())
-            .add_plugins(DayNightPlugin)
+            .init_resource::<CloudCover>();
+
+        // WebGPU cannot draw wireframes, but the plugin still tracks every changed mesh.
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_plugins(bevy::pbr::wireframe::WireframePlugin::default());
+
+        app.add_plugins(DayNightPlugin)
             .add_plugins(auto_graphics::AutoGraphicsPlugin)
             .add_plugins((landscape, SolidsPlugin))
             .add_systems(

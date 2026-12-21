@@ -119,8 +119,8 @@ pub fn parse(answer: &Value) -> Result<Quote, String> {
     let id = answer
         .get("id")
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty() && id.len() <= 128)
-        .ok_or("the answer has no quote id")?
+        .filter(|id| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or("the answer has no quote id of printable ASCII")?
         .to_string();
     let tx = answer.get("swapTx").ok_or("the answer has no swapTx")?;
     let to = tx
@@ -228,6 +228,9 @@ mod tests {
         let recorded = super::super::route_tests::recorded();
         for (path, replacement) in [
             ("/id", Value::Null),
+            ("/id", json!("n8vjs\u{0}quote")),
+            ("/id", json!("n8vjs-quoté")),
+            ("/id", json!("n8vjs quote")),
             ("/swapTx/to", json!("nope")),
             ("/swapTx/chainId", json!("137")),
             ("/swapTx/data", json!("0xzz")),

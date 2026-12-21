@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
+use crate::metrics;
 use crate::queries::Query;
 
 /// The largest result the store builds for one query (`max_result_bytes`, its in-memory size):
@@ -136,7 +137,7 @@ impl Store {
 
     /// Runs `query` on a request slot and reads its `JSONEachRow` rows.
     pub async fn rows<T: DeserializeOwned>(&self, query: &Query) -> Result<Vec<T>, StoreError> {
-        self.on(&self.slots, query).await
+        self.on(&self.slots, "global", query).await
     }
 
     /// [`Self::rows`] on a tail-poll slot.
@@ -144,19 +145,38 @@ impl Store {
         &self,
         query: &Query,
     ) -> Result<Vec<T>, StoreError> {
-        self.on(&self.tail_slots, query).await
+        self.on(&self.tail_slots, "tail", query).await
     }
 
     async fn on<T: DeserializeOwned>(
         &self,
         slots: &Semaphore,
+        pool: &'static str,
         query: &Query,
     ) -> Result<Vec<T>, StoreError> {
         let _slot = tokio::time::timeout(SLOT_WAIT, slots.acquire())
             .await
-            .map_err(|_| StoreError::Busy)?
+            .map_err(|_| {
+                metrics::QUERY_REJECTED.handle([pool]).increment(1);
+                StoreError::Busy
+            })?
             .map_err(|_| StoreError::Unavailable("closed".into()))?;
-        self.run(query, self.query_timeout).await
+        let timer = metrics::Timer::start(metrics::QUERY, query.name);
+        let result = self.run::<T>(query, self.query_timeout).await;
+        let outcome = match &result {
+            Ok(rows) => {
+                metrics::RESULT_ROWS
+                    .handle([query.name])
+                    .increment(rows.len() as u64);
+                "ok"
+            }
+            Err(StoreError::Busy) => "capacity",
+            Err(StoreError::Timeout) => "timeout",
+            Err(StoreError::TooLarge) => "too_large",
+            Err(StoreError::Unavailable(_)) => "error",
+        };
+        timer.finish(outcome);
+        result
     }
 
     async fn run<T: DeserializeOwned>(
@@ -208,6 +228,12 @@ impl Store {
                 }
             })?;
         let status = response.status();
+        if status.is_success()
+            && query.name != "ping"
+            && let Some(summary) = response.headers().get("x-clickhouse-summary")
+        {
+            observe_summary(query.name, summary.as_bytes());
+        }
         let code_header = response
             .headers()
             .get("x-clickhouse-exception-code")
@@ -253,6 +279,23 @@ impl Store {
         )
         .await
         .is_ok_and(|rows| rows.is_ok_and(|rows| rows.len() == 1))
+    }
+}
+
+// wait_end_of_query supplies final statistics even for JSONEachRow. Ignore
+// absent or malformed statistics without changing the outcome of the query.
+fn observe_summary(query: &'static str, header: &[u8]) {
+    let Ok(summary) = serde_json::from_slice::<serde_json::Value>(header) else {
+        return;
+    };
+    for (key, counter) in [
+        ("read_rows", metrics::READ_ROWS),
+        ("read_bytes", metrics::READ_BYTES),
+    ] {
+        let value = &summary[key];
+        if let Some(n) = value.as_u64().or_else(|| value.as_str()?.parse().ok()) {
+            counter.handle([query]).increment(n);
+        }
     }
 }
 

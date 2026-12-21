@@ -53,7 +53,7 @@ export function ModalCard({
     <div
       className={`${styles.card} ${className}`.trim()}
       style={{ width: width ?? (look === 'hud' ? 420 : undefined) }}
-      data-look={look === 'explorer' ? look : undefined}
+      data-look={look === 'hud' ? undefined : look}
       role={inDialog && role === 'dialog' ? 'group' : role}
       aria-modal={inDialog ? undefined : modal}
       aria-label={ariaLabel}

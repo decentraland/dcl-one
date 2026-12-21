@@ -290,6 +290,15 @@ Sidebar entry or Cancel (Escape), which closes any popup, menu page or side pane
 Pulse and LiveKit rooms show one connection button. It changes from **Disconnect**
 to **Connect** when paused, and is disabled when there is no controllable connection.
 
+Remote IK shares a camera-based player limit between foot placement and gaze.
+Use `/ik crowd` to read the limit, whether ranking is active and the number selected
+on the last frame. In preview, set `/ik crowd limit N` or use the Remote IK panel.
+Zero allows all remote players. The nearest N visible remote players qualify,
+including those behind the camera. Players already selected keep IK for an extra
+10% of the limit, rounded up, before fading out. Hidden players take no slots. A player
+enters the ranking once either the foot or head rig is ready. The local player
+always keeps IK.
+
 World and Scene Loading show where the player is and which load stage is active.
 Deployment shows the Sites build serving `/play` and the commit the page's `catalyst` service reports, which is
 this deployment's APIs only behind its own gateway; it reads once each time it is expanded. The Explorer's own build
@@ -526,10 +535,10 @@ State, in every build:
   variant formats this build takes and those it does not), `manifestCounts` (manifests loaded,
   none, failed, not eligible and pending), `manifests` (each entity's manifest state: scene,
   wearable or emote), `served` (variants downloaded and read from the cache), `loadsByKind`
-  (per scene, wearable and emote: the textures and `.glb` models whose latest read a variant
-  answered, of all such files, each counted once and with variants off too, where `served`
+  (per scene, wearable and emote: the textures and `.glb` models, and on web the audio clips,
+  whose latest read a variant answered, of all such files, each counted once and with variants off too, where `served`
   counts every serve, reloads included), `servedByFormat`
-  (the same per format: `ktx2-bc`, `glb`, and `glb-br` on web), `fallbacks` (files that loaded
+  (the same per format: `ktx2-bc`, `glb`, and `glb-br` and `ogg-mono` on web), `fallbacks` (files that loaded
   their original instead), `fallbacksByFormat` (those whose chosen variant failed, per format)
   and `recentFallbacks` (the last 20, with the file, its entity and the reason).
 - `/scene_topics`: the **Scene messages** debug section's routing, topic-traffic and policy
@@ -753,8 +762,13 @@ Movement:
 
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
-  and its height over it, and whether a tap of the walk key toggled walking on (`walkToggled`) (the
-  debug panel's Locomotion section).
+  and its height over it, whether a tap of the walk key toggled walking on (`walkToggled`), and, of
+  the last 600 frames a scene's reply moved the player, how many applied a reply from an earlier
+  frame (`reusedReplies`: `[reused, frames]`) and the longest run of them (`longestReusedRun`)
+  (the debug panel's Locomotion section). The run is how many frames late the slowest reply was. A
+  late reply counts as reused on each frame it misses and not on the frame it arrives, so half the
+  frames reused with a longest run of 1 means every reply is a frame late. That depends on the
+  machine's load: on web, read it beside the Scene Loop section's last loop budget.
 - `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
   [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
   `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping

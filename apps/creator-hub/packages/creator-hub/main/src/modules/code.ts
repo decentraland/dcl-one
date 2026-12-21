@@ -462,10 +462,6 @@ export async function addEditorsPathsToConfig() {
 }
 
 /**
- * Opens `_path` in the configured editor, revealing it in the file manager if that is not
- * possible. Never rejects — callers treat it as fire-and-forget.
- */
-/**
  * Starts the editor and resolves once it runs. Some editors stay in the foreground until they
  * close (Eclipse, a Flatpak, a binary picked by hand), so the Hub neither waits for the process
  * to exit nor keeps its output.
@@ -481,7 +477,26 @@ function launchEditor(file: string, args: string[], env: NodeJS.ProcessEnv): Pro
   });
 }
 
-export async function open(_path: string) {
+/**
+ * Editors that, given a folder and then a file, open the file in that folder's window, reusing
+ * the window when the folder is already open. Given the file alone, they put it in whichever
+ * window was used last, which can be another project hidden behind the Hub. Notepad++ would open
+ * every file of a folder, and Eclipse takes no folder, so they only get the file.
+ */
+const OPENS_FILE_IN_FOLDER = /code|codium|cursor|sublime/i;
+
+/** The editor's arguments: the file, after `folder` when the editor opens a file in its window. */
+function editorArgs(editor: EditorConfig, file: string, folder?: string): string[] {
+  if (folder === undefined || !OPENS_FILE_IN_FOLDER.test(editor.name)) return [file];
+  return [path.normalize(folder), file];
+}
+
+/**
+ * Opens `_path` in the configured editor, inside the window of `folder` when given (see
+ * OPENS_FILE_IN_FOLDER), and reveals it in the file manager if no editor can open it. Never
+ * rejects: callers treat it as fire-and-forget.
+ */
+export async function open(_path: string, folder?: string) {
   const normalizedPath = path.normalize(_path);
 
   try {
@@ -491,7 +506,8 @@ export async function open(_path: string) {
 
     if (defaultEditor) {
       log.info('Opening with default editor:', defaultEditor.name, 'at path:', defaultEditor.path);
-      await launchEditor(defaultEditor.path, [normalizedPath], getEditorEnv());
+      const args = editorArgs(defaultEditor, normalizedPath, folder);
+      await launchEditor(defaultEditor.path, args, getEditorEnv());
       await track('Open Code', undefined);
       return;
     }

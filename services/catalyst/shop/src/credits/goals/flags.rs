@@ -1,157 +1,173 @@
-//! Credits owns its Referer-specific flag snapshots. Social's persisted dapps
-//! document and the Marketplace's site context cannot authorize goal rewards.
-use crate::{
-    http::Outbound,
-    jobs::{Jobs, PeriodicCfg},
-};
+//! Goal rewards need fresh, successful shared publications for each policy.
+//! Local overrides and trial restrictions are evaluated separately by the gate.
+
+pub use crate::market::features::Source;
+use crate::{market::features::TimedDocument, shared::feature_flags};
 use parking_lot::RwLock;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
-
-#[derive(Clone, Debug)]
-pub struct Source {
-    pub url: String,
-    pub origin: String,
-    pub refresh: Duration,
-}
-impl Default for Source {
-    fn default() -> Self {
-        Self {
-            url: String::new(),
-            origin: String::new(),
-            refresh: Duration::from_secs(60),
-        }
-    }
-}
-impl Source {
-    pub fn normalize(mut self) -> anyhow::Result<Self> {
-        self.url = self.url.trim().trim_end_matches('/').to_string();
-        self.origin = self.origin.trim().to_string();
-        if !self.origin.is_empty()
-            && !self.origin.to_ascii_lowercase().starts_with("https://")
-            && !self.origin.to_ascii_lowercase().starts_with("http://")
-        {
-            self.origin = format!("https://{}", self.origin);
-        }
-        if !self.url.is_empty() {
-            anyhow::ensure!(
-                !self.origin.is_empty(),
-                "CREDITS_SERVER_URL is required with CREDITS_FEATURE_FLAGS_URL"
-            );
-            let url = reqwest::Url::parse(&self.url)?;
-            let origin = reqwest::Url::parse(&self.origin)?;
-            anyhow::ensure!(
-                matches!(url.scheme(), "https" | "http")
-                    && matches!(origin.scheme(), "https" | "http"),
-                "Credits feature flags require HTTP(S) URLs"
-            );
-            anyhow::ensure!(
-                origin.username().is_empty() && origin.password().is_none(),
-                "CREDITS_SERVER_URL must not contain credentials"
-            );
-        }
-        self.refresh = self.refresh.max(Duration::from_secs(10));
-        Ok(self)
-    }
-}
+use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::time::Instant;
 
 pub struct Flags {
     source: Source,
-    http: Outbound,
-    documents: RwLock<[Option<Value>; 2]>,
+    pool: PgPool,
+    unavailable: [AtomicBool; 2],
+    documents: RwLock<[Option<TimedDocument>; 2]>,
+    reload: tokio::sync::Mutex<()>,
 }
+
 impl Flags {
-    pub fn new(source: Source, http: Outbound) -> Self {
+    pub fn new(mut source: Source, pool: PgPool) -> Self {
+        source.refresh = source.refresh.max(feature_flags::MIN_REFRESH);
         Self {
             source,
-            http,
+            pool,
+            unavailable: Default::default(),
             documents: RwLock::new([None, None]),
+            reload: tokio::sync::Mutex::new(()),
         }
     }
+
     pub(super) fn documents(&self) -> [Option<Value>; 2] {
-        self.documents.read().clone()
-    }
-    pub async fn refresh(&self) -> anyhow::Result<()> {
-        if self.source.url.is_empty() {
-            return Ok(());
-        }
-        let fetch = |app: &'static str| async move {
-            let url = format!("{}/{app}.json", self.source.url);
-            #[cfg(not(test))]
-            anyhow::ensure!(
-                crate::http::is_safe_http_url(&url),
-                "Credits feature flags URL refused by SSRF guard"
-            );
-            crate::shared::feature_flags::fetch_document(
-                &self.http,
-                reqwest::Url::parse(&url)?,
-                &self.source.origin,
-                Duration::from_secs(5),
-            )
-            .await
-        };
-        let (dapps, explorer) = tokio::join!(fetch("dapps"), fetch("explorer"));
-        let mut docs = self.documents.write();
-        let mut errors = Vec::new();
-        for (i, result) in [dapps, explorer].into_iter().enumerate() {
-            match result {
-                Ok(doc) => docs[i] = Some(doc),
-                Err(error) => {
-                    // Do not keep a remotely enabled reward policy active forever
-                    // when its source becomes unreachable.
-                    docs[i] = None;
-                    errors.push(error.to_string());
+        let documents = self.documents.read();
+        std::array::from_fn(|i| {
+            let doc = documents[i].as_ref().and_then(TimedDocument::current);
+            if self.source.enabled {
+                let missing = doc.is_none();
+                let was_missing = self.unavailable[i].swap(missing, Ordering::Relaxed);
+                if missing && !was_missing {
+                    tracing::warn!(
+                        app = ["dapps", "explorer"][i],
+                        max_age_secs = self.source.refresh.saturating_mul(2).as_secs(),
+                        "Credits policy missing, failed or stale. Check publisher sources and refresh intervals across replicas"
+                    );
                 }
             }
+            doc.cloned()
+        })
+    }
+
+    pub async fn refresh(&self) -> anyhow::Result<()> {
+        if !self.source.enabled {
+            return Ok(());
         }
-        if !errors.is_empty() {
-            anyhow::bail!(
-                "Credits feature flags refresh failed: {}",
-                errors.join("; ")
-            );
+        let _reload = self.reload.lock().await;
+        let observed = Instant::now();
+        let (dapps, explorer) = tokio::join!(
+            feature_flags::published(&self.pool, "dapps"),
+            feature_flags::published(&self.pool, "explorer"),
+        );
+        let mut error = None;
+        let documents = [dapps, explorer].map(|result| match result {
+            Ok(publication) => self.policy(publication, observed),
+            Err(e) => {
+                error = Some(e);
+                None
+            }
+        });
+        // Install successful siblings even when the other read failed. A known
+        // disabled dapps policy can still settle a photo without Explorer.
+        *self.documents.write() = documents;
+        if let Some(e) = error {
+            return Err(e.into());
         }
         Ok(())
     }
+
+    fn policy(
+        &self,
+        publication: Option<feature_flags::Published>,
+        observed: Instant,
+    ) -> Option<TimedDocument> {
+        let doc = publication.filter(|doc| doc.healthy)?;
+        TimedDocument::new(doc, observed, self.source.refresh.saturating_mul(2))
+    }
+
     #[cfg(test)]
     pub(crate) fn set_documents(&self, dapps: Option<Value>, explorer: Option<Value>) {
-        *self.documents.write() = [dapps, explorer];
+        *self.documents.write() = [dapps, explorer].map(|doc| doc.map(TimedDocument::for_tests));
     }
-}
-pub(super) fn spawn(state: &super::SharedState, jobs: &Jobs) {
-    if state.goal_flags.source.url.is_empty() {
-        return;
-    }
-    let state = Arc::clone(state);
-    jobs.spawn_periodic(
-        "credits-goal-flags",
-        PeriodicCfg::every(state.goal_flags.source.refresh),
-        move |_| {
-            let state = state.clone();
-            async move { state.goal_flags.refresh().await }
-        },
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn credits_referer_normalization_matches_source_case_insensitive_schemes() {
-        for (input, want) in [
-            (" credits.example.org ", "https://credits.example.org"),
-            ("HTTPS://credits.example.org", "HTTPS://credits.example.org"),
-            ("http://credits.example.org", "http://credits.example.org"),
-        ] {
-            assert_eq!(
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn short_refresh_uses_two_effective_publisher_intervals() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/credits_flags_test")
+            .unwrap();
+        for seconds in [1, 4, 10, 12] {
+            let flags = Flags::new(
                 Source {
-                    origin: input.into(),
-                    ..Default::default()
-                }
-                .normalize()
-                .unwrap()
-                .origin,
-                want
+                    enabled: true,
+                    refresh: Duration::from_secs(seconds),
+                },
+                pool.clone(),
             );
+            let doc = flags
+                .policy(
+                    Some(feature_flags::Published {
+                        document: json!({"flags": {}, "variants": {}}),
+                        age: Duration::ZERO,
+                        healthy: true,
+                    }),
+                    Instant::now(),
+                )
+                .unwrap();
+            tokio::time::advance(Duration::from_secs(2 * seconds.max(10) - 1)).await;
+            assert!(doc.current().is_some());
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(doc.current().is_none());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reward_policy_expires_from_upstream_success_even_if_the_reader_stops() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/credits_flags_test")
+            .unwrap();
+        let flags = Flags::new(
+            Source {
+                enabled: true,
+                ..Default::default()
+            },
+            pool,
+        );
+        let published = |age, healthy| {
+            Some(feature_flags::Published {
+                document: json!({"flags": {}, "variants": {}}),
+                age: Duration::from_secs(age),
+                healthy,
+            })
+        };
+        let now = Instant::now();
+        assert!(flags.policy(published(0, false), now).is_none());
+        assert!(flags.policy(published(121, true), now).is_none());
+        *flags.documents.write() = [
+            flags.policy(published(0, true), now),
+            flags.policy(published(119, true), now),
+        ];
+        assert!(flags.documents().iter().all(Option::is_some));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let [dapps, explorer] = flags.documents();
+        assert!(dapps.is_some());
+        assert!(explorer.is_none());
+        assert!(flags.unavailable[1].load(Ordering::Relaxed));
+        tokio::time::advance(Duration::from_secs(120)).await;
+        assert_eq!(flags.documents(), [None, None]);
+        // A Social-only holder may need 240 s between rounds. This reader
+        // must surface the gap and wait for a fresh policy before recovery.
+        assert!(flags.unavailable[0].load(Ordering::Relaxed));
+        tokio::time::advance(Duration::from_secs(118)).await;
+        assert_eq!(flags.documents(), [None, None]);
+        *flags.documents.write() = [flags.policy(published(0, true), Instant::now()), None];
+        assert!(flags.documents()[0].is_some());
+        assert!(!flags.unavailable[0].load(Ordering::Relaxed));
+        assert!(flags.unavailable[1].load(Ordering::Relaxed));
     }
 }

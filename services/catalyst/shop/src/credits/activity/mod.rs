@@ -18,8 +18,12 @@ use sqlx::{FromRow, PgPool};
 use std::{sync::Arc, time::Duration};
 
 const FRESH: i64 = 900;
+const SALE_GRACE: i64 = 60;
 const FINANCIAL_WINDOW: i64 = 24 * 60 * 60;
-const FINANCIAL: [&str; 5] = [
+const FINANCIAL: [&str; 8] = [
+    "iap_credited",
+    "iap_refunded",
+    "iap_restored",
     alerts::PACK_CREDITED,
     alerts::PACK_REVERSED,
     "dispute_won",
@@ -175,7 +179,7 @@ impl Event {
         !self.sale()
             && !matches!(
                 self.kind.as_str(),
-                "collection" | "daily_summary" | "pack_credited"
+                "collection" | "daily_summary" | "pack_credited" | "iap_credited"
             )
     }
     fn field(&self, key: &str) -> &str {
@@ -230,6 +234,14 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
         &e.data
     };
     let lane = e.field("sourceKind");
+    // A trade observed just before the window closes can reach us before
+    // the sale fold identifies the mint and payment. Keep the original
+    // window and cap this first observation at the usual expiry margin.
+    let due = if e.sale() && lane == "raw" && e.field("method") == "unknown" {
+        e.due.max(now + SALE_GRACE)
+    } else {
+        e.due
+    };
     if e.sale() && e.data["eventDigest"].is_string() {
         let mismatch: Option<bool> = sqlx::query_scalar(
             "SELECT data?'eventDigest' AND
@@ -258,7 +270,11 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
             CASE WHEN $6::jsonb?'block' THEN jsonb_build_object('block',$6::jsonb->'block','index',$6::jsonb->'index','blockHash',$6::jsonb->'blockHash','generation',$6::jsonb->'generation','rawRevision',$6::jsonb->'rawRevision','sourceKind',$6::jsonb->'sourceKind','funding',$6::jsonb->'funding','blockTime',$4::bigint) END,$4)
         ON CONFLICT (live,identity) DO UPDATE SET
           canonical=excluded.canonical, canonical_time=excluded.canonical_time,
-          due=CASE WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL AND (a.canonical IS NULL OR a.canonical?'pendingHeader')
+          due=CASE WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL
+                    AND a.data->>'sourceKind'='raw' AND a.data->>'method'='unknown'
+                    THEN CASE WHEN excluded.data->>'sourceKind' IN ('sale','both')
+                         THEN least(a.due,(a.data->>'window')::bigint) ELSE a.due END
+                   WHEN a.kind='sale' AND a.state='pending' AND a.batch IS NULL AND (a.canonical IS NULL OR a.canonical?'pendingHeader')
                     AND excluded.canonical IS NOT NULL THEN least(a.due,$8) ELSE a.due END,
           saw_sale=a.saw_sale OR excluded.saw_sale, saw_raw=a.saw_raw OR excluded.saw_raw,
           data=CASE WHEN a.state='pending' AND a.batch IS NULL AND a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both')
@@ -269,7 +285,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
                AND (a.canonical->'block' IS DISTINCT FROM excluded.canonical->'block'
                     OR a.canonical->'blockHash' IS DISTINCT FROM excluded.canonical->'blockHash'
                     OR a.canonical->'funding' IS DISTINCT FROM excluded.canonical->'funding')
-             THEN (a.data - ARRAY['address','profile','method','payment','funding'])
+             THEN (a.data - ARRAY['address','profile','method','payment','funding','source'])
                  || jsonb_strip_nulls(jsonb_build_object('address',excluded.data->'address',
                     'method',excluded.data->'method','payment',excluded.data->'payment','funding',excluded.data->'funding'))
              ELSE a.data END
@@ -279,7 +295,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
                OR (a.data->>'sourceKind'='raw' AND excluded.data->>'sourceKind' IN ('sale','both'))
                OR (NOT a.saw_sale AND excluded.saw_sale) OR (NOT a.saw_raw AND excluded.saw_raw))")
         .bind(&e.identity).bind(s.live).bind(&e.kind).bind(e.occurred)
-        .bind(e.due.min(e.occurred+e.lifetime()-30)).bind(data)
+        .bind(due.min(e.occurred+e.lifetime()-30)).bind(data)
         .bind(if s.live && e.data["legacyDelivered"]==true {"sent"} else if stale{"expired"}else{"pending"}).bind(now).bind(s.activation)
         .bind(matches!(lane,"sale"|"both") || e.data["trackedBoth"]==true)
         .bind(matches!(lane,"raw"|"both") || e.data["trackedBoth"]==true)
@@ -313,7 +329,7 @@ async fn admit_in(conn: &mut sqlx::PgConnection, s: &Settings, e: &Event) -> Res
     Ok(row.rows_affected() == 1)
 }
 
-async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize> {
+async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound, scan: bool) -> Result<usize> {
     let at = Utc::now().timestamp();
     // The first pass of each mode starts at its own cutover, never
     // promoting shadow rows or rebuilding history after a restart.
@@ -325,6 +341,10 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize>
     let ledger = ledger::intake(pool, s, start, at).await;
     // Dispatch already due work before potentially slow receipt reconciliation.
     let sent = delivery::dispatch(pool, s, http).await?;
+    if !scan {
+        ledger?;
+        return Ok(sent);
+    }
     for (i, net) in [
         crate::market::chain_walk::ChainNet::Ethereum,
         crate::market::chain_walk::ChainNet::Matic,
@@ -349,15 +369,31 @@ async fn run_pass(pool: &PgPool, s: &Settings, http: &Outbound) -> Result<usize>
 }
 
 pub(super) fn spawn(jobs: &Jobs, pool: PgPool, http: Outbound, settings: Arc<Settings>) {
-    jobs.spawn_periodic_leased(
+    let interval = Duration::from_secs(10);
+    let mut next_scan = tokio::time::Instant::now();
+    jobs.register_delivery_with_delay(
         settings.job_name(JOB),
-        PeriodicCfg::every(Duration::from_secs(10)).with_error_backoff(Duration::from_secs(30)),
+        PeriodicCfg::every(interval)
+            .with_wake(alerts::WAKE)
+            .with_error_backoff(Duration::from_secs(30)),
         move |ctx: JobContext| {
             let (pool, http, s) = (pool.clone(), http.clone(), settings.clone());
+            // A financial alert may advance intake and dispatch. Keep the
+            // remote chain scans on their own deadline even under a burst.
+            let now = tokio::time::Instant::now();
+            let scan = now >= next_scan;
+            if scan {
+                next_scan = now + interval;
+            }
+            let deadline = next_scan;
             async move {
-                let sent = run_pass(&pool, &s, &http).await?;
+                let sent = run_pass(&pool, &s, &http, scan).await?;
                 ctx.progress(format!("Shop activity batches {sent}, live {}", s.live));
-                Ok(())
+                Ok(if scan {
+                    interval
+                } else {
+                    deadline.saturating_duration_since(tokio::time::Instant::now())
+                })
             }
         },
     );

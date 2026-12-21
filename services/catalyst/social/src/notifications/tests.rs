@@ -193,7 +193,7 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
         &me,
         base + 1,
         false,
-        json!({"image": "/notifications/assets/credits/notification-icon.png"}),
+        json!({"image": "/notifications/assets/streaming/streaming-notification.png"}),
     )
     .await;
     let newer = seed_notification(&pool, &me, base + 2, false).await;
@@ -219,7 +219,7 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     );
     assert_eq!(
         items[1]["metadata"]["image"],
-        "https://node.example.org/notifications/assets/credits/notification-icon.png"
+        "https://node.example.org/notifications/assets/streaming/streaming-notification.png"
     );
     assert_eq!(items[0]["timestamp"], json!((base + 2).to_string()));
     assert_eq!(items[0]["type"], json!("bid_received"));
@@ -440,6 +440,61 @@ async fn signed_list_read_subscription_and_opt_outs_round_trip() {
     )
     .await;
     assert_eq!(body["optedOut"], json!(false));
+}
+
+#[tokio::test]
+async fn a_stored_credits_row_with_the_retired_icon_lists_without_an_image() {
+    let Some(state) = state(Settings::default()).await else {
+        return;
+    };
+    let pool = state.store.pool().clone();
+    let wallet = alloy::signers::local::PrivateKeySigner::random();
+    let me = Address::parse(&format!("{:#x}", wallet.address())).unwrap();
+    let stored = json!({
+        "image": "/notifications/assets/credits/notification-icon.png",
+        "title": "Weekly Goal Completed!",
+    });
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = super::store::test_support::seed_notification_with_metadata(
+        &pool,
+        &me,
+        now,
+        false,
+        stored.clone(),
+    )
+    .await;
+    sqlx::query("UPDATE social.notifications SET type = 'credits_goal_completed' WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let path = "/notifications/notifications";
+    let headers = signed_headers_by(
+        &wallet,
+        "get",
+        path,
+        r#"{"signer":"dcl:explorer"}"#,
+        true,
+        &now.to_string(),
+    )
+    .await;
+    let (status, body) = send(app(state), "GET", path, headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["notifications"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["id"], json!(id.to_string()));
+    assert_eq!(items[0]["type"], json!("credits_goal_completed"));
+    assert_eq!(
+        items[0]["metadata"],
+        json!({ "title": "Weekly Goal Completed!" })
+    );
+    let kept: Value = sqlx::query_scalar("SELECT metadata FROM social.notifications WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, stored, "the stored row stays as it was");
 }
 
 #[tokio::test]
@@ -811,6 +866,91 @@ async fn broadcast_is_bearer_gated_and_validated() {
         rows, 0,
         "reserved broadcast IDs must never write a notification"
     );
+}
+
+#[tokio::test]
+async fn set_email_and_confirm_email_refuse_a_cold_outage_before_turnstile() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/{}",
+        listener.local_addr().unwrap(),
+        Uuid::new_v4()
+    );
+    let verify_url = format!("http://{}/verify", listener.local_addr().unwrap());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/verify",
+                    axum::routing::post(move || async move {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        axum::Json(json!({"success":true}))
+                    }),
+                )
+                .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .await
+    });
+    let Some(state) = state(Settings {
+        email: super::EmailConfig {
+            turnstile_secret_key: Some("test-only".into()),
+            dapps_flags: super::email::DappsFlags(Arc::new(
+                crate::explore::api::feature_flags::Snapshot::from_document(
+                    json!({"flags":{"dapps-turnstile-verification":true},"variants":{}}),
+                    true,
+                ),
+            )),
+            disposable_list_url: url,
+            disposable_min_domains: 1,
+            ..Settings::default().email
+        },
+        ..Settings::default()
+    })
+    .await
+    else {
+        return;
+    };
+    assert!(state.email.turnstile_secret().is_some());
+    let set = "/notifications/set-email";
+    let (status, _) = send(
+        app(state.clone()),
+        "PUT",
+        set,
+        signed("put", set).await,
+        Some(json!({"email":"person@example.org"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let request = send(
+        app(state.clone()),
+        "PUT",
+        "/notifications/confirm-email",
+        HeaderMap::new(),
+        Some(json!({
+            "address": fresh_address().as_str(),
+            "code": "a".repeat(32),
+            "turnstileToken": "single-use"
+        })),
+    );
+    super::email::TEST_TURNSTILE_URL
+        .scope(verify_url, async {
+            assert_eq!(request.await.0, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            // A valid challenge would hit the stub if validation ran first.
+            let verdict = super::email::verify_turnstile(
+                &state.http,
+                state.email.turnstile_secret(),
+                Some("control"),
+            )
+            .await
+            .unwrap();
+            assert!(verdict.0);
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await;
 }
 
 #[tokio::test]

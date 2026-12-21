@@ -5,7 +5,8 @@ import styles from './CloseButton.module.css'
 
 /**
  * `solid`: the 46px black button of the Explorer bar. `filled`: the 40px dark button that closes a
- * section or a whole view. `plain`: the 32px button without a background, for modals, panels and toasts.
+ * section or a whole view; at `size="sm"`, Figma's `filled-sm`, the 30px one with a 16px thick cross that closes the web
+ * notifications panel on a phone. `plain`: the 32px button without a background, for modals, panels and toasts.
  * `thick`: the same 32px button with the 20px thick cross, the web modal's title bar `button-icon`; at `size="lg"`, the
  * 48px button with a 36px thick cross that closes Figma's `shop-filters-sheet`.
  */
@@ -29,12 +30,20 @@ export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'ch
          * instead of reflowing.
          */
         appearance?: 'desktop-cover' | 'cover'
-        size?: never
+        /** The `filled` look's 40px size, a 32px cross. */
+        size?: 'md'
       }
     | {
-        variant?: Exclude<CloseButtonVariant, 'thick' | 'filled'>
+        variant: 'filled'
+        /** The cover appearances are 40px. A caller without types that passes one gets the small button as it is. */
         appearance?: never
-        /** The other looks have one size. */
+        /** Figma's `filled-sm`: 30px, a 16px thick cross. */
+        size: 'sm'
+      }
+    | {
+        /** Any look at its own size, also chosen at run time. The other two looks have one size. */
+        variant?: CloseButtonVariant
+        appearance?: never
         size?: never
       }
   )
@@ -87,11 +96,19 @@ export function CloseButton({
       aria-label={ariaLabel}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
-      data-appearance={appearance}
-      data-size={variant === 'thick' && size === 'lg' ? 'lg' : undefined}
+      data-appearance={variant === 'filled' && size === 'sm' ? undefined : appearance}
+      data-size={
+        variant === 'thick' && size === 'lg'
+          ? 'lg'
+          : variant === 'filled' && size === 'sm'
+            ? 'sm'
+            : undefined
+      }
     >
       {variant === 'solid' ? (
         <SolidCross />
+      ) : variant === 'filled' && size === 'sm' ? (
+        <GeneralCloseThick className={styles.icon} size={16} focusable="false" aria-hidden="true" />
       ) : variant === 'filled' && appearance === 'cover' ? (
         <GeneralCloseThick className={styles.icon} size={32} focusable="false" aria-hidden="true" />
       ) : variant === 'filled' ? (

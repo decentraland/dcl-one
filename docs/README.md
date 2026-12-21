@@ -9,12 +9,14 @@
 - [Frontend testing standards](frontend-testing.md)
 - [Database contract](../DATABASE.md)
 - [Images](../infra/containers/README.md)
+- [Catalyst indexer handbook](adr/2026-12-12-catalyst-chain-indexers.md)
 - [Worker services](../services/catalyst/docs/worker-services.md)
 - [Comms ownership and agent workflow](../services/catalyst/docs/comms/README.md)
 - [Explorer guidelines](../rendering/bevy-explorer/docs/guidelines/README.md)
 
 ## Architecture decisions
 
+- [Shared runtime for Catalyst chain indexers](adr/2026-12-13-catalyst-index-runtime.md) (proposed)
 - [Shared service metrics](adr/2026-11-24-shared-service-metrics.md)
 - [Organizing library and services](adr/2026-10-19-organizing-library-services-folders.md)
 - [Windows checks its tools against one version manifest](adr/2026-12-01-windows-tool-versions.md)
@@ -41,7 +43,7 @@
 - [Explorer patched sources published by CI](adr/2026-11-17-explorer-patched-sources-published-by-ci.md)
 - [Community chat message router](adr/2026-11-18-community-chat-message-router.md)
 - [World presence counts as online](adr/2026-11-21-world-presence-counts-as-online.md)
-- [Pulse is the online authority (proposed)](adr/2026-12-10-pulse-is-the-online-authority.md)
+- [Pulse is the online authority](adr/2026-12-10-pulse-is-the-online-authority.md)
 - [Multiplayer runs one pod per scene](adr/2026-11-28-multiplayer-pod-per-scene.md)
 - [Scene insights server (proposed)](adr/2026-11-29-scene-insights-server.md)
 - [Explorer avatar spring bones (proposed)](adr/2026-11-16-explorer-avatar-spring-bones.md)

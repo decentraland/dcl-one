@@ -1082,6 +1082,18 @@ describe('when an icon-only Button is square', () => {
     expect(button).not.toHaveAttribute('data-round')
   })
 
+  it('should carry the primary look as the md square', () => {
+    render(
+      <Button variant="primary" iconOnly square="md" aria-label="Add to cart">
+        <svg />
+      </Button>
+    )
+    const button = screen.getByRole('button', { name: 'Add to cart' })
+    expect(button).toHaveAttribute('data-square', 'md')
+    expect(button).toHaveAttribute('data-variant', 'primary')
+    expect(button).toHaveAttribute('data-icon-only', 'true')
+  })
+
   it('should run its click and refuse one while disabled', async () => {
     const onClick = vi.fn()
     const { rerender } = render(
@@ -1107,11 +1119,15 @@ describe('when an icon-only Button is square', () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
-  it('should not type-check with another look, a size or a round diameter', () => {
+  it('should not type-check with another look, a size, a round diameter or no name', () => {
     // @ts-expect-error A square Button is icon-only.
     void (<Button variant="translucent" square="md" label="Edit" />)
-    // @ts-expect-error A square Button takes the translucent look only.
+    // @ts-expect-error A square Button takes the translucent look, or the primary one at md.
     void (<Button variant="text" iconOnly square="md" aria-label="Edit" />)
+    // @ts-expect-error The primary square is md only.
+    void (<Button variant="primary" iconOnly square="sm" aria-label="Edit" />)
+    // @ts-expect-error The primary square is named too.
+    void (<Button variant="primary" iconOnly square="md" />)
     // @ts-expect-error A square Button has no size: its square is its size.
     void (<Button variant="translucent" iconOnly square="md" size="sm" aria-label="Edit" />)
     // @ts-expect-error A Button is round or square, not both.

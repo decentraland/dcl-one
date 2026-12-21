@@ -161,7 +161,8 @@
     white-space: nowrap;
   }
 
-  /* viewport=mobile. The checkbox takes its sm box (16px in a 28px target) through the look's own sizes. */
+  /* viewport=mobile. The checkbox takes its sm box (16px in a 28px target) through the look's own sizes: the radio's,
+     and the checkbox's in `multiple` mode. */
   @media (max-width: 599.95px) {
     .root {
       --payment-option-pad-block: var(--dcl-space-8);
@@ -178,6 +179,11 @@
       --radio-box: 16px;
       --radio-glyph: 12px;
       --radio-radius: 4px;
+      --checkbox-target: 28px;
+      --checkbox-halo-size: 28px;
+      --checkbox-box: 16px;
+      --checkbox-glyph: 12px;
+      --checkbox-radius: 4px;
     }
 
     /* The row is the hit area, so the checkbox keeps its drawn size on a coarse pointer too, as the design's mobile

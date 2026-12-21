@@ -226,6 +226,9 @@ async fn commit_with_notices(
         }
     }
     tx.commit().await?;
+    if !added.is_empty() || !removed.is_empty() {
+        crate::jobs::notify(&state.pool, crate::shared::notifications::wake::DELIVERY).await;
+    }
     Ok(())
 }
 
