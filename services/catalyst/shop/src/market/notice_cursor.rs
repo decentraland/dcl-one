@@ -136,6 +136,81 @@ pub(crate) async fn seed(
     Ok(())
 }
 
+/// Published logs double as durable notification intents. An empty range
+/// needs neither a speculative INSERT nor a cursor row lock. A hit only
+/// authorizes the regular locked page read, never delivery or advancement.
+/// A concurrent new publication or rewind is picked up on the next wake.
+pub(crate) async fn pending(
+    pool: &PgPool,
+    producer: &'static str,
+    published: i64,
+) -> sqlx::Result<bool> {
+    // Only fixed identifiers and literals. Literal kinds allow PostgreSQL
+    // to use the partial order_successful and bid_accepted indexes.
+    let (table, kind) = match producer {
+        SALES_TRADED_ETHEREUM | SALES_TRADED_MATIC => ("shop.trade_event", "traded"),
+        SALES_ORDER_SUCCESSFUL_MATIC | ROYALTIES_EARNED => ("shop.nft_event", "order_successful"),
+        SALES_MINT_MATIC => ("shop.sale_event", "mint"),
+        SALES_BID_ACCEPTED_MATIC | ROYALTIES_BID_ACCEPTED_MATIC => {
+            ("shop.sale_event", "bid_accepted")
+        }
+        BID_RECEIVED => ("shop.sale_event", "bid_created"),
+        TRANSFER_RECEIVED => ("shop.nft_event", "transfer"),
+        RENTAL_STARTED => ("shop.rental_event", "rented"),
+        _ => {
+            return Err(sqlx::Error::InvalidArgument(format!(
+                "no log cursor for {producer}"
+            )));
+        }
+    };
+    let (net, _) = reads(producer).ok_or_else(|| {
+        sqlx::Error::InvalidArgument(format!("unknown notification producer {producer}"))
+    })?;
+    let source = format!("FROM {table} e WHERE e.network = $1 AND e.block_number <= $2");
+    let range =
+        format!("{source} AND (e.block_number, e.log_index) > (c.block_number, c.log_index)");
+    // An unordered EXISTS can scan the log at an idle head. Where no
+    // kind-specific index exists, bound the extra read even if the first
+    // relevant log follows a long unrelated tail. A full probe cannot
+    // establish absence, so let the locked page decide.
+    let probe = match kind {
+        "order_successful" | "bid_accepted" => format!(
+            "(SELECT 1 {range} AND e.kind = '{kind}' ORDER BY e.block_number, e.log_index LIMIT 1) IS NOT NULL"
+        ),
+        _ => format!(
+            "(SELECT count(*) = 32 OR coalesce(bool_or(p.kind = '{kind}'), false) \
+              FROM (SELECT e.kind {range} ORDER BY e.block_number, e.log_index LIMIT 32) p)"
+        ),
+    };
+    let found = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT {probe} FROM shop.notification_cursor c WHERE c.producer = $3"
+    )))
+    .bind(net.db_name())
+    .bind(published)
+    .bind(producer)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(pending) = found {
+        return Ok(pending);
+    }
+
+    // Preserve each producer's cutover floor. An operator or another
+    // replica can win the insert, so always read the locked page afterwards.
+    let (block, log) = match producer {
+        TRANSFER_RECEIVED | RENTAL_STARTED => sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT e.block_number, e.log_index {source} AND e.kind = '{kind}' ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1"
+        )))
+        .bind(net.db_name())
+        .bind(published)
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or((0, -1)),
+        _ => (published, i32::MAX),
+    };
+    seed(pool, producer, None, block, log).await?;
+    Ok(true)
+}
+
 /// The producer's `end_time`, `block_number` and `log_index`, locked for the page.
 pub(crate) async fn lock(
     conn: &mut PgConnection,
@@ -825,6 +900,47 @@ mod tests {
 
     /// Every listed name passes the table's CHECK; the replay floor is the
     /// seed, a deep backfill replays nothing, and planning holds no lock.
+    #[tokio::test]
+    async fn an_idle_probe_never_locks_and_a_full_prefix_cannot_hide_a_transfer() {
+        let Some(db) =
+            crate::market::transfer_notices::tests::PrivateDb::create("noticeprobe").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        for &producer in PRODUCERS {
+            if producer != RENTAL_ENDED {
+                seed(pool, producer, None, 10, 0).await.unwrap();
+            }
+        }
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT producer FROM shop.notification_cursor FOR UPDATE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for &producer in PRODUCERS {
+                if producer != RENTAL_ENDED {
+                    assert!(!pending(pool, producer, 44).await.unwrap(), "{producer}");
+                }
+            }
+        })
+        .await
+        .expect("an idle probe must not need a cursor lock");
+        tx.rollback().await.unwrap();
+        sqlx::query(
+            "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id) \
+             SELECT 'matic', n, 0, n, CASE WHEN n=43 THEN 'transfer' ELSE 'order_cancelled' END, '0xa', '0xb', n \
+             FROM generate_series(11,43) n"
+        ).execute(pool).await.unwrap();
+        assert!(!pending(pool, TRANSFER_RECEIVED, 41).await.unwrap());
+        assert!(pending(pool, TRANSFER_RECEIVED, 42).await.unwrap());
+        assert!(pending(pool, TRANSFER_RECEIVED, 43).await.unwrap());
+        assert!(!pending(pool, ROYALTIES_EARNED, 43).await.unwrap());
+        assert!(pending(pool, RENTAL_ENDED, 43).await.is_err());
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn the_cursor_table_takes_every_producer_and_replays_keep_their_seed() {
         let Some(db) = crate::market::transfer_notices::tests::PrivateDb::create("noticecur").await

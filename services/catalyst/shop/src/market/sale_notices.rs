@@ -587,7 +587,10 @@ async fn drain(
     now: i64,
 ) -> anyhow::Result<u64> {
     let producer = source.producer(net);
-    notice_cursor::seed(pool, producer, None, published, i32::MAX).await?;
+    if !notice_cursor::pending(pool, producer, published).await? {
+        notice_cursor::report_lag(producer, published, published);
+        return Ok(0);
+    }
     let mut emitted = 0;
     loop {
         let mut txn = pool.begin().await?;

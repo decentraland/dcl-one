@@ -93,49 +93,41 @@ fn sale_hops(chain_id: i64) -> Vec<String> {
 
 /// One pass over the published transfers after the cursor, a page at a time.
 pub async fn run_once(pool: &PgPool, chain_id: i64) -> anyhow::Result<Pass> {
-    if let Some(why) = start(pool, chain_id).await? {
-        return Ok(Pass::Waiting(why));
+    if let Some(pass) = start(pool, chain_id).await? {
+        return Ok(pass);
     }
     pages(pool, chain_id).await
 }
 
 /// Why the pass reads nothing, or `None` once both indexes are ready, and
 /// the first seed at the newest published transfer. Each page reads its own
-/// bound ([`rows_sql`]); these checks only report and seed.
-async fn start(pool: &PgPool, chain_id: i64) -> anyhow::Result<Option<&'static str>> {
+/// bound ([`rows_sql`]); an empty range leaves the cursor untouched.
+async fn start(pool: &PgPool, chain_id: i64) -> anyhow::Result<Option<Pass>> {
     let now = Utc::now();
     // Gifts are told from sales by matching the two indexes at the same
     // heights: both must read the same chain, and the nft walk reads
     // Polygon mainnet only. Recheck the registration guard here so a direct
     // invocation cannot match gifts against sales on another chain.
     if chain_id != ChainNet::Matic.chain_id() {
-        return Ok(Some(
+        return Ok(Some(Pass::Waiting(
             "transfer notices need both indexes on Polygon mainnet; the nft index reads no other chain",
-        ));
+        )));
     }
     let Some(nft) = chain_walk::ready_cursor(pool, INDEXER_NFT, ChainNet::Matic, now).await else {
-        return Ok(Some("the matic nft index is not published"));
+        return Ok(Some(Pass::Waiting("the matic nft index is not published")));
     };
     let Some(trades) =
         chain_walk::ready_cursor_on(pool, INDEXER_TRADE_EVENTS, ChainNet::Matic, chain_id, now)
             .await
     else {
-        return Ok(Some(
+        return Ok(Some(Pass::Waiting(
             "the matic trade_events index is not published (sales cannot be told from gifts)",
-        ));
+        )));
     };
     let upto = nft.last_block.min(trades.last_block);
-    let latest: Option<(i64, i32)> = sqlx::query_as(
-        "SELECT block_number, log_index FROM shop.nft_event \
-         WHERE network = $1 AND kind = 'transfer' AND block_number <= $2 \
-         ORDER BY block_number DESC, log_index DESC LIMIT 1",
-    )
-    .bind(ChainNet::Matic.db_name())
-    .bind(upto)
-    .fetch_optional(pool)
-    .await?;
-    let (seed_block, seed_log) = latest.unwrap_or((0, -1));
-    notice_cursor::seed(pool, PRODUCER, None, seed_block, seed_log).await?;
+    if !notice_cursor::pending(pool, PRODUCER, upto).await? {
+        return Ok(Some(Pass::Emitted(0)));
+    }
     Ok(None)
 }
 

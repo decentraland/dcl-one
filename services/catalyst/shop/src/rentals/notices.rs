@@ -57,7 +57,7 @@ fn rents(tokens: &str) -> String {
     format!(
         "
 WITH r AS (
-    SELECT e.*, {key} AS id_key, count(*) FILTER (WHERE NOT e.is_extension) OVER (
+    SELECT e.*, count(*) FILTER (WHERE NOT e.is_extension) OVER (
         PARTITION BY e.rentals_address, e.contract_address, e.token_id
         ORDER BY e.block_number, e.log_index) AS period
     FROM shop.rental_event e
@@ -70,7 +70,6 @@ WITH r AS (
         first_value(r.block_number) OVER w AS head_block,
         first_value(r.log_index) OVER w AS head_log,
         first_value(r.block_time) OVER w AS head_time,
-        first_value(r.id_key) OVER w AS head_key,
         sum(r.rental_days) OVER w AS days_so_far,
         sum(r.rental_days) OVER whole AS total_days,
         last_value(r.operator) OVER whole AS last_operator
@@ -81,8 +80,13 @@ WITH r AS (
                      ORDER BY r.block_number, r.log_index
                      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 )",
-        key = notice_cursor::tx_log_key("rental_event", "e", "coalesce(e.signature, '')")
     )
+}
+
+// Resolve the id only for the page being emitted. An ending row is
+// already the period's first rent.
+fn rent_key() -> String {
+    notice_cursor::tx_log_key("rental_event", "p", "coalesce(p.signature, '')")
 }
 
 /// The parcel (`x,y`) a rented token stands for and whether it is an
@@ -202,31 +206,27 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
     let Some((upto, _)) = published(pool).await else {
         return Ok(Pass::Waiting(WAITING));
     };
-    let latest: Option<(i64, i32)> = sqlx::query_as(
-        "SELECT block_number, log_index FROM shop.rental_event \
-         WHERE network = 'ethereum' AND kind = 'rented' AND block_number <= $1 \
-         ORDER BY block_number DESC, log_index DESC LIMIT 1",
-    )
-    .bind(upto)
-    .fetch_optional(pool)
-    .await?;
-    let (seed_block, seed_log) = latest.unwrap_or((0, -1));
-    seed(pool, KIND_STARTED, None, seed_block, seed_log).await?;
+    if !notice_cursor::pending(pool, KIND_STARTED, upto).await? {
+        return Ok(Pass::Emitted(0));
+    }
     let (land, estate) = registries(pool).await?;
     let network = ChainNet::Ethereum.db_name();
     let mut emitted = 0;
     loop {
         let mut txn = pool.begin().await?;
         let (_, since_block, since_log) = lock(&mut txn, KIND_STARTED).await?;
-        // Only the tokens rented after the cursor.
-        let rents = rents("AND (x.block_number, x.log_index) > ($4, $5)");
+        // Reconstruct full periods only for tokens in this page. An
+        // extension may depend on a rent before the cursor.
+        let rents = rents(
+            "AND (x.block_number, x.log_index) > ($4, $5) ORDER BY x.block_number, x.log_index LIMIT $6",
+        );
         let rows: Vec<RentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{rents} SELECT p.id_key, p.block_number, p.log_index, p.block_time AS started_at, \
+            "{rents} SELECT {key} AS id_key, p.block_number, p.log_index, p.block_time AS started_at, \
                     p.head_time + p.days_so_far * {DAY} AS ends_at, p.contract_address, p.token_id::text AS token_id, \
                     lower(p.signer) AS lessor, lower(p.tenant) AS tenant, lower(p.operator) AS operator, {PLACE} \
              FROM p {PLACE_JOIN} \
              WHERE (p.block_number, p.log_index) > ($4, $5) \
-             ORDER BY p.block_number, p.log_index LIMIT $6"
+             ORDER BY p.block_number, p.log_index LIMIT $6", key=rent_key()
         )))
         .bind(upto)
         .bind(&land)
@@ -262,14 +262,95 @@ pub async fn run_started(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
     Ok(Pass::Emitted(emitted))
 }
 
-/// One `rental_ended` pass: every period whose end the published block's
-/// time has passed, after the cursor, in end order.
+/// Proof that the previous pass drained the cursor up to `next`. This is
+/// disposable per-lease state, never a source of notifications. The index
+/// changes its epoch on rebuild and its history revision on every rewind.
+#[derive(Clone, Copy)]
+struct EndHint {
+    epoch: Uuid,
+    revision: i64,
+    through: i64,
+    cursor: (i64, i64, i32),
+    next: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Publication {
+    through: i64,
+    block_time: i64,
+    epoch: Uuid,
+    revision: i64,
+    end_time: Option<i64>,
+    block_number: Option<i64>,
+    log_index: Option<i32>,
+    changed: bool,
+}
+
+impl Publication {
+    fn still_waiting(&self, hint: EndHint) -> bool {
+        self.epoch == hint.epoch
+            && self.revision == hint.revision
+            && self.through >= hint.through
+            && !self.changed
+            && (self.end_time, self.block_number, self.log_index)
+                == (
+                    Some(hint.cursor.0),
+                    Some(hint.cursor.1),
+                    Some(hint.cursor.2),
+                )
+            && hint.next.is_none_or(|next| self.block_time <= next)
+    }
+}
+
+/// Validate the deadline, publication and cursor in one snapshot. A new
+/// rental can introduce an earlier deadline or extend the current one.
+async fn publication(pool: &PgPool, after: Option<i64>) -> sqlx::Result<Option<Publication>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT i.last_block AS through, i.last_block_time AS block_time, \
+                i.sale_input_epoch AS epoch, i.sale_history_revision AS revision, \
+                c.end_time, c.block_number, c.log_index, \
+                (SELECT 1 FROM shop.rental_event e WHERE e.network = i.network \
+                       AND e.kind = 'rented' AND e.block_number > $3 AND e.block_number <= i.last_block \
+                       ORDER BY e.block_number, e.log_index LIMIT 1) IS NOT NULL AS changed \
+         FROM shop.chain_cursor i LEFT JOIN shop.notification_cursor c ON c.producer = $2 \
+         WHERE i.indexer = $1 AND i.network = 'ethereum' AND i.last_block_time IS NOT NULL AND {}",
+        chain_walk::ready_sql("i", "$4::timestamp")
+    )))
+    .bind(INDEXER_RENTALS)
+    .bind(KIND_ENDED)
+    .bind(after)
+    .bind(Utc::now().naive_utc())
+    .fetch_optional(pool)
+    .await
+}
+
+/// Process due periods without retaining a lease-local deadline.
 pub async fn run_ended(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
-    let Some((upto, upto_time)) = published(pool).await else {
+    drain_ended(pool, base, &mut None).await
+}
+
+/// Every period whose end the published block's time has passed.
+async fn drain_ended(
+    pool: &PgPool,
+    base: &str,
+    hint: &mut Option<EndHint>,
+) -> anyhow::Result<Pass> {
+    let previous = hint.take();
+    let Some(head) = publication(pool, previous.map(|h| h.through)).await? else {
         return Ok(Pass::Waiting(WAITING));
     };
-    // Periods that ended before the first pass are history.
-    seed(pool, KIND_ENDED, Some(upto_time), upto, i32::MAX).await?;
+    let (upto, upto_time) = (head.through, head.block_time);
+    if let Some(valid) = previous.filter(|&h| head.still_waiting(h)) {
+        *hint = Some(EndHint {
+            through: upto,
+            ..valid
+        });
+        return Ok(Pass::Emitted(0));
+    }
+    if head.end_time.is_none() {
+        // Periods that ended before the first pass are history.
+        seed(pool, KIND_ENDED, Some(upto_time), upto, i32::MAX).await?;
+    }
     let (land, estate) = registries(pool).await?;
     let network = ChainNet::Ethereum.db_name();
     let mut emitted = 0;
@@ -281,17 +362,25 @@ pub async fn run_ended(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
         let rents = rents(&format!(
             "GROUP BY 1, 2, 3 HAVING max(x.block_time) + sum(x.rental_days) * {DAY} >= $4"
         ));
-        let rows: Vec<RentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        // Keep the first future deadline on the final page. Limit and
+        // order before resolving parcel metadata and transaction keys.
+        let mut rows: Vec<RentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{rents}, ends AS (
                 SELECT p.*, p.head_time + p.total_days * {DAY} AS ends_at FROM p
                 WHERE (p.block_number, p.log_index) = (p.head_block, p.head_log)
+             ), page AS MATERIALIZED (
+                SELECT * FROM ends p WHERE (p.ends_at, p.block_number, p.log_index) > ($4, $5, $6)
+                ORDER BY p.ends_at, p.block_number, p.log_index LIMIT $8
+             ), selected AS (
+                SELECT * FROM page WHERE ends_at < $7
+                UNION ALL
+                (SELECT * FROM page WHERE ends_at >= $7 ORDER BY ends_at, block_number, log_index LIMIT 1)
              )
-             SELECT p.head_key AS id_key, p.block_number, p.log_index, p.head_time AS started_at, p.ends_at, p.contract_address, \
+             SELECT {key} AS id_key, p.block_number, p.log_index, p.head_time AS started_at, p.ends_at, p.contract_address, \
                     p.token_id::text AS token_id, lower(p.signer) AS lessor, lower(p.tenant) AS tenant, \
                     lower(p.last_operator) AS operator, {PLACE} \
-             FROM ends p {PLACE_JOIN} \
-             WHERE (p.ends_at, p.block_number, p.log_index) > ($4, $5, $6) AND p.ends_at < $7 \
-             ORDER BY p.ends_at, p.block_number, p.log_index LIMIT $8"
+             FROM selected p {PLACE_JOIN} ORDER BY p.ends_at, p.block_number, p.log_index",
+             key=rent_key()
         )))
         .bind(upto)
         .bind(&land)
@@ -303,8 +392,23 @@ pub async fn run_ended(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
         .bind(PAGE_SIZE)
         .fetch_all(&mut *txn)
         .await?;
+        let next = rows
+            .last()
+            .filter(|r| r.ends_at >= upto_time)
+            .map(|r| r.ends_at);
+        if next.is_some() {
+            rows.pop();
+        }
+        let drained = |cursor| EndHint {
+            epoch: head.epoch,
+            revision: head.revision,
+            through: upto,
+            cursor,
+            next,
+        };
         let Some(last) = rows.last() else {
             txn.rollback().await?;
+            *hint = since_time.map(|t| drained((t, since_block, since_log)));
             break;
         };
         let (last_end, last_block, last_log) = (last.ends_at, last.block_number, last.log_index);
@@ -323,6 +427,7 @@ pub async fn run_ended(pool: &PgPool, base: &str) -> anyhow::Result<Pass> {
             crate::jobs::notify(pool, crate::shared::notifications::wake::DELIVERY).await;
         }
         if i64::try_from(rows.len()).is_ok_and(|n| n < PAGE_SIZE) {
+            *hint = Some(drained((last_end, last_block, last_log)));
             break;
         }
     }
@@ -336,6 +441,7 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     );
     let pool = state.pool.clone();
     let base = state.settings.market.marketplace_base_url.clone();
+    let cached = Arc::new(parking_lot::Mutex::new(None));
     jobs.register_delivery(
         "rental-notifications",
         PeriodicCfg::every(Duration::from_secs(POLL_SECS))
@@ -345,9 +451,16 @@ pub fn spawn(state: &Arc<MarketplaceState>, jobs: &Jobs) {
             .with_error_backoff(Duration::from_secs(600)),
         move |ctx| {
             let (pool, base) = (pool.clone(), base.clone());
+            let cached = cached.clone();
             async move {
+                let owner = ctx.lease().map(|lease| lease.acquisition());
+                let mut hint = cached
+                    .lock()
+                    .take()
+                    .and_then(|(prior, hint)| (prior == owner).then_some(hint));
                 let started = run_started(&pool, &base).await?;
-                let ended = run_ended(&pool, &base).await?;
+                let ended = drain_ended(&pool, &base, &mut hint).await?;
+                *cached.lock() = hint.map(|h| (owner, h));
                 match (started, ended) {
                     (Pass::Emitted(s), Pass::Emitted(e)) => {
                         if s + e > 0 {
@@ -386,6 +499,87 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn deadlines_follow_extensions_rewinds_and_publication_without_idle_locks() {
+        let Some(db) = PrivateDb::create("rentendhint").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let base = "https://market.example";
+        let mut hint = None;
+        let t = 1_700_000_000;
+        let head = |block, time| publish(pool, INDEXER_RENTALS, "ethereum", block, time);
+        head(1, t).await;
+        assert_eq!(
+            drain_ended(pool, base, &mut hint).await.unwrap(),
+            Pass::Emitted(0)
+        );
+        assert!(hint.unwrap().next.is_none());
+        // One period across a page boundary. All starts have distinct
+        // transaction-relative keys. Only one end is due.
+        sqlx::query(
+            "INSERT INTO shop.rental_event (network, block_number, log_index, block_time, rentals_address, kind, \
+             contract_address, token_id, signer, tenant, rental_days, price_per_day, is_extension, signature, tx_hash) \
+             SELECT 'ethereum', g, 0, $1::bigint + g, '0xa', 'rented', $2, 1, \
+                    '0x00000000000000000000000000000000000000a1', '0xb', 1, 1, g > 2, md5(g::text), '0xtx' \
+             FROM generate_series(2, 202) g"
+        ).bind(t).bind(LAND_REGISTRY_MAINNET.to_ascii_lowercase()).execute(pool).await.unwrap();
+        seed(pool, KIND_STARTED, None, 1, i32::MAX).await.unwrap();
+        head(2, t + 2).await;
+        drain_ended(pool, base, &mut hint).await.unwrap();
+        assert_eq!(hint.unwrap().next, Some(t + 2 + DAY));
+        let end = t + 2 + 201 * DAY;
+        head(202, t + 2 + DAY + 1).await;
+        assert_eq!(
+            drain_ended(pool, base, &mut hint).await.unwrap(),
+            Pass::Emitted(0)
+        );
+        assert_eq!(hint.unwrap().next, Some(end));
+        assert_eq!(run_started(pool, base).await.unwrap(), Pass::Emitted(201));
+        head(203, end).await;
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("SELECT producer FROM shop.notification_cursor FOR UPDATE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert_eq!(run_started(pool, base).await.unwrap(), Pass::Emitted(0));
+            assert_eq!(
+                drain_ended(pool, base, &mut hint).await.unwrap(),
+                Pass::Emitted(0)
+            );
+        })
+        .await
+        .expect("idle passes must not need a cursor lock");
+        lock.rollback().await.unwrap();
+        assert_eq!(hint.unwrap().through, 203);
+        // Same height, rewritten extension. The cached deadline is too late.
+        sqlx::query("DELETE FROM shop.rental_event WHERE block_number = 202")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.chain_cursor SET sale_history_revision = sale_history_revision + 1 WHERE indexer = 'rentals'")
+            .execute(pool).await.unwrap();
+        let mut takeover = None;
+        let (a, b) = tokio::join!(
+            drain_ended(pool, base, &mut hint),
+            drain_ended(pool, base, &mut takeover)
+        );
+        assert!(matches!(
+            (a.unwrap(), b.unwrap()),
+            (Pass::Emitted(0), Pass::Emitted(1)) | (Pass::Emitted(1), Pass::Emitted(0))
+        ));
+        assert_eq!(hint.unwrap().next, None);
+        sqlx::query("UPDATE shop.chain_cursor SET quarantined_at = now(), quarantine_reason = 'test' WHERE indexer = 'rentals'")
+            .execute(pool).await.unwrap();
+        assert_eq!(
+            drain_ended(pool, base, &mut hint).await.unwrap(),
+            Pass::Waiting(WAITING)
+        );
+        assert!(hint.is_none());
+        db.drop().await;
+    }
+
     /// Nothing before the index publishes; the first pass announces no past
     /// rent and no period that ended before it; a rent and its extension
     /// each notify the lessor's start, the period ends once at its start
@@ -397,6 +591,7 @@ mod tests {
             return;
         };
         let pool = db.pool.clone();
+        let mut hint = None;
         let base = "https://decentraland.org/marketplace";
         let land = LAND_REGISTRY_MAINNET.to_ascii_lowercase();
         let lessor = "0x00000000000000000000000000000000000000a1";
@@ -441,7 +636,7 @@ mod tests {
             "no past rent"
         );
         assert_eq!(
-            run_ended(&pool, base).await.unwrap(),
+            drain_ended(&pool, base, &mut hint).await.unwrap(),
             Pass::Emitted(0),
             "no past end"
         );
@@ -458,11 +653,17 @@ mod tests {
         );
         // The parcel's period (t0+10+3d) has ended; token 8's (t0+3d+3d) has not.
         publish(&pool, INDEXER_RENTALS, "ethereum", 30, t0 + 3 * DAY + 11).await;
-        assert_eq!(run_ended(&pool, base).await.unwrap(), Pass::Emitted(1));
-        publish(&pool, INDEXER_RENTALS, "ethereum", 30, t0 + 6 * DAY + 1).await;
-        assert_eq!(run_ended(&pool, base).await.unwrap(), Pass::Emitted(1));
         assert_eq!(
-            run_ended(&pool, base).await.unwrap(),
+            drain_ended(&pool, base, &mut hint).await.unwrap(),
+            Pass::Emitted(1)
+        );
+        publish(&pool, INDEXER_RENTALS, "ethereum", 30, t0 + 6 * DAY + 1).await;
+        assert_eq!(
+            drain_ended(&pool, base, &mut hint).await.unwrap(),
+            Pass::Emitted(1)
+        );
+        assert_eq!(
+            drain_ended(&pool, base, &mut hint).await.unwrap(),
             Pass::Emitted(0),
             "nothing twice"
         );
@@ -550,7 +751,10 @@ mod tests {
         rent(22, 0, t0 + 3 * DAY + 5, "8", 2, true).await;
         rent(31, 0, t0 + 4 * DAY, "9", 1, false).await;
         assert_eq!(run_started(&pool, base).await.unwrap(), Pass::Emitted(0));
-        assert_eq!(run_ended(&pool, base).await.unwrap(), Pass::Emitted(0));
+        assert_eq!(
+            drain_ended(&pool, base, &mut hint).await.unwrap(),
+            Pass::Emitted(0)
+        );
 
         // An operator rewind over history: the periods ending since t0 and
         // the rents since block 10 are read again, and only the ones never
@@ -576,7 +780,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(run_ended(&pool, base).await.unwrap(), Pass::Emitted(1));
+        assert_eq!(
+            drain_ended(&pool, base, &mut hint).await.unwrap(),
+            Pass::Emitted(1)
+        );
         assert_eq!(run_started(&pool, base).await.unwrap(), Pass::Emitted(3));
         let ended: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM social.notifications WHERE type = $1 ORDER BY occurred_at",
