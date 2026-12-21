@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000
+Subject: Remove stale point lights and spotlights during extraction
+Date: 2026-12-21T03:08:08+00:00
+
+---
+diff --git a/crates/bevy_pbr/src/render/light.rs b/crates/bevy_pbr/src/render/light.rs
+index 41739a980c42ff202d69404a7cbca0ac6512d1f2..b0f8d7d61949d02d461b8f8498023e0c3e603060 100644
+--- a/crates/bevy_pbr/src/render/light.rs
++++ b/crates/bevy_pbr/src/render/light.rs
+@@ -222,17 +222,8 @@ pub fn extract_lights(
+     point_light_shadow_map: Extract<Res<PointLightShadowMap>>,
+     directional_light_shadow_map: Extract<Res<DirectionalLightShadowMap>>,
+     global_visible_clusterable: Extract<Res<GlobalVisibleClusterableObjects>>,
+-    previous_point_lights: Query<
+-        Entity,
+-        (
+-            With<RenderCubemapVisibleEntities>,
+-            With<ExtractedPointLight>,
+-        ),
+-    >,
+-    previous_spot_lights: Query<
+-        Entity,
+-        (With<RenderVisibleMeshEntities>, With<ExtractedPointLight>),
+-    >,
++    previous_lights: Query<Entity, With<ExtractedPointLight>>,
++    mut stale_lights: Local<EntityHashSet>,
+     point_lights: Extract<
+         Query<(
+             Entity,
+@@ -289,20 +280,9 @@ pub fn extract_lights(
+         commands.insert_resource(directional_light_shadow_map.clone());
+     }
+ 
+-    // Clear previous visible entities for all point/spot lights as they might not be in the
+-    // `global_visible_clusterable` list anymore.
+-    commands.try_insert_batch(
+-        previous_point_lights
+-            .iter()
+-            .map(|render_entity| (render_entity, RenderCubemapVisibleEntities::default()))
+-            .collect::<Vec<_>>(),
+-    );
+-    commands.try_insert_batch(
+-        previous_spot_lights
+-            .iter()
+-            .map(|render_entity| (render_entity, RenderVisibleMeshEntities::default()))
+-            .collect::<Vec<_>>(),
+-    );
++    // prepare_lights counts every extracted light, including lights that left the
++    // clusterable set. Keep only the render entities extracted again this frame.
++    stale_lights.extend(previous_lights.iter());
+ 
+     // This is the point light shadow map texel size for one face of the cube as a distance of 1.0
+     // world unit from the light.
+@@ -364,6 +344,7 @@ pub fn extract_lights(
+             #[cfg(not(feature = "experimental_pbr_pcss"))]
+             soft_shadows_enabled: false,
+         };
++        stale_lights.remove(&render_entity);
+         point_lights_values.push((
+             render_entity,
+             (
+@@ -399,6 +380,7 @@ pub fn extract_lights(
+             let texel_size =
+                 2.0 * ops::tan(spot_light.outer_angle) / directional_light_shadow_map.size as f32;
+ 
++            stale_lights.remove(&render_entity);
+             spot_lights_values.push((
+                 render_entity,
+                 (
+@@ -440,6 +422,15 @@ pub fn extract_lights(
+     *previous_spot_lights_len = spot_lights_values.len();
+     commands.try_insert_batch(spot_lights_values);
+ 
++    for entity in stale_lights.drain() {
++        // extracted_light_removed also releases the light's shadow views.
++        commands.entity(entity).try_remove::<(
++            ExtractedPointLight,
++            RenderCubemapVisibleEntities,
++            RenderVisibleMeshEntities,
++        )>();
++    }
++
+     for (
+         main_entity,
+         entity,
+@@ -2450,3 +2441,78 @@ mod shadow_removal_tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod extract_lights_tests {
++    use super::*;
++
++    fn check_shadow_views(light: impl Bundle) {
++        let mut render = World::new();
++        render.add_observer(add_light_view_entities);
++        render.add_observer(extracted_light_removed);
++        render.add_observer(remove_light_view_entities);
++        let target = render.spawn_empty().id();
++        let mut main = bevy_render::MainWorld::default();
++        main.init_resource::<PointLightShadowMap>();
++        main.init_resource::<DirectionalLightShadowMap>();
++        main.init_resource::<GlobalVisibleClusterableObjects>();
++        let source = main.spawn((light, RenderEntity::from(target))).id();
++        main.get_mut::<ViewVisibility>(source).unwrap().set();
++        main.resource_mut::<GlobalVisibleClusterableObjects>()
++            .entities
++            .insert(source);
++        render.insert_resource(main);
++        let mut schedule = Schedule::default();
++        schedule.add_systems(extract_lights);
++        schedule.run(&mut render);
++
++        let view = render.spawn_empty().id();
++        render
++            .get_mut::<LightViewEntities>(target)
++            .unwrap()
++            .0
++            .insert(Entity::PLACEHOLDER, vec![view]);
++        schedule.run(&mut render);
++        assert!(render.get_entity(view).is_ok());
++
++        render
++            .resource_mut::<bevy_render::MainWorld>()
++            .resource_mut::<GlobalVisibleClusterableObjects>()
++            .entities
++            .remove(&source);
++        schedule.run(&mut render);
++        assert!(render.get::<ExtractedPointLight>(target).is_none());
++        assert!(render.get::<LightViewEntities>(target).is_none());
++        assert!(render.get_entity(view).is_err());
++
++        render
++            .resource_mut::<bevy_render::MainWorld>()
++            .resource_mut::<GlobalVisibleClusterableObjects>()
++            .entities
++            .insert(source);
++        schedule.run(&mut render);
++        assert!(
++            render
++                .get::<ExtractedPointLight>(target)
++                .unwrap()
++                .shadows_enabled
++        );
++        assert!(render.get::<LightViewEntities>(target).is_some());
++    }
++
++    #[test]
++    fn spot_light_shadow_views_follow_clusterable_set() {
++        check_shadow_views(SpotLight {
++            shadows_enabled: true,
++            ..Default::default()
++        });
++    }
++
++    #[test]
++    fn point_light_shadow_views_follow_clusterable_set() {
++        check_shadow_views(PointLight {
++            shadows_enabled: true,
++            ..Default::default()
++        });
++    }
++}

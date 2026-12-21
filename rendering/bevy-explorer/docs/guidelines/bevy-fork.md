@@ -399,12 +399,13 @@ across workers:
   (`bevy_winit` `create_windows`): winit's first resize arrives before the window is registered
   and is dropped, and an app-side resize would be written back as a fixed CSS size, so the canvas
   would stop following the page.
-- `extract_lights` clears the previous frame's spotlight shadow flags alongside the visible
-  meshes. Extraction restores the flag for each visible spotlight. Otherwise `prepare_lights`
-  keeps reserving a layer in the directional shadow array for a spotlight that left the visible set.
-- `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
-  makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
-  that hold `ViewVisibility` again each time.
+- **Throwaway**: remove point lights and spotlights that leave the extracted set
+  ([#22857](https://github.com/bevyengine/bevy/pull/22857),
+  [#26480](https://github.com/bevyengine/bevy/pull/26480)). In 0.16 a light can leave
+  `GlobalVisibleClusterableObjects` while its `ViewVisibility` stays true. `extract_lights`
+  compares the previous render entities with the two batches it builds. Removing
+  `ExtractedPointLight` releases the shadow views through `extracted_light_removed` and
+  stops `prepare_lights` reserving shadow layers for that light.
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).
