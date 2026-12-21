@@ -1216,7 +1216,7 @@ Expectations:
   a new view only when it leaves the last one or needs another level (`nextDetailView`); each draws
   a tile at its own rect's size. Nothing is asked before a map has measured its view, and the
   minimap starts from none again whenever its satellite style shows again. The minimap reports once
-  a zoom ease settles, and asks for its square's diagonal only while it turns with the camera.
+  a zoom ease settles (a press during an ease replaces it), and asks for its square's diagonal only while it turns with the camera.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope

@@ -32,6 +32,18 @@ vi.mock('@explorer-core/features/map/satelliteTiles', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/satelliteTiles')>(),
   satelliteDetailForHost: () => detail.store
 }))
+// the zooms the minimap commits
+const zooms = vi.hoisted(() => [] as number[])
+vi.mock('@explorer-core/features/minimap/minimapPrefs', async (original) => {
+  const prefs = await original<typeof import('@explorer-core/features/minimap/minimapPrefs')>()
+  return {
+    ...prefs,
+    saveZoom: (meters: number): void => {
+      zooms.push(meters)
+      prefs.saveZoom(meters)
+    }
+  }
+})
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
   ...await original<typeof import('@explorer-core/features/map/mapApi')>(),
   fetchPlaceAt: vi.fn(async () => null),
@@ -95,6 +107,30 @@ describe('the minimap satellite detail', () => {
     const settledPx = settled.map((meters) => (240 / meters) * 16)
     for (const view of detail.state.views) {
       if (view != null) expect(settledPx).toContain(view.pxPerParcel)
+    }
+  })
+
+  it('pressed again while it eases, commits one zoom and asks for no level on the way', async () => {
+    // 150 m is 25.6 px a parcel, the base level; a step in reaches the next
+    saveZoom(150)
+    await renderMinimap()
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(25.6))
+    detail.state.views = []
+    zooms.length = 0
+
+    const zoomIn = screen.getByRole<HTMLButtonElement>('button', { name: 'Zoom in' })
+    fireEvent.click(zoomIn)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    // the second press picks up the first ease where it stands and alone carries it on
+    fireEvent.click(zoomIn)
+    await waitFor(() => expect(zooms).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(zooms).toHaveLength(1)
+    // where the first ease stood depends on the host's frame clock, so only the commit is pinned
+    const settledPx = (240 / zooms[0]) * 16
+    await waitFor(() => expect(lastView()?.pxPerParcel).toBe(settledPx))
+    for (const view of detail.state.views) {
+      if (view != null) expect(view.pxPerParcel).toBe(settledPx)
     }
   })
 

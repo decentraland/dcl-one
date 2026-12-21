@@ -142,6 +142,8 @@ export const Minimap = memo(function Minimap({
   // The zoom the last ease settled on. The detail view waits for it, so an ease asks for no level
   // it only passes through.
   const settledZoomRef = useRef(visibleMeters)
+  // The running ease's next frame. A new step cancels it, so one ease at a time writes the zoom.
+  const easeRaf = useRef(0)
 
   // Outside Genesis City (a World, a local scene) there are no satellite/parcel tiles, so only
   // the engine-rendered style can show anything. Matches the SDK7 HUD's forceImposters.
@@ -277,6 +279,7 @@ export const Minimap = memo(function Minimap({
     const from = zoomRef.current
     const to = Math.min(MAX_VISIBLE_METERS, Math.max(MIN_VISIBLE_METERS, from * factor))
     if (to === from) return
+    cancelAnimationFrame(easeRaf.current)
     const logFrom = Math.log(from)
     const logTo = Math.log(to)
     const start = performance.now()
@@ -284,7 +287,7 @@ export const Minimap = memo(function Minimap({
       const t = Math.min(1, (now - start) / (ZOOM_TIME * 1000))
       zoomRef.current = Math.exp(logFrom + (logTo - logFrom) * t)
       if (t < 1) {
-        requestAnimationFrame(step)
+        easeRaf.current = requestAnimationFrame(step)
         return
       }
       zoomRef.current = to
@@ -292,7 +295,7 @@ export const Minimap = memo(function Minimap({
       setVisibleMeters(to)
       saveZoom(to)
     }
-    requestAnimationFrame(step)
+    easeRaf.current = requestAnimationFrame(step)
   }, [])
 
   const canZoomIn = visibleMeters > MIN_VISIBLE_METERS
