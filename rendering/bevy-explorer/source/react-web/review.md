@@ -97,9 +97,9 @@ each domain. Config: `playwright.visual.config.ts` (headless, 1600×900, `maxDif
 `panel-notifications` · `panel-emote-wheel` · `panel-communities` · `panel-map` ·
 `minimap-settings` · `backpack-wearables` · `backpack-emotes` · `passport-edit` · `name-edit`.
 
-The `backpack-wearables` and `backpack-emotes` baselines need a refresh for the Fit avatar in view button
-and the preview fade. Tier 1 covers the camera and mask in `library/ui/apps/hud/test/hosted`
-(`previewFocus.test.tsx` and `backpackPreviewHole.test.tsx`).
+The hosted Backpack tests check camera requests and whether the preview opens once the avatar
+is ready (`previewFocus.test.tsx` and `backpackPreviewHole.test.tsx`). Check the edge fade
+visually with large wings in the full page and the lobby modal.
 
 The Shop loading panel has no visual baseline yet. The play host's
 `test/inWorldShopWiring.test.tsx` checks the loading announcement, navigation and Close

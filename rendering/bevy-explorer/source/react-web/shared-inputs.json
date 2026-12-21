@@ -17510,7 +17510,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "4152c12df45205aee9ca58631abc9961d7dec53c41ed1ff058804bda7ec620ff"
+      "sha256": "24d6f66a721744ebd2cc2fa60234eb75b48cdb580f18fda66af394450d79bb89"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17818,7 +17818,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
-      "sha256": "dde0f7bdc2f13e088d9eab346d1782b33e09fa28d37c3453b420ccfe4a781949"
+      "sha256": "5431a439b1e1f3f6533453f35fae4ca70e163ba08a4ebef525506e83d7f7fe13"
     },
     {
       "path": "library/ui/apps/hud/features/engine/BootProgress.module.css",
@@ -19014,7 +19014,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/avatarDragSurface.test.tsx",
-      "sha256": "a97d59f560c6bf8db9f86f6b06a0b5872b2289b749b97f2232ecdb0f1a003f2d"
+      "sha256": "5aa8d65b3b5c01a698e9710e94ec59dfba6ccc9bb024085efedb3c255287a5c6"
     },
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",
@@ -19682,7 +19682,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "b09de4303d8495ce432153dcdad1aa64539ef425209d9c9ddd641af09b7ba257"
+      "sha256": "473a6d452bc755f924c85184bb97140741604f133f95a95ad1e944faa6b9f2b3"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
@@ -36839,6 +36839,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -65815,6 +65830,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/pointer.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
     {

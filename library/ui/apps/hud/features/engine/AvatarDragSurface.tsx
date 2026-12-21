@@ -11,6 +11,7 @@
 
 import { useLayoutEffect, useRef } from 'react'
 import { Button, Tooltip } from '@dcl/one-ui'
+import { releasePointerFocus } from '../../lib/pressedWith'
 import fitAvatarIcon from '../../assets/backpack/fit-avatar-view.png'
 import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM, PREVIEW_SCROLL_PER_NOTCH } from '@explorer-core/engine/protocol'
 import { createAvatarTurner, type AvatarTurner } from './avatarTurner'
@@ -51,9 +52,9 @@ export function AvatarDragSurface({
   lookKey?: string
   /** The Backpack normally frames the selected category. Fitting starts from the whole body. */
   framePreview?: (wholeBody: boolean) => void
-  /** The wheel turned by `delta`: PREVIEW_SCROLL_PER_NOTCH a notch, positive to zoom in. Given, the wheel goes
-   *  here and not to `onZoom`. */
-  onScroll?: (delta: number) => void
+  /** Receives PREVIEW_SCROLL_PER_NOTCH per notch, positive to zoom in.
+   *  Omit to use camera zoom or pass null to disable wheel zoom. */
+  onScroll?: ((delta: number) => void) | null
   /** The right button dragged `dy` pixels down, measured as the page lays this layer out (before any scale
    *  the page is drawn at). Without it the right button does nothing here. */
   onPan?: (dy: number) => void
@@ -64,7 +65,9 @@ export function AvatarDragSurface({
   const self = useRef<HTMLDivElement>(null)
   // The pointer dragging, and where it was when the last move was counted: the left button turns, the right pans.
   const drag = useRef<{ pointer: number; x: number; y: number; pan: boolean } | null>(null)
-  // The zoom the wheel asks for, and the last one sent: unmounting resets what the scene has, the latter.
+  // A Shop wheel event can reach the same zoom without a fit request.
+  const fitted = useRef(false)
+  // Unmounting resets the last zoom sent, even when a newer wheel event is queued.
   const zoom = useRef(1)
   const sent = useRef(1)
   // The turn, which counts the degrees it sent: given back on unmount.
@@ -72,19 +75,24 @@ export function AvatarDragSurface({
   turner.current ??= createAvatarTurner((degrees) => handlers.current.onRotate(degrees))
   const pending = useRef({ dy: 0, wheel: 0, zoom: null as number | null, anchor: 0.5, frame: 0 })
 
+  const clearCameraInput = (): void => {
+    const p = pending.current
+    p.zoom = null
+    p.wheel = p.dy = 0
+  }
+
   const flush = (): void => {
     const p = pending.current
     p.frame = 0
     if (p.zoom != null) {
       handlers.current.onZoom?.(p.zoom, p.anchor)
+      fitted.current = false
       zoom.current = sent.current = p.zoom
       if (p.zoom === 1) handlers.current.framePreview?.(false)
     }
     if (p.wheel !== 0) handlers.current.onScroll?.(p.wheel)
     if (p.dy !== 0) handlers.current.onPan?.(p.dy)
-    p.dy = 0
-    p.wheel = 0
-    p.zoom = null
+    clearCameraInput()
   }
   const schedule = (): void => {
     if (pending.current.frame === 0) pending.current.frame = nextFrame(flush)
@@ -113,19 +121,18 @@ export function AvatarDragSurface({
   // A different outfit or category starts at its normal framing. Drop wheel and pan
   // input queued for the previous look, but preserve the angle the player chose.
   useLayoutEffect(() => {
-    const p = pending.current
-    p.zoom = null
-    p.wheel = p.dy = 0
+    clearCameraInput()
+    fitted.current = false
     zoom.current = 1
     if (sent.current !== 1) handlers.current.onZoom?.(1, 0.5)
     sent.current = 1
     framePreview?.(false)
   }, [lookKey, framePreview])
 
-  const fitAvatar = (): void => {
-    const p = pending.current
-    p.zoom = null
-    p.wheel = p.dy = 0
+  const fitAvatar = (event: React.MouseEvent<HTMLButtonElement>): void => {
+    releasePointerFocus(event)
+    clearCameraInput()
+    fitted.current = true
     framePreview?.(true)
     zoom.current = sent.current = PREVIEW_MIN_ZOOM
     onZoom?.(PREVIEW_MIN_ZOOM, 0.5)
@@ -138,7 +145,7 @@ export function AvatarDragSurface({
       aria-hidden="true"
       data-testid="avatar-drag-surface"
       onPointerDown={(e) => {
-        const pan = e.button === 2 && zoom.current !== PREVIEW_MIN_ZOOM && handlers.current.onPan != null
+        const pan = e.button === 2 && !fitted.current && handlers.current.onPan != null
         if (e.button !== 0 && !pan) return
         if (drag.current != null) return
         drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, pan }
@@ -148,7 +155,7 @@ export function AvatarDragSurface({
       onPointerMove={(e) => {
         const d = drag.current
         if (d == null || d.pointer !== e.pointerId) return
-        if (d.pan && zoom.current === PREVIEW_MIN_ZOOM) return
+        if (d.pan && fitted.current) return
         if (d.pan) {
           // The page may be drawn at a scale (a transform): the drag is counted in the pixels it is laid out in.
           const drawn = e.currentTarget.getBoundingClientRect().height
@@ -170,7 +177,7 @@ export function AvatarDragSurface({
           const notches = e.deltaMode === 1 ? e.deltaY / WHEEL_LINES_PER_NOTCH : e.deltaY / WHEEL_PX_PER_NOTCH
           if (notches === 0) return
           // Inward scroll returns to the category before the scene takes over.
-          if (zoom.current === PREVIEW_MIN_ZOOM) {
+          if (fitted.current) {
             if (notches < 0) {
               // Coalesce the trackpad events in this frame into one return to the category.
               pending.current.zoom = 1
@@ -185,7 +192,7 @@ export function AvatarDragSurface({
           return
         }
         // Backpack tabs without scene scrolling leave the wheel alone.
-        if (onZoom == null || framePreview != null) return
+        if (onZoom == null || onScroll === null) return
         const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
         if (next === zoom.current) return
         zoom.current = next

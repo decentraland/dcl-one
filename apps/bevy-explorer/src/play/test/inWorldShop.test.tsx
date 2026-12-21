@@ -10,7 +10,8 @@ import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
-import type { Wearable } from '@explorer-core/engine/protocol'
+import { PREVIEW_MIN_ZOOM, type Wearable } from '@explorer-core/engine/protocol'
+import styles from '@dcl/one-ui/apps/shop/InWorldShop.module.css'
 import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
 import { fakeProfileState, fakeSession } from '@hud/test/harness'
 import { SessionProvider } from '@hud/features/session/SessionContext'
@@ -151,19 +152,18 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
     zoom: vi.fn(),
     ...over
   }
-  const view = render(
-    <QueryClientProvider client={client}>
-      <InWorldShop {...props} />
-      <PopupHost />
-    </QueryClientProvider>
-  )
-  const rerender = (next: Partial<InWorldShopProps>): void =>
-    view.rerender(
+  const session = props.modal ? fakeSession() : null
+  const page = (next: Partial<InWorldShopProps> = {}): React.JSX.Element => {
+    const shop = <InWorldShop {...props} {...next} />
+    return (
       <QueryClientProvider client={client}>
-        <InWorldShop {...props} {...next} />
+        {session ? <SessionProvider value={session}>{shop}</SessionProvider> : shop}
         <PopupHost />
       </QueryClientProvider>
     )
+  }
+  const view = render(page())
+  const rerender = (next: Partial<InWorldShopProps>): void => view.rerender(page(next))
   return { props, rerender, unmount: view.unmount, client }
 }
 
@@ -1960,7 +1960,7 @@ describe('in-world shop', () => {
     await findCard()
     const fit = screen.getByRole('button', { name: 'Fit avatar in view' })
     await userEvent.click(fit)
-    expect(props.zoom).toHaveBeenLastCalledWith(0.4, 0.5)
+    expect(props.zoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
     await userEvent.click(screen.getByRole('button', { name: 'TRY ON' }))
     expect(props.zoom).toHaveBeenLastCalledWith(1, 0.5)
     await userEvent.click(fit)
@@ -2309,50 +2309,16 @@ describe('in-world shop', () => {
     expect(toggle).toHaveBeenCalledOnce()
   })
 
-  it('covers the full-page preview until the avatar is ready and keeps the mock covered', () => {
+  it.each([false, true])('opens the preview only when the avatar is ready (modal = %s)', (modal) => {
     serve({})
-    const { rerender } = renderShop({ previewReady: false })
-    const backdrop = screen.getByRole('heading', { name: 'Shop', level: 1 }).closest('header')?.parentElement?.querySelector('[aria-hidden="true"][class*="backdrop"]')
-    expect(backdrop).toBeInTheDocument()
-    expect(backdrop?.className).not.toMatch(/cutout/)
+    const { rerender } = renderShop({ modal, previewReady: false })
+    const backdrop = (): Element => document.querySelector(`.${styles.backdrop}`)!
+    expect(backdrop()).toBeInTheDocument()
+    expect(backdrop()).not.toHaveClass(styles.cutout)
     rerender({ previewReady: true })
-    expect(backdrop?.className).toMatch(/cutout/)
+    expect(backdrop()).toHaveClass(styles.cutout)
     rerender({ previewReady: true, noEngine: true })
-    expect(backdrop?.className).not.toMatch(/cutout/)
-  })
-
-  it('keeps its backdrop whole in the modal until the engine has drawn the avatar, then opens the avatar\'s window', () => {
-    serve({})
-    const props: InWorldShopProps = {
-      shop: { open: true, toggle: vi.fn() },
-      profile: fakeProfileState(),
-      onNavigate: vi.fn(),
-      setEngineViewport: vi.fn(),
-      equipped: LOOK,
-      preview: vi.fn(),
-      focus: vi.fn(),
-      stage: vi.fn(),
-      nametag: vi.fn(),
-      emote: vi.fn(),
-      rotate: vi.fn(),
-      zoom: vi.fn(),
-      modal: true,
-      previewReady: false
-    }
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const session = fakeSession()
-    const view = (ready: boolean): React.JSX.Element => (
-      <QueryClientProvider client={client}>
-        <SessionProvider value={session}>
-          <InWorldShop {...props} previewReady={ready} />
-        </SessionProvider>
-      </QueryClientProvider>
-    )
-    const { container, rerender } = render(view(false))
-    const backdrop = (): Element => container.ownerDocument.querySelector('[role="dialog"][aria-label="Shop"] [aria-hidden="true"][class*="backdrop"]')!
-    expect(backdrop().className).not.toMatch(/cutout/)
-    rerender(view(true))
-    expect(backdrop().className).toMatch(/cutout/)
+    expect(backdrop()).not.toHaveClass(styles.cutout)
   })
 
   it('opens from the menu, right after Places', () => {

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
+import { PREVIEW_MIN_ZOOM } from '@explorer-core/engine/protocol'
 import { previewFocusFor } from '@explorer-core/features/backpack/previewFocus'
 import { fakeProfileState, fakeSession } from '../harness'
 
@@ -40,7 +41,7 @@ describe('avatar preview focus', () => {
     fireEvent.click(fit)
     expect(fit).not.toHaveAttribute('aria-pressed')
     expect(backpack.focus).toHaveBeenLastCalledWith('body')
-    expect(backpack.zoom.mock.calls).toEqual([[0.4, 0.5], [0.4, 0.5]])
+    expect(backpack.zoom.mock.calls).toEqual([[PREVIEW_MIN_ZOOM, 0.5], [PREVIEW_MIN_ZOOM, 0.5]])
     view.rerender(page('urn:hat'))
     expect(backpack.zoom).toHaveBeenCalledTimes(2)
     view.rerender(page('urn:new-hat'))
@@ -85,7 +86,7 @@ describe('avatar preview focus', () => {
     fireEvent.pointerMove(surface, { pointerId: 1, clientY: 110 })
     fireEvent.pointerUp(surface, { pointerId: 1 })
     fireEvent.wheel(surface, { deltaY: 100 })
-    expect(backpack.zoom).toHaveBeenLastCalledWith(0.4, 0.5)
+    expect(backpack.zoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
     act(() => {
       for (let i = 0; i < 4; i++) fireEvent.wheel(surface, { deltaY: -3 })
     })

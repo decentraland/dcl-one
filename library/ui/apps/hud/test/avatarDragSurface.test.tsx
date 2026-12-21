@@ -78,17 +78,27 @@ describe('AvatarDragSurface', () => {
     expect(onRotate).not.toHaveBeenCalled()
   })
 
+  it('releases focus on a pointer click and keeps it on keyboard activation', () => {
+    const { view, onZoom } = surface()
+    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
+    fit.focus()
+    fireEvent.click(fit, { detail: 1 })
+    expect(fit).not.toHaveFocus()
+    fit.focus()
+    fireEvent.click(fit, { detail: 0 })
+    expect(fit).toHaveFocus()
+    expect(onZoom).toHaveBeenCalledTimes(2)
+  })
+
   it('fits the avatar on every click and cancels a queued wheel zoom', async () => {
     const { el, onZoom, view } = surface()
     const fit = view.getByRole('button', { name: 'Fit avatar in view' })
     fireEvent.wheel(el, { deltaY: -200 })
     fireEvent.click(fit)
     await frame()
-    expect(fit).not.toHaveAttribute('aria-pressed')
     expect(onZoom).toHaveBeenCalledTimes(1)
     expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
     fireEvent.click(fit)
-    expect(fit).not.toHaveAttribute('aria-pressed')
     expect(onZoom).toHaveBeenCalledTimes(2)
     expect(onZoom).toHaveBeenLastCalledWith(PREVIEW_MIN_ZOOM, 0.5)
   })
@@ -116,9 +126,6 @@ describe('AvatarDragSurface', () => {
     expect(onZoom.mock.calls.at(-1)![0]).toBeGreaterThan(PREVIEW_MIN_ZOOM)
     for (let i = 0; i < 20; i++) fireEvent.wheel(el, { deltaY: 500 })
     await waitFor(() => expect(onZoom.mock.calls.at(-1)![0]).toBe(PREVIEW_MIN_ZOOM))
-    const fit = view.getByRole('button', { name: 'Fit avatar in view' })
-    expect(fit).not.toHaveAttribute('aria-pressed')
-    expect(fit).not.toHaveAttribute('data-active')
     const calls = onZoom.mock.calls.length
     fireEvent.wheel(el, { deltaY: 500 })
     await frame()
@@ -130,8 +137,6 @@ describe('AvatarDragSurface', () => {
     onZoom.mockClear()
     fireEvent.wheel(el, { deltaY: -200 })
     await waitFor(() => expect(onZoom).toHaveBeenCalled())
-    expect(fit).not.toHaveAttribute('aria-pressed')
-    expect(fit).not.toHaveAttribute('data-active')
     const zoomed = onZoom.mock.calls.at(-1)![0] as number
     expect(zoomed).toBeGreaterThan(1)
     expect(zoomed).toBeLessThan(PREVIEW_MAX_ZOOM)

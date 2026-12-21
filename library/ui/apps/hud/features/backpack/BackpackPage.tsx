@@ -723,7 +723,7 @@ export function BackpackPage({
                 fitClassName={styles.fitView}
                 lookKey={JSON.stringify(backpack.equipped.map((item) => item.urn).sort())}
                 framePreview={framePreview}
-                onScroll={tab === 'wearables' ? backpack.scroll : undefined}
+                onScroll={tab === 'wearables' ? backpack.scroll : null}
                 onPan={tab === 'wearables' ? backpack.pan : undefined}
               />
             </div>

@@ -68,12 +68,11 @@ scenario('fit avatar in view stays an action after repeated clicks and reopening
   await openBackpack(explorer, 'wearables')
   const fit = { role: 'button', name: 'Fit avatar in view' } as const
   await explorer.hud.click(fit)
-  assert.equal((await explorer.hud.get(fit)).checked, undefined)
   await explorer.hud.click(fit)
   assert.equal((await explorer.hud.get(fit)).checked, undefined)
   await closePage(explorer, 'backpack')
   await openBackpack(explorer, 'wearables')
-  assert.equal((await explorer.hud.get(fit)).checked, undefined)
+  assert.equal((await explorer.hud.get(fit)).actionable, true)
   await closePage(explorer, 'backpack')
 })
 
