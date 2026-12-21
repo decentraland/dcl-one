@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use bevy::math::Vec3;
 
 use super::{
-    metrics::{along, quantile, source_ground, source_pos, MOVING, TAKE_OFF},
+    metrics::{along, climb, quantile, source_ground, source_pos, take_offs, MOVING},
     rig::Sample,
     DrawnPair,
 };
@@ -784,20 +784,23 @@ impl<'a> Track<'a> {
             && (first..last).all(|k| self.calm[k] && self.speed[k] >= MOVING && !self.eventful[k])
     }
 
-    /// The source's take-offs and landings, as indices of its frames: its climb from one frame to
-    /// the next grows upward by more than [`TAKE_OFF`] into a rise (a jump, an air jump), or rises
+    /// The source's take-offs and landings, as indices of its frames: its take-offs as the apex
+    /// error reads them ([`take_offs`]), and the frames where its climb, not a take-off's, rises
     /// from a fall to about none (a landing).
     fn take_offs_and_landings(&self) -> (Vec<usize>, Vec<usize>) {
-        let climb = |a: &Sample, b: &Sample| (b.pos.y - a.pos.y) / (b.t - a.t) as f32;
-        let (mut take_offs, mut landings) = (Vec::new(), Vec::new());
-        for (i, w) in self.frames.windows(3).enumerate() {
-            let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
-            if after > 0.0 && after - before > TAKE_OFF {
-                take_offs.push(i + 1);
-            } else if before < -LANDED && after.abs() < LANDED {
-                landings.push(i + 1);
-            }
-        }
+        let take_offs = take_offs(self.frames);
+        let landings = self
+            .frames
+            .windows(3)
+            .enumerate()
+            .filter(|(i, w)| {
+                let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
+                before < -LANDED
+                    && after.abs() < LANDED
+                    && take_offs.binary_search(&(i + 1)).is_err()
+            })
+            .map(|(i, _)| i + 1)
+            .collect();
         (take_offs, landings)
     }
 
@@ -1387,7 +1390,6 @@ fn stops(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame
 /// M7: each take-off of the source, a jump or an air jump, and the avatar's frames over its arc.
 fn jumps_of(p: &mut Perception, track: &Track, observer: &[Sample], frames: &[Frame]) {
     let source = track.frames;
-    let climb = |a: &Sample, b: &Sample| (b.pos.y - a.pos.y) / (b.t - a.t) as f32;
     let (take_offs, landings) = track.take_offs_and_landings();
     let (mut count, mut lags, mut dips, mut ratios) = (0u32, Vec::new(), Vec::new(), Vec::new());
     for (n, a) in take_offs.iter().copied().enumerate() {
