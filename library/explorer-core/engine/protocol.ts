@@ -2825,6 +2825,8 @@ export interface OutfitsMessage {
   metadata: OutfitsMetadata
   /** Present only when this reply confirms that a new outfit was saved. */
   savedWearables?: string[]
+  /** The selected outfit is intact because deleting it would also clear the second row. */
+  needsRowConfirmation?: boolean
 }
 
 export interface OutfitEquippedMessage {

@@ -3,6 +3,7 @@
 // app this is the super-user SDK7 bridge scene forwarding to SystemApi — the
 // page-side BridgeClient does not change at all.
 
+import { FREE_SLOTS, planOutfitDeletion } from './outfitDeletion'
 import {
   bridgeChannelName,
   COMMUNITY_MEMBERS_PAGE,
@@ -1576,9 +1577,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'deleteOutfit') {
       outfitWork(msg.slot, 'delete', () => {
-        const clearExtras = msg.clearExtraSlots === true && msg.slot >= 5 && ownedNamesOf(o).length === 0
-        mockOutfits.outfits = mockOutfits.outfits.filter((item) => clearExtras ? item.slot < 5 : item.slot !== msg.slot)
-        reply({ kind: 'outfits', metadata: mockOutfits })
+        const names = msg.slot >= FREE_SLOTS && o.hasPreviousLogin ? ownedNamesOf(o) : undefined
+        if (names != null) reply({ kind: 'ownedNames', names })
+        const plan = planOutfitDeletion(mockOutfits.outfits, msg, names)
+        if (typeof plan !== 'string') mockOutfits.outfits = plan.remaining
+        reply({ kind: 'outfits', metadata: mockOutfits, needsRowConfirmation: plan === 'confirmRow' })
       })
       return
     }

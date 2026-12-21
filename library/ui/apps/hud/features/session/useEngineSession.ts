@@ -245,6 +245,7 @@ export const SAVE_FAILED_MESSAGE = 'There was an error updating your avatar prof
 export const OUTFIT_FAILED_MESSAGE = {
   save: "Couldn't save this outfit. Try again.",
   delete: "Couldn't delete this outfit. Try again.",
+  confirmRow: 'No outfits were deleted. Select Delete again to confirm clearing the second row.',
   deleteExtraWithoutName: "Couldn't clear the second row. Check your connection and try deleting from that row again.",
   extraSlotWithoutName: 'Outfits in the second row need a NAME you own. Delete them before changing your other outfits.'
 } as const
@@ -2037,7 +2038,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => { catalogItemsRef.current = catalogItems }, [catalogItems])
   const [outfits, setOutfits] = useState<OutfitsMetadata>({ outfits: [], namesForExtraSlots: [] })
   const [outfitsLoaded, setOutfitsLoaded] = useState(false)
-  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | null>(null)
+  const [outfitFailure, setOutfitFailure] = useState<{ action: 'save' | 'delete'; slot: number } | 'confirmRow' | null>(null)
   const [outfitOperation, setOutfitOperation] = useState<OutfitOperation | null>(null)
   const [outfitEquipping, setOutfitEquipping] = useState<number | null>(null)
   const [outfitHistory, setOutfitHistory] = useState<OutfitHistory>(NO_OUTFIT_HISTORY)
@@ -2868,7 +2869,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (msg.savedWearables != null) track('save_outfit', { wearables_urn: msg.savedWearables })
           setOutfits(msg.metadata)
           setOutfitsLoaded(true)
-          setOutfitFailure(null)
+          setOutfitFailure(msg.needsRowConfirmation ? 'confirmRow' : null)
           break
         case 'outfitEquipped':
           track('equip_outfit')
@@ -5143,7 +5144,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const extraSlotsWithoutName = ownedNamesKnown && ownedNames.length === 0 && extraSlotCount > 0
   const warnAboutClearingExtraOutfits = extraSlotsWithoutName && extraSlotCount > 1
   let outfitError: string | null = null
-  if (outfitFailure != null) {
+  if (outfitFailure === 'confirmRow') {
+    if (warnAboutClearingExtraOutfits) outfitError = OUTFIT_FAILED_MESSAGE.confirmRow
+  } else if (outfitFailure != null) {
     outfitError = OUTFIT_FAILED_MESSAGE[outfitFailure.action]
     if (extraSlotsWithoutName) {
       if (outfitFailure.action !== 'delete' || outfitFailure.slot < 5) {

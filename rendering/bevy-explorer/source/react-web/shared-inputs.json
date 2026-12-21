@@ -126,6 +126,10 @@
           "kind": "regular"
         },
         {
+          "name": "outfitDeletion.ts",
+          "kind": "regular"
+        },
+        {
           "name": "outfitRandomizer.ts",
           "kind": "regular"
         },
@@ -14038,7 +14042,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
-      "sha256": "153a7e621a3d01960931a8112bd34f0ac22d1586c160fb834b73aa6f9fad6279"
+      "sha256": "bfb0432ede6e81ee411510f53557518fcb3dc912a52eee5ba7015e4e0648f4a8"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
@@ -14374,7 +14378,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOutfits.test.ts",
-      "sha256": "58ff1374245603efde51187068b656f98f6e145502d31588d5b5d9ba9d71f42f"
+      "sha256": "c4e752a151af0e5e3ba413270d524b21037ac41daedc9a7c8e949e6c60ffc97b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeOwnedCopies.test.ts",
@@ -14539,6 +14543,10 @@
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/mockLobbyStage.test.ts",
       "sha256": "43d4e977fc78f40f83fbfdcb4e5e20ee42abcdcd3465f54d0fd4a03b508937fa"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/mockOutfitDeletion.test.ts",
+      "sha256": "b0cffa656281ca8a0adc2e6e8d17054a5947ef4eb901e4d9392fe541e42e7534"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/nativeProfileImage.test.tsx",
@@ -14743,6 +14751,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/localGuest.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/mockKeyForwarding.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/mockLobbyStage.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/mockOutfitDeletion.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/nativeProfileImage.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/perfStream.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/previewRealm.test.ts",
@@ -14830,7 +14839,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "e43d10ceebd7c36c97d830eb8a95a64b3604a4af64d728449512e5e2ac631f91"
+      "sha256": "78befc499a80f54ca5ab4f71b9fa6b0932f19ef7541c661e6592c9b9e6d615f6"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14853,6 +14862,10 @@
       "sha256": "8996b0ac88bff33488af2ac886dcc86443e16604765d4a81682f7da5a4448525"
     },
     {
+      "path": "library/explorer-core/engine/outfitDeletion.ts",
+      "sha256": "9505f922edde0ee3dfc2b8214dc5a263b80007dad88e2be1b82bf4bd82b48cc8"
+    },
+    {
       "path": "library/explorer-core/engine/outfitRandomizer.ts",
       "sha256": "1096f910d20309afef2a67c637fa95fcc7f5753016d64073f7a5a4c53218ed9a"
     },
@@ -14870,7 +14883,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "320bbe4d3d8129eff5efbf40a9fcd244c432e2c25b2960c4e49e48ba025e897d"
+      "sha256": "d664a4eec04eb6c1702206c099cd48ed4a227156d428e53d94767d44dc44a9de"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -18630,7 +18643,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "95891304b5e094cba2d3142f0c52530385c55087f3b40bf9ffe4dca5178dae9f"
+      "sha256": "10a189329bc0511057e3a9dfe24a1651c1c41025e0e3ca00c6d80c1f47c1df83"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -19174,7 +19187,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitErrors.test.tsx",
-      "sha256": "ee3f165350f5469513664e30d7a0a60b3e13a6ce92a4189fc0a68fc79dd808b2"
+      "sha256": "495c674e7ea93a2a1ed6c5a1a5bde24aa908d6cea702a2ac61463374a2830c61"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackOutfitPicture.test.tsx",
@@ -23729,6 +23742,21 @@
     {
       "from": "library/explorer-core/engine/mockBridge.ts",
       "to": "library/explorer-core/engine/mockSwitches.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/mockBridge.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/mockBridge.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/mockBridge.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
       "kind": "test:runtime"
     },
     {
@@ -95337,6 +95365,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/outfits.ts",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
       "to": "library/explorer-core/engine/avatarTurn.ts",
       "kind": "test:runtime"
@@ -96172,6 +96205,16 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/mockBridge.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/mockOutfitDeletion.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/src/test/nativeProfileImage.test.tsx",
       "to": "library/explorer-core/features/events/eventsApi.ts",
       "kind": "test:dynamic"
@@ -96414,6 +96457,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/engine/nameColor.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/engine/outfitDeletion.ts",
       "kind": "type"
     },
     {
