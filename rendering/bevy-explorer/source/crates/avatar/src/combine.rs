@@ -91,6 +91,7 @@ use std::sync::atomic::Ordering::Relaxed;
 type Img = AssetId<Image>;
 #[derive(Default)]
 struct Packing {
+    pending_pages: VecDeque<(Img, Image)>,
     slots: HashMap<Img, i32>,
     sizes: [usize; 4],
     faces: Vec<[u32; 3]>,
@@ -119,7 +120,9 @@ impl Packing {
             (128, 128, TextureFormat::Rgba8UnormSrgb) => 3,
             v => anyhow::bail!("image {v:?}"),
         };
-        ensure!(self.sizes[group] < 1024, "atlas index overflow");
+        // The final RGBA sheet owns the remaining IDs and has 64 × 64 slots.
+        let capacity = if group == 3 { 4096 } else { 1024 };
+        ensure!(self.sizes[group] < capacity, "atlas index overflow");
         let id = (1024 * group + self.sizes[group]) as i32;
         self.sizes[group] += 1;
         self.slots.insert(h.id(), id);
@@ -214,7 +217,7 @@ impl Packing {
         Ok((rows, bytes))
     }
     fn build(
-        &self,
+        &mut self,
         world: &mut World,
         rows_by_sheet: [usize; 4],
     ) -> (Vec<Handle<SceneMaterial>>, usize) {
@@ -268,8 +271,14 @@ impl Packing {
                 },
                 RenderAssetUsages::RENDER_WORLD,
             );
-            textures.push(world.resource_mut::<Assets<Image>>().add(im));
+            let page = world.resource::<Assets<Image>>().reserve_handle();
+            self.pending_pages.push_back((page.id(), im));
+            textures.push(page);
         }
+        // Keep the first writes to different pages on separate render frames.
+        tiles
+            .make_contiguous()
+            .sort_unstable_by_key(|tile| tile.page);
         let dst = textures.iter().map(Handle::id).collect();
         *COPIES.lock().unwrap() = Some(Copies { dst, tiles });
         let cells =
@@ -396,7 +405,10 @@ pub(super) fn init(app: &mut App) {
         inputs: &[],
     });
 
-    app.add_systems(Last, (allow_copy, tick).chain());
+    // Replace the parts before transform propagation and visibility collection.
+    // Last would leave the previous batch representatives in this frame's views.
+    app.add_systems(PreUpdate, tick)
+        .add_systems(Last, allow_copy);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
             Render,
@@ -451,8 +463,9 @@ fn copy_tiles(
         label: Some("wearable pages"),
     });
     let mut bytes = 0;
+    let page = items.tiles.front().map(|tile| tile.page);
     while let Some(t) = items.tiles.front() {
-        if bytes + t.bytes > 3 * MIB {
+        if Some(t.page) != page || bytes + t.bytes > 3 * MIB {
             break;
         }
         let Some(src) = images.get(t.src) else {
@@ -782,6 +795,11 @@ impl State {
             self.mats = mats;
             return Ok("atlas");
         }
+        // Give each atlas allocation its own asset preparation frame.
+        if let Some((id, image)) = self.packing.pending_pages.pop_front() {
+            w.resource_mut::<Assets<Image>>().insert(id, image);
+            return Ok("atlas");
+        }
         match FINISHED.load(Acquire) {
             0 => return Ok("atlas"),
             1 => {}
@@ -800,10 +818,13 @@ impl State {
             let n = b.swaps.len() / 3;
             for swap in b.swaps {
                 let (m, ib) = &self.assets[swap.id];
-                let mut e = w.get_entity_mut(swap.anchor).context("avatar removed")?;
-                e.remove::<MeshMaterial3d<MaskMaterial>>()
-                    .insert(MeshMaterial3d(self.mats[swap.kind].clone()));
-                e.insert((
+                // A shared source mesh may still represent a batch in the render world.
+                // Give the replacement its own identity and inherit the anchor's pose.
+                ensure!(w.get::<Mesh3d>(swap.anchor).is_some(), "avatar removed");
+                w.spawn((
+                    ChildOf(swap.anchor),
+                    Transform::IDENTITY,
+                    MeshMaterial3d(self.mats[swap.kind].clone()),
                     Mesh3d(m.clone()),
                     MeshTag(swap.tag),
                     SkinnedMesh {
@@ -812,7 +833,7 @@ impl State {
                     },
                     DynamicSkinnedMeshBounds,
                 ));
-                for other in swap.rest {
+                for other in std::iter::once(swap.anchor).chain(swap.rest) {
                     w.get_entity_mut(other).context("part removed")?.remove::<(
                         Mesh3d,
                         SkinnedMesh,
