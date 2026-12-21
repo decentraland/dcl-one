@@ -29,7 +29,8 @@ flowchart LR
   end
   subgraph PostUpdate
     direction LR
-    ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> PH[PlayerHold] --> CAM[CameraUpdate] --> IK[InverseKinematics] --> SB[SpringBones] --> NT[Nametag] --> AS[AttachSync] --> BB[Billboard] --> CF[CameraFit] --> PP[PostProcessing] --> SL[process_scene_lifecycle] --> TH[trim_handoffs] --> TP[bevy TransformPropagate] --> BC[Broadcast]
+    ETP[EarlyTransformPropagate] --> EBB[EarlyBillboard] --> CU[ColliderUpdate] --> PU[PlayerUpdate] --> PH[PlayerHold] --> CAM[CameraUpdate] --> IK[InverseKinematics] --> SB[SpringBones] --> NT[Nametag] --> AS[AttachSync] --> BB[Billboard] --> CF[CameraFit] --> PP[PostProcessing] --> TP[bevy TransformPropagate] --> BC[Broadcast]
+    SL[process_scene_lifecycle] --> TP
     IPFS[change_realm and clean_cache] --> RC[process_realm_change] --> LA[load_active_entities] --> SL
   end
   Update --> PostUpdate
@@ -225,12 +226,10 @@ the scene lifecycle. `Broadcast` runs after `TransformPropagate`:
 | `PostProcessing` | Cameras' tonemapping, colour grading, bloom and depth of field, written from their `CameraLook` with scenes' settings over it, after every writer of a look and after `CameraUpdate` |
 | `Broadcast` | The local player's frame as it goes out, from the pose `PlayerUpdate`, `CameraUpdate` and the head sync wrote this frame, never the frame before's: `broadcast_position`, the player's teleports offered to the Pulse pacer, the frame's silence probes, and the debug self replica's own sender |
 
-The `RealmLifecycle` chain must finish before `TransformPropagate`.
-`process_scene_lifecycle` can replace a departing live hierarchy with static draws.
-In clients with `SceneLodPlugin`, `trim_handoffs` runs in the same set after all
-departures have been applied. It enforces the budget across new and retained
-copies. The surviving draws need their world transforms for visibility
-and rendering on that same frame. This also puts IPFS `change_realm` and `clean_cache`, which
+The chain ending in `process_scene_lifecycle` runs before `TransformPropagate`.
+It can replace a departing live hierarchy with static draws. These draws need
+their world transforms for visibility and rendering on that same frame.
+This also puts IPFS `change_realm` and `clean_cache`, which
 precede the chain, and the chain's `process_realm_change` and `load_active_entities`
 before propagation. A teleport written by `load_active_entities` therefore reaches
 the player's global transform and `Broadcast` in the frame it is applied.

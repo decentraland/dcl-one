@@ -67,6 +67,7 @@ use crate::{
             StandInContent,
         },
         mesh_collider::SceneColliderData,
+        transform_and_parent::{AvatarAttachStage, ParentPositionSync, SceneProxyStage},
         ComponentTracker,
     },
     vec3_to_parcel, PrimaryUser, SceneEntity,
@@ -184,6 +185,14 @@ pub(crate) fn keep_scene_draws(
         Without<crate::initialize_scene::SuperUserScene>,
     >,
     children: Query<&Children>,
+    attachments: Query<
+        (),
+        Or<(
+            With<ParentPositionSync<AvatarAttachStage>>,
+            With<ParentPositionSync<SceneProxyStage>>,
+        )>,
+    >,
+    no_render: Option<Res<common::structs::NoRenderApp>>,
     draws: Query<
         (
             &Mesh3d,
@@ -199,7 +208,7 @@ pub(crate) fn keep_scene_draws(
             Without<bevy::render::mesh::morph::MeshMorphWeights>,
         ),
     >,
-    existing: Query<&SceneHandoff>,
+    existing: Query<(Entity, &SceneHandoff, &Partition)>,
     pointers: Res<ScenePointers>,
     config: Res<AppConfig>,
 ) {
@@ -207,7 +216,8 @@ pub(crate) fn keep_scene_draws(
         return;
     };
     // animate_ready_scene leaves a scene parked below the world while baking.
-    if ctx.is_portable
+    if no_render.is_some()
+        || ctx.is_portable
         || crate::initialize_scene::scene_is_parked(root)
         || !ctx.content_shown()
         || preview.is_preview
@@ -215,9 +225,7 @@ pub(crate) fn keep_scene_draws(
         || !ctx
             .parcels
             .iter()
-            .any(|&p| pointers.scene_hash(p) == Ok(ctx.hash.as_ref()))
-        || bans.is_banned(&ctx.hash)
-        || existing.iter().any(|h| h.hash == ctx.hash.as_ref())
+            .any(|&p| pointers.admitted_hash(p, &bans) == Ok(ctx.hash.as_ref()))
         || ctx
             .parcels
             .iter()
@@ -225,24 +233,68 @@ pub(crate) fn keep_scene_draws(
     {
         return;
     }
-    // Texture cameras can reuse their scene's layers immediately after despawn.
-    // Retain only draws visible on the default layer and leave them on that layer.
+    // Rank the incoming scene before walking its hierarchy. Each queued departure
+    // sees the copies left by the previous one. Refresh an older copy only when
+    // the new live hierarchy has eligible draws.
+    let cap = config.near_lods_cap();
+    let previous = existing
+        .iter()
+        .find(|(_, h, _)| h.hash == ctx.hash.as_ref())
+        .map(|(entity, _, _)| entity);
+    let mut retire = Vec::new();
+    if existing.iter().len() >= cap {
+        let candidates = existing
+            .iter()
+            .filter(|(entity, _, _)| Some(*entity) != previous)
+            .map(|(entity, _, partition)| (entity, partition))
+            .chain([(scene, incoming)])
+            .collect();
+        retire.extend(handoff_evictions(candidates, cap));
+        if retire.contains(&scene) {
+            return;
+        }
+    }
+
+    // Texture cameras can reuse their layers after despawn. Keep only main-layer
+    // geometry and skip whole subtrees whose transforms follow another entity.
     let main = bevy::render::view::RenderLayers::default();
-    let mut visible = draws
-        .iter_many(children.iter_descendants(scene))
-        .filter(|(_, _, transform, visibility, cull, layers, _)| {
-            // Propagation marks fully collapsed hierarchies for culling. A
-            // directly supplied world matrix can also be singular.
-            let determinant = transform.affine().matrix3.determinant();
-            visibility.get()
-                && !cull.culled()
-                && layers.is_none_or(|layers| layers.intersects(&main))
-                && determinant.is_finite()
-                && determinant != 0.0
-        })
-        .peekable();
-    if visible.peek().is_none() {
+    let mut stack = vec![scene];
+    let mut visible = Vec::new();
+    while let Some(entity) = stack.pop() {
+        if attachments.contains(entity) {
+            continue;
+        }
+        if let Ok(children) = children.get(entity) {
+            stack.extend(children.iter());
+        }
+        let Ok((mesh, material, transform, visibility, cull, layers, no_shadow)) =
+            draws.get(entity)
+        else {
+            continue;
+        };
+        // Propagation marks fully collapsed hierarchies for culling. A directly
+        // supplied world matrix can also be singular.
+        let determinant = transform.affine().matrix3.determinant();
+        if !visibility.get()
+            || cull.culled()
+            || layers.is_some_and(|layers| !layers.intersects(&main))
+            || !determinant.is_finite()
+            || determinant == 0.0
+        {
+            continue;
+        }
+        // Bound work by the stand-in placement limit, counting each primitive
+        // separately. A partial copy would suppress imposters on uncovered land.
+        if visible.len() == MAX_STAND_IN_MODELS {
+            return;
+        }
+        visible.push((mesh, material, transform, no_shadow));
+    }
+    if visible.is_empty() {
         return;
+    }
+    for entity in retire.into_iter().chain(previous) {
+        commands.entity(entity).despawn();
     }
     let parent = commands
         .spawn((
@@ -256,7 +308,7 @@ pub(crate) fn keep_scene_draws(
             Visibility::Inherited,
         ))
         .id();
-    for (mesh, material, transform, _, _, _, no_shadow) in visible {
+    for (mesh, material, transform, no_shadow) in visible {
         let mut draw = commands.spawn((
             ChildOf(parent),
             mesh.clone(),
@@ -269,26 +321,18 @@ pub(crate) fn keep_scene_draws(
     }
 }
 
-/// Apply one budget after all departures, before this frame is drawn. Copies
-/// cannot take the slots needed to load their own replacements.
-fn trim_handoffs(
-    mut commands: Commands,
-    config: Res<AppConfig>,
-    handoffs: Query<(Entity, &Partition), With<SceneHandoff>>,
-) {
-    let cap = config.near_lods_cap();
-    let excess = handoffs.iter().len().saturating_sub(cap);
-    if excess == 0 {
-        return;
-    }
-    let mut copies = handoffs
-        .iter()
-        .map(|(entity, partition)| (partition.0.load_priority(Tier::Lod), entity))
-        .collect::<Vec<_>>();
-    copies.sort_by_key(|(key, _)| eviction_order(*key));
-    for (_, entity) in copies.into_iter().take(excess) {
-        commands.entity(entity).despawn();
-    }
+/// One decision for both departures and a smaller near count. Copies cannot
+/// take the slots needed to load their own replacements.
+fn handoff_evictions(
+    mut candidates: Vec<(Entity, &Partition)>,
+    cap: usize,
+) -> impl Iterator<Item = Entity> + '_ {
+    let excess = candidates.len().saturating_sub(cap);
+    candidates.sort_by_key(|(_, partition)| eviction_order(partition.0.load_priority(Tier::Lod)));
+    candidates
+        .into_iter()
+        .take(excess)
+        .map(|(entity, _)| entity)
 }
 
 pub struct SceneLodPlugin;
@@ -313,6 +357,7 @@ impl Plugin for SceneLodPlugin {
                     ("Far LOD ring", "rings.far"),
                     ("Near LOD colliders", "near.colliders"),
                     ("Scenes awaiting visual handoff", "near.handoffs"),
+                    ("Static meshes held for handoff", "near.handoff_draws"),
                     ("Near LODs shown", "near.shown"),
                     ("Near LODs loading", "near.loading"),
                     (
@@ -341,16 +386,8 @@ impl Plugin for SceneLodPlugin {
                     kind: DebugInputKind::Toggle,
                 }],
             });
-        app.add_systems(Update, scene_lod_updates())
-            .add_systems(PostUpdate, handoff_trim());
+        app.add_systems(Update, scene_lod_updates());
     }
-}
-
-fn handoff_trim() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
-    trim_handoffs
-        .after(crate::initialize_scene::process_scene_lifecycle)
-        .in_set(common::sets::RealmLifecycle)
-        .before(bevy::transform::TransformSystem::TransformPropagate)
 }
 
 fn scene_lod_updates() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
@@ -456,7 +493,7 @@ fn lod_state(
     config: Res<AppConfig>,
     ipfs: Res<IpfsResource>,
     lods: Query<&SceneLod>,
-    handoffs: Query<(), With<SceneHandoff>>,
+    handoffs: Query<&Children, With<SceneHandoff>>,
 ) {
     if input.take().is_none() {
         return;
@@ -483,6 +520,7 @@ fn lod_state(
     let mut near = level_counts(counts[0]);
     near["max"] = json!(config.near_lods_cap());
     near["handoffs"] = json!(handoffs.iter().len());
+    near["handoff_draws"] = json!(handoffs.iter().map(|draws| draws.len()).sum::<usize>());
     near["colliders"] = json!(counts[0][4]);
     let mut far = level_counts(counts[1]);
     far["max"] = json!(config.far_lods_cap());
@@ -909,6 +947,9 @@ fn update_scene_lods(
         }
     }
 
+    let cap = config.near_lods_cap();
+    let over_cap = handoffs.iter().len() > cap;
+    let mut retained = Vec::new();
     for (entity, handoff, partition) in &handoffs {
         let hash = handoff.hash.as_str();
         let near = existing.get(&(hash, LodLevel::Near));
@@ -930,7 +971,12 @@ fn update_scene_lods(
                     .any(|&p| changed_parcel(&pointers, hash, p)))
         {
             commands.entity(entity).despawn();
+        } else if over_cap {
+            retained.push((entity, partition));
         }
+    }
+    for entity in handoff_evictions(retained, cap) {
+        commands.entity(entity).despawn();
     }
 }
 
@@ -1563,8 +1609,8 @@ fn scene_placement(definition: &EntityDefinition) -> Option<(IVec2, Vec<IVec2>)>
 }
 
 /// Shows a stand-in's visuals in one frame once each of its visuals containers is processed:
-/// some model loaded, or nothing to show if none did (the parcels then stay the imposters'; the
-/// colliders part stays).
+/// at least one loaded model must have a mesh with a scene material. Otherwise the
+/// parcels stay with the imposters and the colliders part stays.
 fn show_scene_lods(
     mut commands: Commands,
     mut lods: Query<(
@@ -2503,8 +2549,7 @@ mod tests {
         )
         .insert_resource(common::structs::WorldHold)
         .insert_resource(ipfs::RealmInitialLocation::None)
-        .add_systems(PostUpdate, realm_lifecycle_systems())
-        .add_systems(PostUpdate, handoff_trim());
+        .add_systems(PostUpdate, realm_lifecycle_systems());
         let world = app.world_mut();
         let scene = setup_live_scene(world);
         world
@@ -2722,6 +2767,60 @@ mod tests {
     }
 
     #[test]
+    fn handoff_omits_subtrees_synced_to_the_player_or_scene_proxy() {
+        for avatar in [true, false] {
+            let (mut app, scene) = handoff_app();
+            let world = app.world_mut();
+            let mesh = world.get::<Children>(scene).unwrap()[0];
+            let mut attachment =
+                world.spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(scene)));
+            if avatar {
+                attachment.insert(ParentPositionSync::<AvatarAttachStage>::new(scene));
+            } else {
+                attachment.insert(ParentPositionSync::<SceneProxyStage>::new(scene));
+            }
+            attachment.add_child(mesh);
+            app.update();
+            assert_eq!(visible_buildings(&mut app).len(), 1);
+            walk_to(&mut app, -3);
+            assert!(visible_buildings(&mut app).is_empty());
+        }
+    }
+
+    #[test]
+    fn handoff_rejects_an_oversized_copy_instead_of_masking_imposters() {
+        for count in [MAX_STAND_IN_MODELS, MAX_STAND_IN_MODELS + 1] {
+            let (mut app, scene) = handoff_app();
+            for _ in 1..count {
+                app.world_mut().spawn((
+                    ChildOf(scene),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    Mesh3d::default(),
+                    MeshMaterial3d::<SceneMaterial>::default(),
+                ));
+            }
+            app.update();
+            assert_eq!(visible_buildings(&mut app).len(), count);
+            walk_to(&mut app, -3);
+            if count == MAX_STAND_IN_MODELS {
+                assert_eq!(visible_buildings(&mut app).len(), count);
+            } else {
+                let world = app.world_mut();
+                assert!(world.query::<&SceneHandoff>().iter(world).next().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn handoff_skips_a_client_without_rendering() {
+        let (mut app, _) = handoff_app();
+        app.insert_resource(common::structs::NoRenderApp);
+        walk_to(&mut app, -3);
+        assert!(visible_buildings(&mut app).is_empty());
+    }
+
+    #[test]
     fn handoff_omits_skinned_meshes() {
         let (mut app, scene) = handoff_app();
         let world = app.world_mut();
@@ -2862,7 +2961,7 @@ mod tests {
         let (mut app, _) = handoff_app();
         let world = app.world_mut();
         let cap = world.resource::<AppConfig>().near_lods_cap();
-        for i in 0..=cap {
+        for i in 0..cap {
             world.spawn((
                 SceneHandoff {
                     hash: format!("slot-{i}"),
@@ -2875,6 +2974,10 @@ mod tests {
                 },
             ));
         }
+        *world
+            .query_filtered::<&mut GlobalTransform, With<PrimaryUser>>()
+            .single_mut(world)
+            .unwrap() = player_at(IVec2::new(-3, 0));
         world.run_schedule(PostUpdate);
         let mut handoffs = world.query_filtered::<&Partition, With<SceneHandoff>>();
         assert_eq!(handoffs.iter(world).count(), cap);

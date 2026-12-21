@@ -125,14 +125,13 @@ pub fn update_scene_partitions(
         apply(entity, Partition(partition), current);
     }
     for (entity, (lod, handoff), current) in lods.iter_mut() {
-        let Some(parcels) = lod
+        if let Some(parcels) = lod
             .map(|l| &l.parcels)
             .or_else(|| handoff.map(|h| &h.parcels))
-        else {
-            continue;
-        };
-        let partition = scene_partition(origin, camera, parcels.iter().copied());
-        apply(entity, Partition(partition), current);
+        {
+            let partition = scene_partition(origin, camera, parcels.iter().copied());
+            apply(entity, Partition(partition), current);
+        }
     }
 }
 
