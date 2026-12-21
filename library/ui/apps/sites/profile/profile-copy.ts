@@ -80,6 +80,7 @@ export type ProfileCopy = {
   communityMembers: (count: number) => string
   /** The badge of a community the member owns or moderates; a plain member's card has none. */
   communityRole: Record<'owner' | 'moderator', string>
+  getName: string
   referrals: ReferralsCopy
   friends: FriendsCopy
   collectibles: CollectiblesCopy
@@ -330,6 +331,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `Copy link to ${name}`,
     communityMembers: (count) => `${compactCount('en-US', count)} Members`,
     communityRole: { owner: 'Owner', moderator: 'Moderator' },
+    getName: 'Get a name',
     referrals: {
       rarities: {
         epic: 'Epic',
@@ -614,6 +616,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityMembers: (count) =>
       `${compactCount('es-ES', count)} ${count === 1 ? 'miembro' : 'miembros'}`,
     communityRole: { owner: 'Propietario', moderator: 'Moderador' },
+    getName: 'Obtén un nombre',
     referrals: {
       rarities: {
         epic: 'Épico',
@@ -906,6 +909,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     communityMembers: (count) =>
       `${compactCount('fr-FR', count)} ${count < 2 ? 'membre' : 'membres'}`,
     communityRole: { owner: 'Propriétaire', moderator: 'Modérateur' },
+    getName: 'Obtenir un nom',
     referrals: {
       rarities: {
         epic: 'Épique',
@@ -1193,6 +1197,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `复制 ${name} 的链接`,
     communityMembers: (count) => `${compactCount('zh-CN', count)} 位成员`,
     communityRole: { owner: '所有者', moderator: '版主' },
+    getName: '获取名称',
     referrals: {
       rarities: {
         epic: '史诗',
@@ -1462,6 +1467,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `${name} 링크 복사`,
     communityMembers: (count) => `멤버 ${compactCount('ko-KR', count)}명`,
     communityRole: { owner: '소유자', moderator: '모더레이터' },
+    getName: '이름 받기',
     referrals: {
       rarities: {
         epic: '에픽',
@@ -1733,6 +1739,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     copyCommunityLink: (name) => `${name}のリンクをコピー`,
     communityMembers: (count) => `メンバー ${compactCount('ja-JP', count)} 人`,
     communityRole: { owner: 'オーナー', moderator: 'モデレーター' },
+    getName: '名前を入手',
     referrals: {
       rarities: {
         epic: 'エピック',
