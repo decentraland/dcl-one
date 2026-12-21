@@ -4,22 +4,50 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use sqlx::{PgConnection, PgPool};
+use tokio::time::Instant;
 
 use super::{DeriveScope, MAX_KEPT};
 
 const MAX_DELTA: usize = 128;
 
-// Same eligibility as SELECT_SCENES. Deployment payloads are immutable.
-// Repairs to a file, metadata or local authority under an existing ID
-// are still picked up on the normal reconciliation deadline.
-const ACTIVE: &str = "SELECT d.id FROM content.deployments d
-    LEFT JOIN content.local_entities le ON le.entity_id=d.entity_id
-    WHERE d.entity_type='scene' AND d.deleter_deployment IS NULL
-      AND (le.entity_id IS NOT NULL OR NOT $1)
-      AND le.tombstoned_at IS NULL
-    ORDER BY d.id LIMIT $2";
+// Corrections under an existing deployment ID are picked up on the
+// regular reconciliation deadline.
+const ACTIVE: &str = concat!(
+    "SELECT d.id",
+    active_scenes!("$1"),
+    " ORDER BY d.id LIMIT $2"
+);
+
+/// A pending scene hint can run only after the first complete walk.
+/// Keep a single permit while requests coalesce, even during a refresh.
+#[derive(Default)]
+pub(super) struct Wakes {
+    pub index: Option<Index>,
+    check_after: Option<Instant>,
+}
+
+impl Wakes {
+    pub async fn wait(&self, signal: &tokio::sync::Notify) -> &Index {
+        let Some(index) = &self.index else {
+            return std::future::pending().await;
+        };
+        if let Some(after) = self.check_after {
+            tokio::time::sleep_until(after).await;
+        }
+        signal.notified().await;
+        index
+    }
+
+    pub fn probed(&mut self, success: bool) {
+        self.check_after = Some(Instant::now() + Duration::from_secs(30));
+        if !success {
+            self.index = None;
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Index {
@@ -52,8 +80,12 @@ impl Index {
         let mut tx = pool.begin().await?;
         let active = active(&mut tx, scope).await?;
         tx.commit().await?;
+        Ok(self.diff(active, scope))
+    }
+
+    fn diff(&self, active: Vec<i32>, scope: DeriveScope) -> Option<Changes> {
         if active.len() > MAX_KEPT {
-            return Ok(None);
+            return None;
         }
         let added: Vec<_> = active
             .iter()
@@ -62,7 +94,7 @@ impl Index {
             .collect();
         let removed = self.places.len() - (active.len() - added.len());
         if added.len() + removed > MAX_DELTA || (added.is_empty() && removed == 0) {
-            return Ok(None);
+            return None;
         }
         // Share unchanged names until publication. A failed transaction
         // leaves the old index intact.
@@ -77,13 +109,13 @@ impl Index {
                 next.places.insert(*id, place.clone());
             }
         }
-        Ok(Some(Changes {
+        Some(Changes {
             added,
             obsolete,
             active,
             next,
             scope,
-        }))
+        })
     }
 }
 
@@ -132,4 +164,56 @@ async fn active(conn: &mut PgConnection, scope: DeriveScope) -> sqlx::Result<Vec
         .bind(crate::casts::len_i64(MAX_KEPT + 1))
         .fetch_all(conn)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_and_a_wake_accept_their_exact_limits() {
+        let scope = DeriveScope::All;
+        let mut index = Index::default();
+        let ids = (0..i32::try_from(MAX_KEPT).unwrap()).collect::<Vec<_>>();
+        for &id in &ids {
+            index.record(id, None);
+        }
+        assert!(index.valid());
+        let mut over = ids.clone();
+        over.push(i32::MAX);
+        assert!(index.diff(over, scope).is_none());
+        index.record(i32::MAX, None);
+        assert!(!index.valid());
+
+        let mut index = Index::default();
+        index.record(-1, Some("gone"));
+        let changes = index.diff(ids[..MAX_DELTA - 1].to_vec(), scope).unwrap();
+        assert_eq!(changes.added.len() + changes.obsolete.len(), MAX_DELTA);
+        assert!(index.diff(ids[..MAX_DELTA].to_vec(), scope).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wakes_wait_for_a_walk_coalesce_and_stop_after_a_failed_probe() {
+        use futures::FutureExt as _;
+        let signal = tokio::sync::Notify::new();
+        let mut wakes = Wakes::default();
+        signal.notify_one();
+        assert!(wakes.wait(&signal).now_or_never().is_none());
+        wakes.index = Some(Index::default());
+        wakes.wait(&signal).await;
+        wakes.probed(true);
+        let start = Instant::now();
+        for _ in 0..3 {
+            signal.notify_one();
+        }
+        wakes.wait(&signal).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(30));
+        assert!(wakes.wait(&signal).now_or_never().is_none());
+        wakes.probed(false);
+        signal.notify_one();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert!(wakes.wait(&signal).now_or_never().is_none());
+        wakes.index = Some(Index::default());
+        wakes.wait(&signal).await;
+    }
 }

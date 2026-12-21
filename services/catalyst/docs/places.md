@@ -68,7 +68,27 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 ## Rebuilding on demand
 
-The `places-derive` job checks every active deployment every `PLACES_DERIVE_INTERVAL_SECS` (300 s by default). It leaves matching scene rows untouched. A scene deployment can wake the job early to process small changes, at most once every 30 s. A missed wake or a large batch waits for the regular check. A requested full rebuild still rewrites every derived scene. The job also rewrites the listing of a world this node publishes within about two seconds of a committed edit to that world. An operator who needs either sooner asks through the operator console (`/admin`): the routes below take the console session, need `OPS_WRITES_ENABLED` for the two requests, answer the console envelope `{ok, status, body}`, and record each request in the audit log under the signed-in wallet.
+The `places-derive` job checks eligible scene deployments every
+`PLACES_DERIVE_INTERVAL_SECS` (300 s by default). It skips matching rows
+and restores missing ranking and moderation metadata. The first pass
+of a new owner and an operator rebuild rewrite every derived scene.
+A busy or failed POI sync requires a category repair only.
+
+After a successful walk the job can process small scene changes on a
+deployment signal, at most once every 30 s. A missed signal, a failed
+refresh or a large batch waits for the regular walk. Committed world
+edits normally reach the catalogue within two seconds.
+
+`GET /api/status` reports the newest stamp of an upstream-origin place
+or world in `catalogue.places_fetched_at`. This includes derived scenes
+from nonlocal deployments. The stamp can remain unchanged across many
+successful walks. Check the `places-derive` pass count and errors to
+monitor reconciliation.
+
+An operator can request an earlier rebuild through the operator console
+(`/admin`). The following routes take the console session, require
+`OPS_WRITES_ENABLED` for both requests, return the console envelope
+`{ok, status, body}` and audit each request under the signed-in wallet.
 
 | Route | What it does |
 | --- | --- |
