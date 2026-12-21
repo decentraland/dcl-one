@@ -35,6 +35,8 @@ mod index_process;
 mod node_readiness;
 #[path = "notifier_parity.rs"]
 mod notifier_parity;
+#[path = "schema_rollout.rs"]
+mod schema_rollout;
 #[path = "serve_routes_startup.rs"]
 mod serve_routes_startup;
 #[path = "social_live.rs"]

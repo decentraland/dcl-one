@@ -86,6 +86,63 @@ async fn host_on(
     Host { state, _tmp: tmp }
 }
 
+#[tokio::test]
+async fn startup_loads_the_development_scene_without_registering_a_job() {
+    let path = std::env::temp_dir().join(format!("scene-{}.js", Uuid::new_v4()));
+    let Some(h) = host_tuned(false, None, |raw| {
+        raw.local_scene_path = Some(path.display().to_string());
+        raw.sweep_interval_secs = 0;
+    })
+    .await
+    else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new();
+    h.state.spawn_jobs(&jobs);
+    let names: Vec<_> = jobs.report().into_iter().map(|job| job.name).collect();
+    assert_eq!(names, ["scene-host-authority"]);
+    let joining = h.state.wait_local_startup();
+    tokio::pin!(joining);
+    assert!(futures::poll!(&mut joining).is_pending());
+    // A missing optional file leaves the host usable.
+    h.state.preload_local().await;
+    tokio::time::timeout(Duration::from_secs(1), joining)
+        .await
+        .unwrap();
+    assert_eq!(*h.state.local_startup.borrow(), Some("failed"));
+    assert!(h.state.hosted(&SceneKey::Local).await.is_none());
+    tokio::fs::write(&path, "// local scene").await.unwrap();
+    h.state.preload_local().await;
+    assert_eq!(*h.state.local_startup.borrow(), Some("loaded"));
+    tokio::fs::remove_file(path).await.unwrap();
+    assert!(h.state.hosted(&SceneKey::Local).await.is_some());
+    h.state.unload(&SceneKey::Local);
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+}
+
+#[tokio::test]
+async fn local_preload_yields_to_shutdown_while_waiting_for_the_scene_lock() {
+    let Some(h) = host_tuned(false, None, |raw| {
+        raw.local_scene_path = Some("unused.js".into());
+    })
+    .await
+    else {
+        return;
+    };
+    let jobs = crate::jobs::Jobs::new();
+    h.state.spawn_jobs(&jobs);
+    let lock = h.state.load_lock(&SceneKey::Local);
+    let _held = lock.lock().await;
+    let load = h.state.preload_local();
+    tokio::pin!(load);
+    assert!(futures::poll!(&mut load).is_pending());
+    assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    tokio::time::timeout(Duration::from_secs(1), load)
+        .await
+        .unwrap();
+    assert!(h.state.hosted(&SceneKey::Local).await.is_none());
+}
+
 fn world_name() -> WorldName {
     WorldName::parse(&format!(
         "H{}.dcl.eth",

@@ -738,7 +738,7 @@ def runtime_env(config, refuse_exposed_relayer=True):
         # from the collections mirror's 5-minute passes. Opt-in: the first walk takes hours.
         env.update(MARKETPLACE_COLLECTIONS_INDEX_ENABLED='true', MARKETPLACE_COLLECTIONS_INDEX_OWNS='matic')
     if config.get('registry_index') and config['profile'] in ('mirror', 'testnet'):
-        # The builder reads the third-party registry only from this index; without it /create/collections answers 503.
+        # The builder reads the third-party registry only from this index; without it linked collections are unavailable.
         env['MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED'] = 'true'
     return env
 

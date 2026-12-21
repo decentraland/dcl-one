@@ -1040,13 +1040,14 @@ export const formEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'states',
-        title: 'Off, on, disabled and hidden label',
+        title: 'Off, on, disabled, hidden label and a label in capitals',
         render: () => (
           <div className={layout.stack}>
             <Switch label="Notifications" />
             <Switch label="Background music" defaultChecked />
             <Switch label="Unavailable" disabled />
             <Switch label="Voice chat" labelHidden defaultChecked />
+            <Switch label="Voice streaming" labelStyle="caps" />
           </div>
         )
       },

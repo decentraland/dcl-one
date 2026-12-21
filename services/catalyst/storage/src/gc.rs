@@ -452,6 +452,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "an /auth-api identity's random id",
     ),
     (
+        "explore_api.auth_relay_recovery.accepted_hash",
+        "a transaction hash returned by the relayer",
+    ),
+    (
+        "explore_api.auth_relay_recovery.signed_hash",
+        "a locally signed transaction hash",
+    ),
+    (
         "explore_api.auth_request_relays.call_hash",
         "a keccak of a relayed signed call",
     ),

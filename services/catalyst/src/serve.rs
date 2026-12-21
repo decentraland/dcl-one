@@ -156,7 +156,7 @@ mod metrics_tests {
                 .unwrap();
             replica.attach_fleet(pool.clone());
         }
-        super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
+        let samples = super::install_metrics(&bind.to_string(), replica.clone()).unwrap();
         assert!(!replica.is_ready());
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(2))
@@ -169,9 +169,32 @@ mod metrics_tests {
             .unwrap();
         assert!(response.status().is_success());
         let rendered = response.text().await.unwrap();
-        if published.is_some() {
+        if let Some(pool) = &published {
             assert!(replica.is_ready());
             assert!(rendered.contains("dcl_content_server_sync_state 1"));
+            samples.comms.get_or_init(|| {
+                crate::comms::metrics::ServeSample::new(Default::default(), pool.clone())
+            });
+            let scrape = || async {
+                client
+                    .get(format!("http://{bind}/metrics"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap()
+            };
+            let success = "comms_webhook_budget_sample_ok 1";
+            assert!(scrape().await.contains(success));
+            // A saturated pool forces the 500 ms deadline. Scrapes during
+            // the background refresh still see the last completed observation.
+            let _connection = pool.acquire().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            assert!(scrape().await.contains(success));
+            assert!(scrape().await.contains(success));
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            assert!(scrape().await.contains("comms_webhook_budget_sample_ok 0"));
         }
         for sample in ["comms_nats_connected 0", "comms_cluster_work_running 0"] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
@@ -299,11 +322,31 @@ mod wallet_flags_tests {
     }
 }
 
+/// Read-only deployment checks shared by serve and the schema rollout command.
+/// These precede any backfill, storage initialization or background work.
+pub async fn check_database(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    if db::sessions_read_only(pool)
+        .await
+        .context("reading whether DATABASE_URL is writable")?
+    {
+        anyhow::bail!(
+            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
+             default_transaction_read_only set): serve writes blob pins, job leases and other \
+             rows, so it needs a writable primary"
+        );
+    }
+    db::bootstrap(pool).await?;
+    worlds::rooms::ensure_world_scene_ban_release(pool).await?;
+    worlds::rooms::ensure_scene_admin_place_release(pool).await?;
+    worlds::rooms::ensure_genesis_scene_ban_release(pool).await?;
+    Ok(())
+}
+
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     config.validate_serve_messaging()?;
     config.node.init_tracing();
     let sync_status = Arc::new(content::SyncStatus::default());
-    install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
+    let samples = install_metrics(&config.node.serve_metrics_bind, sync_status.clone())?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
     if let Some(line) = catalyst_config::posture::subgraph_fallbacks_line(&config) {
@@ -328,23 +371,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await
     .context("connecting to DATABASE_URL")?;
-    if db::sessions_read_only(&pool)
-        .await
-        .context("reading whether DATABASE_URL is writable")?
-    {
-        anyhow::bail!(
-            "DATABASE_URL opens read-only sessions (transaction_read_only = on: a standby, or \
-             default_transaction_read_only set): serve writes blob pins, job leases and other \
-             rows, so it needs a writable primary"
-        );
-    }
-    db::bootstrap(&pool).await?;
+    check_database(&pool).await?;
     crate::settings::warn_over_pg_budget(&config, &pool, config.node.serve_pg_connections()).await;
     let self_hosts = content::own_hosts(&config);
     let market_settings = crate::settings::market_settings(&config, &self_hosts)?;
-    worlds::rooms::ensure_world_scene_ban_release(&pool).await?;
-    worlds::rooms::ensure_scene_admin_place_release(&pool).await?;
-    worlds::rooms::ensure_genesis_scene_ban_release(&pool).await?;
     if config.writes.social_writes_enabled {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
@@ -929,7 +959,14 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 )
             })
             .transpose()?,
-        trial_relay_all_wallets: config.shop.credits_trial_relay_all_wallets,
+        trial_relay_all_wallets: {
+            shop::credits::trial::refuse_all_buyers_without_relay(
+                config.shop.credits_trial_mode,
+                config.shop.credits_trial_all_buyers,
+                config.shop.credits_trial_relay_all_wallets,
+            )?;
+            config.shop.credits_trial_relay_all_wallets
+        },
         oz_relayer_url: Config::non_empty(&config.economy.oz_relayer_url),
         oz_relayer_id: Config::non_empty(&config.economy.oz_relayer_id),
         oz_relayer_api_key: Config::non_empty(&config.economy.oz_relayer_api_key),
@@ -1167,7 +1204,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let mut files = jobs::file_maintenance::FileMaintenance::default();
     explorer_api.register_file_maintenance(&mut files);
     stage5_ops.imposters.register_file_maintenance(&mut files);
-    files.spawn(&jobs);
     stage5_ops
         .credits
         .attach_publications(Arc::new(adapters::BuilderPublications(builder.clone())));
@@ -1357,6 +1393,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     )
     .await?;
 
+    samples.comms.get_or_init(|| {
+        comms::metrics::ServeSample::new(Arc::downgrade(&comms_stage.archipelago), pool.clone())
+    });
     match about_comms {
         Some(about) => {
             about.attach_core(comms_stage.archipelago.statistics.clone());
@@ -1598,6 +1637,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     );
     social.media.spawn_jobs(&jobs);
     social.profile_images.spawn_jobs(&jobs);
+    samples
+        .social
+        .get_or_init(|| Box::new(social.rpc.ctx.subscriber_sampler()));
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
     if presence_badges {
@@ -1820,10 +1862,22 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             snapshot_gen,
         },
     );
+    // Register every file sweep before this point. Late registration panics.
+    files.spawn(&jobs);
     jobs.verify_lease_names().await?;
     jobs.start_expiry_dispatcher();
     jobs.start_notification_dispatcher();
-    run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone()).await
+    let server = run_http(addr, app, connector_lifecycle, &jobs, social.badges.clone());
+    tokio::pin!(server);
+    if let Some(host) = &stage5.scene_host {
+        // Poll HTTP first. An optional development file must never gate readiness.
+        tokio::select! {
+            biased;
+            result = &mut server => return result,
+            () = host.preload_local() => {}
+        }
+    }
+    server.await
 }
 
 /// Shared rate limit buckets that are full again, deleted by one process.
@@ -1874,7 +1928,7 @@ fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 
 /// A new lease holder checks each CID tree's last completed walk before listing shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
-    jobs.spawn_periodic_leased_with_delay(
+    jobs.register_file_sweep_with_delay(
         storage::STAGING_SWEEP_JOB,
         jobs::PeriodicCfg::every(storage::STAGING_SWEEP_INTERVAL),
         move |ctx| {
@@ -1932,12 +1986,14 @@ mod staging_sweep_tests {
         assert_eq!(stale.len(), 2, "the content and item-files trees");
         let jobs = jobs::Jobs::new();
         spawn_staging_sweep(&jobs, storage);
+        jobs::file_maintenance::FileMaintenance::default().spawn(&jobs);
+        assert_eq!(jobs.report()[0].name, "file-maintenance");
 
-        let report = jobs.report();
+        let report = jobs.file_maintenance_reports();
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].name, "storage-staging-sweep");
         assert!(
-            crate::shared::test_wait::until(async || jobs.report()[0].passes >= 1).await,
+            crate::shared::test_wait::until(async || jobs.file_maintenance_reports()[0].passes >= 1).await,
             "the sweep never ran a pass"
         );
         for path in stale.iter().flatten() {

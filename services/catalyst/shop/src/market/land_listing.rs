@@ -42,8 +42,8 @@ use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA, LandNetwork};
 /// The version of the decision the offers are built by: a reader of
 /// another version reads live, and the refresh rebuilds offers another
 /// version built. Version 2 publishes `map_mana`; version 3 each offer's
-/// geography; version 4 each offer's mint time (`minted_at`).
-pub const VERSION: i32 = 4;
+/// geography; version 4 each offer's mint time (`minted_at`); version 5 the USD price unit.
+pub const VERSION: i32 = 5;
 
 /// How far before the refresh's clock an offer must have expired to be left
 /// out (`cutoff`). A reader whose clock precedes the cutoff reads live, so
@@ -330,7 +330,7 @@ pub(super) fn map_offers_sql(land: LandNetwork, now_p: &str, since_p: &str) -> S
     format!(
         "WITH {publication} \
          SELECT l.trade_id::text AS id, l.token_address::text AS contract_address_sent, \
-                l.token_id::text AS token_id, l.owner::text AS signer, l.amount::text AS price, \
+                l.token_id::text AS token_id, l.owner::text AS signer, l.amount::text AS price, l.map_usd AS usd, \
                 (EXTRACT(EPOCH FROM l.created_at) * 1000)::bigint AS created_at_ms \
          FROM shop.land_listing l WHERE l.kind = 'v3' AND l.map_mana AND {served}",
         publication = publication_ctes_sql(land, now_p),
@@ -441,7 +441,7 @@ pub(super) fn qualified_ctes_sql(
 /// candidate equals in every column, if any (keys are unique, so at most
 /// one). `$1` is the cutoff (a timestamp), `$2` its milliseconds, `$3` the
 /// registries (`text[]`), `$4` the served Ethereum chain's MANA token (the
-/// explorer map's price rule, `map_mana`: a received ERC-20 of that token).
+/// explorer map's price rule, `map_mana`: that ERC-20 or USD-pegged MANA).
 fn staging_sql(land: LandNetwork) -> String {
     let LandNetwork {
         network,
@@ -470,7 +470,7 @@ fn staging_sql(land: LandNetwork) -> String {
                   NULL::bigint AS chain_id, NULL::timestamp(3) AS created_at, NULL::timestamp(3) AS expires_at, \
                   NULL::timestamp(3) AS effective_since, NULL::text AS mirrored_from, NULL::timestamp AS mirrored_at, \
                   NULL::numeric AS amount, NULL::varchar(42) AS beneficiary, NULL::bigint AS verdict_block, \
-                  NULL::boolean AS map_mana \
+                  NULL::boolean AS map_mana, NULL::boolean AS map_usd \
            FROM shop.nft_order o \
            JOIN land_authz.token_right tr ON tr.token_address = o.contract_address AND tr.token_id = o.token_id \
            WHERE o.network = 'ethereum' AND o.contract_address IN ('{land_registry}', '{estate_registry}') \
@@ -480,7 +480,7 @@ fn staging_sql(land: LandNetwork) -> String {
                   NULL, NULL, NULL, NULL, NULL, NULL, \
                   u.id, u.sent_asset_id, u.received_asset_id, u.chain_id, u.created_at, u.expires_at, \
                   u.effective_since, u.mirrored_from, u.mirrored_at, u.amount_received, u.beneficiary, u.verdict_block, \
-                  coalesce(u.received_asset_type = 1 AND lower(u.received_contract) = $4, false) \
+                  coalesce({eligible}, false), u.received_asset_type = {usd} \
            FROM unified_trades u \
            JOIN land_authz.token_right tr ON tr.token_address = u.contract_address_sent \
                 AND tr.token_id = CASE WHEN u.token_id ~ '^[0-9]{{1,78}}$' THEN u.token_id::numeric END \
@@ -513,6 +513,8 @@ fn staging_sql(land: LandNetwork) -> String {
          FROM land_listing_meta m LEFT JOIN land_listing_offer c ON true \
          LEFT JOIN shop.land_listing o ON o.kind = c.kind AND o.token_address = c.token_address \
               AND o.token_id = c.token_id AND {same}",
+        eligible = super::land_map::map_payment_sql("$4"),
+        usd = crate::types::ASSET_TYPE_USD_PEGGED_MANA,
         trades = super::catalog::unified_trades_decision_cte("$1", "$3"),
         same = same_offer_sql("o", "c"),
     )
@@ -535,7 +537,7 @@ fn same_offer_sql(a: &str, b: &str) -> String {
 const OFFER_COLUMNS: &str = "kind, token_address, token_id, category, estate_size, owner, order_id, \
     marketplace_address, legacy_price, legacy_expires_at, legacy_created_at, legacy_updated_at, trade_id, \
     sent_asset_id, received_asset_id, chain_id, created_at, expires_at, effective_since, mirrored_from, \
-    mirrored_at, amount, beneficiary, verdict_block, map_mana, distance_to_plaza, adjacent_to_road, minted_at";
+    mirrored_at, amount, beneficiary, verdict_block, map_mana, map_usd, distance_to_plaza, adjacent_to_road, minted_at";
 
 /// What a refresh did.
 #[derive(Debug, Clone, PartialEq, Eq)]

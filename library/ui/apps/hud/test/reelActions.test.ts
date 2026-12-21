@@ -8,7 +8,7 @@ const { native, showToast } = vi.hoisted(() => ({ native: { value: false }, show
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), isNativeHud: () => native.value }))
 vi.mock('../design', async (original) => ({ ...(await original<object>()), showToast }))
 
-const { GALLERY_TOAST_PLACE, REEL_MESSAGES, confirmReelDelete, copyReelLink, downloadReel, placeReelToasts, reelToastPlace, reelZipName, shareReelToX, shareToXUrl, viewerToastPlace, withImageExtension } =
+const { GALLERY_TOAST_PLACE, NAME_EXTRA_PHOTOS, REEL_MESSAGES, confirmReelDelete, nameExtraFor, copyReelLink, downloadReel, placeReelToasts, reelToastPlace, reelZipName, shareReelToX, shareToXUrl, viewerToastPlace, withImageExtension } =
   await import('../features/gallery/reelActions')
 const { PopupHost, openPopup, resetPopups, topPopupOrder } = await import('../design')
 const { useOwnReelActions } = await import('../features/gallery/useOwnReelActions')
@@ -188,6 +188,16 @@ describe('downloadReel', () => {
       await done
       expect(toasts()).toEqual([REEL_MESSAGES.failure])
     })
+  })
+})
+
+describe('what a full Gallery offers', () => {
+  it('offers the photos a NAME adds only to a signed-in player without a NAME', () => {
+    expect(nameExtraFor({ hasClaimedName: false, isGuest: false })).toBe(NAME_EXTRA_PHOTOS)
+    expect(nameExtraFor({ hasClaimedName: true, isGuest: false })).toBeUndefined()
+    // A guest has no wallet to claim one with.
+    expect(nameExtraFor({ hasClaimedName: false, isGuest: true })).toBeUndefined()
+    expect(nameExtraFor(null)).toBeUndefined()
   })
 })
 

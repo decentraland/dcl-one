@@ -1898,11 +1898,15 @@ async fn undeploys_recentre_or_clear_the_spawn() {
 }
 
 async fn retired_ids(f: &Fixture, world: &WorldName) -> Vec<String> {
+    retired_ids_for_pool(&f.pool, world).await
+}
+
+async fn retired_ids_for_pool(pool: &PgPool, world: &WorldName) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT entity_id FROM worlds.retired_world_scenes WHERE world_name = $1 ORDER BY entity_id",
     )
     .bind(world.key())
-    .fetch_all(&f.pool)
+    .fetch_all(pool)
     .await
     .unwrap()
 }
@@ -1985,6 +1989,38 @@ async fn replaced_and_undeployed_scenes_are_retained_until_evicted() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn eviction_pass_yields_after_a_thousand_scenes_and_idles_when_drained() {
+    use std::time::Duration;
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(world.key())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO worlds.retired_world_scenes (world_name, entity_id, entity, parcels, retired_at)
+        SELECT $1, i::text, '{}', '{}', timezone('UTC', now()) - interval '8 days'
+        FROM generate_series(1, 1001) i")
+        .bind(world.key())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let week = Duration::from_secs(7 * 24 * 3600);
+    assert_eq!(
+        super::eviction_pass(&pool, week).await.unwrap(),
+        crate::jobs::RetentionBatch::More
+    );
+    assert_eq!(retired_ids_for_pool(&pool, &world).await.len(), 1);
+    assert_eq!(
+        super::eviction_pass(&pool, week).await.unwrap(),
+        crate::jobs::RetentionBatch::Idle(Duration::from_secs(3600))
+    );
+    assert!(retired_ids_for_pool(&pool, &world).await.is_empty());
 }
 
 /// `GET /worlds` search: full-text (stemmed), escaped ILIKE wildcards.
@@ -7365,6 +7401,44 @@ async fn wallet_contribute_lists_the_signer_grants() {
 }
 
 #[tokio::test]
+async fn creator_hub_reads_storage_contributions_without_land_or_world_writes() {
+    let Some(mut f) = fixture().await else { return };
+    let wallet = "0xAa00000000000000000000000000000000000001";
+    let path = format!("/account-holdings/{wallet}");
+    expect(&f.app, Case::new("post", "/account-holdings/invalid"), 400).await;
+    // A byte cap by itself cannot supply a breakdown.
+    expect(&f.app, Case::new("post", &path), 503).await;
+    drop(f.app);
+    let holdings = Arc::new(super::holdings::tests::name_and_mana_only().await);
+    Arc::get_mut(&mut f.state).unwrap().allowance = holdings.clone();
+    let app = crate::writes::guard(router(f.state.clone()), false);
+    let busy = super::holdings::tests::occupy_public_slots(&holdings);
+    expect(&app, Case::new("post", &path), 503).await;
+    drop(busy);
+    let body = expect(&app, Case::new("post", &path), 200).await;
+    assert_eq!(
+        body,
+        json!({"data": {
+            "owner": wallet,
+            "ownedNames": 1,
+            "ownedLands": 0,
+            "ownedMana": 2000.5,
+            "spaceAllowance": 200
+        }})
+    );
+    let stats = expect(
+        &app,
+        Case::new("get", format!("/wallet/{wallet}/stats")),
+        200,
+    )
+    .await;
+    assert_eq!(
+        stats["maxAllowedSpace"],
+        (200 * super::quota::MIB).to_string()
+    );
+}
+
+#[tokio::test]
 async fn wallet_stats_report_names_space_and_block() {
     let Some(f) = fixture().await else { return };
     let _quota = super::quota::test_support::QUOTA_DB.lock().await;
@@ -8862,7 +8936,12 @@ async fn owner_reconciliation_registers_only_with_a_reader() {
             state.spawn_jobs(&jobs);
             let registered = |name: &str| jobs.report().iter().any(|job| job.name == name);
             assert_eq!(registered("worlds-owner-reconcile"), enabled);
-            assert!(registered("worlds-scene-eviction"));
+            assert!(!registered("worlds-scene-eviction"));
+            assert!(
+                jobs.expiry_names()
+                    .iter()
+                    .any(|name| name == "worlds-scene-eviction")
+            );
             assert!(
                 jobs.shutdown(std::time::Duration::from_secs(3))
                     .await

@@ -6098,6 +6098,90 @@ impl LateAdmission {
     }
 }
 
+#[tokio::test]
+async fn a_held_fold_keeps_the_backpack_profile_and_order_book_available() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    let (urn, _) = t.urns();
+    seed_item(
+        &t.db.pool,
+        "matic",
+        LateAdmission::C1,
+        0,
+        &urn,
+        "Hat",
+        "wearable_v2",
+        "hat",
+    )
+    .await;
+    super::owned_items::test_support::publish(
+        &t.db.pool,
+        &[ChainNet::Ethereum],
+        true,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    trade_events::tests::publish_cursors(&t.db.pool).await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at)
+         SELECT 'collections', network, source_url, last_complete_pass_at
+         FROM shop.mirror_state WHERE mirror = 'items'",
+    )
+    .execute(&t.db.pool)
+    .await
+    .unwrap();
+    super::lambdas_tests::deploy(
+        &t.db.pool,
+        "bafyprofile",
+        "profile",
+        ALICE,
+        json!({"avatars": [{"name": "Alice", "avatar": {
+            "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseFemale",
+            "wearables": [urn],
+            "emotes": []
+        }}]}),
+        &[],
+    )
+    .await;
+
+    let held = pass(&t.st, &t.url, &t.ix).await;
+    assert!(!held.published);
+    assert_eq!(t.owed().await, 1);
+
+    // Cold requests must see the standing publication, including only the first token.
+    let lambdas = super::router(t.st.clone());
+    // A node accepting local trades has a ready source for the orders route.
+    let market = super::market_router(state_over(
+        t.db.pool.clone(),
+        &t.url,
+        index_settings(64, 1_000),
+        true,
+    ));
+    let (code, body) = get_json(&lambdas, &format!("/lambdas/users/{ALICE}/wearables")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["elements"][0]["urn"], urn, "{body}");
+    let (code, body) = get_json(&lambdas, &format!("/lambdas/profiles/{ALICE}")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["avatars"][0]["avatar"]["wearables"],
+        json!([format!("{urn}:{}", t.t1)]),
+        "{body}"
+    );
+    let (code, body) = get_json(
+        &market,
+        &format!("/v1/owners?contractAddress={}&itemId=0", LateAdmission::C1),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["data"][0]["tokenId"], t.t1.to_string(), "{body}");
+    let (code, body) = get_json(&market, "/v1/orders?network=MATIC").await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], "0", "{body}");
+    t.db.drop().await;
+}
+
 /// The source and message of the matic nft index's refusal of a profile read.
 async fn nft_refusal(pool: &PgPool) -> (super::Source, String) {
     let mut conn = pool.acquire().await.unwrap();
@@ -10291,6 +10375,22 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
     }
     let worker = crate::jobs::Jobs::new().with_fleet_jobs(false);
     state.spawn_index_jobs(&worker, None);
+    let expiry = worker.expiry_names();
+    assert_eq!(
+        expiry,
+        ["account-listings-missing", "account-listings-prune"]
+    );
+    assert!(
+        api.expiry_names()
+            .iter()
+            .all(|name| !name.starts_with("account-listings-"))
+    );
+    assert!(
+        worker
+            .report()
+            .iter()
+            .all(|job| !expiry.contains(&job.name))
+    );
     let names: Vec<_> = worker.report().into_iter().map(|j| j.name).collect();
     for required in [
         "chain-walk-ethereum",
@@ -12099,6 +12199,39 @@ mod supervisor {
         assert!(within(20, 25, check).await, "timed out waiting: {what}");
     }
 
+    async fn expect_polygon_observation(pool: &PgPool, url: &str, head: u64) {
+        eventually(
+            "the walk recorded its verified Polygon RPC head",
+            || async {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT height FROM meta.index_head WHERE endpoint=$1 AND chain_id=137",
+                )
+                .bind(crate::chain_index::observation::endpoint(url))
+                .fetch_optional(pool)
+                .await
+                .unwrap()
+                    == Some(i64::try_from(head).unwrap())
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn single_projection_records_its_verified_head() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let url = serve(FakeChain::new(100, vec![], 1000, 1000)).await;
+        let st = state_over(db.pool.clone(), &url, walk_settings(), false);
+        let net = ChainNet::Matic;
+        let jobs = Jobs::new().with_first_pass_now(true);
+        let job = projection("mana-transfers-index", net, &url, mana(net));
+        chain_jobs::spawn(&jobs, supervisor(&st, net, vec![job]));
+        expect_polygon_observation(&db.pool, &url, 100).await;
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.drop().await;
+    }
+
     async fn cursor(pool: &PgPool, indexer: &str, net: ChainNet) -> Option<chain_walk::Cursor> {
         chain_walk::cursor(pool, indexer, net).await.unwrap()
     }
@@ -12157,7 +12290,28 @@ mod supervisor {
         let Some(db) = ScratchDb::create().await else {
             return;
         };
+        let recorder = dcl_metrics::Registry::new(&[chain_walk::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let handle = recorder.handle();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         run_idle_heads(db, 1, true).await;
+        // Either projection can lead. Only the follower of the successful
+        // observation records a reuse. The failed observation adds none.
+        let scrape = handle.render();
+        let followers: Vec<_> = scrape
+            .lines()
+            .filter(|line| line.starts_with("catalyst_index_shared_heads_total{"))
+            .collect();
+        assert_eq!(followers.len(), 1, "{scrape}");
+        assert!(
+            [chain_walk::INDEXER_MANA, INDEXER_TRADE_EVENTS].iter().any(|index| {
+                followers[0] == format!(r#"catalyst_index_shared_heads_total{{indexer="{index}",network="matic"}} 1"#)
+            }),
+            "{scrape}"
+        );
     }
 
     async fn run_idle_heads(db: ScratchDb, passes: usize, check_repair_and_failure: bool) {
@@ -13011,6 +13165,7 @@ mod supervisor {
             admission.as_deref(),
         )
         .await;
+        expect_polygon_observation(&together.pool, &url, s + 1_500).await;
         let sent = counted.load(Ordering::SeqCst);
         for (slot, end) in ends {
             let chain_group::MemberEnd::Walked {
@@ -16139,7 +16294,9 @@ mod recovery {
         let st = state_over(db.pool.clone(), &url, index_settings(100, 1_000), false);
         let err = try_pass(&st, &url, &ix).await.unwrap_err();
         assert!(format!("{err:#}").contains("invalid MANA amount width"));
-        assert!(!handle.render().contains("catalyst_index_committed_"));
+        let failed = handle.render();
+        assert!(!failed.contains("catalyst_index_committed_"));
+        assert!(!failed.contains("catalyst_index_commit_seconds_count"));
 
         *chain.logs.lock() = vec![log_json(&event)];
         chain.calls.lock().clear();
@@ -16157,6 +16314,7 @@ mod recovery {
         );
         let scrape = handle.render();
         for (name, expected) in [
+            ("commit_seconds_count", 1),
             ("committed_blocks_total", 89),
             ("committed_logs_total", 1),
             ("committed_rows_total", 1),

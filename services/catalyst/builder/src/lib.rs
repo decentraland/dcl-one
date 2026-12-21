@@ -532,7 +532,7 @@ pub struct State {
     pub limits: limits::Limits,
     /// The write switch the terms delivery handler last saw.
     pub(crate) terms_forward_gate: PassGate,
-    /// The write switch the `builder-validation-requests` job last saw.
+    /// The write switch the `builder-validation-requests` handler last saw.
     pub(crate) validation_sweep_gate: PassGate,
 }
 
@@ -624,7 +624,7 @@ impl State {
     }
 
     /// Register warehouse retries with the delivery dispatcher and run
-    /// the validation request sweep independently every ten minutes.
+    /// the validation request sweep through expiry dispatch every ten minutes.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         // Do not hold either lease on a read-only replica.
         if !self.settings.writes_enabled {
@@ -642,7 +642,7 @@ impl State {
             );
         }
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry(
             "builder-validation-requests",
             PeriodicCfg::every(Duration::from_secs(600)),
             move |_ctx| {

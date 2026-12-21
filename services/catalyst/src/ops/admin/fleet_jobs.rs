@@ -156,9 +156,11 @@ impl Publisher {
     ) -> sqlx::Result<()> {
         let mut reports = jobs.report();
         reports.extend(jobs.file_maintenance_reports());
+        reports.extend(jobs.media_reports());
         reports.extend(jobs.expiry_reports());
         reports.extend(jobs.delivery_reports());
         reports.extend(jobs.cache_reports());
+        reports.extend(jobs.local_group_reports());
         let mut held = jobs.leases().map(|l| l.observations()).unwrap_or_default();
         held.sort_unstable_by_key(|l| l.acquisition);
         let full =
@@ -219,7 +221,9 @@ fn samples(
         .map(|r| r.name)
         .collect();
     maintenance_handlers.extend(jobs.expiry_names());
+    maintenance_handlers.extend(jobs.media_reports().into_iter().map(|r| r.name));
     let mut matched = HashSet::new();
+    maintenance_handlers.extend(jobs.local_group_reports().into_iter().map(|r| r.name));
     let mut handlers = jobs.delivery_names();
     handlers.extend(jobs.cache_reports().into_iter().map(|r| r.name));
     let mut samples: Vec<_> = reports
@@ -702,6 +706,31 @@ mod tests {
         );
         assert_eq!(row("staging").job.state, "handler");
         assert_eq!(row("staging").lease_observation, "held");
+        assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_group_reports_operations_as_handlers_without_fleet_leases() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default()).with_fleet_jobs(false);
+        jobs.spawn_local_group("test-room-recovery", |group| {
+            group.register(
+                "test-inventory",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                |_| async { Ok(()) },
+            );
+        });
+        publish(&pool, &jobs, Uuid::new_v4(), "replica")
+            .await
+            .unwrap();
+        let report = read(&pool).await.unwrap();
+        let row = |name: &str| report.jobs.iter().find(|j| j.job.name == name).unwrap();
+        assert_eq!(row("test-room-recovery").job.state, "running");
+        assert_eq!(row("test-inventory").job.state, "handler");
+        assert!(!row("test-inventory").job.fleet_wide);
+        assert!(row("test-inventory").job.lease.is_none());
         assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
     }
 

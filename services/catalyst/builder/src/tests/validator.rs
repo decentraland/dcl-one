@@ -1700,6 +1700,40 @@ async fn a_validator_that_dies_lets_its_lease_lapse_and_the_third_lapse_abandons
 }
 
 #[tokio::test]
+async fn a_failed_retention_delete_does_not_lose_the_expiry_notice() {
+    let Some(node) = node().await else { return };
+    let (id, _) = published(&node, "Overdue", 1).await;
+    advance(Duration::days(8));
+    sqlx::raw_sql(
+        "CREATE FUNCTION builder.fail_retention() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'retention failure'; END $$;
+         CREATE TRIGGER fail_retention BEFORE DELETE ON builder.validation_requests
+            FOR EACH STATEMENT EXECUTE FUNCTION builder.fail_retention()",
+    )
+    .execute(&node.pool)
+    .await
+    .unwrap();
+    let err = crate::validator::sweep(&node.state).await.unwrap_err();
+    assert!(err.to_string().contains("retention failure"), "{err:#}");
+    node.state.notices.settled().await;
+    let expired = notice(id, "Overdue", "the automated review did not run");
+    assert!(node.slack.texts().contains(&expired));
+    sqlx::query("DROP TRIGGER fail_retention ON builder.validation_requests")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    sweep(&node).await;
+    assert_eq!(
+        node.slack
+            .texts()
+            .iter()
+            .filter(|text| **text == expired)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn unclaimed_requests_expire_after_seven_days_and_settled_ones_are_deleted_after_thirty() {
     let Some(node) = node().await else {
         return;

@@ -10,6 +10,7 @@ use bevy::{
     animation::AnimationTarget,
     asset::{LoadState, RenderAssetTransferPriority},
     ecs::{
+        entity::EntityHashSet,
         schedule::ScheduleConfigs,
         system::{ScheduleSystem, SystemParam},
     },
@@ -531,6 +532,9 @@ fn update_gltf(
         };
     };
 
+    // the containers whose model is loaded again this run: deferred commands replace or remove
+    // their handle
+    let mut reloaded = EntityHashSet::default();
     for (ent, scene_ent, gltf, maybe_loaded, has_gltf_processed, source, part, ready) in
         new_gltfs.iter()
     {
@@ -574,6 +578,7 @@ fn update_gltf(
             }
         }
         debug!("{} has {}", scene_ent.id, gltf.0.src);
+        reloaded.insert(ent);
 
         commands
             .entity(ent)
@@ -653,6 +658,10 @@ fn update_gltf(
     }
 
     for (ent, scene_ent, h_gltf, def) in unprocessed_gltfs.iter() {
+        // the handle seen here is the one from before the reload: it is not spawned
+        if reloaded.contains(&ent) {
+            continue;
+        }
         match ipfas.load_state(h_gltf.0.id()) {
             bevy::asset::LoadState::Loaded => (),
             bevy::asset::LoadState::Failed(e) => {

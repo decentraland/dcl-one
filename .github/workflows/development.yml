@@ -468,11 +468,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [sites, play]
+        app: ${{ fromJSON(needs.changes.outputs.web-units == 'false' && '["contracts"]' || '["sites","play"]') }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ${{ vars.RUNNER_LINUX_X86 || 'ubuntu-26.04' }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.app == 'contracts' && 45 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the pinned docs integration-test diagram and the error-page art, background and Inter files the static pages embed
@@ -506,34 +506,34 @@ jobs:
           nix develop --command pnpm --dir apps/sites install --frozen-lockfile
       # Also library/shop's and library/web-core's tests (its shop-core and web-core projects).
       - name: Run the /play web host unit tests
-        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play'
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
-        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test:browser
       - name: Run Sites unit tests
         id: sites-tests
-        if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'sites'
         timeout-minutes: 20
         run: nix develop --command pnpm --dir apps/sites test
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4
         run: nix develop --command pnpm --dir apps/sites test src/features/components/chrome/header-geometry.test.ts
-      # Both legs install both apps. Use the shorter Play leg so the two
-      # Sites suites can run concurrently without a third install.
+      # Run Sites browser tests alongside its unit tests on separate runners.
       - name: Run Sites browser tests
-        if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
+        if: matrix.app == 'play'
         timeout-minutes: 10
         run: nix develop --command pnpm --dir apps/sites test:browser
       - name: Check the /play web host types
-        if: matrix.app == 'play'
+        id: play-types
+        if: matrix.app == 'play' || matrix.app == 'contracts'
         timeout-minutes: 15
         run: nix develop --command pnpm --dir apps/bevy-explorer/src/play typecheck
       - name: Check Sites types and generated artifacts
-        if: matrix.app == 'sites'
+        if: ${{ !cancelled() && matrix.app != 'play' && (success() || steps.play-types.outcome == 'failure') }}
         timeout-minutes: 15
         run: |
           nix develop --command pnpm --dir apps/sites typecheck
@@ -541,7 +541,7 @@ jobs:
           for check in gen:schemas:check schemas:honesty:check schemas:dupes:check telemetry:check check:flowmap; do
             nix develop --command pnpm --dir apps/sites "$check"
           done
-      # Both legs install Sites and Play and share a cache key.
+      # The single contracts job reuses the Sites and Play cache.
       - name: Save the pnpm store from main
         if: matrix.app == 'sites' && github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
