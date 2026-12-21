@@ -52,7 +52,7 @@ const strings = z.object({ data: z.array(z.string()), pagination });
 const entries = z.object({ data: z.array(row), pagination });
 export type Entry = { key: string; value?: unknown };
 
-export const storageKey = (id: AuthIdentity) => ["storage", id.signer.toLowerCase()] as const;
+export const storageKey = (id: AuthIdentity) => ["private", id.signer.toLowerCase(), "storage"] as const;
 export function entriesQuery(id: AuthIdentity, selection: Selection, offset: number) {
   return queryOptions({
     queryKey: [...storageKey(id), "entries", selection, offset],

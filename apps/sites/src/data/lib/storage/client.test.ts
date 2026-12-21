@@ -31,6 +31,7 @@ describe("scene storage", () => {
   it("keeps player, account and parcel caches separate", () => {
     const selection = { ...target, scope: "players", player: id.signer } as const;
     const first = entriesQuery(id, selection, 0).queryKey;
+    expect(first.slice(0, 3)).toEqual(["private", id.signer, "storage"]);
     expect(first).not.toEqual(entriesQuery({ ...id, signer: "other" }, selection, 0).queryKey);
     expect(first).not.toEqual(entriesQuery(id, { ...selection, parcel: "0,0" }, 0).queryKey);
     expect(first).not.toEqual(entriesQuery(id, target, 0).queryKey);
