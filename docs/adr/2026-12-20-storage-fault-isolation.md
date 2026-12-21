@@ -56,6 +56,12 @@ An explicit failure or timeout invalidates it immediately.
   ordinary Kubernetes Service strict. Discover individual pods through
   the headless Service, including unready addresses. An already running
   gateway stays reachable through its own process health check.
+- In dev and the PoC, Kubernetes takes two consecutive readiness failures
+  or successes, three seconds apart, to change pod readiness. This lets
+  one missed sample pass without resetting the 45-second availability
+  window. A direct Service client can reach a failing pod for one extra
+  interval. The gateway still withdraws a peer on the first explicit
+  refusal. Startup, write and collection checks have no such grace period.
 - The gateway fallback covers selected Places queries, content status and
   deployment listings, auth requests and auth Socket.IO. Match the method
   and normalized path at dispatch, including after buffering a request.
@@ -93,6 +99,7 @@ list of routes that must be reviewed whenever their dependencies change.
 Use identical settings and the same storage topology on every replica
 behind one load balancer. Monitor `storage_available`, probe outcomes
 and per-tree duration. Tune the deadline using measurements during a surge.
+A three-second deadline in dev and the PoC is a starting point.
 A longer deadline also increases the time a writer may wait. An unfinished
 tree check has no duration observation until the call returns.
 
