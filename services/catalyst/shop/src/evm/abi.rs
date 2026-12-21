@@ -572,12 +572,94 @@ fn min_entry_amount(entries: impl IntoIterator<Item = Vec<U256>>) -> U256 {
     min.unwrap_or(U256::ZERO)
 }
 
-fn min_received_value(trades: &[offchain::Trade]) -> U256 {
-    min_entry_amount(
-        trades
-            .iter()
-            .map(|t| t.received.iter().map(|a| a.value).collect()),
-    )
+/// The off-chain marketplace's asset types (its `ASSET_TYPE_*` constants).
+const ASSET_ERC20: u64 = 1;
+const ASSET_USD_PEGGED_MANA: u64 = 2;
+const ASSET_ERC721: u64 = 3;
+const ASSET_COLLECTION_ITEM: u64 = 4;
+
+fn asset_is(asset: &offchain::Asset, types: &[u64]) -> bool {
+    types.iter().any(|t| asset.assetType == U256::from(*t))
+}
+
+/// The chain's MANA (`market::listings::mana_token`), the one asset a bid pays with.
+fn chain_mana(chain_id: u64) -> Option<Address> {
+    crate::market::listings::mana_token(i64::try_from(chain_id).ok()?)?
+        .parse()
+        .ok()
+}
+
+/// Which side of an accepted trade carries its price.
+enum TradeShape {
+    /// The seller's trade: it receives the payment, priced at what it receives.
+    Listing,
+    /// The bidder's trade: it sends the chain's MANA, priced at that amount.
+    Bid(U256),
+}
+
+/// The shape of one accepted trade, or why the relay can't price it:
+/// - a listing receives only MANA or USD-pegged MANA, which the buyer pays;
+/// - a bid sends exactly one asset, the chain's MANA, and receives only NFTs (a token or a collection
+///   item), whose `value` is an id, never an amount.
+///
+/// Anything else is refused, whatever the floor: an empty side, payment and NFTs received together, an
+/// unknown asset type, or a bid paying with more than one asset or with anything but the chain's MANA.
+fn trade_shape(trade: &offchain::Trade, chain_id: u64) -> Result<TradeShape, &'static str> {
+    if trade.sent.is_empty() || trade.received.is_empty() {
+        return Err("a trade that sends or receives nothing");
+    }
+    let payment = [ASSET_ERC20, ASSET_USD_PEGGED_MANA];
+    if trade.received.iter().all(|a| asset_is(a, &payment)) {
+        return Ok(TradeShape::Listing);
+    }
+    if !trade
+        .received
+        .iter()
+        .all(|a| asset_is(a, &[ASSET_ERC721, ASSET_COLLECTION_ITEM]))
+    {
+        return Err("a trade that receives payment and NFTs together, or an unknown asset");
+    }
+    let [paid] = trade.sent.as_slice() else {
+        return Err("a bid that pays with more than one asset");
+    };
+    if !asset_is(paid, &[ASSET_ERC20]) || Some(paid.contractAddress) != chain_mana(chain_id) {
+        return Err("a bid that pays with anything but the chain's MANA");
+    }
+    Ok(TradeShape::Bid(paid.value))
+}
+
+/// An `accept` priced at the cheapest of its trades, each checked (`trade_shape`) before the minimum is
+/// taken: a listing at what it receives, a bid at the MANA it sends.
+fn accept_price(trades: &[offchain::Trade], chain_id: u64) -> Result<U256, &'static str> {
+    if trades.is_empty() {
+        return Err("an accept with no trades");
+    }
+    let mut entries = Vec::with_capacity(trades.len());
+    for trade in trades {
+        entries.push(match trade_shape(trade, chain_id)? {
+            TradeShape::Listing => trade.received.iter().map(|a| a.value).collect(),
+            TradeShape::Bid(mana) => vec![mana],
+        });
+    }
+    Ok(min_entry_amount(entries))
+}
+
+/// An `acceptWithCoupon` priced at what settles (`min_discounted_received_value`). A coupon discounts a
+/// listing's price, so every trade must be a listing: a bid under a coupon is refused.
+fn coupon_accept_price(
+    trades: &[offchain::Trade],
+    coupons: &[offchain::Coupon],
+    chain_id: u64,
+) -> Result<U256, &'static str> {
+    if trades.is_empty() {
+        return Err("an accept with no trades");
+    }
+    for trade in trades {
+        if !matches!(trade_shape(trade, chain_id)?, TradeShape::Listing) {
+            return Err("a coupon on a bid");
+        }
+    }
+    Ok(min_discounted_received_value(trades, coupons, chain_id))
 }
 
 /// `acceptWithCoupon` settles trade i after coupon i discounts it, so the
@@ -627,15 +709,43 @@ impl SaleMethod {
             SaleMethod::PlaceBidWithFingerprint => {
                 estate::placeBidCall::abi_decode(inner).ok()?._price
             }
-            SaleMethod::Accept => {
-                min_received_value(&offchain::acceptCall::abi_decode(inner).ok()?._trades)
-            }
+            SaleMethod::Accept => accept_price(
+                &offchain::acceptCall::abi_decode(inner).ok()?._trades,
+                chain_id,
+            )
+            .unwrap_or(U256::ZERO),
             SaleMethod::AcceptWithCoupon => {
                 let call = offchain::acceptWithCouponCall::abi_decode(inner).ok()?;
-                min_discounted_received_value(&call._trades, &call._coupons, chain_id)
+                coupon_accept_price(&call._trades, &call._coupons, chain_id).unwrap_or(U256::ZERO)
             }
         })
     }
+}
+
+/// Why the trades a meta-transaction accepts on a registered off-chain marketplace can't be priced
+/// (`trade_shape`), refused whatever the floor, zero included. `None` for a priced shape and for any
+/// other call; an accept whose trades do not decode is refused too.
+pub fn unpriced_trades(full_data: &[u8], chain_id: u64, kind: SaleKind) -> Option<&'static str> {
+    if kind != SaleKind::OffChainMarketplace {
+        return None;
+    }
+    let inner = decode_meta_tx_full(full_data)?.function_signature;
+    let selector = inner.get(..4)?;
+    let undecoded = "an accept whose trades do not decode";
+    let priced = if selector == offchain::acceptCall::SELECTOR {
+        match offchain::acceptCall::abi_decode(&inner) {
+            Ok(call) => accept_price(&call._trades, chain_id),
+            Err(_) => Err(undecoded),
+        }
+    } else if selector == offchain::acceptWithCouponCall::SELECTOR {
+        match offchain::acceptWithCouponCall::abi_decode(&inner) {
+            Ok(call) => coupon_accept_price(&call._trades, &call._coupons, chain_id),
+            Err(_) => Err(undecoded),
+        }
+    } else {
+        return None;
+    };
+    priced.err()
 }
 
 /// The signature of the inner method a registered sale target never relays:
@@ -1152,6 +1262,240 @@ mod tests {
                 137,
                 SaleKind::OffChainMarketplace
             ),
+            None
+        );
+    }
+
+    const POLYGON_MANA: Address = address!("0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4");
+    const AMOY_MANA: Address = address!("0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0");
+    const ONE_MANA: u128 = 1_000_000_000_000_000_000;
+
+    fn leg(asset_type: u64, contract: Address, value: U256) -> offchain::Asset {
+        offchain::Asset {
+            assetType: U256::from(asset_type),
+            contractAddress: contract,
+            value,
+            beneficiary: Address::ZERO,
+            extra: Default::default(),
+        }
+    }
+
+    /// A bidder's trade: `sent` pays, `received` is what the bidder gets.
+    fn bid_trade(sent: Vec<offchain::Asset>, received: Vec<offchain::Asset>) -> offchain::Trade {
+        offchain::Trade {
+            signer: Address::repeat_byte(0x33),
+            signature: Default::default(),
+            checks: checks(),
+            sent,
+            received,
+        }
+    }
+
+    fn mana_bid(mana: Address, amount: U256, nft_type: u64, id: U256) -> offchain::Trade {
+        bid_trade(
+            vec![leg(1, mana, amount)],
+            vec![leg(nft_type, Address::repeat_byte(0xd1), id)],
+        )
+    }
+
+    fn accept_of(trades: Vec<offchain::Trade>) -> Vec<u8> {
+        wrap_combined(offchain::acceptCall { _trades: trades }.abi_encode())
+    }
+
+    #[test]
+    fn a_bid_is_priced_at_the_mana_it_sends_whatever_the_token_or_item_id() {
+        let floor = U256::from(ONE_MANA);
+        let ids = [
+            U256::ZERO,
+            U256::ONE,
+            U256::from(10u64).pow(U256::from(30u64)),
+            U256::MAX,
+        ];
+        let amounts = [floor - U256::ONE, floor, floor + U256::ONE];
+        for (chain, mana) in [(137, POLYGON_MANA), (80002, AMOY_MANA)] {
+            for nft_type in [3, 4] {
+                for id in ids {
+                    for amount in amounts {
+                        let data = accept_of(vec![mana_bid(mana, amount, nft_type, id)]);
+                        let what =
+                            format!("chain {chain}, type {nft_type}, id {id}, amount {amount}");
+                        assert_eq!(
+                            unpriced_trades(&data, chain, SaleKind::OffChainMarketplace),
+                            None,
+                            "{what}"
+                        );
+                        assert_eq!(
+                            get_sale_price(&data, chain, SaleKind::OffChainMarketplace),
+                            Some(amount),
+                            "{what}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_trade_directions_are_priced_at_their_mana_leg() {
+        let huge_id = U256::MAX - U256::from(5u64);
+        let listing = bid_trade(
+            vec![leg(3, Address::repeat_byte(0xd1), huge_id)],
+            vec![leg(1, POLYGON_MANA, U256::from(7 * ONE_MANA))],
+        );
+        let bid = mana_bid(POLYGON_MANA, U256::from(3 * ONE_MANA), 3, huge_id);
+        let price = |trades| get_sale_price(&accept_of(trades), 137, SaleKind::OffChainMarketplace);
+        assert_eq!(price(vec![listing.clone()]), Some(U256::from(7 * ONE_MANA)));
+        assert_eq!(price(vec![bid.clone()]), Some(U256::from(3 * ONE_MANA)));
+        // A batch is checked entry by entry, then priced at its cheapest, whichever its direction.
+        assert_eq!(
+            price(vec![listing.clone(), bid.clone()]),
+            Some(U256::from(3 * ONE_MANA))
+        );
+        assert_eq!(
+            unpriced_trades(
+                &accept_of(vec![listing, bid]),
+                137,
+                SaleKind::OffChainMarketplace
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_trade_of_an_unpriced_shape_is_refused_and_fails_its_whole_batch_closed() {
+        let two = U256::from(2 * ONE_MANA);
+        let nft = |t: u64| leg(t, Address::repeat_byte(0xd1), U256::from(9u64));
+        let other_erc20 = Address::repeat_byte(0x77);
+        for (what, trade) in [
+            (
+                "a bid paying another ERC-20",
+                bid_trade(vec![leg(1, other_erc20, two)], vec![nft(3)]),
+            ),
+            (
+                "a bid paying another chain's MANA",
+                bid_trade(vec![leg(1, AMOY_MANA, two)], vec![nft(3)]),
+            ),
+            (
+                "a bid paying USD-pegged MANA",
+                bid_trade(vec![leg(2, POLYGON_MANA, two)], vec![nft(3)]),
+            ),
+            ("a bid paying an NFT", bid_trade(vec![nft(3)], vec![nft(3)])),
+            (
+                "a bid paying with two assets",
+                bid_trade(
+                    vec![leg(1, POLYGON_MANA, two), leg(1, POLYGON_MANA, two)],
+                    vec![nft(3)],
+                ),
+            ),
+            ("a trade sending nothing", bid_trade(vec![], vec![nft(3)])),
+            (
+                "a trade receiving nothing",
+                bid_trade(vec![leg(1, POLYGON_MANA, two)], vec![]),
+            ),
+            (
+                "payment and an NFT received together",
+                bid_trade(
+                    vec![leg(1, POLYGON_MANA, two)],
+                    vec![leg(1, POLYGON_MANA, two), nft(3)],
+                ),
+            ),
+            (
+                "an unknown asset type",
+                bid_trade(vec![leg(1, POLYGON_MANA, two)], vec![nft(5)]),
+            ),
+        ] {
+            let alone = accept_of(vec![trade.clone()]);
+            assert!(
+                unpriced_trades(&alone, 137, SaleKind::OffChainMarketplace).is_some(),
+                "{what}"
+            );
+            assert_eq!(
+                get_sale_price(&alone, 137, SaleKind::OffChainMarketplace),
+                Some(U256::ZERO),
+                "{what}: priced at zero behind the refusal"
+            );
+            let batch = accept_of(vec![mana_bid(POLYGON_MANA, two, 3, U256::ONE), trade]);
+            assert!(
+                unpriced_trades(&batch, 137, SaleKind::OffChainMarketplace).is_some(),
+                "{what} in a batch"
+            );
+        }
+        assert!(unpriced_trades(&accept_of(vec![]), 137, SaleKind::OffChainMarketplace).is_some());
+        // A chain without MANA prices no bid.
+        let bid = accept_of(vec![mana_bid(POLYGON_MANA, two, 3, U256::ONE)]);
+        assert!(unpriced_trades(&bid, 1, SaleKind::OffChainMarketplace).is_some());
+        // An accept whose trades do not decode.
+        let garbage =
+            wrap_combined([offchain::acceptCall::SELECTOR.to_vec(), vec![0xff; 40]].concat());
+        assert!(unpriced_trades(&garbage, 137, SaleKind::OffChainMarketplace).is_some());
+    }
+
+    #[test]
+    fn a_coupon_discounts_a_listing_and_never_a_bid() {
+        let with_coupon = |trades: Vec<offchain::Trade>| {
+            wrap_combined(
+                offchain::acceptWithCouponCall {
+                    _trades: trades.clone(),
+                    _coupons: trades
+                        .iter()
+                        .map(|_| coupon(MAINNET_COUPON, 2, 1))
+                        .collect(),
+                }
+                .abi_encode(),
+            )
+        };
+        let bid = mana_bid(POLYGON_MANA, U256::from(2 * ONE_MANA), 4, U256::from(3u64));
+        let data = with_coupon(vec![bid.clone()]);
+        assert_eq!(
+            unpriced_trades(&data, 137, SaleKind::OffChainMarketplace),
+            Some("a coupon on a bid")
+        );
+        assert_eq!(
+            get_sale_price(&data, 137, SaleKind::OffChainMarketplace),
+            Some(U256::ZERO)
+        );
+        let listing = trade(&[1000]);
+        assert_eq!(
+            unpriced_trades(
+                &with_coupon(vec![listing.clone()]),
+                137,
+                SaleKind::OffChainMarketplace
+            ),
+            None
+        );
+        assert!(
+            unpriced_trades(
+                &with_coupon(vec![listing, bid]),
+                137,
+                SaleKind::OffChainMarketplace
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn only_an_off_chain_accept_is_judged_for_its_trade_shapes() {
+        let bad = accept_of(vec![bid_trade(vec![], vec![])]);
+        for kind in [
+            SaleKind::CollectionStore,
+            SaleKind::Marketplace,
+            SaleKind::MarketplaceV2,
+            SaleKind::BidV2,
+        ] {
+            assert_eq!(unpriced_trades(&bad, 137, kind), None, "{kind:?}");
+        }
+        let cancel_signature = function_selector(OFF_CHAIN_MARKETPLACE_SURFACE[7]);
+        let trades = offchain::acceptCall {
+            _trades: vec![bid_trade(vec![], vec![])],
+        }
+        .abi_encode();
+        let cancel_call = wrap_combined([cancel_signature.to_vec(), trades[4..].to_vec()].concat());
+        assert_eq!(
+            unpriced_trades(&cancel_call, 137, SaleKind::OffChainMarketplace),
+            None
+        );
+        assert_eq!(
+            unpriced_trades(&order(5), 137, SaleKind::OffChainMarketplace),
             None
         );
     }
