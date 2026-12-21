@@ -9929,6 +9929,10 @@
       "path": "library/ui/apps/sites/profile",
       "entries": [
         {
+          "name": "PhotoViewer.locale.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "PhotoViewer.module.css",
           "kind": "regular"
         },
@@ -21762,7 +21766,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "4a073fac9f317df8132c9c8e37e121ada08e55a2800b6ece261c4aa38312f479"
+      "sha256": "910ea58504dec3453d9ddb8fe32cd8b11fa81265c47299cafe5c320942836ac2"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21906,11 +21910,11 @@
     },
     {
       "path": "library/ui/apps/sites/profile/PhotoViewer.tsx",
-      "sha256": "88f421c2eb87f5daef700a982f5624d9282ab1fbf161c095d5befcc7c674b6f7"
+      "sha256": "100cdaa4f4b237c930d28999da1de2d51aee11743ce2ca8fe8b423ce706ae0af"
     },
     {
       "path": "library/ui/apps/sites/profile/PrivatePhotosNotice.tsx",
-      "sha256": "b716632e5f3b97c48332f4f0244768339088fca4c3b827bbc1f5764b443afb64"
+      "sha256": "cc914f067c21413efe8e8c14f898ae558c710d1e32fef7219a80981e5912f2ad"
     },
     {
       "path": "library/ui/apps/sites/profile/ProfileAssetCard.tsx",
@@ -22006,7 +22010,7 @@
     },
     {
       "path": "library/ui/apps/sites/profile/profile-copy.ts",
-      "sha256": "128675f32143ebfb83af8a45d89bc6ed104fd3c872a11d25836d785657d6e2a5"
+      "sha256": "0d6f6865be711505023940a45c348d32a8c6daefa2b74edf6f58fec334ecc754"
     },
     {
       "path": "library/ui/apps/sites/profile/profileGradient.ts",
@@ -84815,6 +84819,21 @@
     },
     {
       "from": "library/ui/apps/sites/profile/PhotoViewer.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/PhotoViewer.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/PhotoViewer.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/PhotoViewer.tsx",
       "to": "library/ui/apps/sites/useBrokenImage.ts",
       "kind": "native:runtime"
     },
@@ -84871,6 +84890,21 @@
     {
       "from": "library/ui/apps/sites/profile/PhotoViewer.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/PrivatePhotosNotice.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/PrivatePhotosNotice.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/profile/PrivatePhotosNotice.tsx",
+      "to": "library/ui/apps/sites/profile/profile-copy.ts",
       "kind": "test:runtime"
     },
     {

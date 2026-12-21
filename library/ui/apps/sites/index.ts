@@ -173,6 +173,8 @@ export {
   useProfileCopy,
   type CollectiblesCopy,
   type FriendsCopy,
+  type PhotosCopy,
+  type PhotoViewerCopy,
   type ProfileCopy,
   type ProfileTabCopy,
   type ReferralsCopy,

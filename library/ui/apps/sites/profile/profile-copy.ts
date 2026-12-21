@@ -37,6 +37,7 @@ export type ProfileCopy = {
   loadingEquipped: string
   equippedCount: (count: number) => string
   tryAgain: string
+  privatePhotosFailed: string
   view: string
   transfer: string
   viewItem: (name: string) => string
@@ -84,7 +85,9 @@ export type ProfileCopy = {
   referrals: ReferralsCopy
   friends: FriendsCopy
   collectibles: CollectiblesCopy
+  photoViewer: PhotoViewerCopy
   screens: ScreensCopy
+  photos: PhotosCopy
 }
 
 /** The Sites tabs' own text: filters, counts, list states and the route's error screen. */
@@ -147,6 +150,38 @@ export type ScreensCopy = {
   notFoundBody: (address: string) => string
   unavailableTitle: string
   unavailableBody: string
+}
+
+/** A photo's label and its viewer's actions; the Reels pages use the English defaults. */
+export type PhotosCopy = {
+  dateLocale: string
+  photoAt: (place: string, date: string) => string
+  shareText: string
+  linkCopied: string
+  copyFallback: string
+  downloadStarted: string
+  downloadFailed: string
+}
+
+export type PhotoViewerCopy = {
+  shareToX: string
+  copyLink: string
+  download: string
+  information: string
+  photoUnavailable: string
+  previous: string
+  next: string
+  /** The details panel's headings; the design sets them in lower case. */
+  informationTitle: string
+  place: string
+  people: string
+  guest: string
+  /** "Photo taken by {name}", split around the name's link. */
+  takenByBefore: string
+  takenByAfter: string
+  collectibleWearables: string
+  jumpIn: (place: string) => string
+  close: string
 }
 
 export type CollectiblesCopy = {
@@ -278,6 +313,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: 'Loading equipped items',
     equippedCount: (count) => (count === 1 ? '1 equipped item' : `${count} equipped items`),
     tryAgain: 'Try again',
+    privatePhotosFailed: 'Your private photos could not be loaded.',
     view: 'View',
     transfer: 'Transfer',
     viewItem: (name) => `View ${name}`,
@@ -467,6 +503,24 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         upper_body: 'Upper Body'
       }
     },
+    photoViewer: {
+      shareToX: 'Share to X',
+      copyLink: 'Copy link',
+      download: 'Download photo',
+      information: 'Information',
+      photoUnavailable: 'Photo could not be loaded.',
+      previous: 'Previous photo',
+      next: 'Next photo',
+      informationTitle: 'information',
+      place: 'place',
+      people: 'people',
+      guest: 'guest',
+      takenByBefore: 'Photo taken by ',
+      takenByAfter: '',
+      collectibleWearables: 'Collectible wearables',
+      jumpIn: (place) => `Jump in to ${place}`,
+      close: 'Close'
+    },
     screens: {
       all: 'All',
       wearables: 'Wearables',
@@ -535,6 +589,15 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       notFoundBody: (address) => `The address "${address}" is not a valid Ethereum address.`,
       unavailableTitle: 'Profile unavailable',
       unavailableBody: "We couldn't load this profile right now. Try again in a moment."
+    },
+    photos: {
+      dateLocale: 'en-US',
+      photoAt: (place, date) => (date ? `Photo at ${place}, ${date}` : `Photo at ${place}`),
+      shareText: 'Happening right now in @decentraland.\n\nCome hang out 👋',
+      linkCopied: 'Link copied!',
+      copyFallback: 'Could not copy automatically. Copy this link instead.',
+      downloadStarted: 'Download started.',
+      downloadFailed: 'Could not download this photo. Try again.'
     }
   },
   es: {
@@ -562,6 +625,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: 'Cargando objetos equipados',
     equippedCount: (count) => (count === 1 ? '1 objeto equipado' : `${count} objetos equipados`),
     tryAgain: 'Reintentar',
+    privatePhotosFailed: 'No se pudieron cargar tus fotos privadas.',
     view: 'Ver',
     transfer: 'Transferir',
     viewItem: (name) => `Ver ${name}`,
@@ -757,6 +821,24 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         upper_body: 'Parte superior'
       }
     },
+    photoViewer: {
+      shareToX: 'Compartir en X',
+      copyLink: 'Copiar enlace',
+      download: 'Descargar foto',
+      information: 'Información',
+      photoUnavailable: 'No se pudo cargar la foto.',
+      previous: 'Foto anterior',
+      next: 'Foto siguiente',
+      informationTitle: 'información',
+      place: 'lugar',
+      people: 'personas',
+      guest: 'invitado',
+      takenByBefore: 'Foto tomada por ',
+      takenByAfter: '',
+      collectibleWearables: 'Wearables coleccionables',
+      jumpIn: (place) => `Entrar a ${place}`,
+      close: 'Cerrar'
+    },
     screens: {
       all: 'Todos',
       wearables: 'Wearables',
@@ -827,6 +909,15 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       unavailableTitle: 'Perfil no disponible',
       unavailableBody:
         'No pudimos cargar este perfil en este momento. Vuelve a intentarlo en un rato.'
+    },
+    photos: {
+      dateLocale: 'es-ES',
+      photoAt: (place, date) => (date ? `Foto en ${place}, ${date}` : `Foto en ${place}`),
+      shareText: 'Pasando ahora mismo en @decentraland.\n\nVen a pasar el rato 👋',
+      linkCopied: '¡Enlace copiado!',
+      copyFallback: 'No se pudo copiar automáticamente. Copia este enlace.',
+      downloadStarted: 'Descarga iniciada.',
+      downloadFailed: 'No se pudo descargar esta foto. Vuelve a intentarlo.'
     }
   },
   fr: {
@@ -854,6 +945,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: 'Chargement des objets équipés',
     equippedCount: (count) => (count === 1 ? '1 objet équipé' : `${count} objets équipés`),
     tryAgain: 'Réessayer',
+    privatePhotosFailed: "Vos photos privées n'ont pas pu être chargées.",
     view: 'Voir',
     transfer: 'Transférer',
     viewItem: (name) => `Voir ${name}`,
@@ -1051,6 +1143,24 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         upper_body: 'Haut du corps'
       }
     },
+    photoViewer: {
+      shareToX: 'Partager sur X',
+      copyLink: 'Copier le lien',
+      download: 'Télécharger la photo',
+      information: 'Informations',
+      photoUnavailable: "La photo n'a pas pu être chargée.",
+      previous: 'Photo précédente',
+      next: 'Photo suivante',
+      informationTitle: 'informations',
+      place: 'lieu',
+      people: 'personnes',
+      guest: 'invité',
+      takenByBefore: 'Photo prise par ',
+      takenByAfter: '',
+      collectibleWearables: 'Wearables à collectionner',
+      jumpIn: (place) => `Entrer dans ${place}`,
+      close: 'Fermer'
+    },
     screens: {
       all: 'Tous',
       wearables: 'Wearables',
@@ -1120,6 +1230,15 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       unavailableTitle: 'Profil indisponible',
       unavailableBody:
         "Nous n'avons pas pu charger ce profil pour le moment. Réessayez dans un instant."
+    },
+    photos: {
+      dateLocale: 'fr-FR',
+      photoAt: (place, date) => (date ? `Photo à ${place}, ${date}` : `Photo à ${place}`),
+      shareText: 'En ce moment sur @decentraland.\n\nVenez nous rejoindre 👋',
+      linkCopied: 'Lien copié !',
+      copyFallback: 'Copie automatique impossible. Copiez plutôt ce lien.',
+      downloadStarted: 'Téléchargement lancé.',
+      downloadFailed: 'Impossible de télécharger cette photo. Réessayez.'
     }
   },
   zh: {
@@ -1147,6 +1266,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: '正在加载已装备的物品',
     equippedCount: (count) => `${count} 件已装备的物品`,
     tryAgain: '重试',
+    privatePhotosFailed: '无法加载你的私密照片。',
     view: '查看',
     transfer: '转移',
     viewItem: (name) => `查看 ${name}`,
@@ -1328,6 +1448,24 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         upper_body: '上装'
       }
     },
+    photoViewer: {
+      shareToX: '分享到 X',
+      copyLink: '复制链接',
+      download: '下载照片',
+      information: '信息',
+      photoUnavailable: '无法加载照片。',
+      previous: '上一张照片',
+      next: '下一张照片',
+      informationTitle: '信息',
+      place: '地点',
+      people: '人物',
+      guest: '访客',
+      takenByBefore: '拍摄者：',
+      takenByAfter: '',
+      collectibleWearables: '收藏级穿戴物品',
+      jumpIn: (place) => `进入 ${place}`,
+      close: '关闭'
+    },
     screens: {
       all: '全部',
       wearables: '穿戴物品',
@@ -1389,6 +1527,15 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       notFoundBody: (address) => `地址“${address}”不是有效的以太坊地址。`,
       unavailableTitle: '个人资料不可用',
       unavailableBody: '暂时无法加载此个人资料，请稍后再试。'
+    },
+    photos: {
+      dateLocale: 'zh-CN',
+      photoAt: (place, date) => (date ? `${place} 的照片，${date}` : `${place} 的照片`),
+      shareText: '@decentraland 正在发生的精彩。\n\n快来一起玩 👋',
+      linkCopied: '链接已复制！',
+      copyFallback: '无法自动复制，请手动复制此链接。',
+      downloadStarted: '已开始下载。',
+      downloadFailed: '无法下载这张照片，请重试。'
     }
   },
   ko: {
@@ -1416,6 +1563,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: '착용한 아이템을 불러오는 중',
     equippedCount: (count) => `착용한 아이템 ${count}개`,
     tryAgain: '다시 시도',
+    privatePhotosFailed: '비공개 사진을 불러올 수 없습니다.',
     view: '보기',
     transfer: '전송',
     viewItem: (name) => `${name} 보기`,
@@ -1599,6 +1747,24 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         upper_body: '상의'
       }
     },
+    photoViewer: {
+      shareToX: 'X에 공유',
+      copyLink: '링크 복사',
+      download: '사진 다운로드',
+      information: '정보',
+      photoUnavailable: '사진을 불러올 수 없습니다.',
+      previous: '이전 사진',
+      next: '다음 사진',
+      informationTitle: '정보',
+      place: '장소',
+      people: '사람',
+      guest: '게스트',
+      takenByBefore: '촬영: ',
+      takenByAfter: '',
+      collectibleWearables: '수집용 웨어러블',
+      jumpIn: (place) => `${place}에 입장`,
+      close: '닫기'
+    },
     screens: {
       all: '전체',
       wearables: '웨어러블',
@@ -1661,6 +1827,16 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       notFoundBody: (address) => `"${address}"은(는) 유효한 이더리움 주소가 아닙니다.`,
       unavailableTitle: '프로필을 볼 수 없음',
       unavailableBody: '지금은 이 프로필을 불러올 수 없습니다. 잠시 후 다시 시도하세요.'
+    },
+    photos: {
+      dateLocale: 'ko-KR',
+      photoAt: (place, date) =>
+        date ? `${place}에서 찍은 사진, ${date}` : `${place}에서 찍은 사진`,
+      shareText: '지금 @decentraland에서 일어나는 일.\n\n같이 놀러 와요 👋',
+      linkCopied: '링크를 복사했습니다!',
+      copyFallback: '자동으로 복사할 수 없습니다. 이 링크를 직접 복사하세요.',
+      downloadStarted: '다운로드를 시작했습니다.',
+      downloadFailed: '이 사진을 다운로드할 수 없습니다. 다시 시도하세요.'
     }
   },
   ja: {
@@ -1688,6 +1864,7 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
     loadingEquipped: '装備中のアイテムを読み込み中',
     equippedCount: (count) => `装備中のアイテム ${count} 個`,
     tryAgain: '再試行',
+    privatePhotosFailed: '非公開の写真を読み込めませんでした。',
     view: '表示',
     transfer: '転送',
     viewItem: (name) => `${name}を表示`,
@@ -1872,6 +2049,24 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
         upper_body: 'トップス'
       }
     },
+    photoViewer: {
+      shareToX: 'X でシェア',
+      copyLink: 'リンクをコピー',
+      download: '写真をダウンロード',
+      information: '情報',
+      photoUnavailable: '写真を読み込めませんでした。',
+      previous: '前の写真',
+      next: '次の写真',
+      informationTitle: '情報',
+      place: '場所',
+      people: '人物',
+      guest: 'ゲスト',
+      takenByBefore: '',
+      takenByAfter: 'が撮影',
+      collectibleWearables: 'コレクタブルウェアラブル',
+      jumpIn: (place) => `${place}に入る`,
+      close: '閉じる'
+    },
     screens: {
       all: 'すべて',
       wearables: 'ウェアラブル',
@@ -1935,6 +2130,15 @@ export const profileCopy: Record<SitesLocale, ProfileCopy> = {
       unavailableTitle: 'プロフィールを表示できません',
       unavailableBody:
         '現在このプロフィールを読み込めません。しばらくしてからもう一度お試しください。'
+    },
+    photos: {
+      dateLocale: 'ja-JP',
+      photoAt: (place, date) => (date ? `${place}の写真、${date}` : `${place}の写真`),
+      shareText: '今まさに @decentraland で開催中。\n\n遊びに来てね 👋',
+      linkCopied: 'リンクをコピーしました！',
+      copyFallback: '自動でコピーできませんでした。代わりにこのリンクをコピーしてください。',
+      downloadStarted: 'ダウンロードを開始しました。',
+      downloadFailed: 'この写真をダウンロードできませんでした。もう一度お試しください。'
     }
   }
 }
