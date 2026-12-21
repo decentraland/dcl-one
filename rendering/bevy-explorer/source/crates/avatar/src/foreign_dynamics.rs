@@ -356,7 +356,7 @@ fn movement_report(
     report["age"] = json!((now_real - sample.received_secs).max(0.0));
     report["interval"] = json!(timeline.cadence.interval());
     report["target"] = json!(sample.pose.position.to_array());
-    report["velocity"] = json!(sample.pose.velocity.map(Vec3::to_array));
+    report["velocity"] = json!(sample.pose.velocity.map(|velocity| velocity.to_array()));
     report["yaw"] = json!(sample.pose.yaw.to_degrees());
     report["timeline"] = json!({
         "delay_target_ms": timeline.target_delay() * 1000.0,
