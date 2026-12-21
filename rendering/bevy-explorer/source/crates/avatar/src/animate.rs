@@ -356,10 +356,11 @@ pub(crate) fn play_systems() -> ScheduleConfigs<ScheduleSystem> {
 /// before the avatar is built, so a preloaded emote is not released before its first press.
 /// The playback systems write-borrow those components every frame, so their change detection
 /// can't gate this. The set is rebuilt only when an input really changed: the playing or requested
-/// urn differs from the one it was built with (`EmoteOwnershipInputs`), the avatar's graph gained
-/// or replaced a node (`clip_node` touches the graph asset only then, so it reports
-/// `AssetEvent::Modified`), the avatar was rebuilt (its `AvatarAnimPlayer` or graph handle
-/// changed) or the player's shape changed. It is written only when the set does.
+/// urn differs from the one it was built with (`EmoteOwnershipInputs`), the avatar's graph asset
+/// reports `AssetEvent::Modified` (`clip_node` touches it only when it inserts or replaces a node,
+/// in either slot) or `Added` (a new graph from the avatar build), the avatar was rebuilt (its
+/// `AvatarAnimPlayer` or graph handle changed) or the player's shape changed. It is written only
+/// when the set does.
 #[allow(clippy::type_complexity)]
 pub(crate) fn file_emote_downloads(
     mut commands: Commands,
@@ -381,7 +382,8 @@ pub(crate) fn file_emote_downloads(
     mut graph_events: EventReader<AssetEvent<AnimationGraph>>,
     mut emote_loader: CollectibleManager<Emote>,
 ) {
-    // graphs that gained or replaced a node: usually none, so nothing is allocated
+    // graphs added or modified this frame: every graph's, scene and prop ones included, though
+    // only an avatar's own graph rebuilds its set; on a quiet frame none, and nothing is allocated
     let touched_graphs = graph_events
         .read()
         .filter_map(|event| match event {
@@ -5023,8 +5025,8 @@ mod emote_ownership_tests {
     }
 
     /// The playback systems write-borrow an avatar's emote components every frame. Touched with
-    /// the same urns, the owned set is neither rebuilt nor written; a clip node added to the
-    /// graph, as `clip_node` adds one, is named.
+    /// the same urns, the owned set is neither rebuilt nor written; a clip node added to either
+    /// slot, as `clip_node` adds one, is named.
     #[test]
     fn touched_inputs_leave_the_owned_set_alone() {
         let mut app = app();
@@ -5038,7 +5040,7 @@ mod emote_ownership_tests {
             .insert(AnimationGraphHandle(anim_graph.clone()));
         app.update();
         app.update();
-        // the set, and the signature it was built from, which a rebuild writes
+        // the set, and the playing and requested urns it was built with, which a rebuild writes
         let written = |app: &App| {
             let entity = app.world().entity(avatar);
             (
@@ -5082,6 +5084,20 @@ mod emote_ownership_tests {
             owned(&app, avatar),
             HashSet::from_iter([DANCE.to_owned(), CLAP.to_owned()])
         );
+
+        // and an upper-body node, through the same graph
+        let wave = "urn:decentraland:matic:collections-v2:0xabc:2";
+        app.world_mut()
+            .get_mut::<MaskedEmote>(avatar)
+            .unwrap()
+            .clips
+            .insert(wave.to_owned(), (AnimationNodeIndex::new(10), 0.0));
+        app.world_mut()
+            .resource_mut::<Assets<AnimationGraph>>()
+            .get_mut(&anim_graph);
+        app.update();
+        app.update();
+        assert!(owned(&app, avatar).contains(wave));
     }
 
     /// The asset server's id for content file `file` of entity `hash`, while a handle to it is

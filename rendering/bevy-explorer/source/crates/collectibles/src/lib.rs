@@ -248,15 +248,34 @@ impl<T: CollectibleType> Collectibles<T> {
     /// Drops what `keep` does not name and nothing asked for lately: the loaded collectibles
     /// `RETAIN_TICKS` frames after the last ask, their metadata `POINTER_RETAIN_TICKS` frames
     /// after its last ask, and the resolutions (pointer, alias) of urns left with neither
-    /// `POINTER_RETAIN_TICKS` frames after theirs. A pinned resolution (built-in or inline) stays;
+    /// `POINTER_RETAIN_TICKS` frames after their last ask or the release of their collectible or
+    /// metadata, whichever is later. A pinned resolution (built-in or inline) stays;
     /// a releasable built-in goes with its collectible. Dropping a collectible's handle frees it,
     /// and with it the models, textures and sounds only it holds.
     pub fn retain(&mut self, frame: u32, keep: impl Fn(&CollectibleUrn<T>) -> bool) {
         let counts = (self.cache.len(), self.data_cache.len(), self.pointers.len());
-        self.cache
-            .retain(|urn, (expiry, _)| *expiry >= frame || keep(urn));
+        let mut released = Vec::new();
+        let mut kept = |urn: &CollectibleUrn<T>, expiry: u32| {
+            let kept = expiry >= frame || keep(urn);
+            if !kept {
+                released.push(urn.clone());
+            }
+            kept
+        };
+        self.cache.retain(|urn, (expiry, _)| kept(urn, *expiry));
         self.data_cache
-            .retain(|urn, (expiry, _)| *expiry >= frame || keep(urn));
+            .retain(|urn, (expiry, _)| kept(urn, *expiry));
+        // a released collectible's hash counts its horizon from now, not from its last lookup,
+        // which may be long past for something owned all along; a built-in's pointer holds the
+        // collectible itself and goes with it
+        let until = frame.saturating_add(POINTER_RETAIN_TICKS);
+        for urn in released {
+            if let Some(pointer) = self.pointers.get_mut(&urn) {
+                if !matches!(pointer.result, PointerResult::Builtin(_)) {
+                    pointer.expiry = pointer.expiry.max(until);
+                }
+            }
+        }
         let (cache, data_cache) = (&self.cache, &self.data_cache);
         self.pointers.retain(|urn, pointer| {
             pointer.pinned
@@ -747,7 +766,7 @@ mod retain_tests {
     }
 
     /// A urn's hash outlives its loaded emote: the emote goes `RETAIN_TICKS` frames after the
-    /// last ask, the hash and an alias to it `POINTER_RETAIN_TICKS` frames after theirs, so a
+    /// last ask, the hash and an alias to it `POINTER_RETAIN_TICKS` frames after its release, so a
     /// replay soon after asks the content server nothing.
     #[test]
     fn a_resolution_outlives_its_collectible_then_goes() {
@@ -802,7 +821,8 @@ mod retain_tests {
         assert!(emotes.is_resolved(&urn(DANCE)), "its hash stays");
         assert!(emotes.is_resolved(&bare));
 
-        jump_to(&mut app, asked + POINTER_RETAIN_TICKS);
+        // the sweep that released it ran at `asked + RETAIN_TICKS + 1`; the hash counts from there
+        jump_to(&mut app, asked + RETAIN_TICKS + 1 + POINTER_RETAIN_TICKS);
         app.update();
         assert!(app
             .world()
@@ -814,6 +834,72 @@ mod retain_tests {
         assert!(!emotes.is_resolved(&urn(DANCE)), "then its hash goes");
         assert!(!emotes.is_resolved(&bare), "with the alias to it");
         assert!(emotes.aliases.is_empty());
+    }
+
+    /// A collectible owned for longer than the pointer horizon since its last lookup keeps its
+    /// hash for that horizon after its release, not just until then.
+    #[test]
+    fn a_resolution_outlives_a_long_owned_collectible() {
+        let mut app = app();
+        let asked = frame(&app);
+        let owner = {
+            let world = app.world_mut();
+            let handle = world
+                .resource_mut::<Assets<Collectible<Emote>>>()
+                .add(Collectible {
+                    representations: HashMap::new(),
+                    data: CollectibleData {
+                        hash: "bafydance".to_owned(),
+                        urn: DANCE.to_owned(),
+                        thumbnail: String::new(),
+                        available_representations: HashSet::new(),
+                        name: String::new(),
+                        description: String::new(),
+                        extra_data: EmoteExtraData::default(),
+                    },
+                });
+            let mut emotes = world.resource_mut::<Collectibles<Emote>>();
+            emotes.resolve(
+                urn(DANCE),
+                PointerResult::Hash("bafydance".to_owned()),
+                asked,
+            );
+            emotes.expires_at(asked + RETAIN_TICKS);
+            emotes
+                .cache
+                .insert(urn(DANCE), (asked + RETAIN_TICKS, handle));
+            world
+                .spawn(UsedCollectibles::<Emote>(HashSet::from_iter([urn(DANCE)])))
+                .id()
+        };
+
+        // owned, with no lookup, well past the pointer horizon
+        jump_to(&mut app, asked + POINTER_RETAIN_TICKS + 600);
+        app.update();
+        let emotes = app.world().resource::<Collectibles<Emote>>();
+        assert!(emotes.is_held(&urn(DANCE)), "its owner keeps it");
+
+        app.world_mut().despawn(owner);
+        let released = frame(&app);
+        app.update();
+        let emotes = app.world().resource::<Collectibles<Emote>>();
+        assert!(!emotes.is_held(&urn(DANCE)), "released with its owner");
+        assert!(
+            emotes.is_resolved(&urn(DANCE)),
+            "its hash stays after the release"
+        );
+
+        jump_to(&mut app, released + POINTER_RETAIN_TICKS);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<Collectibles<Emote>>()
+            .is_resolved(&urn(DANCE)));
+        app.update();
+        assert!(!app
+            .world()
+            .resource::<Collectibles<Emote>>()
+            .is_resolved(&urn(DANCE)));
     }
 
     /// A reply never replaces what the engine supplied, and a miss never replaces a hash: a late
