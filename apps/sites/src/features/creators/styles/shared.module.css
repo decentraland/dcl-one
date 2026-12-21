@@ -43,18 +43,12 @@
     animation: spin 0.8s linear infinite;
   }
 
-  /* Footer of a form/confirm dialog: hairline on top, actions sharing the width, stacking when a label doesn't fit. */
+  /* Footer of a form/confirm dialog: actions sharing the width, stacking when a label doesn't fit. */
   .modalActions {
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
     width: 100%;
-    padding-top: 24px;
-    border-top: 1px solid var(--color-glass-hover);
-    background-color: var(--dcl-brand-purple-dark);
-    position: sticky;
-    bottom: 0;
-    z-index: 1;
 
     & > button {
       flex: 1 1 0;

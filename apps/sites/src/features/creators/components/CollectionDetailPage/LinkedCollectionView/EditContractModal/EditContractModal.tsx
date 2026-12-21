@@ -3,7 +3,7 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import type { LinkedContract } from '@/data/lib/creators/thirdParty'
 import { Button } from '../../../Button'
 import { EMPTY_LINKED_CONTRACT, LinkedContractFields } from '../../../LinkedContractFields'
-import { Modal } from '../../../Modal'
+import { Modal, ModalFooter } from '../../../Modal'
 import nameModal from '../../../CollectionNameModal/CollectionNameModal.module.css'
 import shared from '../../../../styles/shared.module.css'
 
@@ -45,7 +45,7 @@ export function EditContractModal({ initial, isPending, onSubmit, onClose }: Pro
           <p className={nameModal.subtitle}>{t('edit_contract_modal.subtitle')}</p>
         </div>
         <LinkedContractFields value={contract} onChange={setContract} />
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button
             type="button"
             variant="secondary"
@@ -58,7 +58,7 @@ export function EditContractModal({ initial, isPending, onSubmit, onClose }: Pro
           <Button type="submit" data-testid="edit-contract-submit" loading={isPending} disabled={!canSubmit}>
             {t('edit_contract_modal.submit')}
           </Button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

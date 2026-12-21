@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayLayer, useMobileDialogMotion, useOverlayLayer } from '@dcl/one-ui'
 import { portalRoot } from '../../portalRoot'
@@ -65,6 +65,8 @@ type Props = {
   compact?: boolean
   /** Removes the dialog padding so children can draw edge-to-edge panes; the title bar keeps its own. */
   flush?: boolean
+  /** A wizard's step indicator, drawn in its own band under the title bar on the flat stepper surface. */
+  steps?: ReactNode
   testId?: string
 }
 
@@ -79,6 +81,7 @@ export function Modal({
   hideClose = false,
   compact = false,
   flush = false,
+  steps,
   testId = 'modal'
 }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -182,6 +185,7 @@ export function Modal({
           data-size={size}
           data-compact={compact || undefined}
           data-flush={flush || undefined}
+          data-steps={steps != null || undefined}
           onClick={event => event.stopPropagation()}
         >
           {!hideTitle && (
@@ -191,6 +195,7 @@ export function Modal({
             </div>
           )}
           {hideTitle && showClose && <div className={styles.floatingClose}>{closeButton}</div>}
+          {steps != null && <div className={styles.steps}>{steps}</div>}
           <div className={styles.body} data-titleless={hideTitle || undefined}>
             <ModalDepthContext.Provider value={depth + 1}>{children}</ModalDepthContext.Provider>
           </div>
@@ -198,5 +203,18 @@ export function Modal({
       </OverlayLayer>
     </div>,
     portalRoot()
+  )
+}
+
+/** A dialog's action row: on a stepper dialog it spans the dialog under a divider and stays in view while the body scrolls. */
+export function ModalFooter({
+  className,
+  children,
+  ...rest
+}: { className?: string; children: ReactNode } & Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'children'>) {
+  return (
+    <div {...rest} className={[styles.footer, className].filter(Boolean).join(' ')}>
+      {children}
+    </div>
   )
 }

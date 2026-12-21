@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Button } from '../Button'
 import { AddItemsModal, type AddItemsPrefill } from '../CollectionDetailPage/AddItemsModal'
 import { CollectionNameModal } from '../CollectionNameModal'
-import { Modal } from '../Modal'
+import { Modal, ModalFooter } from '../Modal'
 import { Select } from '../Select'
 import { useSaveCollection } from '../../hooks/useCollection'
 import { useDraftCollections } from '../../hooks/useCollections'
@@ -45,11 +45,11 @@ export function AddToCollectionFlow({ file, prefill, onClose, onDone }: Props) {
       <Modal title={t('live_preview.sign_in.title')} onClose={onClose} testId="live-preview-sign-in">
         <div className={styles.modalBody}>
           <p className={styles.modalText}>{t('live_preview.sign_in.description')}</p>
-          <div className={shared.modalActions}>
+          <ModalFooter className={shared.modalActions}>
             <Button type="button" variant="primary" data-testid="live-preview-sign-in-action" onClick={() => signIn()}>
               {t('collection_detail_page.sign_in.action')}
             </Button>
-          </div>
+          </ModalFooter>
         </div>
       </Modal>
     )
@@ -110,7 +110,7 @@ export function AddToCollectionFlow({ file, prefill, onClose, onDone }: Props) {
             />
           </label>
         )}
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button
             type="button"
             variant="secondary"
@@ -130,7 +130,7 @@ export function AddToCollectionFlow({ file, prefill, onClose, onDone }: Props) {
           >
             {t('live_preview.add.continue')}
           </Button>
-        </div>
+        </ModalFooter>
       </div>
     </Modal>
   )

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { CloseIcon as RemoveIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { Button } from '../../Button'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { MultiSelect } from '../../MultiSelect'
 import { useRejectCuration } from '../../../hooks/useCuration'
 import type { Collection } from '@/data/lib/creators/collections'
@@ -124,7 +124,7 @@ export function RejectCurationModal({ collection, curation, address, onClose, on
             {t('reject_curation_modal.error')}
           </p>
         )}
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button
             type="button"
             variant="secondary"
@@ -137,7 +137,7 @@ export function RejectCurationModal({ collection, curation, address, onClose, on
           <Button type="submit" loading={reject.isPending} disabled={!canSubmit} data-testid="reject-curation-confirm">
             {t('reject_curation_modal.confirm')}
           </Button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

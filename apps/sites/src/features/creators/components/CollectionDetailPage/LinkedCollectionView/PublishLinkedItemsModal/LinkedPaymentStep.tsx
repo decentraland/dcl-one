@@ -18,6 +18,7 @@ import { Checkbox } from '../../../Checkbox'
 import { PaymentMethodCard } from '../../PublishCollectionModal/PaymentMethodCard'
 import styles from '../../PublishCollectionModal/PublishCollectionModal.module.css'
 import shared from '../../../../styles/shared.module.css'
+import { ModalFooter } from '../../../Modal'
 
 const SUMMARY_COLUMNS = 'minmax(0, 2fr) minmax(80px, 1fr) minmax(90px, 1fr) minmax(120px, 1fr)'
 
@@ -215,7 +216,7 @@ export function LinkedPaymentStep({
           )}
         </Checkbox>
       </div>
-      <div className={styles.footer}>
+      <ModalFooter className={styles.footer}>
         <Button type="button" variant="secondary" data-testid="publish-back" onClick={onBack}>
           <ChevronLeftIcon fontSize="small" />
           {t('publish_collection_modal.back')}
@@ -229,7 +230,7 @@ export function LinkedPaymentStep({
                 : 'publish_linked_modal.payment_step.submit'
           )}
         </Button>
-      </div>
+      </ModalFooter>
     </div>
   )
 }

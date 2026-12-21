@@ -1,6 +1,6 @@
 import { ForumOutlinedIcon as ForumIcon, OpenInNewIcon } from '../../Icons'
 import { Button } from '../../Button'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { useTranslation } from '@/data/lib/creators/intl'
 import type { Collection } from '@/data/lib/creators/collections'
 import { openForumPost } from '@/data/lib/creators/forumPost'
@@ -24,7 +24,7 @@ export function ForumVerdictModal({ collection, onClose }: Props) {
         </div>
         <h3 className={styles.heading}>{title}</h3>
         <p className={styles.text}>{t('item_editor.review.verdict.body', { collection: collection.name })}</p>
-        <div className={shared.modalActions}>
+        <ModalFooter className={shared.modalActions}>
           <Button type="button" variant="secondary" data-testid="review-verdict-done" onClick={onClose}>
             {t('item_editor.review.verdict.done')}
           </Button>
@@ -36,7 +36,7 @@ export function ForumVerdictModal({ collection, onClose }: Props) {
             {t('item_editor.review.verdict.open_forum')}
             <OpenInNewIcon fontSize="small" aria-hidden />
           </Button>
-        </div>
+        </ModalFooter>
       </div>
     </Modal>
   )

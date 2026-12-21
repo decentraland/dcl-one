@@ -140,9 +140,9 @@ export function PublishCollectionModal({
       onClose={onClose}
       closeDisabled={busy}
       testId="publish-collection-modal"
+      steps={<StepIndicator current={step} total={TOTAL_STEPS} testId="publish-steps" />}
     >
       <div className={styles.main}>
-        <StepIndicator current={step} total={TOTAL_STEPS} testId="publish-steps" />
         {step === Step.Name &&
           (profile.isLoading ? (
             <p className={styles.inlineNote} data-testid="publish-name-loading">

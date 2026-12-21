@@ -6,7 +6,7 @@ import { useTranslation } from '@/data/lib/creators/intl'
 import { Button } from '../../Button'
 import { ConfirmModal } from '../../ConfirmModal'
 import { ItemFileThumbnail } from '../../ItemThumbnail'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { PendingModal } from '../../PendingModal'
 import { StepIndicator } from '../../StepIndicator'
 import { SuccessModal } from '../../SuccessModal'
@@ -174,9 +174,13 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
       closeDisabled={busy}
       size="large"
       testId="approval-flow-modal"
+      steps={
+        single ? undefined : (
+          <StepIndicator current={steps.indexOf(step) + 1} total={steps.length} testId="approval-steps" />
+        )
+      }
     >
       <div className={cx(publishModal.main, styles.main)} data-single={single || undefined}>
-        {!single && <StepIndicator current={steps.indexOf(step) + 1} total={steps.length} testId="approval-steps" />}
         <div className={cx(publishModal.step, styles.step)} data-testid={`approval-step-${step}`}>
           {!single && <h3 className={publishModal.heading}>{t(`linked_approval_flow.${step}.title`)}</h3>}
           <p className={publishModal.text}>
@@ -224,7 +228,7 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
               )}
             </div>
           </div>
-          <div className={cx(publishModal.footer, styles.footer)}>
+          <ModalFooter className={cx(publishModal.footer, styles.footer)}>
             <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
               {t('approval_flow.cancel')}
             </Button>
@@ -237,7 +241,7 @@ export function LinkedApprovalFlowModal({ session, collection, thirdParty, revie
               {t(`linked_approval_flow.${step}.action`)}
               {!isLast && <ChevronRightIcon fontSize="small" />}
             </Button>
-          </div>
+          </ModalFooter>
         </div>
       </div>
     </Modal>

@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { Button } from '../Button'
 import { Confetti } from '../Confetti'
 import { WarningIcon } from '../Icons'
-import { Modal } from '../Modal'
+import { Modal, ModalFooter } from '../Modal'
 import { cx } from '@/data/lib/creators/cx'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import styles from './ConfirmModal.module.css'
@@ -94,7 +94,7 @@ export function ConfirmModal({
           </p>
           {children}
         </div>
-        <div
+        <ModalFooter
           className={cx(shared.modalActions, styles.actions)}
           data-single={(!cancel || !confirm) && !fillActions ? '' : undefined}
           data-spread={spreadActions && cancel && confirm ? '' : undefined}
@@ -115,7 +115,7 @@ export function ConfirmModal({
               {confirm.label}
             </Button>
           )}
-        </div>
+        </ModalFooter>
       </div>
     </Modal>
   )

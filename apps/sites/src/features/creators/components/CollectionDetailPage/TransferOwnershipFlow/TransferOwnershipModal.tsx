@@ -5,7 +5,7 @@ import { getNewOwnerError } from '@/data/lib/creators/collectionOwnership'
 import type { Friend } from '@/data/lib/creators/friends'
 import { getMaticChainId } from '@/data/lib/creators/publishCollection'
 import { Button } from '../../Button'
-import { Modal } from '../../Modal'
+import { Modal, ModalFooter } from '../../Modal'
 import { StepIndicator } from '../../StepIndicator'
 import { BeneficiaryInput } from '../SellItemFlow/BeneficiaryInput'
 import { cx } from '@/data/lib/creators/cx'
@@ -67,18 +67,16 @@ export function TransferOwnershipModal({
       title={t('transfer_ownership_modal.title')}
       onClose={onClose}
       closeDisabled={busy}
-      compact
       testId="transfer-ownership-modal"
-    >
-      <hr className={sell.divider} />
-      <div className={send.steps}>
+      steps={
         <StepIndicator
           current={step === 'details' ? 1 : 2}
           total={2}
           labels={[t('transfer_ownership_modal.step_details'), t('transfer_ownership_modal.step_confirm')]}
           testId="transfer-steps"
         />
-      </div>
+      }
+    >
       <div
         className={cx(send.body, styles.body)}
         key={step}
@@ -135,7 +133,7 @@ export function TransferOwnershipModal({
         )}
       </div>
 
-      <div className={sell.footer}>
+      <ModalFooter className={sell.footer}>
         {step === 'details' ? (
           <Button type="button" variant="secondary" data-testid="transfer-cancel" onClick={onClose}>
             {t('sell_item_modal.cancel')}
@@ -175,7 +173,7 @@ export function TransferOwnershipModal({
             {t('transfer_ownership_modal.submit')}
           </Button>
         )}
-      </div>
+      </ModalFooter>
     </Modal>
   )
 }

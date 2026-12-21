@@ -6,7 +6,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
-import { Modal } from './Modal'
+import { Modal, ModalFooter } from './Modal'
 
 vi.mock('@/data/lib/creators/analytics', () => ({ track: vi.fn() }))
 
@@ -144,5 +144,28 @@ describe('Modal', () => {
     expect(document.documentElement.style.overflow).toBe('hidden')
     second.unmount()
     expect(document.documentElement.style.overflow).toBe('')
+  })
+
+  it('puts a wizard on the stepper surface, with its steps above the body and its footer in the body', () => {
+    render(
+      <Modal title="Wizard" onClose={vi.fn()} steps={<span>Step 1 of 2</span>}>
+        <p>Body</p>
+        <ModalFooter data-testid="wizard-footer">
+          <button type="button">Next</button>
+        </ModalFooter>
+      </Modal>,
+      { wrapper }
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Wizard' })
+    expect(dialog).toHaveAttribute('data-steps')
+    expect(screen.getByText('Step 1 of 2').compareDocumentPosition(screen.getByText('Body'))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    )
+    expect(screen.getByTestId('wizard-footer')).toContainElement(screen.getByRole('button', { name: 'Next' }))
+  })
+
+  it('keeps a dialog without steps off the stepper surface', () => {
+    renderModal()
+    expect(screen.getByRole('dialog', { name: 'Test Modal' })).not.toHaveAttribute('data-steps')
   })
 })
