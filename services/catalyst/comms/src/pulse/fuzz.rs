@@ -83,6 +83,7 @@ mod tests {
         ) {
             let mut bytes = encode(client_message::Message::Input(PlayerStateInput {
                 state: Some(player_state_at(parcel)),
+                sample_ms: None,
             }));
             for (idx, val) in flips {
                 if !bytes.is_empty() {
@@ -117,6 +118,7 @@ mod tests {
             let in_range = code <= max_code;
             let bytes = encode(client_message::Message::Input(PlayerStateInput {
                 state: Some(state),
+                sample_ms: None,
             }));
             let mut server = authenticated_server(FUZZ_PEER);
             let action = drive(&mut server, FUZZ_PEER, channel::UNRELIABLE_SEQUENCED, &bytes);
@@ -163,6 +165,7 @@ mod tests {
                 let msg = match k {
                     0 => client_message::Message::Input(PlayerStateInput {
                         state: Some(player_state_at(0)),
+                        sample_ms: None,
                     }),
                     1 => client_message::Message::Teleport(TeleportRequest {
                         parcel_index: 0,
@@ -183,6 +186,7 @@ mod tests {
         fn movement_flood_never_exceeds_burst(n in 0usize..1024) {
             let bytes = encode(client_message::Message::Input(PlayerStateInput {
                 state: Some(player_state_at(0)),
+                sample_ms: None,
             }));
             let mut server = authenticated_server(FUZZ_PEER);
             let applied = (0..n)
@@ -217,6 +221,7 @@ mod tests {
             state.position_x = i % 256;
             encode(client_message::Message::Input(PlayerStateInput {
                 state: Some(state),
+                sample_ms: None,
             }))
         };
         let mut server = authenticated_server(FUZZ_PEER);
