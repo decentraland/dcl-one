@@ -766,12 +766,11 @@ impl TransactionComponent {
         Ok(())
     }
 
-    /// One pass of the background read of the OZ relayer's accounts ([`Relayer::refresh_accounts`]);
-    /// nothing to do without an OZ relayer.
-    pub async fn refresh_relayer_accounts(&self) -> Result<(), String> {
+    /// Refresh the OZ account list and return the delay until the next pass.
+    pub async fn refresh_relayer_accounts(&self) -> Result<std::time::Duration, String> {
         match self.relayer.as_ref() {
             Some(relayer) => relayer.refresh_accounts().await,
-            None => Ok(()),
+            None => Ok(super::relayer::ACCOUNTS_RETRY),
         }
     }
 

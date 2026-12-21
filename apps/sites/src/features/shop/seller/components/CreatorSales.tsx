@@ -83,7 +83,7 @@ export function SellerDiscountModal({
   const [pct, setPct] = useState(20);
   const [days, setDays] = useState(7);
   const [cap, setCap] = useState("");
-  const write = useWrite();
+  const write = useWrite(false, { flow: "creator_discount", chainId });
   // The review belongs to the collection (and chain) it was made for: a page that swaps or loses the collection, even
   // for a moment, sends the creator back to the form, and a review never comes back for a collection that returns.
   const target = collection ? saleTarget(chainId, collection.contractAddress) : null;
@@ -174,7 +174,7 @@ export function SellerDiscountModal({
         return published.id;
       } catch (e) {
         const outage = dataUnavailable(e);
-        if (outage) throw new Error("Discounts are not available on this node yet: its coupons index is still being built. Nothing was published.");
+        if (outage) throw new Error("Discounts are not available on this node yet: its coupons index is still being built. Nothing was published.", { cause: e });
         throw e;
       }
     });
@@ -276,7 +276,7 @@ export function SellerDiscountModal({
 function SaleRow({ sale, names }: { sale: CreatorSale; names: Record<string, string> }) {
   const qc = useQueryClient();
   const provider = useShopProvider();
-  const write = useWrite();
+  const write = useWrite(false, { flow: "end_sale", chainId: sale.chainId });
   const status = liveSaleStatus(sale);
   const live = status === "active" || status === "scheduled";
   return (
