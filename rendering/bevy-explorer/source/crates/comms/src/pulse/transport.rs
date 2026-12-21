@@ -14,7 +14,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bevy::platform::time::Instant;
+use common::token_bucket::TokenBucket;
 use tokio::sync::mpsc;
+
+use super::pacing::{
+    SERVER_DISCRETE_BURST, SERVER_DISCRETE_RATE_PER_SECOND, SERVER_INPUT_BURST,
+    SERVER_INPUT_RATE_PER_SECOND,
+};
 
 /// Channel/reliability selector, mirroring the server's `PacketMode`. The driver maps this to its
 /// transport's primitive (ENet reliable/unreliable-sequenced/unsequenced; WebTransport
@@ -273,6 +279,57 @@ pub struct UplinkSnapshot {
     pub input_held_for: Duration,
     /// The longest of them.
     pub longest_input_hold: Duration,
+    /// Inputs the driver queued beyond what the servers' input budget allows, since the
+    /// connection came up. The driver sends them all: this only measures.
+    pub input_budget_overruns: u64,
+    /// The same for teleports and emotes, against the servers' discrete budget.
+    pub discrete_budget_overruns: u64,
+}
+
+/// A copy of the servers' per-peer rate limits, kept to measure when the client sends faster than
+/// they allow. It never delays or drops a frame; each driver feeds it the frames it queues, on its
+/// own clock in seconds.
+pub(crate) struct ServerBudgetMirror {
+    input: TokenBucket,
+    discrete: TokenBucket,
+    input_overruns: u64,
+    discrete_overruns: u64,
+}
+
+impl ServerBudgetMirror {
+    pub(crate) fn new() -> Self {
+        Self {
+            input: TokenBucket::new(SERVER_INPUT_RATE_PER_SECOND, SERVER_INPUT_BURST),
+            discrete: TokenBucket::new(SERVER_DISCRETE_RATE_PER_SECOND, SERVER_DISCRETE_BURST),
+            input_overruns: 0,
+            discrete_overruns: 0,
+        }
+    }
+
+    /// Debit the budget `kind` draws on for a frame queued at `now_secs`.
+    pub(crate) fn on_queued(&mut self, kind: FrameKind, now_secs: f64) {
+        let (bucket, overruns) = match kind {
+            FrameKind::Input => (&mut self.input, &mut self.input_overruns),
+            FrameKind::Teleport | FrameKind::Emote => {
+                (&mut self.discrete, &mut self.discrete_overruns)
+            }
+            _ => return,
+        };
+        if !bucket.try_spend(now_secs) {
+            *overruns += 1;
+        }
+    }
+
+    /// The overruns so far, as (input, discrete).
+    pub(crate) fn overruns(&self) -> (u64, u64) {
+        (self.input_overruns, self.discrete_overruns)
+    }
+}
+
+impl Default for ServerBudgetMirror {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The driver's latest [`UplinkSnapshot`]; `None` until it reports.

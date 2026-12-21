@@ -58,6 +58,7 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         held_until: 0.0,
         state: Connection::Connecting,
         diagnostics: DiagnosticsSink::default(),
+        last_uplink: None,
     };
     (session, driver)
 }
@@ -2918,4 +2919,135 @@ fn an_undecodable_frame_is_recorded_only_while_detail_is_on() {
         harness.session().decoder.connection_counters().undecodable,
         2
     );
+}
+
+/// Writes `snapshot` into the link's report, as the driver does.
+fn report_uplink(harness: &mut Harness, snapshot: UplinkSnapshot) {
+    let session = harness.session_mut();
+    let link = session.link.as_ref().unwrap();
+    *link.uplink.lock().unwrap() = Some(snapshot);
+}
+
+#[test]
+fn an_overrun_is_recorded_even_with_detail_off() {
+    let mut harness = Harness::established(1.0);
+    assert!(!harness.session().diagnostics.detail_enabled());
+
+    let overrun = UplinkSnapshot {
+        input_budget_overruns: 2,
+        ..default()
+    };
+    report_uplink(&mut harness, overrun);
+    harness.pump_at(2.0);
+    let events = events_of(&harness, "pulseServerBudgetOverrun");
+    let [event] = events.as_slice() else {
+        panic!("{events:#?}")
+    };
+    assert_eq!(event["budget"], "input");
+    assert_eq!(event["overruns"], 2);
+
+    report_uplink(&mut harness, overrun);
+    harness.pump_at(3.0);
+    assert_eq!(events_of(&harness, "pulseServerBudgetOverrun").len(), 1);
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            discrete_budget_overruns: 1,
+            ..overrun
+        },
+    );
+    harness.pump_at(4.0);
+    let events = events_of(&harness, "pulseServerBudgetOverrun");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1]["budget"], "discrete");
+    assert_eq!(events[1]["overruns"], 1);
+}
+
+#[test]
+fn a_stall_and_its_end_are_recorded_with_its_length() {
+    let mut harness = Harness::established(1.0);
+    harness.session().diagnostics.set_detail(true);
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            stalled: true,
+            unacknowledged_reliable: 3,
+            round_trip: Duration::from_millis(400),
+            ..default()
+        },
+    );
+    harness.pump_at(10.0);
+    let stalls = events_of(&harness, "uplinkStalled");
+    let [stall] = stalls.as_slice() else {
+        panic!("{stalls:#?}")
+    };
+    assert_eq!(stall["unacknowledged"], 3);
+    assert_eq!(stall["roundTripMs"], 400);
+
+    harness.pump_at(11.0);
+    assert!(events_of(&harness, "uplinkResumed").is_empty());
+    report_uplink(&mut harness, UplinkSnapshot::default());
+    harness.pump_at(12.5);
+    let resumed = events_of(&harness, "uplinkResumed");
+    let [resumed] = resumed.as_slice() else {
+        panic!("{resumed:#?}")
+    };
+    assert_eq!(resumed["stalledMs"], 2500);
+}
+
+#[test]
+fn held_changes_and_input_holds_are_recorded() {
+    let mut harness = Harness::established(1.0);
+    harness.session().diagnostics.set_detail(true);
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            held_input: true,
+            input_holds: 2,
+            input_held_for: Duration::from_millis(450),
+            ..default()
+        },
+    );
+    harness.pump_at(2.0);
+    let held = events_of(&harness, "uplinkHeld");
+    let [held] = held.as_slice() else {
+        panic!("{held:#?}")
+    };
+    assert_eq!(held["input"], true);
+    assert_eq!(held["teleport"], false);
+    assert_eq!(held["emote"], false);
+    let holds = events_of(&harness, "uplinkInputHeld");
+    let [holds] = holds.as_slice() else {
+        panic!("{holds:#?}")
+    };
+    assert_eq!(holds["holds"], 2);
+    assert_eq!(holds["heldMs"], 450);
+
+    // The same report again is no change.
+    harness.pump_at(3.0);
+    assert_eq!(events_of(&harness, "uplinkHeld").len(), 1);
+    assert_eq!(events_of(&harness, "uplinkInputHeld").len(), 1);
+}
+
+#[test]
+fn uplink_changes_while_detail_is_off_record_only_overruns() {
+    let mut harness = Harness::established(1.0);
+
+    report_uplink(
+        &mut harness,
+        UplinkSnapshot {
+            stalled: true,
+            held_input: true,
+            input_holds: 1,
+            ..default()
+        },
+    );
+    harness.pump_at(2.0);
+
+    for kind in ["uplinkStalled", "uplinkHeld", "uplinkInputHeld"] {
+        assert!(events_of(&harness, kind).is_empty(), "{kind}");
+    }
 }

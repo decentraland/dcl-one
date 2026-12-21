@@ -67,6 +67,8 @@ impl Plugin for PulseDebugPlugin {
                     ("Input holds", "uplink.inputHolds"),
                     ("Inputs held in total (ms)", "uplink.inputHeldMs"),
                     ("Longest input hold (ms)", "uplink.longestInputHoldMs"),
+                    ("Input budget overruns", "uplink.inputBudgetOverruns"),
+                    ("Discrete budget overruns", "uplink.discreteBudgetOverruns"),
                 ],
                 actions: &[],
                 inputs: &inputs,
@@ -180,6 +182,8 @@ fn uplink_json(
             json!({
                 "unacknowledgedReliable": snapshot.unacknowledged_reliable,
                 "held": [snapshot.held_teleport, snapshot.held_emote, snapshot.held_input],
+                "inputBudgetOverruns": snapshot.input_budget_overruns,
+                "discreteBudgetOverruns": snapshot.discrete_budget_overruns,
             }),
             Some("WebTransport exposes no acknowledgements: the web build has no uplink gate"),
         ),
@@ -198,6 +202,8 @@ fn uplink_json(
                 "inputHolds": snapshot.input_holds,
                 "inputHeldMs": snapshot.input_held_for.as_millis() as u64,
                 "longestInputHoldMs": snapshot.longest_input_hold.as_millis() as u64,
+                "inputBudgetOverruns": snapshot.input_budget_overruns,
+                "discreteBudgetOverruns": snapshot.discrete_budget_overruns,
             }),
             None,
         ),
@@ -321,6 +327,8 @@ mod tests {
                 input_holds: 2,
                 input_held_for: Duration::from_millis(450),
                 longest_input_hold: Duration::from_millis(300),
+                input_budget_overruns: 4,
+                discrete_budget_overruns: 1,
             })),
             false,
         );
@@ -337,6 +345,8 @@ mod tests {
                 "inputHolds": 2,
                 "inputHeldMs": 450,
                 "longestInputHoldMs": 300,
+                "inputBudgetOverruns": 4,
+                "discreteBudgetOverruns": 1,
             })
         );
         assert_eq!(unavailable, None);
@@ -363,6 +373,7 @@ mod tests {
             Some(Some(UplinkSnapshot {
                 unacknowledged_reliable: 12,
                 held_input: true,
+                input_budget_overruns: 3,
                 ..UplinkSnapshot::default()
             })),
             true,
@@ -370,7 +381,12 @@ mod tests {
 
         assert_eq!(
             value,
-            json!({"unacknowledgedReliable": 12, "held": [false, false, true]})
+            json!({
+                "unacknowledgedReliable": 12,
+                "held": [false, false, true],
+                "inputBudgetOverruns": 3,
+                "discreteBudgetOverruns": 0,
+            })
         );
         assert!(unavailable.is_some());
     }

@@ -53,7 +53,7 @@ use super::pacing::DiscreteEventPacer;
 use super::reconnect::{Failure, Next, ReconnectPolicy};
 use super::transport::{
     self, FrameKind, PulseDriverHandle, PulseFrame, PulseLink, PulseReliability, PulseStatus,
-    PulseTransportConfig,
+    PulseTransportConfig, UplinkSnapshot,
 };
 use super::{
     LocalEmote, PulseCtx, PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt,
@@ -226,6 +226,9 @@ pub(crate) struct PulseSession {
     held_until: f64,
     /// Where the connection's lifecycle is recorded, for the multiplayer diagnostics console.
     diagnostics: DiagnosticsSink,
+    /// The driver's last uplink report [`observe_uplink`] saw, and the time the uplink stalled
+    /// (as of that report, when it is stalled). `None` until the connection's first report.
+    last_uplink: Option<(UplinkSnapshot, f64)>,
 }
 
 /// Where the LSD realm key for the realm we're on is at — see `resolve_lsd_realm`.
@@ -881,6 +884,7 @@ fn connect_pulse(
         held_peers: BTreeMap::new(),
         held_until: 0.0,
         diagnostics: diagnostics.clone(),
+        last_uplink: None,
     });
     diagnostics.record(
         None,
@@ -1203,6 +1207,7 @@ fn pump_pulse(
             recovery.failure = Some(FailureKind::IdentityConflict);
         }
     }
+    observe_uplink(session, now);
     // Only a discarded grant changes which scene is listened; the rest is bookkeeping that must
     // not wake `update_listener_aoi` every frame.
     let tracked = grants.bypass_change_detection();
@@ -1963,6 +1968,91 @@ fn bridge_profile_version(
 /// Drop the link (the driver closes with GRACEFUL), report every held peer as left, reset the
 /// decoder, and go where the policy says. Idempotent: with no live link it's a no-op, so a
 /// `Disconnected` status followed by the pipe close only acts once.
+/// Records what changed in the driver's uplink report since the last pass: a rise in the servers'
+/// budget overruns always, and with detail on the stalls, holds and input holds.
+fn observe_uplink(session: &mut PulseSession, now: f64) {
+    let Some(latest) = session.link.as_ref().and_then(|link| link.uplink()) else {
+        return;
+    };
+    let (previous, stalled_since) = session.last_uplink.unwrap_or_default();
+    let mut stalled_since = stalled_since;
+    let sink = &session.diagnostics;
+    for (budget, before, after) in [
+        (
+            "input",
+            previous.input_budget_overruns,
+            latest.input_budget_overruns,
+        ),
+        (
+            "discrete",
+            previous.discrete_budget_overruns,
+            latest.discrete_budget_overruns,
+        ),
+    ] {
+        if after > before {
+            sink.record(
+                None,
+                EventKind::PulseServerBudgetOverrun {
+                    budget,
+                    overruns: after,
+                },
+            );
+        }
+    }
+    if sink.detail_enabled() {
+        match (previous.stalled, latest.stalled) {
+            (false, true) => {
+                stalled_since = now;
+                sink.record(
+                    None,
+                    EventKind::UplinkStalled {
+                        unacknowledged: latest.unacknowledged_reliable,
+                        round_trip_ms: latest.round_trip.as_millis() as u64,
+                    },
+                );
+            }
+            (true, false) => sink.record(
+                None,
+                EventKind::UplinkResumed {
+                    stalled_ms: ((now - stalled_since).max(0.0) * 1000.0).round() as u64,
+                },
+            ),
+            _ => {}
+        }
+        let held = |snapshot: &UplinkSnapshot| {
+            (
+                snapshot.held_teleport,
+                snapshot.held_emote,
+                snapshot.held_input,
+            )
+        };
+        if held(&previous) != held(&latest) {
+            let (teleport, emote, input) = held(&latest);
+            sink.record(
+                None,
+                EventKind::UplinkHeld {
+                    teleport,
+                    emote,
+                    input,
+                },
+            );
+        }
+        if latest.input_holds > previous.input_holds {
+            sink.record(
+                None,
+                EventKind::UplinkInputHeld {
+                    holds: latest.input_holds - previous.input_holds,
+                    held_ms: latest
+                        .input_held_for
+                        .saturating_sub(previous.input_held_for)
+                        .as_millis() as u64,
+                },
+            );
+        }
+    }
+    session.last_uplink = Some((latest, stalled_since));
+}
+
 fn lost_connection(
     session: &mut PulseSession,
     sinks: &Query<&PulseSink>,
@@ -1976,6 +2066,7 @@ fn lost_connection(
     // drop that follows joins the thread promptly.
     session.link = None;
     session._driver = None;
+    session.last_uplink = None;
 
     // Whatever the next connection announces is the whole truth; nothing held from this one is. The
     // peers go now rather than freeze until it does, and anyone who left meanwhile stays gone.

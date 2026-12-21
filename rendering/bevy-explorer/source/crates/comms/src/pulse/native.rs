@@ -30,7 +30,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use super::pacing::DiscreteEventPacer;
 use super::transport::{
     collapse_inputs, FrameKind, PulseDisconnect, PulseDriverChannels, PulseFrame, PulseInbound,
-    PulseReliability, PulseStatus, PulseTransportConfig, UplinkSnapshot,
+    PulseReliability, PulseStatus, PulseTransportConfig, ServerBudgetMirror, UplinkSnapshot,
 };
 
 /// Channels in server order: RELIABLE=0, UNRELIABLE_SEQUENCED=1, UNRELIABLE_UNSEQUENCED=2
@@ -365,6 +365,10 @@ struct UplinkGate {
     input_holds: u64,
     input_held_for: Duration,
     longest_input_hold: Duration,
+    /// The servers' rate limits, to measure when the driver sends faster than they allow.
+    budget: ServerBudgetMirror,
+    /// The driver's clock for [`Self::budget`]: its first pass.
+    started: Option<Instant>,
 }
 
 impl UplinkGate {
@@ -415,6 +419,8 @@ impl UplinkGate {
             input_holds: self.input_holds + u64::from(holding.is_some()),
             input_held_for: self.input_held_for + holding.unwrap_or_default(),
             longest_input_hold: self.longest_input_hold.max(holding.unwrap_or_default()),
+            input_budget_overruns: self.budget.overruns().0,
+            discrete_budget_overruns: self.budget.overruns().1,
         }
     }
 
@@ -720,8 +726,10 @@ fn pass<S: enet::Socket>(
         host.peer_mut(peer).ping();
     }
     let admitted = gate.admit(collapse_inputs(batch), now);
+    let started = *gate.started.get_or_insert(now);
+    let now_secs = now.duration_since(started).as_secs_f64();
     for frame in &admitted {
-        queue_frame(host, peer, frame);
+        queue_frame(host, peer, frame, &mut gate.budget, now_secs);
     }
     admitted
 }
@@ -746,7 +754,14 @@ fn packet_for_frame(frame: &PulseFrame) -> (u8, enet::Packet) {
 /// Queue one outbound [`PulseFrame`] onto the peer. Channel and packet kind together reproduce the
 /// server's `ENetChannel` wire commands: reliable → `SEND_RELIABLE`, unreliable-sequenced →
 /// `SEND_UNRELIABLE`, unreliable-unsequenced → `SEND_UNSEQUENCED`.
-fn queue_frame<S: enet::Socket>(host: &mut enet::Host<S>, peer: enet::PeerID, frame: &PulseFrame) {
+fn queue_frame<S: enet::Socket>(
+    host: &mut enet::Host<S>,
+    peer: enet::PeerID,
+    frame: &PulseFrame,
+    budget: &mut ServerBudgetMirror,
+    now_secs: f64,
+) {
+    budget.on_queued(frame.kind, now_secs);
     let (channel_id, packet) = packet_for_frame(frame);
     if let Err(err) = host.peer_mut(peer).send(channel_id, &packet) {
         bevy::log::warn!("pulse: peer send failed: {err}");
