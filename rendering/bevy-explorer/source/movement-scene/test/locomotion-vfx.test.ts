@@ -1005,6 +1005,35 @@ test('the sounds and the footstep dust take a step by one rule, whatever else a 
   assert.deepEqual([...outcomes].sort(), [false, true], 'steps taken and steps held back')
 })
 
+// A tick restarts the playing walk part way, before its left foot's mark, while the engine still reports the old run
+// near its end; the next report, of the restart, stands more than half the clip before the last one, as a loop's wrap
+// would. The sounds count the restart from its start and hear the left foot next; the dust takes the same steps.
+test('a restart of the playing clip part way takes the steps the sounds hear, not those of a loop wrap', () => {
+  const { walk } = LOCOMOTION
+  const length = CHARACTER_ANIMATOR.clips[walk].length
+  const [right, left] = STEP_MARKS[walk]
+  const sounds = new AvatarSounds(() => 0)
+  const steps = new StepsAhead()
+  const heard: Foot[] = []
+  const puffed: Foot[] = []
+  let time = 0
+  const tick = (at: number, start?: number) => {
+    time += DT
+    const t = soundTick(time, walk, walk, at % length, start)
+    sounds.update(t)
+    if (sounds.heardStep !== undefined) heard.push(sounds.heardStep.foot)
+    puffed.push(...steps.update(t, sounds.heardStep, sounds.stepTime).map((s) => s.foot))
+  }
+  const late = length - 0.05
+  const start = left - 0.1
+  assert.ok(late + DT - (start + DT) > length / 2 && late > left, 'the old run past the left foot, the restart before it')
+  tick(late)
+  tick(late + DT, start)
+  for (let at = start + DT; at < length + right + 0.2; at += DT) tick(at)
+  assert.deepEqual(heard, ['left', 'right'], 'the sounds: the left foot, then the right')
+  assert.deepEqual(puffed, heard, 'the dust')
+})
+
 // The effects of each tick as the scene's tick hands them: its time, events and steps.
 class TickRecorder {
   ticks: { now: number; events: MovementEvents; steps: readonly Footstep[] }[] = []

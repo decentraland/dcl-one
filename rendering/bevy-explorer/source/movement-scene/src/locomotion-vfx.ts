@@ -457,12 +457,13 @@ export class StepsAhead {
       return [];
     }
     const { locomotion: { src }, start, played } = t;
-    if (played === undefined || played.src !== src || this.src !== src) {
-      // a clip starts: its marks count from where it starts. Until the engine reports it, the ticks that publish no
-      // start keep the start it was published at.
+    if (played === undefined || played.src !== src || this.src !== src || start !== undefined) {
+      // a clip starts, or restarts while it plays: its marks count from where it starts, as the sounds count them. The
+      // engine's next report is of the restart, not a loop's wrap. Until the engine reports the clip, the ticks that
+      // publish no start keep the start it was published at.
       const lagging = this.src === src;
       this.src = src;
-      this.last = played?.src === src ? played.playbackTime : (start ?? (lagging ? this.last : 0));
+      this.last = start ?? (played?.src === src ? played.playbackTime : (lagging ? this.last : 0));
       this.taken = 0;
       return [];
     }
