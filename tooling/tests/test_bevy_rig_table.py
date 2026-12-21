@@ -1,12 +1,13 @@
 """The replication rig's table reads the `cell` lines of the cargo test output it documents."""
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
-SPEC = importlib.util.spec_from_file_location(
-    'rig_table',
-    Path(__file__).parents[2] / 'rendering/bevy-explorer/source/local-harness/replication/rig-table.py')
+SCRIPT = Path(__file__).parents[2] / 'rendering/bevy-explorer/source/local-harness/replication/rig-table.py'
+SPEC = importlib.util.spec_from_file_location('rig_table', SCRIPT)
 rig_table = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rig_table)
 
@@ -92,9 +93,32 @@ class RigTableTest(unittest.TestCase):
                       cell)
         self.assertIn('| M5 pairs on smooth motion the shared edges clamp, % | < 5 (shared) | 8.0 ✗ | 0.0 |', cell)
 
+    def run_script(self, text, *options):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'rig-after.txt'
+            path.write_text(text, encoding='utf-8')
+            return subprocess.run([sys.executable, '-I', str(SCRIPT), str(path), *options],
+                                  capture_output=True, encoding='utf-8')
+
     def test_leaves_the_shared_twins_out_of_the_summary(self):
-        names = [n for n in sorted(self.parse(EDGES_OUTPUT)) if not n.endswith(rig_table.SHARED)]
-        self.assertEqual(names, ['jog_clean', 'jog_n3'])
+        done = self.run_script(EDGES_OUTPUT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith('| 2 cells (2 with movement), worst of 3 runs |'), done.stdout)
+
+    def test_refuses_options_that_would_go_unread(self):
+        for options, word in ((('--edges', '--before', 'before.txt'), '--before'), (('--cells', 'jog_n1'), '--cells')):
+            done = self.run_script(EDGES_OUTPUT, *options)
+            self.assertEqual(done.returncode, 2, options)
+            self.assertIn(word, done.stderr)
+
+    def test_edges_takes_only_the_cells_asked_for_and_stops_without_twins(self):
+        done = self.run_script(EDGES_OUTPUT, '--edges', '--cells', 'jog_n3')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('1 cells (jog_n3)', done.stdout)
+        self.assertNotIn('jog_clean', done.stdout)
+        done = self.run_script(OUTPUT, '--edges')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('no cell has a `<name>_shared` twin', done.stderr)
 
 
 if __name__ == '__main__':

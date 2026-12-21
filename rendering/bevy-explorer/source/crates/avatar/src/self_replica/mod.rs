@@ -610,13 +610,14 @@ impl Run {
     }
 }
 
-/// `net` without its losses, on both paths.
+/// `net` without its losses, on both paths and the sender's own Pulse hop.
 fn lossless(net: &Net) -> Net {
     Net {
         pulse: LinkSpec {
             loss: 0.0,
             ..net.pulse
         },
+        sender_pulse: net.sender_pulse.map(|spec| LinkSpec { loss: 0.0, ..spec }),
         livekit: LinkSpec {
             loss: 0.0,
             ..net.livekit
@@ -3120,6 +3121,23 @@ mod tests {
         assert_eq!(view(&mut app, "gizmos", "off").unwrap()["gizmos"], false);
         walk_from(&mut app, player, 0.5, 0.0);
         assert_eq!(traced(&app), (0, 0));
+    }
+
+    /// the conditions without their losses lose nothing on the sender's own Pulse hop either
+    #[test]
+    fn lossless_conditions_lose_nothing_on_the_senders_hop() {
+        let lossy = LinkSpec {
+            loss: 0.2,
+            ..LinkSpec::delay(30.0)
+        };
+        let net = Net {
+            sender_pulse: Some(lossy),
+            ..Net::both("lossy", lossy)
+        };
+        let clean = lossless(&net);
+        for spec in [clean.pulse, clean.sender_hop(), clean.livekit] {
+            assert_eq!(spec, LinkSpec::delay(30.0));
+        }
     }
 
     /// in its default `fields` mode, Shift loses by the conditions' Loss % and burst only while it
