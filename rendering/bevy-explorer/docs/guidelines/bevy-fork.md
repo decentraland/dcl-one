@@ -206,7 +206,7 @@ across workers:
   lock file and run them there: `cp Cargo.lock ../bevy/Cargo.lock`, then `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_image -p bevy_gltf -p bevy_animation -p
   bevy_transform -p bevy_text --lib --features
-  bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd`, and `cargo test
+  bevy_gltf/dds,bevy_gltf/bevy_animation,bevy_image/ktx2,bevy_image/zstd,bevy_gltf/reduce_image_sizes,bevy_image/reduce_image_sizes`, and `cargo test
   --manifest-path ../bevy/Cargo.toml -p bevy_pbr --lib` for the skinning tests.
 - Accessors with no `bufferView` are accepted (zero-filled per spec; Blender morph targets). When a
   `KHR_draco_mesh_compression` primitive reads an accessor with neither a `bufferView` nor sparse
@@ -236,9 +236,11 @@ across workers:
   normal label: headless servers keep geometry without pixels.
 - `Rgba16Unorm` textures are converted to 8-bit, preserving sampler and sRGB (the web can't
   sample 16-bit).
-- `reduce_image_sizes` feature: uncompressed textures over a per-dimension cap are resized
-  at load (1024 on wasm, 8192 on native). Block-compressed textures keep their encoded
-  dimensions and data because the CPU resizer requires a byte stride per pixel.
+- `reduce_image_sizes` feature: standalone images enter the CPU resizer above 1024 pixels
+  per dimension on wasm or 8192 on native. Embedded glTF images enter above 4 MiB of decoded
+  data on either platform. Both loaders use `Image::resize_for_load`, which scales the target
+  by the pixel stride and leaves block-compressed data intact. These textures retain their
+  full GPU cost even on wasm. An 8192 × 8192 BC7 level occupies 64 MiB before smaller mip levels.
 - Smaller: glTF textures load sequentially rather than in parallel; non-embedded textures honour
   `render_asset_usages`; samplers survive downsizing; unique mesh names; default image format
   guessing.
