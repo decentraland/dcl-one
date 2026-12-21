@@ -1056,6 +1056,21 @@ describe("/shop/token/:contract/:tokenId/manage", () => {
     expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "list_land_rental", chainId: 1, account: "web3" }));
   });
 
+  it("reports taking the earlier listing down, on the way to an edited one, as a failed removal", async () => {
+    const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => true }], writes: [rentalsAbi] });
+    wallet.reject.add("eth_sendTransaction");
+    renderManage("web3", parcelResult({ rental: rentalListing() }), {}, wallet);
+    fireEvent.click(await enabledButton("Edit listing"));
+    const editor = await screen.findByRole("dialog", { name: "Edit listing" });
+    fireEvent.change(await within(editor).findByLabelText(/Price per day/), { target: { value: "13" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Update listing" }));
+    vi.mocked(reportShopFailure).mockClear();
+    fireEvent.click(await within(editor).findByRole("button", { name: "Confirm transaction" }));
+    expect(await within(editor).findByText("You declined the request in your wallet. Nothing was sent.")).toBeInTheDocument();
+    expect(reportShopFailure).toHaveBeenCalledTimes(1);
+    expect(reportShopFailure).toHaveBeenCalledWith(expect.objectContaining({ flow: "remove_land_rental", chainId: 1, account: "web3" }));
+  });
+
   it("reports nothing for a listing's approval still confirming, which nothing here watches", async () => {
     const wallet = fakeWallet({ account: OWNER, chainId: 1, reads: [{ abi: erc721Abi, name: "isApprovedForAll", answer: () => false }], writes: [erc721Abi], autoMine: false });
     renderManage("web3", parcelResult(), {}, wallet);

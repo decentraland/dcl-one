@@ -137,7 +137,8 @@ export default function RentalListingModal({
   // Each step is the owner's confirmation, with a review token of its own (`@shop/model/review`), ended when the modal goes.
   const attempts = useReviewAttempts();
   const accountKind = useShopAccountKind();
-  const run = async (fn: (review: ReviewToken) => Promise<void>) => {
+  /** `flow`: what a failure is reported as. Taking the earlier listing down is a removal, as from the removal dialog. */
+  const run = async (fn: (review: ReviewToken) => Promise<void>, flow: "list_land_rental" | "remove_land_rental" = "list_land_rental") => {
     setBusy(true);
     setError(null);
     try {
@@ -146,7 +147,7 @@ export default function RentalListingModal({
       const out = txOutcome(e);
       // A listing that went through while the index lags is not a failure, and nothing here watches one still confirming,
       // which may yet go through.
-      if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow: "list_land_rental", error: e, chainId: asset.chainId, account: accountKind });
+      if (out.kind !== "indexing" && out.kind !== "pending") void reportShopFailure({ flow, error: e, chainId: asset.chainId, account: accountKind });
       setError(out.text);
     } finally {
       setBusy(false);
@@ -195,7 +196,7 @@ export default function RentalListingModal({
         wait: timing?.wait,
       });
       setStepOneDone(true);
-    });
+    }, "remove_land_rental");
 
   const title =
     step === "authorize"
