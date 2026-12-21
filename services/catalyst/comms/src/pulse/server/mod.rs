@@ -74,11 +74,18 @@ pub const FEATURE_DELTA_BATCH_SAMPLE_TICK: u32 = 1 << 4;
 /// full state, the `SceneAnimationChange` list of a delta, and `SceneContentKey`. A peer without
 /// it is sent none of the three.
 pub const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
+/// The server sends velocity and movement blend at every tier whenever they change
+/// (`simulation::create_delta_message`), so a far observer's deltas carry them as a nearer one's
+/// do. A statement only: every observer is sent them, whatever it offers. A client keeps the far
+/// tier's velocity and blend only from a server that states it: one that does not may leave them
+/// out there, and the values the client holds are then a nearer state's.
+pub const FEATURE_FAR_TIER_MOTION: u32 = 1 << 6;
 pub const SERVER_FEATURES: u32 = FEATURE_DELTA_BATCH
     | FEATURE_DELTA_BATCH_BASELINE
     | FEATURE_DELTA_BATCH_DICTIONARY
     | FEATURE_DELTA_BATCH_SAMPLE_TICK
-    | FEATURE_SCENE_ANIMATION;
+    | FEATURE_SCENE_ANIMATION
+    | FEATURE_FAR_TIER_MOTION;
 
 fn grantable_features(features: u32) -> u32 {
     if features & (FEATURE_DELTA_BATCH_BASELINE | FEATURE_DELTA_BATCH_DICTIONARY) == 0 {

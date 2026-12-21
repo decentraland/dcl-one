@@ -151,6 +151,7 @@ impl Plugin for GlobalCrdtPlugin {
         app.add_event::<PlayerPositionEvent>();
         app.add_event::<PlayerSceneAnimEvent>();
         app.init_resource::<PulseCarriesSceneAnimation>();
+        app.init_resource::<PulseSendsFarTierMotion>();
         app.add_event::<ProfileEvent>();
         app.add_event::<ChatEvent>();
         app.add_event::<ReactionEvent>();
@@ -716,6 +717,8 @@ pub struct PlayerPositionEvent {
     /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
     pub jumping: bool,
     /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
+    /// On the far tier of a Pulse server that does not send it there ([`PulseSendsFarTierMotion`])
+    /// it is the value of the last nearer state.
     pub movement_blend: f32,
     /// This update is a discontinuous reposition, such as a Pulse `TeleportPerformed` or the
     /// first snapshot for a newly observed join. The avatar snaps to this position.
@@ -752,6 +755,12 @@ impl PlayerPositionEvent {
 /// the ones it receives.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PulseCarriesSceneAnimation(pub bool);
+
+/// Whether the Pulse server this client is connected to sends velocity and movement blend at
+/// every tier (see `pulse::FEATURE_FAR_TIER_MOTION`). While it does not, a far-tier state may
+/// carry none, and the ones the decoder holds are from a nearer state.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PulseSendsFarTierMotion(pub bool);
 
 /// Scene-driven animation state for a foreign player, decoded from the standalone
 /// `SceneDrivenAnimation` packet (LiveKit). `time` is the local receive time; `foreign_dynamics`

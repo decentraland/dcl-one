@@ -321,6 +321,11 @@ pub struct PulseCtx<'a> {
 /// the subjects this client observes (dcl-one `FEATURE_SCENE_ANIMATION`).
 pub(crate) const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
 
+/// The handshake response's `protocol_features` bit by which the server states that it sends
+/// velocity and movement blend at every tier whenever they change (dcl-one
+/// `FEATURE_FAR_TIER_MOTION`). A server without it may leave them out at the far tier.
+pub(crate) const FEATURE_FAR_TIER_MOTION: u32 = 1 << 6;
+
 /// The scene files, clips and sounds, this connection has registered with the server
 /// (`SceneContentRegistration`), so that an input names each by an index in place of its hashes.
 ///
