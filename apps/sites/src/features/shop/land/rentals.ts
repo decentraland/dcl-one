@@ -353,9 +353,9 @@ export async function rentalsCanTake(reader: ChainReader, rental: RentalListing,
  * Ethereum. Asks for a MANA allowance to the Rentals contract only when the current one is short,
  * binds an estate rental to the registry's fingerprint of the parcels the page shows, and waits for the
  * index to show the rental as executed. A listing for another LAND is refused first of all. One whose LAND the Rentals
- * contract can't take, or an Estate with other parcels, or none, is refused before the allowance is asked for, and again
- * after it, as it can take minutes. The listing must not have expired at any wallet step: it can while this waits, behind
- * another approval for instance, and then nothing more is asked for.
+ * contract can't take, or an Estate with other parcels, or none, is refused before the allowance is asked for, again right
+ * before each approval prompt, as the approval may wait behind another one, and again after it, as it can take minutes.
+ * The listing must not have expired at any wallet step either, and then nothing more is asked for.
  */
 export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ txHash: string; rental: RentalListing }> {
   const { provider, asset, rental } = input;
@@ -398,6 +398,9 @@ export async function acceptRentalListing(input: AcceptRentalInput): Promise<{ t
     onStage: input.onStage,
     wait: input.wait,
     review,
+    beforePrompt: async () => {
+      await rentable("Nothing was sent.");
+    },
   }).catch((e: unknown) => {
     // An approval that stopped after clearing an earlier one says so itself (AllowanceClearedError).
     throw expired(e, "Nothing was sent.");

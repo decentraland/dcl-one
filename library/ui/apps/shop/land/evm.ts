@@ -271,6 +271,11 @@ export async function ensureAllowance(
     wait?: Parameters<typeof waitForReceipt>[2];
     /** The confirmation the approval is for: read right before the wallet is asked. */
     review: ReviewToken;
+    /**
+     * What must still hold for the approval to be wanted, checked once this decision's turn comes, right before each
+     * approval prompt, within the decision's read limit. What it throws ends the decision, with nothing more asked.
+     */
+    beforePrompt?: () => Promise<void>;
     /** How long to wait behind an earlier decision on the same key; tests shorten it. */
     queueTimeoutMs?: number;
     /** How long each read of the decision may take, receipts included; tests shorten it. */
@@ -307,8 +312,10 @@ async function decideAllowance(provider: Eip1193Provider, opts: Parameters<typeo
   }
   unconfirmedApprovals.delete(key);
   if (allowance >= opts.required) return null;
-  const approve = (amount: bigint) =>
-    sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review, readTimeoutMs: readMs });
+  const approve = async (amount: bigint) => {
+    if (opts.beforePrompt) await bounded(opts.beforePrompt(), readMs);
+    return sendTransaction(provider, { chainId: opts.chainId, from: opts.owner, to: opts.token, data: encodeCall(erc20Abi, "approve", [opts.spender, amount]), review: opts.review, readTimeoutMs: readMs });
+  };
   const clears = clearsFirst(opts.chainId, allowance);
   if (clears) {
     opts.onStage?.("clearing");
