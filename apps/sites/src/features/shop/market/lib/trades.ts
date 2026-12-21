@@ -22,7 +22,8 @@ import {
 import { nonceUsed } from "@shop/market/lib/sent";
 import { MetaTransactionError, readNonce, sendMetaTransaction } from "./metaTx";
 import { readContract, rpc } from "./rpc";
-import { bounded, chainSalt, declined, isTxPending, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, type WaitOptions } from "./tx";
+import { bounded, chainSalt, declined, isTxPending, OutcomeUnknownError, READ_TIMEOUT_MS, sendCall, signTypedData, TxPendingError, waitForReceipt, walletAccount, WalletAccountChangedError, walletRefused, type WaitOptions } from "./tx";
+import { serialized } from "@web-core/approvalQueue";
 import { shopClient } from "@play/shop/api";
 
 export const TRADE_ASSET = { ERC20: 1, USD_PEGGED_MANA: 2, ERC721: 3, COLLECTION_ITEM: 4 } as const;
@@ -437,9 +438,10 @@ export async function hasApproval(opts: { contractAddress: string; chainId: Chai
  * and on Polygon the meta-transaction nonce it signed. While it may still confirm, the same permission isn't asked for again:
  * on Ethereum that would cost a second fee, and on Polygon it would be a second signature at the same nonce. It is over once
  * its receipt says it mined or reverted, once the owner's nonce is past it, or once the permission shows, whatever hash gave
- * it. It lives in this page's memory.
+ * it. One whose send may have gone out without telling its hash has none: on Polygon it keeps the nonce it signed, and on
+ * Ethereum it is over once nothing of the owner's waits at the Shop's node. It lives in this page's memory.
  */
-type PendingPermission = { hash: string; nonce?: bigint };
+type PendingPermission = { hash?: string; nonce?: bigint };
 const pendingPermissions = new Map<string, PendingPermission>();
 const permissionKey = (chainId: ChainId, owner: string, contractAddress: string, operator: string) => [chainId, owner, contractAddress, operator].join(":").toLowerCase();
 
@@ -447,17 +449,26 @@ export function resetPendingPermissionsForTests(): void {
   pendingPermissions.clear();
 }
 
-/** Whether an earlier permission has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with. */
+/**
+ * Whether an earlier permission has ended, read within `ms` each: its receipt, else the nonce it was relayed or sent with.
+ * One with neither has ended once the owner's transactions all mined at the Shop's node: its pending count is its mined one.
+ */
 async function permissionEnded(chainId: ChainId, owner: string, contract: ContractData, record: PendingPermission, ms: number): Promise<boolean> {
-  try {
-    const receipt = await bounded(rpc<{ status?: string } | null>(chainId, "eth_getTransactionReceipt", [record.hash]), ms);
-    if (receipt?.status === "0x1" || receipt?.status === "0x0") return true;
-  } catch {
-    // No answer in time: the nonce may still settle it.
+  const { hash } = record;
+  if (hash !== undefined) {
+    try {
+      const receipt = await bounded(rpc<{ status?: string } | null>(chainId, "eth_getTransactionReceipt", [hash]), ms);
+      if (receipt?.status === "0x1" || receipt?.status === "0x0") return true;
+    } catch {
+      // No answer in time: the nonce may still settle it.
+    }
   }
   try {
-    if (record.nonce === undefined) return await bounded(nonceUsed((method, params) => rpc(chainId, method, params), record.hash), ms);
-    return (await bounded(readNonce(contract, owner), ms)) > record.nonce;
+    if (record.nonce !== undefined) return (await bounded(readNonce(contract, owner), ms)) > record.nonce;
+    if (hash !== undefined) return await bounded(nonceUsed((method, params) => rpc(chainId, method, params), hash), ms);
+    const count = (tag: string) => bounded(rpc<string>(chainId, "eth_getTransactionCount", [owner, tag]), ms).then(BigInt);
+    const [mined, pending] = await Promise.all([count("latest"), count("pending")]);
+    return pending === mined;
   } catch {
     return false;
   }
@@ -474,12 +485,15 @@ export class ApprovalNotShownError extends Error {
 /**
  * Lets a marketplace move the owner's tokens of one contract: `operator`, the one an offer was signed for, or the newest,
  * where a new listing is signed. `onPosted`: the relay was handed the approval, which may land whatever it answers.
- * `account`: the owner who confirmed it. Another account on the wallet is asked nothing, and a signature by another one
- * is never posted. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
+ * `account`: the owner who confirmed it. Another account on the wallet is asked nothing. Either way the send is bound to the
+ * owner read first: a wallet that switched accounts since signs or sends nothing for it, and nothing is kept under another
+ * owner's key. `shown: false`: the owner wasn't told what the permission covers, so a missing one throws
  * `ApprovalNotShownError` instead of being asked for. `onAsk`: the permission is missing, and the wallet is about to be asked
  * for it. Each read is bounded (`wait.readTimeoutMs`): a wallet or a node that never answers fails it, with nothing sent.
  * While a permission this page asked for earlier may still confirm (`pendingPermissions`), it throws `TxPendingError` with
- * that one's hash and asks for nothing, unless the permission already shows.
+ * that one's hash, or `OutcomeUnknownError` for one whose hash it never learnt, and asks for nothing, unless the permission
+ * already shows. One decision runs at a time for each chain, owner, contract and operator: the next starts once the earlier
+ * one ended or kept its permission, so two calls never both read it missing and ask for it twice.
  */
 export async function ensureApproval(opts: {
   provider: Eip1193Provider;
@@ -496,10 +510,21 @@ export async function ensureApproval(opts: {
   const readTimeoutMs = opts.wait?.readTimeoutMs ?? READ_TIMEOUT_MS;
   const owner = await bounded(walletAccount(opts.provider), readTimeoutMs);
   if (opts.account !== undefined && owner !== opts.account.toLowerCase()) throw new WalletAccountChangedError();
-  const bound = opts.account !== undefined ? { account: owner, readTimeoutMs } : {};
   const operator = (opts.operator ?? latestOffChainMarketplace(opts.chainId)).address;
-  const granted = () => bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs);
   const key = permissionKey(opts.chainId, owner, opts.contractAddress, operator);
+  return serialized(key, (release) => decidePermission(opts, owner, operator, key, readTimeoutMs, release));
+}
+
+async function decidePermission(
+  opts: Parameters<typeof ensureApproval>[0],
+  owner: string,
+  operator: string,
+  key: string,
+  readTimeoutMs: number,
+  release: () => void,
+): Promise<string | null> {
+  const bound = { account: owner, readTimeoutMs };
+  const granted = () => bounded(hasApproval({ contractAddress: opts.contractAddress, chainId: opts.chainId, owner, operator }), readTimeoutMs);
   const collection = collectionV2(opts.chainId, opts.contractAddress);
   const earlier = pendingPermissions.get(key);
   if (earlier) {
@@ -509,7 +534,7 @@ export async function ensureApproval(opts: {
         if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
         return null;
       }
-      throw new TxPendingError(earlier.hash, "The approval");
+      throw earlier.hash !== undefined ? new TxPendingError(earlier.hash, "The approval") : new OutcomeUnknownError();
     }
     // Ended: it no longer holds another permission back.
     if (pendingPermissions.get(key) === earlier) pendingPermissions.delete(key);
@@ -522,20 +547,46 @@ export async function ensureApproval(opts: {
   if (isPolygon(opts.chainId)) {
     // The nonce it signs is recorded with it: once the owner's nonce is past it, the permission can never run.
     const nonce = await bounded(readNonce(collection, owner), readTimeoutMs);
-    const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: postingWith(opts.onPosted), ...bound });
-    record = { hash, nonce };
-  } else {
-    const hash = await sendCall(opts.provider, { review: opts.review,
-      chainId: opts.chainId,
-      to: opts.contractAddress,
-      abi: ERC721_ABI,
-      functionName: "setApprovalForAll",
-      args: [operator, true],
-      ...bound,
+    let posted = false;
+    const posting = postingWith(() => {
+      posted = true;
+      opts.onPosted?.();
     });
-    record = { hash };
+    try {
+      const hash = await sendMetaTransaction({ review: opts.review, provider: opts.provider, contract: collection, kind: "collection", functionData: data, nonce, fetchImpl: posting, ...bound });
+      record = { hash, nonce };
+    } catch (e) {
+      // Handed to the relay, which didn't say it sent nothing: it may still run at that nonce.
+      if (posted && !(e instanceof MetaTransactionError && e.notSent)) pendingPermissions.set(key, { nonce });
+      throw e;
+    }
+  } else {
+    let asked = false;
+    const watched: Eip1193Provider = {
+      request: (request) => {
+        if (request.method === "eth_sendTransaction") asked = true;
+        return opts.provider.request(request);
+      },
+    };
+    try {
+      const hash = await sendCall(watched, { review: opts.review,
+        chainId: opts.chainId,
+        to: opts.contractAddress,
+        abi: ERC721_ABI,
+        functionName: "setApprovalForAll",
+        args: [operator, true],
+        ...bound,
+      });
+      record = { hash };
+    } catch (e) {
+      // The wallet was asked and didn't say that nothing went out: it may have sent it, under a hash never told.
+      if (asked && !walletRefused(e)) pendingPermissions.set(key, {});
+      throw e;
+    }
   }
   pendingPermissions.set(key, record);
+  // The next decision on this permission may run now: it finds this one kept, and says so.
+  release();
   try {
     const confirmed = await waitForReceipt(opts.chainId, record.hash, "The approval", opts.wait);
     if (pendingPermissions.get(key) === record) pendingPermissions.delete(key);

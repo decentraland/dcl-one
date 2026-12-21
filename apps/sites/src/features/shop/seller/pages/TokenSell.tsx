@@ -227,7 +227,8 @@ function SellItem({ token, keep, onClose, wait, now = () => Date.now() }: { toke
       // So is an Estate: one that isn't as the page shows it has nothing taken down or approved for it.
       await estate.fingerprint();
       // The Marketplace's permission comes before the current listing goes down: a step that fails here leaves it on sale.
-      const approval = await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait }));
+      // Given by the seller who confirmed the listing: a wallet on another account since is asked for nothing.
+      const approval = await guardStep(provider, (to) => ensureApproval({ ...to, review, contractAddress: token.contractAddress, chainId, wait, account }));
       if (approval !== null) {
         // The permission waited for the wallet and the network: the date, the token and its listing are read again.
         if (!(expiresAtMs > now())) return setPhase({ kind: "form" });

@@ -116,6 +116,23 @@ describe("List a token for sale: a resale, MANA only", () => {
     await waitFor(() => expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/105313`));
   });
 
+  it("asks nothing for the permission when the wallet moved to another account after the seller confirmed", async () => {
+    approved = false;
+    const wallet = fakeWallet();
+    const other = fakeWallet({ key: `0x${"7".repeat(64)}` });
+    const request = wallet.request.bind(wallet);
+    let switched = false;
+    wallet.request = async (args) => (switched && args.method === "eth_accounts" ? [other.address] : request(args));
+    mountShop({ path: page("105313"), who: "web3", wallet, routes: [boots(wallet), publish()] });
+    await price("7.25");
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+    const confirm = await screen.findByTestId("shop-sell-confirm");
+    switched = true;
+    fireEvent.click(within(confirm).getByRole("button", { name: /^(Sell for .* MANA|Put up for sale)$/ }));
+    expect(await dialog().findByText(/Nothing was listed\./)).toBeInTheDocument();
+    expect([wallet.signed.length, relayed.length]).toEqual([0, 0]);
+  });
+
   it("shows a long price whole before it is signed, and signs exactly it", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];
