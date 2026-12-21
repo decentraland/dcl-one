@@ -3123,6 +3123,23 @@ mod tests {
         assert_eq!(traced(&app), (0, 0));
     }
 
+    /// the conditions without their losses lose nothing on the sender's own Pulse hop either
+    #[test]
+    fn lossless_conditions_lose_nothing_on_the_senders_hop() {
+        let lossy = LinkSpec {
+            loss: 0.2,
+            ..LinkSpec::delay(30.0)
+        };
+        let net = Net {
+            sender_pulse: Some(lossy),
+            ..Net::both("lossy", lossy)
+        };
+        let clean = lossless(&net);
+        for spec in [clean.pulse, clean.sender_hop(), clean.livekit] {
+            assert_eq!(spec, LinkSpec::delay(30.0));
+        }
+    }
+
     /// in its default `fields` mode, Shift loses by the conditions' Loss % and burst only while it
     /// is held: with Shift up nothing is lost, held some is, and none of it is counted as Shift's
     /// full outage

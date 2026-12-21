@@ -258,6 +258,10 @@ def main():
                     help="the perception measures, each cell against its `<name>_shared` twin")
     ap.add_argument("--cells", help="with --edges, only these cells, comma-separated")
     a = ap.parse_args()
+    if a.edges and a.before:
+        ap.error("--edges compares the edges of one log: leave out --before")
+    if a.cells and not a.edges:
+        ap.error("--cells chooses the cells of --edges: give --edges too")
     after = parse(a.after)
     if a.edges:
         print(edges_report(after, set(a.cells.split(",")) if a.cells else None))

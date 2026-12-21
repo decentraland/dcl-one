@@ -80,6 +80,7 @@ pub(super) fn profiles() -> impl Iterator<Item = (&'static str, Net)> {
             let twin = Net {
                 name,
                 pulse: non_reordering(net.pulse),
+                sender_pulse: net.sender_pulse.map(non_reordering),
                 livekit: non_reordering(net.livekit),
                 ..net
             };
@@ -527,6 +528,38 @@ mod tests {
             assert_eq!(twin.observer_stall, base.observer_stall);
         }
         assert!(profiles().any(|(name, _)| name == "n2-nr"));
+    }
+
+    /// the sender's own Pulse hop takes the Pulse path's edits and none of LiveKit's, and the
+    /// report shows it apart from the observer's
+    #[test]
+    fn the_senders_own_hop_takes_the_pulse_edits_and_is_reported() {
+        let uplink = Impairment {
+            label: "uplink".to_owned(),
+            net: Net {
+                sender_pulse: Some(LinkSpec::delay(150.0)),
+                ..Net::N0
+            },
+        };
+        let lose = |path: &str| Changes {
+            loss: Some(0.1),
+            path: Some(path.to_owned()),
+            ..Changes::default()
+        };
+        let pulse = changed(&uplink, &lose("pulse")).unwrap().net;
+        assert_eq!(
+            pulse.sender_hop(),
+            LinkSpec {
+                loss: 0.1,
+                ..LinkSpec::delay(150.0)
+            }
+        );
+        let livekit = changed(&uplink, &lose("livekit")).unwrap().net;
+        assert_eq!(livekit.sender_hop(), LinkSpec::delay(150.0));
+        let reported = impairment_json(&uplink);
+        assert_eq!(reported["senderPulse"]["oneWayMs"], 150.0);
+        assert_eq!(reported["pulse"]["oneWayMs"], 5.0);
+        assert!(impairment_json(&Impairment::default())["senderPulse"].is_null());
     }
 
     /// a non-reordering jitter cut below a zero delay is refused, on the path it is asked of
