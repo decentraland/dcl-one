@@ -186,7 +186,7 @@ export function createBlogCms(base: string) {
 
   const resolve = async (entry: CmsEntry): Promise<{ post: BlogCmsPost; assets: Map<string, BlogImage | null>; categoryKnown: boolean } | null> => {
     const embedded = bodyAssetIds((entry.fields?.body ?? null) as BlogCmsPost["body"]);
-    const page = await mapPage({ items: [entry], total: 1 }, embedded);
+    const page = await mapPage({ items: [entry], total: 1, received: 1 }, embedded);
     const post = page.posts[0];
     if (!post) return null;
     return {
@@ -255,19 +255,22 @@ export function createBlogCms(base: string) {
     // Sitemaps need the published slugs, without the asset requests made for each page of cards.
     async sitemapPosts(signal: AbortSignal) {
       const refs = await lookups();
-      const posts: { category: string; slug: string; updated?: string }[] = [];
+      const posts: { category: string; author: string; slug: string; updated?: string }[] = [];
+      const assets = new Map<string, BlogImage | null>();
       const limit = 100;
-      for (let skip = 0; skip < 50_000; skip += limit) {
+      let skip = 0;
+      for (let read = 0; read < 500; read++) {
         const page = await cmsList(cmsUrl(base, "/blog/posts", { locale: LOCALE, limit, skip }), signal);
         for (const entry of page.items) {
           if (!refs.categories.has(linkId(entry.fields?.category))) continue;
-          const post = mapPost(entry, { ...refs, assets: new Map() });
+          const post = mapPost(entry, { ...refs, assets });
           if (!post) continue;
-          const updated = "updatedAt" in entry.sys ? entry.sys.updatedAt : undefined;
-          posts.push({ category: post.category.slug, slug: post.slug, updated: typeof updated === "string" ? updated : undefined });
+          const updated = entry.sys.updatedAt;
+          posts.push({ category: post.category.slug, author: post.author.slug, slug: post.slug, updated: typeof updated === "string" ? updated : undefined });
         }
-        if (skip + page.items.length >= page.total) return posts;
-        if (page.items.length < limit) break;
+        // asCmsList drops malformed entries. Advance by the raw row count.
+        skip += page.received;
+        if (page.received === 0 || skip >= page.total) return posts;
       }
       throw new BlogUnavailableError({ cause: "incomplete sitemap listing" });
     },

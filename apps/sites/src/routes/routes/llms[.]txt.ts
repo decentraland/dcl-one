@@ -1,7 +1,9 @@
-import { publicPageUrl } from "@/data/lib/catalyst/bases";
+import { discoveryDocument, discoveryMiddleware } from "../lib/discovery.server";
+
+export const middleware = [discoveryMiddleware];
 
 export function loader({ request }: { request: Request }) {
-  const base = publicPageUrl(request, "");
+  const { base, cacheControl } = discoveryDocument(request);
   const body = `# Decentraland
 
 > Explore a virtual world built by its community. Discover games and live events, meet other people, and create your own places and wearables.
@@ -23,5 +25,5 @@ export function loader({ request }: { request: Request }) {
 - [Documentation](${base}/docs/index.md): Documentation in Markdown.
 - [Sitemap](${base}/sitemap.xml): Index of public pages, posts, events and places.
 `;
-  return new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
+  return new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": cacheControl } });
 }

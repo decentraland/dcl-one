@@ -1,8 +1,9 @@
 import { blogAuthorHref, blogCategoryHref, blogPostHref } from "@dcl/one-ui";
 import { blogCms } from "@/data/lib/blog/cms";
-import { publicPageUrl } from "@/data/lib/catalyst/bases";
-import { fetchDestinations } from "@/data/lib/catalyst/places/destinations";
-import { fetchEvents } from "@/data/lib/catalyst/places/events";
+import { blogCmsUrl } from "@/data/lib/catalyst/bases";
+import { fetchDestinations, hiddenFromBrowse } from "@/data/lib/catalyst/places/destinations";
+import { fetchSitemapEvents } from "@/data/lib/catalyst/places/events-page";
+import { discoveryDocument } from "./discovery.server";
 import { placeHref } from "@/data/lib/catalyst/places/place-path";
 import { withDeadline } from "@/data/lib/request-deadline";
 import { ttlMemo } from "@/data/lib/ttl-memo";
@@ -21,33 +22,30 @@ const pages = [
 async function loadEntries(section: Section, signal: AbortSignal): Promise<Entry[]> {
   if (section === "pages") return pages.map((path) => ({ path }));
   if (section === "blog") {
-    const cms = blogCms();
-    const [categories, authors, posts] = await Promise.all([cms.categories(), cms.authors(), cms.sitemapPosts(signal)]);
+    const posts = await blogCms().sitemapPosts(signal);
+    const categories = new Set(posts.map((post) => post.category));
+    const authors = new Set(posts.map((post) => post.author).filter(Boolean));
     return [
       { path: "/blog" },
-      ...categories.map(({ slug }) => ({ path: blogCategoryHref(slug) })),
-      ...authors.map(({ slug }) => ({ path: blogAuthorHref(slug) })),
+      ...Array.from(categories, (slug) => ({ path: blogCategoryHref(slug) })),
+      ...Array.from(authors, (slug) => ({ path: blogAuthorHref(slug) })),
       ...posts.map(({ category, slug, updated }) => ({ path: blogPostHref(category, slug), updated })),
     ];
   }
+  if (section === "events") {
+    const events = await fetchSitemapEvents({ signal });
+    return events.map((event) => ({ path: eventCanonicalPath(event.id) }));
+  }
 
-  // Both public APIs cap a page at 100. Bound each crawl to 1,000 active entries.
+  // Read up to 1,000 rows from the public feed before filtering, ten pages at most.
   const entries: Entry[] = [];
   const limit = 100;
   for (let offset = 0; offset < 1000; offset += limit) {
-    if (section === "places") {
-      const page = await fetchDestinations({ limit, offset }, { signal });
-      for (const place of page.data) entries.push({ path: placeHref(place) });
-      if ((page.received ?? page.data.length) < limit || offset + limit >= page.total) break;
-    } else {
-      const page = await fetchEvents({ list: "active", limit, offset }, { signal });
-      for (const event of page.data) {
-        if (event.approved && !event.rejected && !event.deleted_by_admin && !event.deleted_by_user) {
-          entries.push({ path: eventCanonicalPath(event.id) });
-        }
-      }
-      if ((page.received ?? page.data.length) < limit) break;
+    const page = await fetchDestinations({ limit, offset }, { signal });
+    for (const place of page.data) {
+      if (!hiddenFromBrowse(place)) entries.push({ path: placeHref(place) });
     }
+    if ((page.received ?? page.data.length) < limit || offset + limit >= page.total) break;
   }
   return entries;
 }
@@ -60,24 +58,33 @@ const cached = ttlMemo({
   load: (section: Section) => withDeadline((signal) => loadEntries(section, signal), 15_000),
 });
 
+export function resetSitemapCache() {
+  cached.reset();
+}
+
 function xml(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
 
 export async function sitemap(request: Request, section?: Section) {
+  const { base, cacheControl } = discoveryDocument(request, 300);
+  const enabled = sections.filter((name) => name !== "blog" || blogCmsUrl());
+  if (section && !enabled.includes(section)) {
+    return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
   const root = section ? "urlset" : "sitemapindex";
   const tag = section ? "url" : "sitemap";
   try {
-    const entries: Entry[] = section ? await cached(section) : sections.map((name) => ({ path: `/sitemap-${name}.xml` }));
+    const entries: Entry[] = section ? await cached(section) : enabled.map((name) => ({ path: `/sitemap-${name}.xml` }));
     const rows = new Map<string, string>();
     for (const { path, updated } of entries) {
-      const loc = xml(publicPageUrl(request, path));
+      const loc = xml(base + path);
       const date = updated && Number.isFinite(Date.parse(updated)) ? `<lastmod>${new Date(updated).toISOString()}</lastmod>` : "";
       rows.set(loc, `<${tag}><loc>${loc}</loc>${date}</${tag}>`);
     }
     if (rows.size > 50_000) throw new Error("Sitemap URL limit exceeded");
     const body = `<?xml version="1.0" encoding="UTF-8"?>\n<${root} xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[...rows.values()].join("\n")}\n</${root}>\n`;
-    return new Response(body, { headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=300" } });
+    return new Response(body, { headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": cacheControl } });
   } catch (error) {
     console.error("Sitemap unavailable", section, error instanceof Error ? error.name : "unknown");
     return new Response("Sitemap temporarily unavailable", { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "60" } });
