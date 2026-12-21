@@ -146,7 +146,7 @@ Two players through the deployed Pulse server, one watching the other. This is d
 3. In B, select A with `/movement_profile <A's name or wallet>` (without one it reads the first
    remote player), then read `/foreign_movement` while A moves: `timeline.delay_target_ms` is the
    delay B's receiver holds for A, `timeline.extrapolating` whether it is playing past the newest
-   state, `timeline.far_tier` whether A is in the far band.
+   state, `interval` the measured gap between A's deltas (about 0.2 s in the far band).
 4. Play the scenarios above with A's keys and watch A in B's window: starts, stops and reversals
    without stepping back, popping or running past a stop.
 

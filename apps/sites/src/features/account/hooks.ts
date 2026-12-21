@@ -11,7 +11,7 @@ import {
 } from "@tanstack/react-query";
 
 import type { AuthIdentity } from "@/data/lib/auth/types";
-import { optOutOfCredits } from "@/data/lib/account/credits";
+import { joinCredits, optOutOfCredits } from "@/data/lib/account/credits";
 import {
   confirmEmail,
   putEmail,
@@ -137,6 +137,16 @@ export function useOptOutOfCredits() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ identity }: { identity: AuthIdentity }) => optOutOfCredits(identity),
+    onSuccess: (_result, { identity }) =>
+      client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
+  });
+}
+
+/** The POST answers only that it was taken, so the status is read again. */
+export function useJoinCredits() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ identity }: { identity: AuthIdentity }) => joinCredits(identity),
     onSuccess: (_result, { identity }) =>
       client.invalidateQueries({ queryKey: accountKeys.creditsStatus(identity.signer) }),
   });

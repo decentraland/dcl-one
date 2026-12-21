@@ -471,6 +471,24 @@ pub async fn events_attendance(
     Json(json!({ "event_id": event_id, "attendances": [], "partial": false }))
 }
 
+pub(crate) fn register_nonce_cleanup(jobs: &crate::jobs::Jobs, pool: &PgPool) {
+    catalyst_fed::register_nonce_sweep(jobs, pool, "explore-nonce-sweep", NONCES);
+}
+
+#[tokio::test]
+async fn nonce_sweep_uses_the_explore_table() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    catalyst_fed::test_support::assert_nonce_sweep(
+        &pool,
+        "explore.seen_nonces",
+        "explore-nonce-sweep",
+        register_nonce_cleanup,
+    )
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

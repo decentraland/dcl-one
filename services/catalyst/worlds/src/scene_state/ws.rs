@@ -182,6 +182,9 @@ pub async fn ws_upgrade(
         return not_loaded(&scene_name, None);
     };
     let key = state.canonical_key(&key).await;
+    if key == SceneKey::Local && state.scenes.get(&key.room_key()).is_none() {
+        state.wait_local_startup().await;
+    }
     // Nothing is loaded before the client is admitted.
     let target = match state.scenes.get(&key.room_key()) {
         Some(scene) => Target::Hosted(scene),

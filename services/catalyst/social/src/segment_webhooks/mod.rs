@@ -62,20 +62,29 @@ pub struct State {
 
 pub type SharedState = Arc<State>;
 
+// Pace cleanup at most 200 full batches an hour without a burst of deletes and WAL after a long outage.
+fn purge_delay(deleted: u64) -> Duration {
+    let hour = Duration::from_secs(3600);
+    if deleted == store::PURGE_BATCH.unsigned_abs() {
+        hour / 200
+    } else {
+        hour
+    }
+}
+
 impl State {
     pub fn new(pool: PgPool, settings: Settings) -> Self {
         Self { pool, settings }
     }
 
-    /// The hourly purge of rows older than the retention: at most a million
-    /// rows a pass, so the table keeps up with some 280 inserts a second.
+    /// Check retention hourly and pace catch-up deletes across the hour.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let state = self.clone();
-        jobs.spawn_periodic_leased(
+        jobs.register_expiry_with_delay(
             "client-events-purge",
-            PeriodicCfg::every(Duration::from_secs(3600))
+            PeriodicCfg::every(Duration::from_secs(5))
                 .with_jitter(Duration::from_secs(60))
-                .with_error_backoff(Duration::from_secs(3600)),
+                .with_error_backoff(Duration::from_secs(60)),
             move |ctx| {
                 let state = state.clone();
                 async move {
@@ -85,7 +94,7 @@ impl State {
                         tracing::info!(deleted, "client events purge pass");
                         ctx.progress(format!("deleted {deleted}"));
                     }
-                    Ok(())
+                    Ok(purge_delay(deleted))
                 }
             },
         );

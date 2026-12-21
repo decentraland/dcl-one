@@ -1,6 +1,7 @@
 { pkgs, craneLib, revision }:
 let
   catalyst = import ./catalyst.nix { inherit pkgs craneLib; };
+  cast-relay = pkgs.callPackage ./cast-relay.nix { };
   cast-bot = import ./cast-bot.nix { inherit pkgs craneLib; };
   message-router = import ./message-router.nix { inherit pkgs catalyst cast-bot; };
   multiplayer = import ./multiplayer.nix { inherit pkgs craneLib catalyst; };
@@ -18,7 +19,7 @@ let
   });
   gateway = pkgs.callPackage ../gateway/package.nix { inherit nginx; };
 in {
-  inherit catalyst cast-bot message-router multiplayer scene-insights scene-cli sites gateway;
+  inherit catalyst cast-bot cast-relay message-router multiplayer scene-insights scene-cli sites gateway;
   catalyst-deps = catalyst.cargoArtifacts;
   catalyst-vendor = catalyst.cargoVendorDir;
   sites-app = sites.app;
@@ -31,5 +32,5 @@ in {
   };
 } // import ./tools.nix { inherit pkgs; }
   // import ../containers/images.nix {
-    inherit pkgs catalyst cast-bot message-router multiplayer scene-insights sites gateway nginx revision;
+    inherit pkgs catalyst cast-bot cast-relay message-router multiplayer scene-insights sites gateway nginx revision;
   }

@@ -13,6 +13,9 @@ export const clearsFirst = (chainId: number, allowance: bigint): boolean => allo
  */
 export const tookEffect = (chainId: number, clears: boolean, allowance: bigint): boolean => (clears ? allowance === 0n : allowance > 0n && !isPolygon(chainId as ChainId));
 
+/** The allowance couldn't be read, or no node answering it had the newest approval this page saw confirmed. */
+export const ALLOWANCE_UNREAD = "We couldn't read your MANA allowance. Nothing was sent; try again in a moment.";
+
 /** What a wallet is asked first, while that step is asked for and confirms. */
 export const CLEARING_FIRST = "First, clear your earlier MANA authorization in your wallet, and wait for it to confirm…";
 

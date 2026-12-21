@@ -82,6 +82,11 @@ function tryAgain<T>(query: CollectiblesQuery<T>, focus: FocusRows): ReactNode {
   );
 }
 
+/** Two desktop rows of the card grid, drawn as skeletons while the first page loads. */
+const LOADING_CARDS = 8;
+/** Three rows of a list drawn as rows. */
+const LOADING_ROWS = 3;
+
 /**
  * The state of a list before it has rows to show: the first read failed (with no data yet, a Try
  * again refetch puts the query back to pending, so it shows as loading), is loading, or brought a
@@ -91,13 +96,21 @@ function tryAgain<T>(query: CollectiblesQuery<T>, focus: FocusRows): ReactNode {
 export function unreadyState<T extends { id: string }>(
   query: CollectiblesQuery<T>,
   rows: readonly T[],
-  copy: { noun: string; unavailable: string; unreadable: string },
+  /**
+   * `showCount: false` for a list that shows no count, so its loading holds no line for one; `rows` for a list drawn
+   * as rows (NAMEs), whose loading draws row skeletons instead of cards.
+   */
+  copy: { noun: string; unavailable: string; unreadable: string; showCount?: boolean; rows?: boolean },
   focus: FocusRows,
 ): CollectiblesState | null {
   if (query.isError && !query.data) {
     return { kind: "error", message: copy.unavailable, action: tryAgain(query, focus) };
   }
-  if (!query.data) return { kind: "loading", label: `Loading ${copy.noun}` };
+  if (!query.data) {
+    return copy.rows
+      ? { kind: "loading", label: `Loading ${copy.noun}`, cards: LOADING_ROWS, showCount: copy.showCount, layout: "rows" }
+      : { kind: "loading", label: `Loading ${copy.noun}`, cards: LOADING_CARDS, showCount: copy.showCount };
+  }
   if (rows.length === 0 && receivedAny(query.data)) {
     // The status line says when the reader's Try again is reading and when it failed; a refetch they
     // did not ask for (e.g. on window focus) keeps the first result's copy.
@@ -150,7 +163,7 @@ export function CreationCard({
 }: {
   item: ProfileCreation;
   creator?: ShopCardCreator;
-  actions?: boolean;
+  actions?: boolean | "view";
 }) {
   const navigate = useRouterClick();
   const href = assetPage(item.contractAddress, item.itemId, "item");
