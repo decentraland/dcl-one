@@ -156,9 +156,13 @@ pub fn fence_for(
 /// it closes when it loses it.
 #[async_trait::async_trait]
 pub trait ConnectorTerm: Send + Sync + 'static {
-    /// Admit sockets. Resolves once the previous term's sockets are gone; dropped before that,
-    /// it admits none.
-    async fn open(self: Arc<Self>, fence: crate::jobs::Fence);
+    /// Wait for the previous term's sockets. Return true only if this term
+    /// opened. Cancellation before admission leaves the fence unpublished.
+    async fn open(
+        self: Arc<Self>,
+        fence: crate::jobs::Fence,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> bool;
     /// Refuse upgrades and close this term's sockets.
     async fn close(self: Arc<Self>);
 }
@@ -321,8 +325,10 @@ impl ClusterRuntime {
                         while requires_broker && !subscriber.is_ready() {
                             tokio::time::sleep(timing.sample / 10).await;
                         }
-                        term.clone().open(fence).await;
-                        opened = true;
+                        opened = term.clone().open(fence, &ctx.cancel).await;
+                        if !opened {
+                            return;
+                        }
                         tracing::info!("connector role held: admitting sockets");
                         upkeep(&subscriber, &ctx.cancel).await;
                         ctx.cancel.cancelled().await;
