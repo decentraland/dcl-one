@@ -150,6 +150,17 @@ the GPU.
   is raised from below the world at its fifth tick, before its content counts as shown, so the
   two overlap from then until the stand-in goes. Imposters skip the parcels of a stand-in whose
   visuals show.
+- **Walking away.** A shown scene leaving live range inside the near start ring can
+  take several frames to rebuild as a stand-in. Keep its visible, unskinned scene
+  meshes at their last positions, sharing their mesh and material handles. The
+  original hierarchy, scripts and colliders still unload together. Imposters skip
+  the covered parcels until the near models, a far mesh covering the whole scene
+  or returning live content takes over. A finished instance without a drawable
+  mesh cannot take over. A refusal, a changed deployment, a realm change or
+  leaving the near keep ring releases the draws even if loading failed.
+  Temporary roots use a separate allowance equal to the near count so they
+  cannot block the stand-ins they await. At capacity, a closer departure can
+  replace a farther one. The Scene stand-ins panel reports the number waiting.
 - **Collisions.** The colliders part's collider nodes become colliders on its root's
   `SceneColliderData` through the live collider systems as soon as each model is processed,
   whether or not anything is drawn: player movement, collision resolution and foot IK cast

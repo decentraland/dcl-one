@@ -125,7 +125,12 @@ impl Plugin for SceneLifecyclePlugin {
         app.add_event::<PlayerParcelChanged>();
         app.add_systems(PostUpdate, player_parcel_report());
 
-        app.add_systems(PostUpdate, realm_lifecycle_systems().in_set(RealmLifecycle));
+        app.add_systems(
+            PostUpdate,
+            realm_lifecycle_systems()
+                .in_set(RealmLifecycle)
+                .before(bevy::transform::TransformSystem::TransformPropagate),
+        );
     }
 }
 
@@ -2361,6 +2366,27 @@ pub fn process_scene_lifecycle(
                 true
             }
             None => {
+                // Snapshot the departing geometry before recursive despawn, only
+                // where the client will be building a replacement.
+                if range.stand_ins
+                    && !is_super
+                    && !preview_mode.is_preview
+                    && !bans.is_banned(&scene_hash.0)
+                    && maybe_ctx.is_some_and(|ctx| {
+                        !ctx.is_portable
+                            && ctx.content_shown()
+                            && ctx.parcels.iter().any(|&p| {
+                                (p - focus_parcel).abs().max_element()
+                                    <= i32::from(rings.near_start)
+                                    && pointers.scene_hash(p) == Ok(scene_hash.0.as_str())
+                            })
+                    })
+                {
+                    commands.run_system_cached_with(
+                        crate::scene_lod::keep_scene_draws,
+                        (entity, focus.translation()),
+                    );
+                }
                 if let Ok(mut commands) = commands.get_entity(entity) {
                     info!("despawning {:?}", entity);
                     commands.despawn();
