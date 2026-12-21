@@ -320,7 +320,7 @@ require preview mode. To add a section, follow the [plugin recipe](recipes.md#a-
 
 ### Multiplayer diagnostics
 
-The **Multiplayer diagnostics** section and two console commands show what the multiplayer
+The **Multiplayer diagnostics** section and the console commands below show what the multiplayer
 layer is doing, in every build.
 
 - The black box always records lifecycle events: Pulse session, handshake, reconnect and
@@ -340,6 +340,99 @@ layer is doing, in every build.
   that kind's fields. The default limit is 500 and the most is 5 000. Pass the `latestSeq` of
   one read as `--since` to get only newer events. `truncated: true` means events after
   `--since` have already been dropped, so the history is partial.
+- `/pulse_peers` replies with `{clockEpoch, connection, peers}`. `connection` holds the counters
+  of the current connection: `messagesReceived`, `unknownSubjectMessages`, `undecodable`,
+  `sequenceGaps`. `peers` lists every peer held, then every peer that left within the last 10
+  minutes (at most 1 024 of them are kept), each group ordered by wallet.
+- `/pulse_peer <wallet>` replies with one entry of that list, or fails with `peer not known`. An
+  entry has `wallet` (lowercase `0x` hex), `present`, `counters`, and, for a peer still held:
+  `subjectId`, `realm`, `parcel` (`[x, z]`), `profileVersion`, `sequence`, `tickAgeMs`,
+  `heardAgoMs`, `pendingResync` (`{waitedMs, attempts}`), `probeOutMs` and `emote`. A departed
+  peer has those fields null. `counters` holds `joins`, `leaves`, `teleports`, `emoteStarts`,
+  `emoteStops`, `fullStates`, `deltas`, `resyncReplies`, `replays`, `sequenceGaps`,
+  `resyncsRequested`, `probesSent` and `profileAnnouncements`. A peer that rejoins within the
+  keeping time resumes its counters.
+- `/pulse_state` also replies with `peers` (the number held), `connection` (the counters above)
+  and, in `uplink`, `inputBudgetOverruns` and `discreteBudgetOverruns`.
+
+#### Events
+
+Every event has `seq`, `atMs`, `unixMs`, `tier`, `layer`, an optional `wallet` and `kind`.
+Lifecycle events are always recorded; detail events only while `/multiplayer_diagnostics on`.
+Events carry no connection strings, tokens or handshake bytes.
+
+Lifecycle events (layer `pulse` unless noted):
+
+| Kind | Fields |
+| --- | --- |
+| `pulseSessionCreated` | `host`, `port`, `transport` (`enet` or `webtransport`) |
+| `pulseStateChanged` | `from`, `to` |
+| `pulseDisconnected` | `code`, `reason`, `accepted` |
+| `pulseDriverFailed` | `error` |
+| `pulseHandshakeSent` | `bytes`, `role` (`player` or `listener`) |
+| `pulseHandshakeAnswered` | `success`, `error`, `features` |
+| `pulseHandshakeTimedOut` | none |
+| `pulseHandshakeNotBuilt` | `error` |
+| `pulseReconnectScheduled` | `waitSecs` |
+| `pulseStopped` | none (parked until the realm changes or the user resumes) |
+| `pulseSessionTakenOver` | none |
+| `pulseGrantRefused` | none |
+| `pulseConnectionToggled` | `enabled` |
+| `pulseRealmAnnounced` | `realm`, `by` (`handshake` or `teleport`) |
+| `pulseTeleportOwed` | `realm` |
+| `pulseServerBudgetOverrun` | `budget` (`input` or `discrete`), `overruns` |
+| `pulsePeersHeldForRenewal` | `count` |
+| `diagnosticsToggled` (layer `diagnostics`) | `enabled` |
+| `mark` (layer `diagnostics`) | `note` |
+
+Detail events (layer `pulse`), with the peer's `wallet` where one is known:
+
+| Kind | Fields |
+| --- | --- |
+| `peerJoined` | `subjectId`, `realm`, `parcel`, `profileVersion` |
+| `peerLeft` | `subjectId` |
+| `peerTeleported` | `subjectId`, `realm` |
+| `sequenceGap` | `subjectId`, `heldSeq`, `baselineSeq`, `newSeq` |
+| `resyncRequested` | `subjectId`, `knownSeq`, `attempt` |
+| `resyncAnswered` | `subjectId`, `seq`, `waitedMs`, `full` |
+| `probeSent` | `subjectId`, `knownSeq` |
+| `probeAnswered` | `subjectId`, `seq`, `waitedMs` |
+| `emoteStarted` | `subjectId`, `urn` |
+| `emoteStopped` | `subjectId`, `completed` |
+| `profileVersionAnnounced` | `subjectId`, `version` |
+| `undecodableMessage` | `error` |
+| `uplinkStalled` | `unacknowledged`, `roundTripMs` |
+| `uplinkResumed` | `stalledMs` |
+| `uplinkHeld` | `teleport`, `emote`, `input` |
+| `uplinkInputHeld` | `holds`, `heldMs` |
+
+#### Cost
+
+Recording is measured by `a_crowd_of_a_hundred_costs_under_a_tenth_of_a_millisecond_a_frame`
+in `crates/comms/src/diagnostics/cost_tests.rs`. It is ignored by default, because it times
+wall-clock work. Run it in release on an otherwise idle machine:
+
+```
+cargo test --release -p comms --lib diagnostics::cost_tests -- --ignored --nocapture
+```
+
+It feeds the Pulse decoder 100 peers for 60 simulated seconds at 60 frames a second: deltas
+at 20 Hz from each peer (about 34 messages a frame) and a skipped sequence every 5 s per peer,
+answered by a full state a few frames later. Each frame does what the Pulse system does:
+turn observation on or off, decode, retry resyncs and record what was observed. Once a
+simulated second it lists the peers, as a panel refresh would. Only that work is timed.
+
+Measured on an AMD Ryzen 9 9955HX with nothing else compiling, three runs each (median per
+frame, three runs):
+
+| | per frame |
+| --- | --- |
+| detail off | 0.011 ms |
+| detail on | 0.011 ms |
+| difference | below the run-to-run noise (about 0.004 ms; budget 0.1 ms) |
+
+The main ring held 4 899 events at the end of the 60 s, of its 20 000. The 0.3 ms web budget
+needs a browser build and is not covered by this test.
 
 ![Entity Requests in the Windows development build, with separate minimum, mean and maximum values for scene and avatar batches](runtime-debug-panel.png)
 

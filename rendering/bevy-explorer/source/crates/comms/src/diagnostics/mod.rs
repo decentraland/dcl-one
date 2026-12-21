@@ -4,6 +4,8 @@
 use bevy::prelude::*;
 
 mod console;
+#[cfg(test)]
+mod cost_tests;
 pub mod event;
 pub(crate) mod ring;
 mod sink;
