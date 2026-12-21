@@ -72,6 +72,7 @@ pub(super) async fn ops_states(
             analytics,
         )));
     }
+    shop::spawn_transaction_reconciliation(jobs, sources.economy, &credits);
     credits.spawn_jobs(jobs).await;
 
     let rpc = ops::rpc::State::new(
@@ -512,6 +513,7 @@ pub(super) async fn comms_states(
         island_token_ttl_seconds: config.worlds.cluster_island_token_ttl_seconds,
         self_hosted_token_quarantine: config.worlds.cluster_self_hosted_token_quarantine,
         drain_timeout_ms: config.worlds.cluster_drain_timeout_ms,
+        broker_grace_ms: config.worlds.cluster_broker_grace_ms,
         peer_state_max: config.worlds.cluster_peer_state_max,
         peer_state_ttl_ms: config.worlds.cluster_peer_state_ttl_ms,
         control_v4_audience: non_empty(&config.worlds.archipelago_control_v4_audience),

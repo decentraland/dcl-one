@@ -113,8 +113,8 @@ by one fleet leader when it holds local users, queues or sockets.
 | `comms/src/pulse/cluster/nats.rs#retry_takeovers` | link | A pending takeover arms a one-second retry. | Keep the retry state across reconnects. |
 | `comms/src/pulse/cluster/nats.rs#drain` | link | Discovery ticks share the cluster drain with outbound events. | Keep discovery scoped to the connected feed. |
 | `comms/src/gatekeeper/bus/broker.rs#run` | link | A request deadline runs alongside a periodic readiness probe. | Keep the probe independent of caller activity. |
-| `comms/src/archipelago/feed.rs#run_legacy_producer` | registered | The archipelago feed publishes legacy positions every 500 ms. | Retire only after the last consumer migrates. This is inside the feed job. |
-| `comms/src/archipelago/feed.rs#run` | registered | Readiness polling and reconciliation share the feed with outbox delivery. | Use link changes for fast recovery while retaining reconciliation after missed signals. |
+| `comms/src/archipelago/feed.rs#run_legacy_producer` | registered | Only connector candidates run the 500 ms timer that publishes legacy positions. | Retire only after the last consumer migrates. This is inside the feed job. |
+| `comms/src/archipelago/feed.rs#run` | registered | Only connector candidates run the feed job that polls readiness, reconciles sessions and drains the outbox. | Use link changes for fast recovery while retaining reconciliation after missed signals. |
 | `comms/src/archipelago/ws.rs#handle_socket` | connection | Legacy ownership checks close stale connections. | Compare eligible sockets and read rates before batching checks. Keep a safety deadline even with push revocation. |
 | `social/src/rpc/mod.rs#spawn_jobs` | process | Each RPC server maintains local socket state while serving connections. | Measure the cost per active socket and keep lifecycle work independent of metrics scrapes. |
 | `worlds/src/scene_state/mod.rs#spawn_jobs` | registered | The scene authority job combines wakes with a one-second recheck. | Retain recovery on lost signals and stop with the local scene host. |

@@ -25,7 +25,9 @@ it unready and pauses claims. If an image read or write fails and the
 probe confirms an outage, return the unfinished jobs under that claim
 without spending a retry. A healthy worker can take them immediately.
 
-A shared outage can remove the whole fleet from the HTTP pool.
+A shared outage can remove the whole fleet from the full HTTP pool.
+The [storage fault isolation decision](2026-12-20-storage-fault-isolation.md)
+allows the active gateway to keep serving selected requests in that case.
 Provision all roots before deploying. An explicit
 `STORAGE_REQUIRE_AVAILABLE=false` permits a coordinated rollback.
 A writable but incorrect mount still passes. A probe cannot guarantee

@@ -130,6 +130,10 @@ pub struct Pending {
 
 pub const LIMIT: usize = 8;
 
+/// Timestamp hint for the relay worker's combined poll. Only [`take_due`]
+/// can decide whether a worker may claim a checkpoint.
+pub const DUE_SQL: &str = "EXISTS (SELECT 1 FROM explore_api.auth_relay_recovery WHERE next_attempt <= timezone('UTC', now()))";
+
 /// Accepted hashes need no external lookup. Missing capabilities match
 /// nothing in the other two evidence columns.
 #[derive(Default)]

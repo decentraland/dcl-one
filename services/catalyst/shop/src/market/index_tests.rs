@@ -10461,7 +10461,8 @@ async fn enabled_roles_register_market_dispatchers() {
     index.root_token().cancel();
     api.root_token().cancel();
     let names: Vec<_> = index.report().into_iter().map(|j| j.name).collect();
-    for expected in ["market-listings", "market-imports", "sales-accounting"] {
+    assert!(!names.iter().any(|n| n == "sales-accounting"));
+    for expected in ["market-listings", "market-imports"] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing {expected} in {names:?}"
@@ -10469,6 +10470,42 @@ async fn enabled_roles_register_market_dispatchers() {
     }
     assert!(api.report().iter().any(|j| j.name == "market-coupons"));
     for jobs in [index, api] {
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_sales_operation_starts_the_same_dispatcher_as_trade_listings() {
+    use crate::jobs::{Jobs, LeaseSettings};
+
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(Default::default());
+    let mut settings = index_settings(100, 1000);
+    settings.sales_enabled = true;
+    let state = state_over(pool.clone(), "https://rpc.example.org/", settings, true);
+    // A group starts only when at least one operation is eligible. Allow one
+    // at a time so a listing operation cannot hide a separate sales dispatcher.
+    for allowed in [
+        None,
+        Some("trade-listing-legs"),
+        Some("sales-accounting-ethereum"),
+        Some("sales-accounting-matic"),
+    ] {
+        let jobs = Jobs::with_leases(pool.clone(), LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_standby_jobs(allowed.as_slice());
+        crate::market::chain_jobs::spawn_jobs(&state, &jobs, None);
+        jobs.root_token().cancel();
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "market-listings"),
+            allowed.is_some(),
+            "eligible operation {allowed:?}"
+        );
         assert!(
             jobs.shutdown(std::time::Duration::from_secs(5))
                 .await
@@ -19266,6 +19303,7 @@ mod sale_accounting;
 mod sale_refold;
 
 mod cancelled_trades;
+mod conformance;
 mod historical_routes;
 mod replay;
 mod royalties;

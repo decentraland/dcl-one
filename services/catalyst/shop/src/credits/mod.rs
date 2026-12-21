@@ -1189,8 +1189,8 @@ impl State {
         self.credits.attach_revenue_events(events)
     }
 
-    /// Every node runs the maintenance tick (authorization expiry and
-    /// captcha cleanup) and the credits jobs below.
+    /// Register credit maintenance and reporting. The node registers the
+    /// revoker separately in [`crate::spawn_transaction_reconciliation`].
     pub async fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         let mut delivery = self.alerts.clone();
         if self.settings.writes_enabled {
@@ -1206,10 +1206,9 @@ impl State {
             jobs,
             self.settings.checkout_worker_interval,
         );
-        settlement::spawn_settlement_job(
+        settlement::register_report(
             jobs,
             self.credits.clone(),
-            self.revoker.clone(),
             self.settings.writes_enabled,
             self.settings.checkout_worker_interval,
         );

@@ -639,10 +639,9 @@ async fn settlement_gauges_follow_the_report_lease_through_loss_and_shutdown() {
         ..Default::default()
     };
     let jobs = Jobs::with_leases(db.pool.clone(), settings.clone()).with_first_pass_now(true);
-    super::settlement::spawn_settlement_job(
+    super::settlement::register_report(
         &jobs,
         state_credits(&db.pool),
-        None,
         true,
         Duration::from_secs(3600),
     );
@@ -707,18 +706,11 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
     )
     .await;
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
-    super::settlement::spawn_settlement_job(
+    super::settlement::register_report(
         &jobs,
         state_credits(&pool),
-        None,
         true,
         std::time::Duration::from_secs(3600),
-    );
-    assert!(
-        !jobs
-            .report()
-            .iter()
-            .any(|job| job.name == super::settlement::JOB_NAME)
     );
     assert_eq!(jobs.expiry_names(), ["credits-settlement-report"]);
     jobs.start_expiry_dispatcher();
