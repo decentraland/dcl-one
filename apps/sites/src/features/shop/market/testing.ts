@@ -81,14 +81,18 @@ export const STALL = Symbol("stall");
 
 export type ContractStub = { abi: Abi; answer: (functionName: string, args: readonly unknown[]) => unknown };
 
-/** The Bid contract holding a legacy `bid` as its row says, or as `held` changes it. */
-export function legacyBidStub(bid: Bid, held: { id?: string; bidder?: string; price?: bigint; expiresAt?: bigint } = {}): Record<string, ContractStub> {
+/**
+ * The Bid contract holding a legacy `bid` as its row says, or as `held` changes it: at index 3 of the token's `count` bids (4 by
+ * default). A count of 3 or less holds it no more.
+ */
+export function legacyBidStub(bid: Bid, held: { id?: string; bidder?: string; price?: bigint; expiresAt?: bigint; count?: bigint } = {}): Record<string, ContractStub> {
   return {
     [LEGACY_BID[bid.chainId]!.address]: {
       abi: LEGACY_BID_ABI,
       answer: (fn, args) => {
         const asked = args.map((a) => String(a).toLowerCase()).join();
         if (fn === "bidIndexByBidId" && asked === bid.blockchainId) return 3n;
+        if (fn === "bidCounterByToken" && asked === `${bid.contractAddress.toLowerCase()},${bid.tokenId}`) return held.count ?? 4n;
         // Only the bid's own token, at the index its id has.
         if (fn !== "getBidByToken" || asked !== `${bid.contractAddress.toLowerCase()},${bid.tokenId},3`) throw new Error(`the Bid contract holds nothing for ${fn}(${asked})`);
         return [held.id ?? bid.blockchainId, held.bidder ?? bid.bidder, held.price ?? BigInt(bid.price), held.expiresAt ?? BigInt(Math.floor(bid.expiresAt / 1000))];

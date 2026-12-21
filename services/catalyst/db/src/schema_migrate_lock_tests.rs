@@ -2299,4 +2299,5 @@ const MAIN_STEP_LOCKS: &str = r#"
 0142 social.community_voice_chat_users ACCESS EXCLUSIVE
 0142 social.voice_room_cleanup ACCESS EXCLUSIVE
 0142 -
+0143 explore_api.auth_requests ACCESS EXCLUSIVE
 "#;

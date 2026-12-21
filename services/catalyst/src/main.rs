@@ -443,7 +443,7 @@ enum ContentCommand {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
         #[command(flatten)]
-        storage: OperatorStorage,
+        storage: Box<OperatorStorage>,
         /// The peers asked for a missing render (comma-separated).
         #[arg(long, env = "SYNC_SOURCE")]
         sync_source: String,

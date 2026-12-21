@@ -445,11 +445,15 @@ impl State {
         if admission.is_some() {
             return;
         }
-        if bus.is_enabled() {
-            self.ctx
-                .pubsub()
-                .enable_ring_recovery(self.ctx.db().pool().options().get_max_connections());
+        // This is a startup setting. A configured but disconnected broker
+        // still needs its subscription and catch-up path.
+        if !bus.is_enabled() {
+            *admission = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+            return;
         }
+        self.ctx
+            .pubsub()
+            .enable_ring_recovery(self.ctx.db().pool().options().get_max_connections());
         let (outbound, mut outgoing) = mpsc::channel::<Event>(OUTBOUND_QUEUE);
         self.ctx.pubsub().attach_outbound(outbound);
         let (incoming, inbound) = mpsc::channel::<Event>(INBOUND_QUEUE);
@@ -471,7 +475,7 @@ impl State {
             }
         }), restored.clone());
         // Register first: readiness covers the revision containing Social's subject.
-        let first_ready = Arc::new(std::sync::atomic::AtomicBool::new(!bus.is_enabled()));
+        let first_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
         *admission = Some(first_ready.clone());
         drop(admission);
         let context = self.ctx.clone();

@@ -2530,8 +2530,8 @@ async fn finalization_retains_rate_limited_uploads_and_releases_superseded_ones(
         scene.bytes.clone(),
         scene.chain.clone(),
         &hashes,
-        (pending.created_at, pending.created_at + limits.ttl_ms),
-        1,
+        (pending.created_at, pending.created_at + limits.ttl_ms, 1),
+        None,
     )
     .await
     .err()
@@ -2573,8 +2573,8 @@ async fn finalization_retains_rate_limited_uploads_and_releases_superseded_ones(
         scene.bytes.clone(),
         scene.chain.clone(),
         &hashes,
-        (pending.created_at, pending.created_at + limits.ttl_ms),
-        1,
+        (pending.created_at, pending.created_at + limits.ttl_ms, 1),
+        None,
     )
     .await
     .err()
@@ -2629,8 +2629,8 @@ async fn terminal_pointer_contention_waits_then_retains_the_upload() {
             scene.bytes.clone(),
             scene.chain.clone(),
             &hashes,
-            (pending.created_at, pending.created_at + limits.ttl_ms),
-            1,
+            (pending.created_at, pending.created_at + limits.ttl_ms, 1),
+            None,
         ),
     )
     .await

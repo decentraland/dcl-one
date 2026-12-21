@@ -153,9 +153,12 @@
   font-size: var(--dcl-font-size-body-sm);
 }
 
+/* Its list item is a flex row: the NAME row fills it, so every row spans the list's width (Figma 3169:17425). */
 .name {
   display: flex;
   box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
   flex-direction: column;
   gap: var(--dcl-space-16);
   padding: var(--dcl-space-12);

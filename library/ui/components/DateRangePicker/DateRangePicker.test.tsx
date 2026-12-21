@@ -127,7 +127,7 @@ describe('DateRangePicker', () => {
         <DateRangePicker
           value={{ start: '2026-10-06', end: '2026-10-14' }}
           locale="en-US"
-          min="2026-08-01"
+          min="2026-07-01"
           max="2026-10-26"
           onApply={apply}
           onCancel={vi.fn()}
@@ -181,7 +181,7 @@ describe('DateRangePicker', () => {
       await user.keyboard('{Shift>}{PageDown}{/Shift}')
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.keyboard('{Shift>}{PageUp}{PageUp}{/Shift}')
-      expect(focused()).toBe('Saturday, August 1, 2026')
+      expect(focused()).toBe('Wednesday, July 1, 2026')
     })
 
     it('should leave the focus on a month button pressed after a key that leads past the last day', async () => {
@@ -189,6 +189,10 @@ describe('DateRangePicker', () => {
       expect(focused()).toBe('Monday, October 26, 2026')
       await user.click(screen.getByRole('button', { name: 'Previous month' }))
       expect(focused()).toBe('Previous month')
+      const previous = screen.getByRole('button', { name: 'Previous month' })
+      await user.click(previous)
+      expect(previous).toBeDisabled()
+      expect(focused()).toBe('Monday, August 31, 2026')
     })
 
     it('should expose each month as a grid of weeks named by its month and described by its keys', () => {

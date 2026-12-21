@@ -1,5 +1,6 @@
-// What the dialogs of one token share (the transfer, putting it up for sale, removing its listing): the purchase modal's row
-// for it, why this account can't act on it now, the profile an address has, how it ended well, and the token while it loads.
+// What the dialogs of one token share (the transfer, putting it up for sale, removing its listing, accepting an offer on it,
+// cancelling one's own offer): the purchase modal's row for it, why this account can't act on it now, the profile an address
+// has, how it ended well, and the token while it loads.
 
 import { CartItem, DclLogo, ItemThumb, ProfilePic, ShopCreatorBadge, ShopNameCardArt, cardRarity, shopModalIllustrationErrorUrl, shopModalIllustrationSuccessUrl, type ShopCardLinkProps } from "@dcl/one-ui";
 import { useCreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
@@ -194,14 +195,13 @@ export function SummaryRows({ rows, testId }: { rows: SummaryRow[]; testId?: str
   );
 }
 
-/** One figure of a write, such as its network fee: the label, then the amount and what it is worth. */
-export function FeeRow({ label, value, worth, testId }: { label: string; value: ReactNode; worth?: ReactNode; testId?: string }) {
+/** One figure of a write, such as its network fee: the label, then the amount. */
+export function FeeRow({ label, value, testId }: { label: string; value: ReactNode; testId?: string }) {
   return (
     <div className={styles.feeRow} data-testid={testId}>
       <span className={styles.feeLabel}>{label}</span>
       <span className={styles.feeValue}>
         <b>{value}</b>
-        {worth ? <span>{worth}</span> : null}
       </span>
     </div>
   );
