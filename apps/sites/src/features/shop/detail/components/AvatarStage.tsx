@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AvatarStage as Stage, type AvatarStageProps } from "@dcl/one-ui/apps/shop/preview";
 import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
 import type { PreviewDeviceState } from "@shop/detail/lib/frameRenderer";
-import { pickRenderer } from "../lib/pickRenderer";
+import { keepsSnapshot } from "../lib/keepsSnapshot";
 import { usePreviewDeviceState } from "../lib/previewDevice";
 
 export default function AvatarStage(props: Omit<AvatarStageProps, "device" | "unityFlag">) {
@@ -14,11 +14,12 @@ export default function AvatarStage(props: Omit<AvatarStageProps, "device" | "un
 }
 
 /**
- * Bevy or the page's still picture, never Unity: neither the Unity flag nor the device probe is read. WebGL is read on
- * the client, once; until then nothing mounts and the cover shows.
+ * Bevy or the page's still picture, never Unity: neither the Unity flag nor the device probe is read. Without WebGL, with
+ * Data Saver on or on a 2G/3G connection nothing mounts, so the module is not downloaded, and the still picture shows.
+ * Read on the client, once; until then nothing mounts and the cover shows.
  */
 export function BevyStage(props: Omit<AvatarStageProps, "device" | "unityFlag">) {
   const [device, setDevice] = useState<PreviewDeviceState | null>(null);
-  useEffect(() => setDevice({ webgl: pickRenderer().reason !== "no-webgl", full: false }), []);
+  useEffect(() => setDevice({ webgl: !keepsSnapshot(), full: false }), []);
   return <Stage {...props} device={device} unityFlag={false} />;
 }

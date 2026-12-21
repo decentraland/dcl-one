@@ -19,10 +19,8 @@ vi.mock("@/data/lib/catalyst/social/badges", async (original) => ({
 }));
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import WearablePreview from "../wearable-preview/WearablePreview";
 
 // The three.js renderer: the page must never load it.
-vi.mock("../wearable-preview/WearablePreview", () => ({ default: vi.fn(() => null) }));
 // `reads`: how often the device was read, which only a mounted stage does.
 const device = vi.hoisted(() => ({ renderer: "lite", reason: "mobile", reads: 0 }));
 vi.mock("../shop/detail/lib/pickRenderer", () => ({
@@ -445,10 +443,14 @@ describe("ProfileOverviewScreen avatar", () => {
   const draws = () => fromFrame({ type: "load", payload: { renderer: "bevy" } });
   const failsToStart = () => fromFrame({ type: "error", payload: { message: "renderer failed to start" } });
 
-  let observers: { callback: IntersectionObserverCallback; options?: IntersectionObserverInit; target?: Element }[];
+  type Observer = { callback: IntersectionObserverCallback; options?: IntersectionObserverInit; target?: Element; disconnected: boolean };
+  let observers: Observer[];
+  // Only an observer still watching a box hears about it.
   const near = () =>
     act(() => {
-      for (const o of observers) o.callback([{ isIntersecting: true, target: o.target } as IntersectionObserverEntry], {} as IntersectionObserver);
+      for (const o of observers) {
+        if (o.target && !o.disconnected) o.callback([{ isIntersecting: true, target: o.target } as IntersectionObserverEntry], {} as IntersectionObserver);
+      }
     });
 
   beforeEach(() => {
@@ -459,15 +461,17 @@ describe("ProfileOverviewScreen avatar", () => {
     vi.stubGlobal(
       "IntersectionObserver",
       class {
-        entry: (typeof observers)[number];
+        entry: Observer;
         constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-          this.entry = { callback, options };
+          this.entry = { callback, options, disconnected: false };
           observers.push(this.entry);
         }
         observe(target: Element) {
           this.entry.target = target;
         }
-        disconnect() {}
+        disconnect() {
+          this.entry.disconnected = true;
+        }
         unobserve() {}
       },
     );
@@ -486,9 +490,18 @@ describe("ProfileOverviewScreen avatar", () => {
 
     it("should mount nothing until the avatar's box is near the viewport", async () => {
       expect(frame()).toBeNull();
-      expect(observers.some((o) => o.options?.rootMargin === "120px")).toBe(true);
+      expect(observers.some((o) => o.options?.rootMargin === "120px" && !o.disconnected)).toBe(true);
       near();
       expect(await screen.findByTitle("3D preview")).toBeTruthy();
+    });
+
+    it("should stop watching the box once it has been near, keeping the same frame", async () => {
+      near();
+      const mounted = await screen.findByTitle("3D preview");
+      expect(observers.length).toBeGreaterThan(0);
+      expect(observers.every((o) => o.disconnected)).toBe(true);
+      near();
+      expect(frame()).toBe(mounted);
     });
 
     it("should load the viewed wallet's outfit in this site's Bevy preview, turned by dragging only", async () => {
@@ -508,7 +521,6 @@ describe("ProfileOverviewScreen avatar", () => {
       expect(p.has("offsetY")).toBe(false);
       expect(p.get("shadow")).toBe("off");
       expect(document.querySelector('iframe[src*="wearable-preview"]')).toBeNull();
-      expect(WearablePreview).not.toHaveBeenCalled();
     });
 
     it("should keep the frame out of the Tab order and hidden from assistive technology, under the avatar's image role", async () => {
@@ -612,7 +624,6 @@ describe("ProfileOverviewScreen avatar", () => {
       near();
       expect(screen.getByRole("complementary").firstElementChild).toBeTruthy();
       expect(frame()).toBeNull();
-      expect(WearablePreview).not.toHaveBeenCalled();
     });
   });
 

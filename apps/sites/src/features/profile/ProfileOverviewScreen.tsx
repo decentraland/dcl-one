@@ -14,12 +14,12 @@ import { playUrl } from "@/data/lib/catalyst/bases";
 import type { ProfileBadge } from "@/data/lib/catalyst/social/badges";
 import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
-// The avatar draws in the Bevy avatar preview iframe through the Shop's stage, loaded only in the browser.
-const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
-
 import avatarStyles from "./ProfileAvatar.module.css";
 import { CreationCard } from "./collectibles";
 import { useProfileBadges, useWornCollectibles } from "./hooks";
+
+// The avatar draws in the Bevy avatar preview iframe through the Shop's stage, loaded only in the browser.
+const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
 
 export type ProfileOverviewScreenProps = {
   profile: ProfileVM;

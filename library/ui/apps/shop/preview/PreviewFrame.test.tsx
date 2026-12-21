@@ -5,7 +5,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import PreviewFrame, { type PreviewFrameOptions } from "./PreviewFrame";
+import PreviewFrame, { ItemPreviewSession, type PreviewFrameOptions } from "./PreviewFrame";
 
 const MAINNET = "https://wearable-preview.decentraland.org";
 const TESTNET = "https://wearable-preview.decentraland.zone";
@@ -746,5 +746,94 @@ describe("the Bevy avatar preview", () => {
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     change({ urns: [HOODIE] });
     expect(new URL(frame().src).origin).toBe(MAINNET);
+  });
+});
+
+describe("a decorative frame", () => {
+  const BEVY = () => window.location.origin;
+  const OUTFIT: PreviewFrameOptions = { urns: [HOODIE], profile: "default", bevy: true };
+  // A press on the drawing moves focus into the frame's document: this page sees the iframe focused and its own window blur.
+  const pressed = () =>
+    act(() => {
+      frame().focus();
+      window.dispatchEvent(new Event("blur"));
+    });
+  const released = () =>
+    act(() => {
+      frame().contentWindow!.dispatchEvent(new Event("pointerup"));
+    });
+
+  test("hands focus back to the nearest focusable box around it once the pointer is released, not during a drag", () => {
+    render(
+      <div tabIndex={-1} data-testid="menu">
+        <div>
+          <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />
+        </div>
+      </div>,
+    );
+    pressed();
+    // The preview ends a drag when its document loses focus.
+    expect(document.activeElement).toBe(frame());
+    released();
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+    // A second press and release does the same.
+    pressed();
+    released();
+    expect(document.activeElement).toBe(screen.getByTestId("menu"));
+  });
+
+  test("with no focusable box around it, lets go of focus once the pointer is released", () => {
+    render(<PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative />);
+    // jsdom does not move focus out of an iframe on blur(); a browser does.
+    const blur = vi.spyOn(frame(), "blur");
+    pressed();
+    expect(blur).not.toHaveBeenCalled();
+    released();
+    expect(blur).toHaveBeenCalled();
+  });
+
+  test("a frame that is not decorative keeps the focus a press gave it", () => {
+    render(
+      <div tabIndex={-1}>
+        <PreviewFrame options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} />
+      </div>,
+    );
+    pressed();
+    released();
+    expect(document.activeElement).toBe(frame());
+  });
+
+  test("a parked frame taken over by the next host carries that host's attributes, decorative or not", () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+    Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: Node.prototype.insertBefore });
+    try {
+      const host = (decorative: boolean | null) => (
+        <ItemPreviewSession>
+          {decorative === null ? null : (
+            <PreviewFrame detailAccount={null} options={OUTFIT} onLoad={vi.fn()} onError={vi.fn()} decorative={decorative} />
+          )}
+        </ItemPreviewSession>
+      );
+      const view = render(host(true));
+      const first = frame();
+      const draws = () => {
+        fromPreview({ type: "ready" }, BEVY());
+        fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
+      };
+      draws();
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden")]).toEqual(["-1", "true"]);
+      view.rerender(host(null));
+      view.rerender(host(false));
+      expect(frame()).toBe(first);
+      expect([first.hasAttribute("tabindex"), first.hasAttribute("aria-hidden")]).toEqual([false, false]);
+      fromPreview({ type: "load", payload: { renderer: "bevy" } }, BEVY());
+      view.rerender(host(null));
+      view.rerender(host(true));
+      expect(frame()).toBe(first);
+      expect([first.getAttribute("tabindex"), first.getAttribute("aria-hidden")]).toEqual(["-1", "true"]);
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, "moveBefore", original);
+      else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    }
   });
 });

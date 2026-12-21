@@ -1895,11 +1895,11 @@ test('with the zoom locked the wheel and a touch start never reach the engine an
   assert.equal(page.listenerOptions.touchstart?.capture, true);
   assert.deepEqual(page.wheel(), { prevented: false, reachesEngine: false });
   assert.deepEqual(page.touch(), { prevented: false, reachesEngine: false });
-  // the canvas keeps horizontal swipes, which turn the avatar (index.html: `page-scroll`)
+  // vertical swipes scroll the page (index.html: `page-scroll`); the engine reads no touch input, so a touch turns nothing
   assert.equal(page.bodyClasses['page-scroll'], true);
 });
 
-test('with the zoom free the wheel and a touch start reach the engine, which zooms and turns, as before', async () => {
+test('with the zoom free the wheel and a touch start reach the engine, as before: the wheel zooms', async () => {
   const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true');
   await page.boot();
   assert.deepEqual(page.wheel(), { prevented: false, reachesEngine: true });

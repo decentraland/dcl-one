@@ -296,7 +296,7 @@ type Props = {
   concealed?: boolean;
   /**
    * The frame shows an avatar for the eye only: it takes no Tab stop and is hidden from assistive technology, while a
-   * pointer can still turn the avatar.
+   * pointer can still turn the avatar. Focus a click or a drag gives the frame goes back to the page when the pointer is released.
    */
   decorative?: boolean;
 };
@@ -397,12 +397,16 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       node.className = styles.frame ?? "";
       node.title = "3D preview";
       node.allow = "autoplay";
-      if (decorative) {
-        node.tabIndex = -1;
-        node.setAttribute("aria-hidden", "true");
-      }
       node.src = mount.src;
       target.append(node);
+    }
+    // A reused frame carries this host's attributes, not the last one's.
+    if (decorative) {
+      node.tabIndex = -1;
+      node.setAttribute("aria-hidden", "true");
+    } else {
+      node.removeAttribute("tabindex");
+      node.removeAttribute("aria-hidden");
     }
     frame.current = node;
     return () => {
@@ -537,6 +541,46 @@ export default function PreviewFrame({ detailAccount, options, replay = 0, loadT
       window.clearTimeout(timer);
     };
   }, [mount, loadTimeoutMs]);
+
+  useEffect(() => {
+    if (!decorative) return;
+    // A click or a drag on the drawing focuses the frame's document, and keys pressed there never reach this page (an
+    // Escape meant for a menu around the frame). Once the pointer is released, focus goes back to the nearest focusable
+    // box around the frame, or nowhere. Not before: the preview ends a drag when it loses focus. Only a frame of this
+    // site's origin (Bevy) can be watched; a cross-origin one keeps the focus.
+    let watched: Window | null = null;
+    const handBack = () => {
+      const node = frame.current;
+      if (!node || document.activeElement !== node) return;
+      const box = node.parentElement?.closest<HTMLElement>("[tabindex]");
+      if (box) box.focus({ preventScroll: true });
+      else node.blur();
+    };
+    const onBlur = () => {
+      const inner = frame.current?.contentWindow ?? null;
+      if (!inner || inner === watched) return;
+      try {
+        inner.addEventListener("pointerup", handBack);
+      } catch {
+        return;
+      }
+      try {
+        watched?.removeEventListener("pointerup", handBack);
+      } catch {
+        // a frame that has navigated away
+      }
+      watched = inner;
+    };
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      try {
+        watched?.removeEventListener("pointerup", handBack);
+      } catch {
+        // a frame that has navigated away
+      }
+    };
+  }, [decorative]);
 
   useEffect(() => {
     push.current();

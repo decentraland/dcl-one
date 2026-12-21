@@ -620,4 +620,31 @@ describe("a Bevy-only stage", () => {
     expect(frame()).toBeNull();
     expect(screen.queryByTestId("unavailable")).not.toBeNull();
   });
+
+  describe.each([
+    ["Data Saver on", { saveData: true, effectiveType: "4g" }],
+    ["a 3G connection", { effectiveType: "3g" }],
+    ["a 2G connection", { effectiveType: "2g" }],
+  ])("with %s", (_, connection) => {
+    beforeEach(() => {
+      Object.defineProperty(navigator, "connection", { configurable: true, value: connection });
+      return () => Reflect.deleteProperty(navigator, "connection");
+    });
+
+    test("nothing mounts, so the module is not downloaded, and the unavailable picture shows", () => {
+      render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
+      expect(frame()).toBeNull();
+      expect(screen.queryByTestId("unavailable")).not.toBeNull();
+    });
+  });
+
+  test("on a fast connection without Data Saver it mounts Bevy", () => {
+    Object.defineProperty(navigator, "connection", { configurable: true, value: { saveData: false, effectiveType: "4g" } });
+    try {
+      render(<BevyStage options={OUTFIT} unavailable={<span data-testid="unavailable" />} />);
+      mountsBevy();
+    } finally {
+      Reflect.deleteProperty(navigator, "connection");
+    }
+  });
 });

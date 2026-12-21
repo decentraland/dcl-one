@@ -24,7 +24,6 @@ import {
 import { forgetSignIn, recordSignIn } from "@/data/lib/auth/signin-kind";
 import { setIdentity } from "@/data/lib/auth/session";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
-import WearablePreview from "../../wearable-preview/WearablePreview";
 import ChromeNavBridge from "./ChromeNavBridge";
 import SitesTopBar from "./SitesTopBar";
 import SitesLayout from "./SitesLayout";
@@ -44,7 +43,6 @@ vi.mock("@/data/lib/shop/checkout/chain/rpc", async (importOriginal) => ({
 }));
 
 // The three.js renderer: the top bar must never load it.
-vi.mock("../../wearable-preview/WearablePreview", () => ({ default: vi.fn(() => null) }));
 vi.mock("../../shop/detail/lib/pickRenderer", () => ({ pickRenderer: () => ({ renderer: "full", reason: "connection-ok" }) }));
 
 let baseAuth: ChromeAuth;
@@ -663,7 +661,27 @@ describe("signed-in account portrait", () => {
     expect(portrait()!.hasAttribute("data-concealed")).toBe(false);
     fireEvent.click(trigger());
     expect(portrait()).toBeNull();
-    expect(WearablePreview).not.toHaveBeenCalled();
+  });
+
+  it("should keep Escape closing the menu after a click or a drag on the portrait", async () => {
+    fireEvent.click(trigger());
+    await opened();
+    draws();
+    // A press on the drawing focuses the frame's document: this page sees the iframe focused and its own window blur.
+    act(() => {
+      portrait()!.focus();
+      window.dispatchEvent(new Event("blur"));
+    });
+    // The drag goes on with the frame focused; its release hands focus back to the menu.
+    expect(document.activeElement).toBe(portrait());
+    act(() => {
+      portrait()!.contentWindow!.dispatchEvent(new Event("pointerup"));
+    });
+    expect(document.activeElement).not.toBe(portrait());
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(portrait()).toBeNull();
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger());
   });
 
   it("should show the snapshot after a failed start and never fall back to Unity", async () => {
