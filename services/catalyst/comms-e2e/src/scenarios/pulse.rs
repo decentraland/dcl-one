@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use catalyst_comms::pulse::decentraland::pulse::PlayerInitialState;
-use catalyst_comms::pulse::hardening::{DEFAULT_CORRUPT_BURST, DisconnectReason};
+use catalyst_comms::pulse::hardening::{
+    DEFAULT_CORRUPT_BURST, DisconnectReason, INPUT_SUSTAINED_OVERFLOW_MS,
+};
 use catalyst_comms::pulse::simulation::DEFAULT_PENDING_AUTH_CLEAN_TIMEOUT_MS;
 use futures::future::{join_all, try_join_all};
 use parking_lot::Mutex;
@@ -96,7 +98,7 @@ pub static RATE_LIMITS: Scenario = Scenario {
     name: "pulse-rate-limits",
     tags: &["pulse", "limits"],
     guards: &["dcl-one #1208", "dcl-one #999", "Pulse 89ed3e1"],
-    summary: "Inputs and discrete events under, at and over the budget of the stack file: connected for a 3 s window at or under it, ended with code 9 or 10 over it",
+    summary: "Inputs and discrete events under, at and over the budget of the stack file: connected for a 6 s window at or under it and through a burst of inputs over it, ended with code 9 for inputs kept over it for 5 s and code 10 for discrete events over it",
     needs: Needs::NONE,
     hostile: true,
     default_repeat: 1,
@@ -696,8 +698,13 @@ async fn auth_timeout(ctx: Ctx) -> Result<()> {
 // pulse-rate-limits
 
 /// How long a steady rate is held: long enough for the burst to be spent and the refill rate to
-/// be what is tested.
-const STEADY_WINDOW: Duration = Duration::from_secs(3);
+/// be what is tested, and longer than `INPUT_SUSTAINED_OVERFLOW_MS`, so that a server that limits
+/// too hard ends a bot sending at the budget inside the window.
+const STEADY_WINDOW: Duration = Duration::from_secs(6);
+
+/// Extra time past `INPUT_SUSTAINED_OVERFLOW_MS` for the burst that a flooding bot spends first,
+/// and for scheduling.
+const FLOOD_MARGIN: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Budget {
@@ -797,13 +804,33 @@ impl Probe<'_> {
             None => {
                 stay_connected(
                     self.ctx,
-                    &format!("{count} {label} events back to back, at the budget"),
+                    &format!("{count} {label} events back to back keep the connection"),
                     &[&bot],
                     Duration::from_millis(500),
                 )
                 .await
             }
         }
+    }
+
+    /// A bot that sends `rate_hz` events a second and must be ended with `reason`.
+    async fn flood(&self, rate_hz: f64, reason: DisconnectReason) -> Result<()> {
+        let bot = self.bot().await?;
+        let period = Duration::from_secs_f64(1.0 / rate_hz);
+        let window = Duration::from_millis(u64::from(INPUT_SUSTAINED_OVERFLOW_MS)) + FLOOD_MARGIN;
+        let started = Instant::now();
+        let mut sent = 0_u32;
+        while started.elapsed() < window && bot.alive().is_ok() {
+            self.budget.send(&bot, self.realm, self.here, sent)?;
+            sent += 1;
+            tokio::time::sleep_until(tokio::time::Instant::from_std(started + period * sent)).await;
+        }
+        let label = self.budget.label();
+        bot.expect_disconnect_with(self.ctx, reason, SOON)
+            .await
+            .with_context(|| {
+                format!("{label} events at {rate_hz}/s for {window:?} are over the budget")
+            })
     }
 }
 
@@ -844,15 +871,15 @@ async fn rate_limits(ctx: Ctx) -> Result<()> {
         probe(6, Budget::Discrete, "at"),
         probe(7, Budget::Discrete, "burst-at"),
         probe(8, Budget::Discrete, "over"),
+        probe(9, Budget::Input, "burst-over"),
     ];
     tokio::try_join!(
         probes[0].steady(input_hz * 0.8),
         probes[1].steady(input_hz),
         probes[2].at_once(input_burst, None),
-        probes[3].at_once(
-            input_burst * 2 + limits.input_max_hz,
-            Some(DisconnectReason::InputRateExceeded)
-        ),
+        // a burst over the input bucket, as after an uplink stall, must keep the connection
+        probes[8].at_once(input_burst * 2 + limits.input_max_hz, None),
+        probes[3].flood(input_hz * 3.0, DisconnectReason::InputRateExceeded),
         probes[4].steady(discrete_hz * 0.8),
         probes[5].steady(discrete_hz),
         probes[6].at_once(discrete_burst, None),

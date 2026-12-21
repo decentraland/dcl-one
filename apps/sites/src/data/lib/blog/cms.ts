@@ -186,7 +186,7 @@ export function createBlogCms(base: string) {
 
   const resolve = async (entry: CmsEntry): Promise<{ post: BlogCmsPost; assets: Map<string, BlogImage | null>; categoryKnown: boolean } | null> => {
     const embedded = bodyAssetIds((entry.fields?.body ?? null) as BlogCmsPost["body"]);
-    const page = await mapPage({ items: [entry], total: 1 }, embedded);
+    const page = await mapPage({ items: [entry], total: 1, received: 1 }, embedded);
     const post = page.posts[0];
     if (!post) return null;
     return {
@@ -252,6 +252,28 @@ export function createBlogCms(base: string) {
   });
 
   return {
+    // Sitemaps need the published slugs, without the asset requests made for each page of cards.
+    async sitemapPosts(signal: AbortSignal) {
+      const refs = await lookups();
+      const posts: { category: string; author: string; slug: string; updated?: string }[] = [];
+      const assets = new Map<string, BlogImage | null>();
+      const limit = 100;
+      let skip = 0;
+      for (let read = 0; read < 500; read++) {
+        const page = await cmsList(cmsUrl(base, "/blog/posts", { locale: LOCALE, limit, skip }), signal);
+        for (const entry of page.items) {
+          if (!refs.categories.has(linkId(entry.fields?.category))) continue;
+          const post = mapPost(entry, { ...refs, assets });
+          if (!post) continue;
+          const updated = entry.sys.updatedAt;
+          posts.push({ category: post.category.slug, author: post.author.slug, slug: post.slug, updated: typeof updated === "string" ? updated : undefined });
+        }
+        // asCmsList drops malformed entries. Advance by the raw row count.
+        skip += page.received;
+        if (page.received === 0 || skip >= page.total) return posts;
+      }
+      throw new BlogUnavailableError({ cause: "incomplete sitemap listing" });
+    },
     categories: () => categoriesMemo(base),
     authors: () => authorsMemo(base),
     async shareImage(id: string) {

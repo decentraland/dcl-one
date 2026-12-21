@@ -702,7 +702,7 @@ def render(table, cfg, mime, members=None, revision=0, *, folder=RUNTIME, draini
         if prefix == "/cast":
             for page in ("/cast/s/", "/cast/w/"):
                 locations += location("^~ " + page, proxy("sites"))
-    for path in ("/", "/favicon.ico", "/docs/index.md", "/_root.data",
+    for path in ("/", "/favicon.ico", "/whitepaper.pdf", "/whitepaper2.pdf", "/docs/index.md", "/_root.data",
                  "/terms", "/privacy", "/content-policy", "/ethics", "/rewards", "/rewards-terms",
                  "/creator-fund-terms", "/referral", "/referral-terms", "/credits-terms", "/security",
                  "/brand"):
