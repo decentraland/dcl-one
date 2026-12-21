@@ -269,7 +269,7 @@ same head, both opening and closing heads must still match and the cursor must
 be at the safe tip. When these conditions hold, the interval
 doubles. After four it quadruples, capped at 15 seconds without shortening
 a longer configured interval. A changed head, progress, failed attempt,
-lease loss or missing publication resets the delay. A compatible group
+lease loss, missing publication or a shared close or pause hint resets the delay. A compatible group
 can still invite it early. Leave the cap unset for projections with a
 deadline or independent work on idle passes.
 

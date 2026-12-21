@@ -286,7 +286,7 @@ enum Attempt {
 enum Done {
     /// A lease request.
     Requested(sqlx::Result<Option<LeaseGuard>>),
-    /// A solo attempt, its checkpoint and whether another solo walk is owed.
+    /// A solo attempt, its checkpoint and the final solo walk hint.
     Attempted(Attempt, Option<Checkpoint>, bool),
     /// Both a close and a pause hint finish a shared member at the base
     /// interval, even if its outcome otherwise qualifies for idle backoff.
@@ -1057,7 +1057,7 @@ async fn settle_one(
         slot.stood_by = true;
         return;
     }
-    let grouped = matches!(done, Done::SharedMember(..));
+    let shared = matches!(done, Done::SharedMember(..));
     let (outcome, checkpoint, alone) = match done {
         Done::Requested(Ok(Some(guard))) => {
             if stopping {
@@ -1107,7 +1107,7 @@ async fn settle_one(
                 .idle_delay_cap()
                 .filter(|_| {
                     network_config.settings.idle_backoff
-                        && !grouped
+                        && !shared
                         && !alone
                         && idle_publication(&o)
                 })

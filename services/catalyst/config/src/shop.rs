@@ -279,8 +279,8 @@ pub struct MarketplaceConfig {
     pub marketplace_index_interval_secs: u64,
 
     /// Allow eligible projections to poll less often while both heads stall.
-    /// Only a solo Committee pass that ends without requiring another solo
-    /// walk can extend the polling interval, up to 15 seconds.
+    /// A solo Committee pass can extend the interval to 15 seconds only
+    /// if its final hint says no further solo walk is needed.
     /// This has no effect when MARKETPLACE_INDEX_INTERVAL_SECS is 15 or more,
     /// including the mirror default of 30 seconds.
     #[arg(long, env = "MARKETPLACE_INDEX_IDLE_BACKOFF", default_value_t = false, action = clap::ArgAction::Set)]
