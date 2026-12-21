@@ -634,7 +634,7 @@ impl Route {
             && self.guard.is_none()
         {
             // The SQL future is much larger than a normal pass. Only a
-            // contender should allocate space for it in the active set.
+            // contender pays for it, once per attempt including standby retries.
             match Box::pin(leases.try_acquire(&self.name)).await {
                 Ok(guard) => {
                     self.trace.lock().lease_error = None;
@@ -790,7 +790,13 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     #[tokio::test(start_paused = true)]
-    async fn repeated_passes_share_the_name_but_cancel_only_the_completed_pass() {
+    async fn repeated_passes_share_one_name_allocation() {
+        let recorder = dcl_metrics::Registry::new(&[crate::instrumentation::FAMILIES])
+            .unwrap()
+            .builder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap()
+            .build_recorder();
+        let _local = dcl_metrics::set_default_local_recorder(&recorder);
         let jobs = Jobs::new();
         let (tx, mut passes) = unbounded_channel();
         jobs.spawn_local_group("dispatch", |group| {
@@ -806,6 +812,19 @@ mod tests {
         let (name, cancel) = passes.recv().await.unwrap();
         let (again, _) = passes.recv().await.unwrap();
         assert!(Arc::ptr_eq(&name, &again));
+        let metrics = recorder.handle().render();
+        assert!(
+            metrics
+                .lines()
+                .any(|line| line == r#"dcl_job_runs_total{worker="probe",outcome="success"} 2"#),
+            "{metrics}"
+        );
+        assert!(
+            metrics
+                .lines()
+                .any(|line| line == r#"dcl_job_in_progress{worker="probe"} 0"#),
+            "{metrics}"
+        );
         assert!(cancel.is_cancelled());
         assert!(!jobs.root_token().is_cancelled());
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
